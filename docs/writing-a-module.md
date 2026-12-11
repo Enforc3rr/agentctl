@@ -9,7 +9,7 @@ agentctl looks for executables named `agentctl-module-<name>` in:
 1. `<workspace>/modules/`
 2. every folder on `PATH`
 
-The first match wins. A plugin can't replace a built-in module (`aws`, `gcp`, `github`, `kubernetes`). The file must be executable.
+The first match wins. A plugin can't replace a built-in module (`aws`, `gcp`, `github`, `kubernetes`). The file must be executable. On Windows it must be an `.exe` (`agentctl-module-<name>.exe`); scripts are not picked up there, so build the plugin (see the Go example in `examples/modules/go-plugin`).
 
 ```
 $ agentctl module list

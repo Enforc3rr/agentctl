@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,9 @@ import (
 // setup makes a workspace with the example echo plugin installed in ./modules.
 func setup(t *testing.T) *app.App {
 	t.Helper()
+	if goruntime.GOOS == "windows" {
+		t.Skip("the example echo plugin is a python script, which Windows cannot exec")
+	}
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 needed for the example echo plugin")
 	}
