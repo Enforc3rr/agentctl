@@ -77,6 +77,17 @@ func printDriftRow(w io.Writer, row driftRow) {
 // runSyncCheck reports drift for every matching binding. It never applies,
 // asks or saves. Exit codes: 0 in sync, 2 drift, 1 errors (errors win).
 func runSyncCheck(cmd *cobra.Command, a *app.App, st *model.State, role, agent string) error {
+	// A mistyped filter must not turn a CI gate into a silent pass.
+	if role != "" {
+		if _, err := st.Role(role); err != nil {
+			return err
+		}
+	}
+	if agent != "" {
+		if _, err := st.Agent(agent); err != nil {
+			return err
+		}
+	}
 	rows := []driftRow{}
 	now := time.Now()
 	for _, b := range st.Bindings {
@@ -102,7 +113,8 @@ func runSyncCheck(cmd *cobra.Command, a *app.App, st *model.State, role, agent s
 		switch row.Status {
 		case driftError:
 			errs++
-		case driftDrift, driftIncomplete:
+		case driftDrift, driftIncomplete, driftExpired:
+			// Expired bindings still hold cloud access until `expire` runs.
 			drift++
 		}
 	}

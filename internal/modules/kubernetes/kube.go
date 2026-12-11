@@ -945,5 +945,27 @@ func (k *Kube) Check(env *module.Env) (string, error) {
 	if err := c.do("GET", "/version", nil, &v); err != nil {
 		return "", err
 	}
-	return "server " + v.GitVersion, nil
+	// /version is readable without credentials on most clusters, so it
+	// proves only that the server answers. A SelfSubjectAccessReview needs a
+	// valid identity (system:authenticated) and changes nothing.
+	review := map[string]any{
+		"apiVersion": "authorization.k8s.io/v1",
+		"kind":       "SelfSubjectAccessReview",
+		"spec": map[string]any{"resourceAttributes": map[string]any{
+			"verb": "create", "resource": "serviceaccounts", "namespace": "default",
+		}},
+	}
+	var res struct {
+		Status struct {
+			Allowed bool `json:"allowed"`
+		} `json:"status"`
+	}
+	if err := c.do("POST", "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews", review, &res); err != nil {
+		return "", fmt.Errorf("credentials rejected: %w", err)
+	}
+	detail := "server " + v.GitVersion + ", credentials ok"
+	if !res.Status.Allowed {
+		detail += " (cannot create serviceaccounts in default: bind will fail there)"
+	}
+	return detail, nil
 }

@@ -108,10 +108,16 @@ func TestSyncCheckExpiredIncompleteError(t *testing.T) {
 	if !strings.Contains(out, "a / r1: expired") || !strings.Contains(out, "b / r2: incomplete: bind again to finish") {
 		t.Fatalf("out = %q", out)
 	}
-	// Expired alone is not drift.
+	// Expired alone is drift too: the cloud access stays until `expire` runs.
 	updateBindings(t, func(st *model.State, b *model.Binding) { b.Incomplete = false })
-	if _, _, err := run(t, "sync", "--check"); err != nil {
-		t.Fatalf("expired only: %v", err)
+	if _, _, err := run(t, "sync", "--check"); exitOf(err) != 2 {
+		t.Fatalf("expired only: want exit 2, got %v", err)
+	}
+	// A mistyped filter is an error, not an empty pass.
+	for _, f := range [][]string{{"--agent", "nobody"}, {"--role", "nothing"}} {
+		if _, _, err := run(t, append([]string{"sync", "--check"}, f...)...); err == nil || exitOf(err) == 0 {
+			t.Fatalf("%v: want an error, got %v", f, err)
+		}
 	}
 	// Plan errors win over drift and do not stop other bindings.
 	updateBindings(t, func(st *model.State, b *model.Binding) { b.ExpiresAt = nil })
@@ -155,9 +161,9 @@ func TestSyncCheckJSONAndFilters(t *testing.T) {
 	if strings.Contains(out, "b / r2") || !strings.Contains(out, "a / r1") {
 		t.Fatalf("role filter out = %q", out)
 	}
-	out, _, err = run(t, "sync", "--check", "--json", "--agent", "nobody")
-	if err != nil || strings.TrimSpace(out) != "[]" {
-		t.Fatalf("no match: %q, %v", out, err)
+	_, _, err = run(t, "sync", "--check", "--json", "--agent", "nobody")
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("unknown agent: %v", err)
 	}
 }
 

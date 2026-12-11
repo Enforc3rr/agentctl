@@ -46,9 +46,10 @@ func doctorCmd() *cobra.Command {
 		Use:   "doctor",
 		Short: "Check your identity, workspace, modules and runtimes",
 		Long: `Prints one line per check: ok, warn or fail, with a hint on how to fix each
-warn or fail. Module checks make one cheap authenticated read per configured
-module (AWS: STS GetCallerIdentity; GCP: read the project's IAM policy; GitHub:
-GET /app; Kubernetes: GET /version), 10 seconds at most, all at once. Untrusted
+warn or fail. Module checks make one cheap authenticated read per module that
+is configured or used by a role (AWS: STS GetCallerIdentity; GCP: read the
+project's IAM policy; GitHub: GET /app; Kubernetes: a SelfSubjectAccessReview),
+10 seconds at most, all at once. Untrusted
 workspace plugins are reported, never run. Secrets are never printed.
 
 Exit code: 0 if nothing failed (warnings are fine), 1 if any check failed.`,
@@ -238,7 +239,7 @@ func ignoresLocalDir(wsDir, repo string) bool {
 
 // ---------- modules ----------
 
-// checkModules probes every configured built-in module and every discovered
+// checkModules probes every configured or used built-in module and every discovered
 // plugin, concurrently, each bounded by probeTimeout.
 func checkModules(ctx context.Context, a *app.App, st *model.State) []checkResult {
 	type job struct {
@@ -247,9 +248,15 @@ func checkModules(ctx context.Context, a *app.App, st *model.State) []checkResul
 	}
 	var jobs []job
 	var skipped []string
+	// A module counts as in use when it has a config block or a role uses it
+	// (it may run on defaults, e.g. AWS from the environment).
+	used := map[string]bool{}
+	for _, r := range st.Roles {
+		used[r.Module] = true
+	}
 	for _, m := range module.Builtins() {
 		name := m.Info().Name
-		if _, ok := a.WS.Config.Modules[name]; ok {
+		if _, ok := a.WS.Config.Modules[name]; ok || used[name] {
 			jobs = append(jobs, job{name, m})
 		} else {
 			skipped = append(skipped, name)

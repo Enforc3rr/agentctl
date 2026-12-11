@@ -64,10 +64,12 @@ old-bot / s3-read: expired (run `agentctl expire`)
 | `in_sync` | the plan has no changes | ok |
 | `drift` | the plan has changes | drift |
 | `incomplete` | an earlier apply failed partway: `agentctl bind AGENT ROLE` again | drift |
-| `expired` | the binding passed its expiry; it is not planned | ok |
+| `expired` | the binding passed its expiry and still holds cloud access until `agentctl expire` runs; it is not planned | drift |
 | `error` | the plan failed (cloud unreachable, credentials, ...); other bindings are still checked | error |
 
-Exit codes: `0` everything in sync, `2` drift or an incomplete binding, `1` at least one binding could not be checked (errors win over drift). With `--json` the output is an array of `{agent, role, module, status, changes, error}`.
+Exit codes: `0` everything in sync, `2` drift, an incomplete or an expired binding, `1` at least one binding could not be checked (errors win over drift). With `--json` the output is an array of `{agent, role, module, status, changes, error}`. An `--agent` or `--role` that doesn't exist is an error, so a typo can't make the check pass.
+
+The check never writes to the state, and the built-in modules only read from the cloud in a plan. A plugin's plan is as read-only as the plugin makes it: agentctl sends it `dry_run: true` and trusts it to honour that, which is one more reason to read a plugin before `agentctl module trust`.
 
 Run it from CI or cron. A GitHub Actions job that fails when the cloud has drifted:
 
@@ -150,7 +152,7 @@ info  version            agentctl v0.4.0, state format 2
 |---|---|
 | identity | the identity file (`AGENTCTL_IDENTITY_FILE`) or `AGENTCTL_IDENTITY` loads; on Unix the file is not readable by group or others (`chmod 600`) |
 | workspace | the workspace is found, the state decrypts with your key, validates, and your key is in the recipient list; shows the counts; warns when `.agentctl/` is not git-ignored in a git repo, and about expired bindings (`agentctl expire`), incomplete bindings (bind again) and orphans (`agentctl orphan list`) |
-| module NAME | one cheap authenticated read per built-in module that has a `modules.NAME` entry in `agentctl.yaml`, plus every discovered plugin; 10 seconds each, all at once. AWS: STS GetCallerIdentity (prints account and ARN); GCP: read the project's IAM policy; GitHub: `GET /app` with the App key (PAT roles are checked when bound); Kubernetes: `GET /version`. Plugins are only checked for answering `info`. Untrusted workspace plugins are reported and never run |
+| module NAME | one cheap authenticated read per built-in module that has a `modules.NAME` entry in `agentctl.yaml` or is used by a role, plus every discovered plugin; 10 seconds each, all at once. AWS: STS GetCallerIdentity (prints account and ARN); GCP: read the project's IAM policy; GitHub: `GET /app` with the App key (PAT roles are checked when bound); Kubernetes: `GET /version` for the server version, then a SelfSubjectAccessReview, which proves the credentials work (`/version` alone answers without them) and warns if they can't create service accounts. Plugins are only checked for answering `info`. Untrusted workspace plugins are reported and never run |
 | runtime | with Docker agents: the `docker` CLI exists and the daemon answers; for local agents: the command binary is on `PATH` (warn) |
 | version | agentctl version and state format |
 

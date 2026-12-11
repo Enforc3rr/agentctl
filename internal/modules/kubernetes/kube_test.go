@@ -260,7 +260,7 @@ func TestPerRoleKubeconfigAndGuards(t *testing.T) {
 func TestCheck(t *testing.T) {
 	_, env := setup(t)
 	detail, err := (&Kube{}).Check(env)
-	if err != nil || !strings.Contains(detail, "v1.30") {
+	if err != nil || !strings.Contains(detail, "v1.30") || !strings.Contains(detail, "credentials ok") {
 		t.Fatalf("Check = %q, %v", detail, err)
 	}
 	f := fakes.NewKube("other")
@@ -268,7 +268,8 @@ func TestCheck(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("AGENTCTL_KTOK", "wrong")
 	bad := &module.Env{Ctx: context.Background(), Config: map[string]any{"server": srv.URL, "token_env": "AGENTCTL_KTOK"}}
-	if _, err := (&Kube{}).Check(bad); err == nil || !strings.Contains(err.Error(), "401") {
+	// /version answers without credentials; the access review must catch the bad token.
+	if _, err := (&Kube{}).Check(bad); err == nil || !strings.Contains(err.Error(), "credentials rejected") || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("bad token: %v", err)
 	}
 }
