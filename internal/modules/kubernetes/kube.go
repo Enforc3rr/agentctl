@@ -33,6 +33,7 @@ const (
 	managedLabel = "app.kubernetes.io/managed-by"
 	agentLabel   = "agentctl/agent"
 	roleLabel    = "agentctl/role"
+	agentIDLabel = "agentctl/agent-id"
 )
 
 // Kube is the built-in kubernetes module.
@@ -46,7 +47,7 @@ func (k *Kube) Info() module.Info {
 			{Name: "kubeconfig", Type: "string", Description: "kubeconfig path (default $KUBECONFIG or ~/.kube/config)", Example: "~/.kube/config"},
 			{Name: "context", Type: "string", Description: "kubeconfig context (default: current-context)", Example: "prod-cluster"},
 			{Name: "server", Type: "string", Description: "API server URL, instead of a kubeconfig", Example: "https://10.0.0.1:6443"},
-			{Name: "token_env", Type: "string", Description: "env var holding an admin bearer token (with server)", Example: "KUBE_ADMIN_TOKEN"},
+			{Name: "token_env", Type: "string", Description: "env var holding an admin bearer token (with server)", Example: "AGENTCTL_KUBE_ADMIN_TOKEN"},
 			{Name: "token_secret", Type: "string", Description: "name of an agentctl secret holding an admin bearer token (with server)", Example: "kube-admin-token"},
 			{Name: "token", Type: "string", Description: "admin bearer token in plain agentctl.yaml, which is committed: use token_secret or token_env instead"},
 			{Name: "ca_file", Type: "string", Description: "CA bundle for server"},
@@ -138,6 +139,12 @@ func connect(env *module.Env) (*conn, error) {
 	c := &conn{ctx: ctx}
 	var certPEM, keyPEM []byte
 	if server := module.Str(cfg, "server"); server != "" {
+		if err := module.CheckEndpoint("modules.kubernetes.server", server); err != nil {
+			return nil, err
+		}
+		if err := module.CheckEnvName("modules.kubernetes.token_env", module.Str(cfg, "token_env"), "KUBE_TOKEN"); err != nil {
+			return nil, err
+		}
 		c.server = server
 		c.token = module.Str(cfg, "token")
 		if n := module.Str(cfg, "token_secret"); n != "" && env.Secret != nil {
@@ -387,9 +394,9 @@ func resolve(t module.Target, sp *spec) names {
 		n.ns = t.State["namespace"]
 	}
 	if n.sa == "" {
-		n.sa = module.ShortName(63, "agentctl", t.Agent.Name)
+		n.sa = module.ShortName(63, "agentctl-"+t.Agent.Name)
 	}
-	base := module.ShortName(63, "agentctl", t.Agent.Name, t.Role.Name)
+	base := module.ShortName(63, "agentctl-"+t.Agent.Name+"--"+t.Role.Name)
 	if n.binding == "" {
 		n.binding = base
 	}
@@ -412,7 +419,7 @@ func (n names) bindingPath() string {
 }
 
 func labels(t module.Target) map[string]string {
-	return map[string]string{managedLabel: "agentctl", agentLabel: t.Agent.Name, roleLabel: t.Role.Name}
+	return map[string]string{managedLabel: "agentctl", agentLabel: t.Agent.Name, agentIDLabel: t.Agent.ID, roleLabel: t.Role.Name}
 }
 
 type object struct {
@@ -452,6 +459,23 @@ func (c *conn) get(path string) (*object, error) {
 	return &o, nil
 }
 
+// checkOwner refuses to touch an existing object that this binding does not
+// own: it must carry our agent-id label, or its name must be recorded in the
+// binding's state (sync, or adopt of an orphan).
+func checkOwner(kind string, ns string, o *object, id string, recorded bool) error {
+	if o == nil || recorded {
+		return nil
+	}
+	owner := o.Metadata.Labels[agentIDLabel]
+	if owner == id {
+		return nil
+	}
+	if owner == "" {
+		owner = "none: not created by agentctl"
+	}
+	return fmt.Errorf("%s %s/%s already exists and is not managed by this binding (owned by agent-id %s); use --adopt with its orphan id, or pick another role name", kind, ns, o.Metadata.Name, owner)
+}
+
 func rulesEqual(a, b []Rule) bool {
 	ja, _ := json.Marshal(a)
 	jb, _ := json.Marshal(b)
@@ -485,6 +509,9 @@ func (k *Kube) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Cha
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := checkOwner("ServiceAccount", n.ns, sa, t.Agent.ID, t.State["service_account"] != ""); err != nil {
+		return nil, nil, err
+	}
 	if sa == nil {
 		changes = append(changes, module.Change{Op: "create", Resource: "ServiceAccount " + n.ns + "/" + n.sa})
 	} else {
@@ -495,6 +522,9 @@ func (k *Kube) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Cha
 	if n.role != "" {
 		role, err = c.get(n.rolePath(n.role))
 		if err != nil {
+			return nil, nil, err
+		}
+		if err := checkOwner("Role", n.ns, role, t.Agent.ID, t.State["role"] != ""); err != nil {
 			return nil, nil, err
 		}
 		switch {
@@ -513,6 +543,9 @@ func (k *Kube) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Cha
 	wantSubj := []subj{{Kind: "ServiceAccount", Name: n.sa, Namespace: n.ns}}
 	rb, err := c.get(n.bindingPath())
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkOwner("RoleBinding", n.ns, rb, t.Agent.ID, t.State["role_binding"] != ""); err != nil {
 		return nil, nil, err
 	}
 	rbRes := "RoleBinding " + n.ns + "/" + n.binding
@@ -544,7 +577,7 @@ func (k *Kube) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Cha
 
 	if sa == nil {
 		o := object{APIVersion: "v1", Kind: "ServiceAccount"}
-		o.Metadata.Name, o.Metadata.Namespace, o.Metadata.Labels = n.sa, n.ns, map[string]string{managedLabel: "agentctl", agentLabel: t.Agent.Name}
+		o.Metadata.Name, o.Metadata.Namespace, o.Metadata.Labels = n.sa, n.ns, map[string]string{managedLabel: "agentctl", agentLabel: t.Agent.Name, agentIDLabel: t.Agent.ID}
 		if err := c.do("POST", "/api/v1"+nsPath(n.ns)+"/serviceaccounts", o, nil); err != nil && !isConflict(err) {
 			return nil, nil, fmt.Errorf("create ServiceAccount: %w", err)
 		}
@@ -619,7 +652,8 @@ func ruleString(r Rule) string {
 
 func (k *Kube) Unbind(env *module.Env, t module.Target, dryRun bool) ([]module.Change, error) {
 	n := names{ns: t.State["namespace"], sa: t.State["service_account"], role: t.State["role"], binding: t.State["role_binding"]}
-	if n.ns == "" || n.sa == "" || n.binding == "" {
+	fromState := n.ns != "" && n.sa != "" && n.binding != ""
+	if !fromState {
 		sp, err := parseSpec(t.Role.Spec)
 		if err != nil {
 			return nil, err
@@ -638,9 +672,15 @@ func (k *Kube) Unbind(env *module.Env, t module.Target, dryRun bool) ([]module.C
 	if rb != nil {
 		changes = append(changes, module.Change{Op: "delete", Resource: "RoleBinding " + n.ns + "/" + n.binding})
 	}
+	if err := checkOwner("RoleBinding", n.ns, rb, t.Agent.ID, fromState); err != nil {
+		return nil, err
+	}
 	var role *object
 	if n.role != "" {
 		if role, err = c.get(n.rolePath(n.role)); err != nil {
+			return nil, err
+		}
+		if err := checkOwner("Role", n.ns, role, t.Agent.ID, fromState); err != nil {
 			return nil, err
 		}
 		if role != nil {
@@ -667,6 +707,9 @@ func (k *Kube) Unbind(env *module.Env, t module.Target, dryRun bool) ([]module.C
 	}
 	sa, err := c.get(n.saPath())
 	if err != nil {
+		return nil, err
+	}
+	if err := checkOwner("ServiceAccount", n.ns, sa, t.Agent.ID, fromState); err != nil {
 		return nil, err
 	}
 	switch {
@@ -741,7 +784,7 @@ func (k *Kube) Credentials(env *module.Env, t module.Target) (*module.Credential
 	}
 	cr := &module.Credentials{
 		Env:   map[string]string{"KUBECONFIG": "${AGENTCTL_CREDENTIALS_DIR}/kubeconfig"},
-		Files: map[string]string{"kubeconfig": string(out)},
+		Files: map[string]string{"kubeconfig": string(out), "kubeconfig-" + t.Role.Name: string(out)},
 	}
 	if !tr.Status.ExpirationTimestamp.IsZero() {
 		e := tr.Status.ExpirationTimestamp

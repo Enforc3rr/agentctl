@@ -18,5 +18,21 @@ func alive(pid int) bool {
 	return !isZombie(pid)
 }
 
-func terminate(pid int) error { return syscall.Kill(-pid, syscall.SIGTERM) }
-func kill(pid int) error      { return syscall.Kill(-pid, syscall.SIGKILL) }
+// terminate/kill signal the pid, or its whole process group when group is set.
+func sig(pid int, group bool, sg syscall.Signal) error {
+	if pid <= 1 {
+		return syscall.EINVAL
+	}
+	if group {
+		pid = -pid
+	}
+	return syscall.Kill(pid, sg)
+}
+func terminate(pid int, group bool) error { return sig(pid, group, syscall.SIGTERM) }
+func kill(pid int, group bool) error      { return sig(pid, group, syscall.SIGKILL) }
+
+// groupAlive reports whether any member of the process group remains.
+func groupAlive(pid int) bool {
+	err := syscall.Kill(-pid, 0)
+	return err == nil || err == syscall.EPERM
+}

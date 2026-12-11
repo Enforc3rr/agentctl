@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -98,6 +100,7 @@ type AuditEntry struct {
 // State is the whole encrypted state file.
 type State struct {
 	Version  int               `yaml:"version" json:"version"`
+	Revision int64             `yaml:"revision,omitempty" json:"revision,omitempty"` // bumped on every save; rollback detection
 	Agents   []*Agent          `yaml:"agents" json:"agents"`
 	Roles    []*Role           `yaml:"roles" json:"roles"`
 	Bindings []*Binding        `yaml:"bindings" json:"bindings"`
@@ -125,6 +128,9 @@ func NewID(prefix string) string {
 func ValidName(s string) error {
 	if len(s) == 0 || len(s) > 40 {
 		return fmt.Errorf("name %q must be 1-40 characters", s)
+	}
+	if strings.Contains(s, "--") {
+		return fmt.Errorf("name %q must not contain consecutive dashes (\"--\" is reserved as a separator)", s)
 	}
 	for i, r := range s {
 		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9' && i > 0) || (r == '-' && i > 0 && i < len(s)-1)
@@ -334,6 +340,9 @@ func (s *State) Validate() error {
 		if err := ValidName(a.Name); err != nil {
 			return fmt.Errorf("agent %s: %w", a.ID, err)
 		}
+		if err := validateRuntime(&a.Runtime); err != nil {
+			return fmt.Errorf("agent %s: %w", a.Name, err)
+		}
 	}
 	for _, r := range s.Roles {
 		if !ValidID(r.ID) {
@@ -351,6 +360,48 @@ func (s *State) Validate() error {
 	for _, o := range s.Orphans {
 		if !ValidID(o.ID) {
 			return fmt.Errorf("orphan has a malformed id %q", o.ID)
+		}
+	}
+	return nil
+}
+
+var (
+	localHandleRe  = regexp.MustCompile(`^([0-9]+)(:[0-9]+)?$`)
+	dockerHandleRe = regexp.MustCompile(`^[0-9a-f]{0,64}$`)
+	envKeyRe       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
+// validateRuntime rejects forged runtime fields: handles are signalled or
+// passed to docker, and image/command end up on a command line.
+func validateRuntime(r *Runtime) error {
+	switch r.Type {
+	case "local":
+		if r.Handle != "" {
+			m := localHandleRe.FindStringSubmatch(r.Handle)
+			if m == nil {
+				return fmt.Errorf("malformed local handle %q", r.Handle)
+			}
+			if pid, err := strconv.Atoi(m[1]); err != nil || pid <= 1 {
+				return fmt.Errorf("invalid local pid in handle %q", r.Handle)
+			}
+		}
+	case "docker":
+		if !dockerHandleRe.MatchString(r.Handle) {
+			return fmt.Errorf("malformed docker handle %q", r.Handle)
+		}
+	case "none", "":
+	default:
+		return fmt.Errorf("unknown runtime type %q", r.Type)
+	}
+	if strings.HasPrefix(r.Image, "-") || strings.ContainsAny(r.Image, " \t\r\n") {
+		return fmt.Errorf("invalid image %q", r.Image)
+	}
+	if len(r.Command) > 0 && strings.HasPrefix(r.Command[0], "-") {
+		return fmt.Errorf("command must not start with '-': %q", r.Command[0])
+	}
+	for k := range r.Env {
+		if !envKeyRe.MatchString(k) {
+			return fmt.Errorf("invalid environment variable name %q", k)
 		}
 	}
 	return nil

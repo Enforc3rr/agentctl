@@ -154,3 +154,56 @@ func TestJWTRoundTrip(t *testing.T) {
 }
 
 func timeNow() time.Time { return time.Now() }
+
+func TestInstallationChangeUpdatesState(t *testing.T) {
+	_, env := setup(t, nil)
+	g := &GitHub{}
+	tg := tgt(map[string]any{"owner": "acme", "permissions": map[string]any{"contents": "read"}})
+	tg.State = map[string]string{"installation_id": "7", "owner": "other"}
+	ch, state, err := g.Bind(env, tg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state["installation_id"] != "1" || ch[0].Op != "update" {
+		t.Fatalf("owner change: %+v %v", ch, state)
+	}
+	tg = tgt(map[string]any{"owner": "acme", "installation_id": "1", "permissions": map[string]any{"contents": "read"}})
+	tg.State = map[string]string{"installation_id": "7", "owner": "acme"}
+	ch, state, err = g.Bind(env, tg, false)
+	if err != nil || state["installation_id"] != "1" || ch[0].Op != "update" {
+		t.Fatalf("id change: %+v %v %v", ch, state, err)
+	}
+	tg.State = state
+	if ch, _, _ = g.Bind(env, tg, true); ch[0].Op != "noop" {
+		t.Fatalf("unchanged should be noop: %+v", ch)
+	}
+}
+
+func TestPATCannotNameModuleSecrets(t *testing.T) {
+	_, env := setup(t, map[string]any{"token_secret": "pat-bot"})
+	g := &GitHub{}
+	for _, name := range []string{"gh-app", "pat-bot"} {
+		spec := map[string]any{"auth": "pat", "pat_secret": name}
+		if err := g.ValidateRole(env, spec); err == nil {
+			t.Fatalf("pat_secret %s accepted", name)
+		}
+		if _, _, err := g.Bind(env, tgt(spec), true); err == nil {
+			t.Fatalf("bind accepted pat_secret %s", name)
+		}
+		if _, err := g.Credentials(env, tgt(spec)); err == nil {
+			t.Fatalf("credentials accepted pat_secret %s", name)
+		}
+	}
+	if err := g.ValidateRole(env, map[string]any{"auth": "pat", "pat_secret": "pat-bad"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPlainHTTPEndpointRefused(t *testing.T) {
+	_, env := setup(t, map[string]any{"api_url": "http://api.example.com"})
+	g := &GitHub{}
+	spec := map[string]any{"auth": "pat", "pat_secret": "pat-bot"}
+	if _, _, err := g.Bind(env, tgt(spec), true); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("err = %v", err)
+	}
+}

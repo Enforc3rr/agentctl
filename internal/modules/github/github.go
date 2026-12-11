@@ -110,6 +110,13 @@ func parseSpec(cfg, s map[string]any) (*spec, error) {
 		if sp.patSecret == "" {
 			return nil, errors.New("pat_secret is required for auth pat (store the token with `agentctl secret set NAME`)")
 		}
+		for k, v := range cfg {
+			if strings.HasSuffix(k, "_secret") {
+				if name, _ := v.(string); name != "" && name == sp.patSecret {
+					return nil, fmt.Errorf("pat_secret %q is the secret behind modules.github.%s; a PAT role would hand it to agents. Use a separate secret holding a PAT", sp.patSecret, k)
+				}
+			}
+		}
 	default:
 		return nil, fmt.Errorf("auth %q: use app or pat", sp.auth)
 	}
@@ -139,7 +146,7 @@ type api struct {
 	base string
 }
 
-func (g *GitHub) api(env *module.Env) *api {
+func (g *GitHub) api(env *module.Env) (*api, error) {
 	h := g.HTTPClient
 	if h == nil {
 		h = &http.Client{Timeout: 30 * time.Second}
@@ -149,10 +156,14 @@ func (g *GitHub) api(env *module.Env) *api {
 		ctx = context.Background()
 	}
 	base := strings.TrimRight(module.Str(env.Config, "api_url"), "/")
+	var cerr error
+	if base != "" {
+		cerr = module.CheckEndpoint("modules.github.api_url", base)
+	}
 	if base == "" {
 		base = "https://api.github.com"
 	}
-	return &api{http: h, ctx: ctx, base: base}
+	return &api{http: h, ctx: ctx, base: base}, cerr
 }
 
 type apiError struct {
@@ -273,11 +284,13 @@ func (g *GitHub) appJWT(env *module.Env) (string, error) {
 
 // installationID returns the configured id or looks it up from the owner.
 func (g *GitHub) installationID(env *module.Env, a *api, sp *spec, state map[string]string, jwt string) (string, error) {
-	if id := state["installation_id"]; id != "" {
-		return id, nil
-	}
 	if sp.installation != "" {
 		return sp.installation, nil
+	}
+	if id := state["installation_id"]; id != "" {
+		if o := state["owner"]; o == "" || sp.owner == "" || strings.EqualFold(o, sp.owner) {
+			return id, nil
+		}
 	}
 	var inst struct {
 		ID int64 `json:"id"`
@@ -299,7 +312,10 @@ func (g *GitHub) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.C
 	if err != nil {
 		return nil, nil, err
 	}
-	a := g.api(env)
+	a, err := g.api(env)
+	if err != nil {
+		return nil, nil, err
+	}
 	if sp.auth == "pat" {
 		tok, err := env.Secret(sp.patSecret)
 		if err != nil {
@@ -336,6 +352,10 @@ func (g *GitHub) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.C
 	}
 	changes := []module.Change{{Op: "noop", Resource: "GitHub App installation " + id + " (" + inst.Account.Login + ")",
 		Detail: "tokens are minted per run, limited to " + repos + " with " + permString(sp.perms)}}
+	if old := t.State["installation_id"]; old != "" && old != id {
+		changes[0].Op = "update"
+		changes[0].Detail = "installation changed from " + old + " (" + t.State["owner"] + "); " + changes[0].Detail
+	}
 	state := map[string]string{"auth": "app", "installation_id": id, "owner": inst.Account.Login}
 	return changes, state, nil
 }
@@ -369,7 +389,10 @@ func (g *GitHub) Credentials(env *module.Env, t module.Target) (*module.Credenti
 		}
 		return tokenCreds(t.Role.Name, tok), nil
 	}
-	a := g.api(env)
+	a, err := g.api(env)
+	if err != nil {
+		return nil, err
+	}
 	jwt, err := g.appJWT(env)
 	if err != nil {
 		return nil, err
@@ -425,7 +448,11 @@ func (g *GitHub) Effective(env *module.Env, t module.Target) ([]string, error) {
 		var u struct {
 			Login string `json:"login"`
 		}
-		h, err := g.api(env).do("GET", "/user", tok, nil, &u)
+		ap, err := g.api(env)
+		if err != nil {
+			return nil, err
+		}
+		h, err := ap.do("GET", "/user", tok, nil, &u)
 		if err != nil {
 			return nil, fmt.Errorf("check PAT: %w", err)
 		}

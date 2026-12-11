@@ -22,6 +22,7 @@ type GCP struct {
 	mu       sync.Mutex
 	SAs      map[string]map[string]bool // project -> email -> exists
 	Policies map[string]*gcpPolicy      // project -> policy
+	Descs    map[string]string          // email -> description
 	Roles    []GCPRole
 	Token    string // required bearer token; "" accepts any
 	Requests []string
@@ -51,7 +52,7 @@ type gcpPolicy struct {
 
 // NewGCP returns a fake with a small predefined-role catalogue.
 func NewGCP() *GCP {
-	g := &GCP{SAs: map[string]map[string]bool{}, Policies: map[string]*gcpPolicy{}}
+	g := &GCP{SAs: map[string]map[string]bool{}, Policies: map[string]*gcpPolicy{}, Descs: map[string]string{}}
 	for _, r := range []struct{ n, t string }{
 		{"roles/viewer", "Viewer"}, {"roles/editor", "Editor"}, {"roles/owner", "Owner"},
 		{"roles/storage.objectViewer", "Storage Object Viewer"}, {"roles/storage.objectAdmin", "Storage Object Admin"},
@@ -89,6 +90,17 @@ func (g *GCP) Members(project, member string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// AddSA creates a service account with the given description (tests).
+func (g *GCP) AddSA(project, email, desc string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.SAs[project] == nil {
+		g.SAs[project] = map[string]bool{}
+	}
+	g.SAs[project][email] = true
+	g.Descs[email] = desc
 }
 
 // HasSA reports whether the service account exists.
@@ -134,7 +146,10 @@ func (g *GCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// POST /v1/projects/P/serviceAccounts
 	case r.Method == "POST" && len(seg) == 4 && seg[1] == "projects" && seg[3] == "serviceAccounts":
 		var req struct {
-			AccountID string `json:"accountId"`
+			AccountID      string `json:"accountId"`
+			ServiceAccount struct {
+				Description string `json:"description"`
+			} `json:"serviceAccount"`
 		}
 		_ = json.Unmarshal(body, &req)
 		if len(req.AccountID) < 6 || len(req.AccountID) > 30 {
@@ -150,6 +165,7 @@ func (g *GCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.SAs[seg[2]][email] = true
+		g.Descs[email] = req.ServiceAccount.Description
 		writeJSON(w, map[string]any{"name": "projects/" + seg[2] + "/serviceAccounts/" + email, "email": email, "projectId": seg[2]})
 	// GET/DELETE /v1/projects/P/serviceAccounts/EMAIL
 	case len(seg) == 5 && seg[1] == "projects" && seg[3] == "serviceAccounts" && (r.Method == "GET" || r.Method == "DELETE"):
@@ -162,7 +178,7 @@ func (g *GCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, map[string]any{})
 			return
 		}
-		writeJSON(w, map[string]any{"email": seg[4], "projectId": seg[2]})
+		writeJSON(w, map[string]any{"email": seg[4], "projectId": seg[2], "description": g.Descs[seg[4]]})
 	// POST /v1/projects/P:getIamPolicy | :setIamPolicy
 	case r.Method == "POST" && len(seg) == 3 && seg[1] == "projects" && strings.HasSuffix(seg[2], ":getIamPolicy"):
 		writeJSON(w, g.policy(strings.TrimSuffix(seg[2], ":getIamPolicy")))

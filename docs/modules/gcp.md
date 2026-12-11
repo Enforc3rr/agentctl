@@ -6,7 +6,7 @@ Each binding creates a service account for one agent and grants it the role's IA
 
 For agent `indexer` and role `bq-writer` in project `proj-1`:
 
-- Service account `ag-indexer-bq-writer@proj-1.iam.gserviceaccount.com`. Account ids must be 6 to 30 characters, so long names are cut and given a hash suffix.
+- Service account `ag-indexer--bq-writer@proj-1.iam.gserviceaccount.com`. Agent and role names are joined with `--` (names may not contain it, so no two pairs collide). Account ids must be 6 to 30 characters, so long names are cut and given a hash suffix. The account description carries `agentctl agent-id=<id>`; an existing account without that marker for this agent (and not recorded in the binding state, as with an adopted orphan) is refused, in dry runs too.
 - A member `serviceAccount:<email>` in the project IAM policy, for each role in the spec. The policy is read and written with its etag, so concurrent edits by others are not lost. On a later sync, roles that left the spec are removed from the member.
 
 ```
@@ -24,7 +24,7 @@ Unbinding with `--delete-resources` removes the member from every binding in the
 | Key | Description |
 |---|---|
 | `project` | default project id for roles that don't set one |
-| `access_token_env` | name of an env var holding an access token to use instead of Application Default Credentials (useful in CI and tests) |
+| `access_token_env` | name of an env var holding an access token to use instead of Application Default Credentials (useful in CI and tests). The name must start with `AGENTCTL_` or be `GOOGLE_OAUTH_ACCESS_TOKEN` or `CLOUDSDK_AUTH_ACCESS_TOKEN` |
 | `iam_endpoint` | IAM API base URL (default `https://iam.googleapis.com`) |
 | `crm_endpoint` | Cloud Resource Manager base URL (default `https://cloudresourcemanager.googleapis.com`) |
 | `iamcredentials_endpoint` | IAM Credentials base URL (default `https://iamcredentials.googleapis.com`) |
@@ -70,7 +70,7 @@ agentctl calls `generateAccessToken` on the agent's service account and gives th
 | `GOOGLE_OAUTH_ACCESS_TOKEN` | the token (read by Terraform and some client libraries) |
 | `GOOGLE_CLOUD_PROJECT`, `CLOUDSDK_CORE_PROJECT` | the role's project |
 
-The token is also written to `gcp-access-token` in the credentials folder.
+The token is also written to `gcp-access-token` (the default) and `gcp-access-token-<role>` in the credentials folder, so an agent with several GCP roles can pick one. Endpoint keys (`iam_endpoint`, `crm_endpoint`, `iamcredentials_endpoint`) must be https, except for localhost/loopback.
 
 ## Permissions agentctl needs
 

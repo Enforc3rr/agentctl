@@ -335,6 +335,21 @@ func (m *Module) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.C
 	if err != nil && !notFound(err) {
 		return nil, nil, fmt.Errorf("get role %s: %w", roleName, err)
 	}
+	if exists && t.State["role_name"] != roleName {
+		owner := ""
+		for _, tg := range got.Role.Tags {
+			if sdk.ToString(tg.Key) == "agentctl:agent-id" {
+				owner = sdk.ToString(tg.Value)
+			}
+		}
+		if owner != t.Agent.ID {
+			who := owner
+			if who == "" {
+				who = "none: not created by agentctl"
+			}
+			return nil, nil, fmt.Errorf("IAM role %s already exists and is not managed by this binding (owned by agent-id %s); use --adopt with its orphan id, or pick another role name", roleName, who)
+		}
+	}
 	var roleARN string
 	var current []string // attached managed policies
 	if !exists {
@@ -368,12 +383,16 @@ func (m *Module) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.C
 	} else {
 		roleARN = sdk.ToString(got.Role.Arn)
 		owner := ""
+		ownerID := ""
 		for _, tg := range got.Role.Tags {
-			if sdk.ToString(tg.Key) == "agentctl:agent" {
+			switch sdk.ToString(tg.Key) {
+			case "agentctl:agent":
 				owner = sdk.ToString(tg.Value)
+			case "agentctl:agent-id":
+				ownerID = sdk.ToString(tg.Value)
 			}
 		}
-		if owner != t.Agent.Name {
+		if owner != t.Agent.Name || ownerID != t.Agent.ID {
 			add("update", res, "tag agentctl:agent="+t.Agent.Name+" (was "+owner+")")
 			if !dryRun {
 				if _, err := c.iam.TagRole(ctx, &iam.TagRoleInput{RoleName: sdk.String(roleName), Tags: tags}); err != nil {
@@ -382,6 +401,18 @@ func (m *Module) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.C
 			}
 		} else {
 			add("noop", res, "exists")
+		}
+		principal, err := c.trustPrincipal(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !SamePolicy(TrustPolicy(principal), sdk.ToString(got.Role.AssumeRolePolicyDocument)) {
+			add("update", res, "update trust policy to "+principal)
+			if !dryRun {
+				if _, err := c.iam.UpdateAssumeRolePolicy(ctx, &iam.UpdateAssumeRolePolicyInput{RoleName: sdk.String(roleName), PolicyDocument: sdk.String(TrustPolicy(principal))}); err != nil {
+					return nil, nil, fmt.Errorf("update trust policy: %w", err)
+				}
+			}
 		}
 		if s.Boundary != "" && (got.Role.PermissionsBoundary == nil || sdk.ToString(got.Role.PermissionsBoundary.PermissionsBoundaryArn) != s.Boundary) {
 			add("update", res, "permission boundary "+s.Boundary)

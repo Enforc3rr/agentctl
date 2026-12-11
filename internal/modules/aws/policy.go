@@ -19,7 +19,7 @@ var actionRe = regexp.MustCompile(`^(\*|[A-Za-z0-9-]+:[A-Za-z0-9*?]+)$`)
 
 // RoleName builds the IAM role name for an agent+role (max 64 chars).
 func RoleName(prefix, agent, role string) string {
-	return module.ShortName(64, prefix+agent, role)
+	return module.ShortName(64, prefix+agent+"--"+role)
 }
 
 // TrustPolicy lets principal assume the role.
