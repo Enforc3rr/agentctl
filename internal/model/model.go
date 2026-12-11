@@ -1,0 +1,304 @@
+// Package model holds the data agentctl keeps in its encrypted state file.
+package model
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Agent kinds. Any string is accepted; these are the common ones.
+const (
+	KindClaudeCode = "claude-code"
+	KindCustom     = "custom"
+	KindProcess    = "process"
+)
+
+// Agent statuses.
+const (
+	StatusCreated = "created"
+	StatusRunning = "running"
+	StatusStopped = "stopped"
+	StatusExited  = "exited"
+	StatusUnknown = "unknown"
+)
+
+// Agent is one AI agent or program that holds permissions.
+type Agent struct {
+	ID          string            `yaml:"id" json:"id"`
+	Name        string            `yaml:"name" json:"name"`
+	Kind        string            `yaml:"kind" json:"kind"`
+	Description string            `yaml:"description,omitempty" json:"description,omitempty"`
+	Runtime     Runtime           `yaml:"runtime" json:"runtime"`
+	Status      string            `yaml:"status" json:"status"`
+	Labels      map[string]string `yaml:"labels,omitempty" json:"labels,omitempty"`
+	CreatedAt   time.Time         `yaml:"created_at" json:"created_at"`
+	CreatedBy   string            `yaml:"created_by" json:"created_by"`
+}
+
+// Runtime says where and how an agent runs.
+type Runtime struct {
+	Type    string            `yaml:"type" json:"type"` // local | docker | none
+	Image   string            `yaml:"image,omitempty" json:"image,omitempty"`
+	Command []string          `yaml:"command,omitempty" json:"command,omitempty"`
+	Workdir string            `yaml:"workdir,omitempty" json:"workdir,omitempty"`
+	Env     map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
+	Handle  string            `yaml:"handle,omitempty" json:"handle,omitempty"` // container id or pid
+}
+
+// Role is a reusable, named bundle of permissions for one module.
+// It exists on its own and can be bound to any number of agents.
+type Role struct {
+	ID          string         `yaml:"id" json:"id"`
+	Name        string         `yaml:"name" json:"name"`
+	Module      string         `yaml:"module" json:"module"`
+	Description string         `yaml:"description,omitempty" json:"description,omitempty"`
+	Spec        map[string]any `yaml:"spec" json:"spec"`
+	CreatedAt   time.Time      `yaml:"created_at" json:"created_at"`
+	CreatedBy   string         `yaml:"created_by" json:"created_by"`
+}
+
+// Binding joins an agent to a role. State is what the module created for it
+// (for example the ARN of the IAM role made for this agent).
+type Binding struct {
+	ID        string            `yaml:"id" json:"id"`
+	AgentID   string            `yaml:"agent_id" json:"agent_id"`
+	RoleID    string            `yaml:"role_id" json:"role_id"`
+	State     map[string]string `yaml:"state,omitempty" json:"state,omitempty"`
+	CreatedAt time.Time         `yaml:"created_at" json:"created_at"`
+	CreatedBy string            `yaml:"created_by" json:"created_by"`
+}
+
+// Orphan is a cloud resource kept after its agent was deleted or unbound.
+// It can be adopted by a new agent or purged.
+type Orphan struct {
+	ID          string            `yaml:"id" json:"id"`
+	Module      string            `yaml:"module" json:"module"`
+	RoleID      string            `yaml:"role_id" json:"role_id"`
+	RoleName    string            `yaml:"role_name" json:"role_name"`
+	FormerAgent string            `yaml:"former_agent" json:"former_agent"`
+	State       map[string]string `yaml:"state,omitempty" json:"state,omitempty"`
+	OrphanedAt  time.Time         `yaml:"orphaned_at" json:"orphaned_at"`
+}
+
+// AuditEntry is one line of the append-only audit log.
+type AuditEntry struct {
+	Time   time.Time `yaml:"time" json:"time"`
+	Actor  string    `yaml:"actor" json:"actor"`
+	Action string    `yaml:"action" json:"action"`
+	Target string    `yaml:"target" json:"target"`
+	Detail string    `yaml:"detail,omitempty" json:"detail,omitempty"`
+}
+
+// State is the whole encrypted state file.
+type State struct {
+	Version  int               `yaml:"version" json:"version"`
+	Agents   []*Agent          `yaml:"agents" json:"agents"`
+	Roles    []*Role           `yaml:"roles" json:"roles"`
+	Bindings []*Binding        `yaml:"bindings" json:"bindings"`
+	Orphans  []*Orphan         `yaml:"orphans" json:"orphans"`
+	Secrets  map[string]string `yaml:"secrets" json:"-"`
+	Audit    []AuditEntry      `yaml:"audit" json:"audit"`
+}
+
+// New returns an empty state.
+func New() *State {
+	return &State{Version: 1, Secrets: map[string]string{}}
+}
+
+// NewID returns a short random id with a prefix, e.g. "ag_3f9c1a2b".
+func NewID(prefix string) string {
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return prefix + "_" + hex.EncodeToString(b)
+}
+
+// ValidName reports whether s is usable as an agent or role name:
+// 1-40 chars of lowercase letters, digits and dashes, starting with a letter.
+func ValidName(s string) error {
+	if len(s) == 0 || len(s) > 40 {
+		return fmt.Errorf("name %q must be 1-40 characters", s)
+	}
+	for i, r := range s {
+		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9' && i > 0) || (r == '-' && i > 0 && i < len(s)-1)
+		if !ok {
+			return fmt.Errorf("name %q: use lowercase letters, digits and dashes, starting with a letter", s)
+		}
+	}
+	return nil
+}
+
+// Agent finds an agent by name or id.
+func (s *State) Agent(ref string) (*Agent, error) {
+	for _, a := range s.Agents {
+		if a.Name == ref || a.ID == ref {
+			return a, nil
+		}
+	}
+	return nil, fmt.Errorf("agent %q not found", ref)
+}
+
+// AgentByID returns the agent with this id, or nil.
+func (s *State) AgentByID(id string) *Agent {
+	for _, a := range s.Agents {
+		if a.ID == id {
+			return a
+		}
+	}
+	return nil
+}
+
+// Role finds a role by name or id.
+func (s *State) Role(ref string) (*Role, error) {
+	for _, r := range s.Roles {
+		if r.Name == ref || r.ID == ref {
+			return r, nil
+		}
+	}
+	return nil, fmt.Errorf("role %q not found", ref)
+}
+
+// RoleByID returns the role with this id, or nil.
+func (s *State) RoleByID(id string) *Role {
+	for _, r := range s.Roles {
+		if r.ID == id {
+			return r
+		}
+	}
+	return nil
+}
+
+// BindingsForAgent returns the agent's bindings.
+func (s *State) BindingsForAgent(agentID string) []*Binding {
+	var out []*Binding
+	for _, b := range s.Bindings {
+		if b.AgentID == agentID {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// BindingsForRole returns the role's bindings.
+func (s *State) BindingsForRole(roleID string) []*Binding {
+	var out []*Binding
+	for _, b := range s.Bindings {
+		if b.RoleID == roleID {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// Binding returns the binding of agent to role, or nil.
+func (s *State) Binding(agentID, roleID string) *Binding {
+	for _, b := range s.Bindings {
+		if b.AgentID == agentID && b.RoleID == roleID {
+			return b
+		}
+	}
+	return nil
+}
+
+// RemoveBinding deletes a binding by id.
+func (s *State) RemoveBinding(id string) {
+	out := s.Bindings[:0]
+	for _, b := range s.Bindings {
+		if b.ID != id {
+			out = append(out, b)
+		}
+	}
+	s.Bindings = out
+}
+
+// RemoveAgent deletes an agent by id.
+func (s *State) RemoveAgent(id string) {
+	out := s.Agents[:0]
+	for _, a := range s.Agents {
+		if a.ID != id {
+			out = append(out, a)
+		}
+	}
+	s.Agents = out
+}
+
+// RemoveRole deletes a role by id.
+func (s *State) RemoveRole(id string) {
+	out := s.Roles[:0]
+	for _, r := range s.Roles {
+		if r.ID != id {
+			out = append(out, r)
+		}
+	}
+	s.Roles = out
+}
+
+// Orphan finds an orphan by id.
+func (s *State) Orphan(id string) (*Orphan, error) {
+	for _, o := range s.Orphans {
+		if o.ID == id {
+			return o, nil
+		}
+	}
+	return nil, fmt.Errorf("orphan %q not found", id)
+}
+
+// RemoveOrphan deletes an orphan by id.
+func (s *State) RemoveOrphan(id string) {
+	out := s.Orphans[:0]
+	for _, o := range s.Orphans {
+		if o.ID != id {
+			out = append(out, o)
+		}
+	}
+	s.Orphans = out
+}
+
+// Log appends an audit entry.
+func (s *State) Log(actor, action, target, detail string) {
+	s.Audit = append(s.Audit, AuditEntry{Time: time.Now().UTC(), Actor: actor, Action: action, Target: target, Detail: detail})
+}
+
+// SecretNames returns the stored secret names, sorted.
+func (s *State) SecretNames() []string {
+	var names []string
+	for k := range s.Secrets {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// ModulesForAgent returns the sorted module names an agent has bindings in.
+func (s *State) ModulesForAgent(agentID string) []string {
+	seen := map[string]bool{}
+	for _, b := range s.BindingsForAgent(agentID) {
+		if r := s.RoleByID(b.RoleID); r != nil {
+			seen[r.Module] = true
+		}
+	}
+	var out []string
+	for m := range seen {
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ParseKV parses "k=v" pairs.
+func ParseKV(pairs []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, p := range pairs {
+		k, v, ok := strings.Cut(p, "=")
+		if !ok || k == "" {
+			return nil, fmt.Errorf("expected key=value, got %q", p)
+		}
+		out[k] = v
+	}
+	return out, nil
+}

@@ -1,0 +1,371 @@
+// Package workspace finds, loads and saves an agentctl workspace: a folder with
+// agentctl.yaml (plain config, safe to commit) and state.age (the encrypted state).
+package workspace
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strings"
+
+	"filippo.io/age"
+	"filippo.io/age/armor"
+	"gopkg.in/yaml.v3"
+
+	"github.com/Enforc3rr/agentctl/internal/model"
+)
+
+const (
+	ConfigFile = "agentctl.yaml"
+	StateFile  = "state.age"
+	LocalDir   = ".agentctl" // per-machine data: agent dirs, logs, lock. Not committed.
+)
+
+// Recipient is a team member who can decrypt the state.
+type Recipient struct {
+	Name string `yaml:"name"`
+	Key  string `yaml:"key"`
+}
+
+// RuntimeConfig holds runtime defaults.
+type RuntimeConfig struct {
+	Default     string `yaml:"default,omitempty"`      // local | docker
+	DockerImage string `yaml:"docker_image,omitempty"` // default image for docker agents
+}
+
+// Config is agentctl.yaml.
+type Config struct {
+	Version    int                       `yaml:"version"`
+	Name       string                    `yaml:"name"`
+	Recipients []Recipient               `yaml:"recipients"`
+	Runtime    RuntimeConfig             `yaml:"runtime,omitempty"`
+	Modules    map[string]map[string]any `yaml:"modules,omitempty"`
+}
+
+// Workspace is a loaded workspace.
+type Workspace struct {
+	Dir      string
+	Config   *Config
+	identity *age.X25519Identity
+}
+
+// IdentityPath returns where this user's age identity lives.
+func IdentityPath() (string, error) {
+	if p := os.Getenv("AGENTCTL_IDENTITY_FILE"); p != "" {
+		return p, nil
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "agentctl", "identity.txt"), nil
+}
+
+// LoadIdentity reads the user's identity from AGENTCTL_IDENTITY or the identity file.
+func LoadIdentity() (*age.X25519Identity, error) {
+	if raw := strings.TrimSpace(os.Getenv("AGENTCTL_IDENTITY")); raw != "" {
+		return age.ParseX25519Identity(raw)
+	}
+	p, err := IdentityPath()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("no identity at %s: run `agentctl init` or `agentctl keygen`", p)
+		}
+		return nil, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "AGE-SECRET-KEY-") {
+			return age.ParseX25519Identity(line)
+		}
+	}
+	return nil, fmt.Errorf("%s holds no AGE-SECRET-KEY line", p)
+}
+
+// EnsureIdentity loads the identity, creating one if none exists.
+// It returns the identity and whether it was created.
+func EnsureIdentity() (*age.X25519Identity, bool, error) {
+	id, err := LoadIdentity()
+	if err == nil {
+		return id, false, nil
+	}
+	if os.Getenv("AGENTCTL_IDENTITY") != "" {
+		return nil, false, err
+	}
+	p, perr := IdentityPath()
+	if perr != nil {
+		return nil, false, perr
+	}
+	if _, serr := os.Stat(p); serr == nil {
+		return nil, false, err // file exists but is broken: don't overwrite it
+	}
+	id, err = age.GenerateX25519Identity()
+	if err != nil {
+		return nil, false, err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return nil, false, err
+	}
+	content := fmt.Sprintf("# agentctl identity. Keep this secret.\n# public key: %s\n%s\n", id.Recipient(), id)
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		return nil, false, err
+	}
+	return id, true, nil
+}
+
+// Find walks up from start looking for agentctl.yaml. AGENTCTL_WORKSPACE overrides.
+func Find(start string) (string, error) {
+	if w := os.Getenv("AGENTCTL_WORKSPACE"); w != "" {
+		if _, err := os.Stat(filepath.Join(w, ConfigFile)); err != nil {
+			return "", fmt.Errorf("AGENTCTL_WORKSPACE=%s has no %s", w, ConfigFile)
+		}
+		return filepath.Abs(w)
+	}
+	dir, err := filepath.Abs(start)
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, ConfigFile)); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", errors.New("no agentctl workspace here or in any parent folder: run `agentctl init`")
+		}
+		dir = parent
+	}
+}
+
+// Init creates a workspace in dir with the current user as the only recipient.
+func Init(dir, name, member string) (*Workspace, error) {
+	if _, err := os.Stat(filepath.Join(dir, ConfigFile)); err == nil {
+		return nil, fmt.Errorf("%s already exists in %s", ConfigFile, dir)
+	}
+	id, _, err := EnsureIdentity()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	if name == "" {
+		name = filepath.Base(abs)
+	}
+	if member == "" {
+		member = DefaultUser()
+	}
+	cfg := &Config{
+		Version:    1,
+		Name:       name,
+		Recipients: []Recipient{{Name: member, Key: id.Recipient().String()}},
+		Runtime:    RuntimeConfig{Default: "local", DockerImage: "alpine:3"},
+		Modules:    map[string]map[string]any{},
+	}
+	ws := &Workspace{Dir: abs, Config: cfg, identity: id}
+	if err := ws.SaveConfig(); err != nil {
+		return nil, err
+	}
+	if err := ws.Save(model.New()); err != nil {
+		return nil, err
+	}
+	gi := filepath.Join(abs, ".gitignore")
+	if _, err := os.Stat(gi); errors.Is(err, os.ErrNotExist) {
+		_ = os.WriteFile(gi, []byte(LocalDir+"/\n"), 0o644)
+	}
+	return ws, nil
+}
+
+// Open loads the workspace at dir (found with Find) and the user's identity.
+func Open(dir string) (*Workspace, error) {
+	data, err := os.ReadFile(filepath.Join(dir, ConfigFile))
+	if err != nil {
+		return nil, err
+	}
+	var cfg Config
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", ConfigFile, err)
+	}
+	if cfg.Modules == nil {
+		cfg.Modules = map[string]map[string]any{}
+	}
+	id, err := LoadIdentity()
+	if err != nil {
+		return nil, err
+	}
+	return &Workspace{Dir: dir, Config: &cfg, identity: id}, nil
+}
+
+// PublicKey is the current user's age public key.
+func (w *Workspace) PublicKey() string { return w.identity.Recipient().String() }
+
+// Actor is the name used in the audit log: the recipient name matching this identity.
+func (w *Workspace) Actor() string {
+	pk := w.PublicKey()
+	for _, r := range w.Config.Recipients {
+		if r.Key == pk {
+			return r.Name
+		}
+	}
+	return DefaultUser()
+}
+
+// DefaultUser guesses a display name for the current user.
+func DefaultUser() string {
+	if u := os.Getenv("AGENTCTL_USER"); u != "" {
+		return u
+	}
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
+	}
+	return "unknown"
+}
+
+// SaveConfig writes agentctl.yaml.
+func (w *Workspace) SaveConfig() error {
+	var buf bytes.Buffer
+	buf.WriteString("# agentctl workspace config. Safe to commit: holds no secrets.\n")
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(w.Config); err != nil {
+		return err
+	}
+	return atomicWrite(filepath.Join(w.Dir, ConfigFile), buf.Bytes(), 0o644)
+}
+
+// ModuleConfig returns modules.<name> from the config (never nil).
+func (w *Workspace) ModuleConfig(name string) map[string]any {
+	if c, ok := w.Config.Modules[name]; ok && c != nil {
+		return c
+	}
+	return map[string]any{}
+}
+
+// LocalPath returns a path under the per-machine .agentctl folder.
+func (w *Workspace) LocalPath(parts ...string) string {
+	return filepath.Join(append([]string{w.Dir, LocalDir}, parts...)...)
+}
+
+// AgentDir returns (and creates) the per-machine folder for an agent.
+func (w *Workspace) AgentDir(agentID string) (string, error) {
+	d := w.LocalPath("agents", agentID)
+	return d, os.MkdirAll(d, 0o700)
+}
+
+// Load decrypts the state.
+func (w *Workspace) Load() (*model.State, error) {
+	f, err := os.Open(filepath.Join(w.Dir, StateFile))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	r, err := age.Decrypt(armor.NewReader(f), w.identity)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt %s: %w (is your key %s a recipient? ask a teammate to run `agentctl team add`)", StateFile, err, w.PublicKey())
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	st := model.New()
+	if err := yaml.Unmarshal(data, st); err != nil {
+		return nil, fmt.Errorf("parse state: %w", err)
+	}
+	if st.Secrets == nil {
+		st.Secrets = map[string]string{}
+	}
+	return st, nil
+}
+
+// Save encrypts the state to every recipient in the config.
+func (w *Workspace) Save(st *model.State) error {
+	if len(w.Config.Recipients) == 0 {
+		return errors.New("no recipients in agentctl.yaml: nobody could decrypt the state")
+	}
+	var recips []age.Recipient
+	for _, r := range w.Config.Recipients {
+		rc, err := age.ParseX25519Recipient(r.Key)
+		if err != nil {
+			return fmt.Errorf("recipient %s: %w", r.Name, err)
+		}
+		recips = append(recips, rc)
+	}
+	plain, err := yaml.Marshal(st)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	aw := armor.NewWriter(&buf)
+	ew, err := age.Encrypt(aw, recips...)
+	if err != nil {
+		return err
+	}
+	if _, err := ew.Write(plain); err != nil {
+		return err
+	}
+	if err := ew.Close(); err != nil {
+		return err
+	}
+	if err := aw.Close(); err != nil {
+		return err
+	}
+	return atomicWrite(filepath.Join(w.Dir, StateFile), buf.Bytes(), 0o600)
+}
+
+// Update locks the workspace, loads the state, runs fn, and saves if fn succeeds.
+func (w *Workspace) Update(fn func(*model.State) error) error {
+	unlock, err := w.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	st, err := w.Load()
+	if err != nil {
+		return err
+	}
+	if err := fn(st); err != nil {
+		// Save anyway if fn recorded partial progress? No: fn is responsible
+		// for returning nil after recording partial changes it wants kept.
+		return err
+	}
+	return w.Save(st)
+}
+
+func (w *Workspace) lock() (func(), error) {
+	if err := os.MkdirAll(w.LocalPath(), 0o700); err != nil {
+		return nil, err
+	}
+	return lockFile(w.LocalPath("state.lock"))
+}
+
+func atomicWrite(path string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}

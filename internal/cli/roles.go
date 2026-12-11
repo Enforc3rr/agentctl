@@ -1,0 +1,357 @@
+package cli
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
+
+	"github.com/Enforc3rr/agentctl/internal/app"
+)
+
+func roleCmd() *cobra.Command {
+	c := &cobra.Command{Use: "role", Aliases: []string{"roles"}, Short: "Reusable permission bundles that can be bound to any agent"}
+	c.AddCommand(roleListCmd(), roleCreateCmd(), roleShowCmd(), roleUpdateCmd(), roleDeleteCmd())
+	return c
+}
+
+func roleListCmd() *cobra.Command {
+	var mod string
+	return withModuleFlag(&cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List roles",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			st, err := a.Load()
+			if err != nil {
+				return err
+			}
+			var rows [][]string
+			type jr struct {
+				Name, Module, Description string
+				Agents                    []string
+				Spec                      map[string]any
+			}
+			var js []jr
+			for _, r := range st.Roles {
+				if mod != "" && r.Module != mod {
+					continue
+				}
+				var agents []string
+				for _, b := range st.BindingsForRole(r.ID) {
+					if ag := st.AgentByID(b.AgentID); ag != nil {
+						agents = append(agents, ag.Name)
+					}
+				}
+				js = append(js, jr{r.Name, r.Module, r.Description, agents, r.Spec})
+				an := strings.Join(agents, ",")
+				if an == "" {
+					an = "-"
+				}
+				rows = append(rows, []string{r.Name, r.Module, an, r.Description})
+			}
+			if g.json {
+				if js == nil {
+					js = []jr{}
+				}
+				return printJSON(cmd.OutOrStdout(), js)
+			}
+			if len(rows) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "No roles yet. Create one with `agentctl role create <name> --module aws ...`.")
+				return nil
+			}
+			table(cmd.OutOrStdout(), "NAME\tMODULE\tAGENTS\tDESCRIPTION", rows)
+			return nil
+		},
+	}, &mod)
+}
+
+func withModuleFlag(c *cobra.Command, mod *string) *cobra.Command {
+	c.Flags().StringVarP(mod, "module", "m", "", "only this module")
+	return c
+}
+
+func roleCreateCmd() *cobra.Command {
+	var mod, desc, specFile string
+	var sets []string
+	c := &cobra.Command{
+		Use:   "create NAME --module MODULE",
+		Short: "Create a role from a spec file or --set pairs",
+		Long: `Create a reusable role. The spec keys depend on the module; see
+` + "`agentctl module info <module>`" + ` and the searchable list of grantable
+permissions with ` + "`agentctl catalog <module> [query]`" + `.`,
+		Example: `  agentctl role create s3-reader -m aws --set account=prod --set 'managed_policies=[arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess]'
+  agentctl role create bq-writer -m gcp --set project=my-proj --set 'roles=[roles/bigquery.dataEditor]'
+  agentctl role create repo-ci -m github --spec-file repo-ci.yaml
+  agentctl role create pod-reader -m kubernetes --set namespace=default --set cluster_role=view`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if mod == "" {
+				return fmt.Errorf("--module is required")
+			}
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			spec, err := readSpec(specFile, sets)
+			if err != nil {
+				return err
+			}
+			r, err := a.CreateRole(args[0], mod, desc, spec)
+			if err != nil {
+				return err
+			}
+			if g.json {
+				return printJSON(cmd.OutOrStdout(), r)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Created %s role %s. Bind it with `agentctl bind <agent> %s`.\n", r.Module, r.Name, r.Name)
+			return nil
+		},
+	}
+	c.Flags().StringVarP(&mod, "module", "m", "", "module: aws, gcp, github, kubernetes or a plugin")
+	c.Flags().StringVar(&desc, "description", "", "what the role is for")
+	c.Flags().StringVarP(&specFile, "spec-file", "f", "", "YAML or JSON spec file (- for stdin)")
+	c.Flags().StringArrayVar(&sets, "set", nil, "spec key=value; values parse as YAML (repeatable)")
+	return c
+}
+
+func roleUpdateCmd() *cobra.Command {
+	var desc, specFile string
+	var sets []string
+	c := &cobra.Command{
+		Use:   "update NAME",
+		Short: "Replace a role's spec (then run `agentctl bind` again to sync bound agents)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			st, err := a.Load()
+			if err != nil {
+				return err
+			}
+			r, err := st.Role(args[0])
+			if err != nil {
+				return err
+			}
+			spec := r.Spec
+			if specFile != "" {
+				spec = map[string]any{}
+			}
+			extra, err := readSpec(specFile, sets)
+			if err != nil {
+				return err
+			}
+			if spec == nil {
+				spec = map[string]any{}
+			}
+			for k, v := range extra {
+				spec[k] = v
+			}
+			if err := a.UpdateRole(args[0], desc, spec); err != nil {
+				return err
+			}
+			n := len(st.BindingsForRole(r.ID))
+			fmt.Fprintf(cmd.OutOrStdout(), "Updated role %s.", r.Name)
+			if n > 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), " %d agent(s) are bound: run `agentctl sync` to apply the new spec to them.", n)
+			}
+			fmt.Fprintln(cmd.OutOrStdout())
+			return nil
+		},
+	}
+	c.Flags().StringVar(&desc, "description", "", "new description")
+	c.Flags().StringVarP(&specFile, "spec-file", "f", "", "replace the whole spec from this file")
+	c.Flags().StringArrayVar(&sets, "set", nil, "change one key=value (repeatable)")
+	return c
+}
+
+func roleShowCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "show NAME",
+		Short: "Show a role's spec and the agents bound to it",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			st, err := a.Load()
+			if err != nil {
+				return err
+			}
+			r, err := st.Role(args[0])
+			if err != nil {
+				return err
+			}
+			var agents []string
+			for _, b := range st.BindingsForRole(r.ID) {
+				if ag := st.AgentByID(b.AgentID); ag != nil {
+					agents = append(agents, ag.Name)
+				}
+			}
+			if g.json {
+				return printJSON(cmd.OutOrStdout(), map[string]any{"role": r, "agents": agents})
+			}
+			w := cmd.OutOrStdout()
+			fmt.Fprintf(w, "Role     %s (%s)\nModule   %s\nCreated  %s by %s\n", r.Name, r.ID, r.Module, r.CreatedAt.Format("2006-01-02 15:04"), r.CreatedBy)
+			if r.Description != "" {
+				fmt.Fprintf(w, "About    %s\n", r.Description)
+			}
+			if len(agents) == 0 {
+				fmt.Fprintln(w, "Agents   -")
+			} else {
+				fmt.Fprintf(w, "Agents   %s\n", strings.Join(agents, ", "))
+			}
+			out, _ := yaml.Marshal(r.Spec)
+			fmt.Fprintf(w, "Spec:\n%s", indent(string(out), "  "))
+			return nil
+		},
+	}
+}
+
+func indent(s, pre string) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = pre + l
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func roleDeleteCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "delete NAME",
+		Short: "Delete a role that no agent is bound to",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			if err := a.DeleteRole(args[0]); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Deleted role %s.\n", args[0])
+			return nil
+		},
+	}
+}
+
+// ---------- bind / unbind ----------
+
+func bindCmd() *cobra.Command {
+	var dry bool
+	var adopt string
+	c := &cobra.Command{
+		Use:   "bind AGENT ROLE",
+		Short: "Give an agent a role: shows the plan, then creates the cloud resources",
+		Long: `Shows what will change in the cloud, asks for confirmation, then applies it.
+Binding again syncs the agent with the role's current spec.
+--adopt reuses resources kept from a deleted agent (see agentctl orphan list).`,
+		Example: `  agentctl bind reviewer s3-reader
+  agentctl bind reviewer s3-reader --dry-run
+  agentctl bind new-agent s3-reader --adopt or_1a2b3c4d`,
+		Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			plan, err := a.PlanBind(args[0], args[1], adopt)
+			if err != nil {
+				return err
+			}
+			if dry {
+				if g.json {
+					return printJSON(cmd.OutOrStdout(), plan)
+				}
+				printChanges(cmd.OutOrStdout(), fmt.Sprintf("Plan: bind %s to %s", args[0], args[1]), plan)
+				return nil
+			}
+			if !g.json {
+				printChanges(cmd.ErrOrStderr(), fmt.Sprintf("Plan: bind %s to %s", args[0], args[1]), plan)
+			}
+			if hasRealChanges(plan) {
+				ok, err := confirm(cmd, "Apply these changes?")
+				if err != nil || !ok {
+					return orAbort(err)
+				}
+			}
+			applied, err := a.Bind(args[0], args[1], adopt)
+			if err != nil {
+				return err
+			}
+			if g.json {
+				return printJSON(cmd.OutOrStdout(), applied)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Bound %s to %s.\n", args[0], args[1])
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&dry, "dry-run", false, "only show the plan")
+	c.Flags().StringVar(&adopt, "adopt", "", "orphan id to reuse")
+	return c
+}
+
+func unbindCmd() *cobra.Command {
+	var keep, del bool
+	c := &cobra.Command{
+		Use:   "unbind AGENT ROLE",
+		Short: "Take a role away from an agent",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			if keep && del {
+				return fmt.Errorf("pick one of --keep-resources and --delete-resources")
+			}
+			mode := app.ModeDelete
+			if keep {
+				mode = app.ModeKeep
+			}
+			if !keep {
+				plan, err := a.PlanUnbind(args[0], args[1])
+				if err != nil {
+					return err
+				}
+				printChanges(cmd.ErrOrStderr(), fmt.Sprintf("Plan: unbind %s from %s", args[1], args[0]), plan)
+				if !del && hasRealChanges(plan) {
+					if g.yes {
+						return fmt.Errorf("pass --delete-resources or --keep-resources with --yes")
+					}
+					choice, err := choose(cmd, "What should happen to the cloud resources made for this binding?", []string{
+						"delete  — remove them from the cloud",
+						"keep    — keep them as an orphan a new agent can adopt",
+						"cancel",
+					})
+					if err != nil {
+						return err
+					}
+					switch strings.Fields(choice)[0] {
+					case "keep":
+						mode = app.ModeKeep
+					case "cancel":
+						return fmt.Errorf("aborted")
+					}
+				}
+			}
+			if err := a.Unbind(args[0], args[1], mode); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Unbound %s from %s (resources: %s).\n", args[1], args[0], mode)
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&keep, "keep-resources", false, "keep cloud resources as an orphan")
+	c.Flags().BoolVar(&del, "delete-resources", false, "delete cloud resources")
+	return c
+}

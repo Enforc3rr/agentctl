@@ -1,0 +1,363 @@
+package cli
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/runtime"
+)
+
+func agentsAlias() *cobra.Command {
+	c := agentListCmd()
+	c.Use = "agents"
+	c.Short = "List agents (same as `agent list`)"
+	return c
+}
+
+func agentCmd() *cobra.Command {
+	c := &cobra.Command{Use: "agent", Short: "Create, inspect, start, stop and delete agents"}
+	c.AddCommand(agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentLogsCmd())
+	return c
+}
+
+func agentListCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List agents with status, sandbox and bound modules",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			st, err := a.Load()
+			if err != nil {
+				return err
+			}
+			a.RefreshStatus(st)
+			if g.json {
+				type row struct {
+					*model.Agent
+					Modules []string `json:"modules"`
+				}
+				var rows []row
+				for _, ag := range st.Agents {
+					rows = append(rows, row{ag, st.ModulesForAgent(ag.ID)})
+				}
+				if rows == nil {
+					rows = []row{}
+				}
+				return printJSON(cmd.OutOrStdout(), rows)
+			}
+			if len(st.Agents) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "No agents yet. Create one with `agentctl agent create <name>`.")
+				return nil
+			}
+			var rows [][]string
+			for _, ag := range st.Agents {
+				mods := strings.Join(st.ModulesForAgent(ag.ID), ",")
+				if mods == "" {
+					mods = "-"
+				}
+				rows = append(rows, []string{ag.Name, ag.Kind, ag.Status, ag.Runtime.Type, mods, fmt.Sprint(len(st.BindingsForAgent(ag.ID))), ag.ID})
+			}
+			table(cmd.OutOrStdout(), "NAME\tKIND\tSTATUS\tRUNTIME\tMODULES\tROLES\tID", rows)
+			return nil
+		},
+	}
+}
+
+func agentCreateCmd() *cobra.Command {
+	var kind, rt, image, workdir, desc string
+	var command, labels, envs []string
+	c := &cobra.Command{
+		Use:   "create NAME",
+		Short: "Register a new agent",
+		Example: `  agentctl agent create reviewer --kind claude-code --runtime docker --image node:22 --cmd "npx,@anthropic-ai/claude-code"
+  agentctl agent create indexer --runtime local --cmd "python3,indexer.py"
+  agentctl agent create ci-bot --runtime none     # runs elsewhere, only fetches credentials`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			lab, err := model.ParseKV(labels)
+			if err != nil {
+				return err
+			}
+			env, err := model.ParseKV(envs)
+			if err != nil {
+				return err
+			}
+			if len(lab) == 0 {
+				lab = nil
+			}
+			if len(env) == 0 {
+				env = nil
+			}
+			ag, err := a.CreateAgent(app.CreateAgentOpts{
+				Name: args[0], Kind: kind, Description: desc, Labels: lab,
+				Runtime: model.Runtime{Type: rt, Image: image, Command: command, Workdir: workdir, Env: env},
+			})
+			if err != nil {
+				return err
+			}
+			if g.json {
+				return printJSON(cmd.OutOrStdout(), ag)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Created agent %s (%s, runtime %s).\nNext: give it permissions with `agentctl bind %s <role>`.\n", ag.Name, ag.ID, ag.Runtime.Type, ag.Name)
+			return nil
+		},
+	}
+	c.Flags().StringVar(&kind, "kind", model.KindCustom, "agent kind: claude-code, custom, process, or any label")
+	c.Flags().StringVar(&rt, "runtime", "", "sandbox: local, docker or none (default from agentctl.yaml)")
+	c.Flags().StringVar(&image, "image", "", "container image for the docker runtime")
+	c.Flags().StringSliceVar(&command, "cmd", nil, "command and args, comma-separated")
+	c.Flags().StringVar(&workdir, "workdir", "", "working directory")
+	c.Flags().StringVar(&desc, "description", "", "what the agent does")
+	c.Flags().StringArrayVar(&labels, "label", nil, "label key=value (repeatable)")
+	c.Flags().StringArrayVar(&envs, "env", nil, "extra environment KEY=VALUE (repeatable; not secret)")
+	return c
+}
+
+func agentShowCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "show NAME",
+		Short: "Show an agent, its roles and its effective permissions",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			st, err := a.Load()
+			if err != nil {
+				return err
+			}
+			a.RefreshStatus(st)
+			ag, err := st.Agent(args[0])
+			if err != nil {
+				return err
+			}
+			perms, err := a.Effective(ag.ID, "")
+			if err != nil {
+				return err
+			}
+			if g.json {
+				var roles []map[string]any
+				for _, b := range st.BindingsForAgent(ag.ID) {
+					if r := st.RoleByID(b.RoleID); r != nil {
+						roles = append(roles, map[string]any{"role": r.Name, "module": r.Module, "state": b.State, "bound_at": b.CreatedAt, "bound_by": b.CreatedBy})
+					}
+				}
+				return printJSON(cmd.OutOrStdout(), map[string]any{"agent": ag, "roles": roles, "permissions": perms})
+			}
+			w := cmd.OutOrStdout()
+			fmt.Fprintf(w, "Agent      %s (%s)\nKind       %s\nStatus     %s\nRuntime    %s", ag.Name, ag.ID, ag.Kind, ag.Status, ag.Runtime.Type)
+			if ag.Runtime.Image != "" {
+				fmt.Fprintf(w, "  image=%s", ag.Runtime.Image)
+			}
+			if len(ag.Runtime.Command) > 0 {
+				fmt.Fprintf(w, "  cmd=%q", strings.Join(ag.Runtime.Command, " "))
+			}
+			if ag.Runtime.Handle != "" {
+				fmt.Fprintf(w, "  handle=%s", ag.Runtime.Handle)
+			}
+			fmt.Fprintf(w, "\nCreated    %s by %s\n", ag.CreatedAt.Format(time.RFC3339), ag.CreatedBy)
+			if ag.Description != "" {
+				fmt.Fprintf(w, "About      %s\n", ag.Description)
+			}
+			if len(ag.Labels) > 0 {
+				var ls []string
+				for k, v := range ag.Labels {
+					ls = append(ls, k+"="+v)
+				}
+				sort.Strings(ls)
+				fmt.Fprintf(w, "Labels     %s\n", strings.Join(ls, " "))
+			}
+			if len(perms) == 0 {
+				fmt.Fprintln(w, "\nNo roles bound.")
+				return nil
+			}
+			cur := ""
+			for _, p := range perms {
+				if p.Module != cur {
+					cur = p.Module
+					fmt.Fprintf(w, "\n[%s]\n", strings.ToUpper(cur))
+				}
+				fmt.Fprintf(w, "  role %s\n", p.Role)
+				if p.Error != "" {
+					fmt.Fprintf(w, "    ! %s\n", p.Error)
+				}
+				for _, it := range p.Items {
+					fmt.Fprintf(w, "    - %s\n", it)
+				}
+			}
+			return nil
+		},
+	}
+}
+
+func agentDeleteCmd() *cobra.Command {
+	var keep, del bool
+	c := &cobra.Command{
+		Use:   "delete NAME",
+		Short: "Delete an agent; asks what to do with the cloud resources made for it",
+		Long: `Stops the agent, removes its local credentials and drops it from the registry.
+Roles survive and can be bound to other agents. For the cloud resources made
+for this agent (per-agent IAM roles, service accounts, ...) you choose:
+  delete  remove them from the cloud
+  keep    keep them as orphans that a new agent can adopt (agentctl bind --adopt)
+Without --delete-resources or --keep-resources you are asked every time.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			if keep && del {
+				return fmt.Errorf("pick one of --keep-resources and --delete-resources")
+			}
+			plans, err := a.PlanDeleteAgent(args[0])
+			if err != nil {
+				return err
+			}
+			mode := app.ModeDelete
+			switch {
+			case keep:
+				mode = app.ModeKeep
+			case del:
+				mode = app.ModeDelete
+			case len(plans) == 0:
+				// nothing in the cloud: just confirm
+				ok, err := confirm(cmd, fmt.Sprintf("Delete agent %s?", args[0]))
+				if err != nil || !ok {
+					return orAbort(err)
+				}
+			default:
+				w := cmd.ErrOrStderr()
+				var names []string
+				for n := range plans {
+					names = append(names, n)
+				}
+				sort.Strings(names)
+				for _, n := range names {
+					printChanges(w, "Role "+n+" — deleting its resources would:", plans[n])
+				}
+				if g.yes {
+					return fmt.Errorf("agent has cloud resources: pass --delete-resources or --keep-resources with --yes")
+				}
+				choice, err := choose(cmd, "What should happen to the cloud resources made for this agent?", []string{
+					"delete  — remove them from the cloud",
+					"keep    — keep them as orphans a new agent can adopt",
+					"cancel",
+				})
+				if err != nil {
+					return err
+				}
+				switch strings.Fields(choice)[0] {
+				case "keep":
+					mode = app.ModeKeep
+				case "cancel":
+					return fmt.Errorf("aborted")
+				}
+			}
+			if err := a.DeleteAgent(args[0], mode); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Deleted agent %s (cloud resources: %s).\n", args[0], mode)
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&keep, "keep-resources", false, "keep cloud resources as orphans")
+	c.Flags().BoolVar(&del, "delete-resources", false, "delete cloud resources")
+	return c
+}
+
+func orAbort(err error) error {
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("aborted")
+}
+
+func agentStartCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "start NAME",
+		Short: "Issue fresh credentials and start the agent in its sandbox",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			ag, err := a.StartAgent(args[0])
+			if err != nil {
+				return err
+			}
+			if g.json {
+				return printJSON(cmd.OutOrStdout(), ag)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Started %s (%s %s).\n", ag.Name, ag.Runtime.Type, ag.Runtime.Handle)
+			return nil
+		},
+	}
+}
+
+func agentStopCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "stop NAME",
+		Short: "Stop the agent and wipe its local credential files",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			if err := a.StopAgent(args[0]); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Stopped %s.\n", args[0])
+			return nil
+		},
+	}
+}
+
+func agentLogsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "logs NAME",
+		Short: "Print the agent's output",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			st, err := a.Load()
+			if err != nil {
+				return err
+			}
+			ag, err := st.Agent(args[0])
+			if err != nil {
+				return err
+			}
+			rt, err := runtime.Get(ag.Runtime.Type)
+			if err != nil {
+				return err
+			}
+			dir, err := a.WS.AgentDir(ag.ID)
+			if err != nil {
+				return err
+			}
+			return rt.Logs(ag, dir, cmd.OutOrStdout())
+		},
+	}
+}
