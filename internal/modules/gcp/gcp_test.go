@@ -243,3 +243,20 @@ func TestEndpointAndEnvGuards(t *testing.T) {
 		t.Fatalf("arbitrary env accepted: %v", err)
 	}
 }
+
+func TestCheck(t *testing.T) {
+	_, env := setup(t)
+	detail, err := (&GCP{}).Check(env)
+	if err != nil || detail != "project proj-1" {
+		t.Fatalf("Check = %q, %v", detail, err)
+	}
+	t.Setenv("AGENTCTL_FAKE_GCP_TOKEN", "wrong")
+	if _, err := (&GCP{}).Check(env); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("bad token: %v", err)
+	}
+	delete(env.Config, "project")
+	t.Setenv("AGENTCTL_FAKE_GCP_TOKEN", "admin-tok")
+	if _, err := (&GCP{}).Check(env); err == nil || !strings.Contains(err.Error(), "project") {
+		t.Fatalf("no project: %v", err)
+	}
+}

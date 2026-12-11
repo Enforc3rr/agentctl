@@ -217,6 +217,12 @@ Plugins written in Go can import `github.com/Enforc3rr/agentctl/internal/module`
 - Run the full flow in a throwaway workspace: `AGENTCTL_IDENTITY_FILE=/tmp/id.txt agentctl init /tmp/ws`, then create, bind, creds, delete with `--keep-resources`, adopt, purge.
 - Check that a second `bind` returns only `noop`, and that `bind --dry-run` changes nothing.
 
+## Health check (`agentctl doctor`)
+
+Built-in modules can implement the optional `module.Checker` interface (`Check(env *Env) (detail string, err error)`): make the cheapest authenticated read the provider offers, return a short detail such as the account or project (never a secret), or the error. `agentctl doctor` calls it with a 10 second timeout. Modules without it are only checked for loading.
+
+Plugins do not take part in the check yet: the JSON protocol has no `check` method, so `doctor` only confirms that a trusted plugin answers `info`. Untrusted workspace plugins are reported and not run.
+
 ## Trusting workspace plugins
 
 Plugins on your `PATH` run as soon as agentctl finds them. Plugins in the workspace `modules/` folder come from the shared repo, so anyone who can push could add one. agentctl lists them as `UNTRUSTED` and refuses to run them until you read the file and run:

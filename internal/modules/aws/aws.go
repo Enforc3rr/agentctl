@@ -732,3 +732,18 @@ func (m *Module) RolePermissions(spec map[string]any) []string {
 	}
 	return out
 }
+
+// Check calls STS GetCallerIdentity with the operator's credentials
+// (module.Checker).
+func (m *Module) Check(env *module.Env) (string, error) {
+	s := parseSettings(env.Config)
+	base, err := s.baseConfig(ctxOf(env))
+	if err != nil {
+		return "", fmt.Errorf("load AWS credentials: %w", err)
+	}
+	id, err := s.stsClient(base).GetCallerIdentity(ctxOf(env), &sts.GetCallerIdentityInput{})
+	if err != nil {
+		return "", fmt.Errorf("sts get-caller-identity: %w", err)
+	}
+	return fmt.Sprintf("account %s, %s", sdk.ToString(id.Account), sdk.ToString(id.Arn)), nil
+}

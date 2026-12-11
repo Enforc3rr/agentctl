@@ -43,9 +43,50 @@ Without a terminal, commands that would ask a question fail with a message namin
 | `agentctl bind AGENT ROLE` | plan, confirm, apply (`--dry-run`, `--adopt ORPHAN`, `--for 4h`, `--until TIME`) |
 | `agentctl expire` | remove expired bindings and delete their resources (`--dry-run`) |
 | `agentctl unbind AGENT ROLE` | asks about resources (`--delete-resources`, `--keep-resources`) |
-| `agentctl sync` | re-apply bindings after `role update` (`--role` to limit) |
+| `agentctl sync` | re-apply bindings after `role update` (`--role`, `--agent` to limit) |
+| `agentctl sync --check` | report drift without changing anything; exit 2 on drift (see [Drift detection](#drift-detection)) |
 | `agentctl perms AGENT` | effective permissions per module (`-m` to limit) |
 | `agentctl orphan list` / `purge ID` | resources kept from deleted agents |
+
+### Drift detection
+
+`agentctl sync --check` plans every binding the way `sync` does but never applies, asks or writes state. Someone editing an IAM role by hand, or a `role update` nobody synced, shows up as drift. It prints one block per binding (`--role NAME` and `--agent NAME` limit it):
+
+```
+indexer / bq-writer: in sync
+reviewer / repo-ci: drift
+  ~ update  installation token permissions  (contents: read -> write)
+old-bot / s3-read: expired (run `agentctl expire`)
+```
+
+| Status (`--json`) | Meaning | Counts as |
+|---|---|---|
+| `in_sync` | the plan has no changes | ok |
+| `drift` | the plan has changes | drift |
+| `incomplete` | an earlier apply failed partway: `agentctl bind AGENT ROLE` again | drift |
+| `expired` | the binding passed its expiry and still holds cloud access until `agentctl expire` runs; it is not planned | drift |
+| `error` | the plan failed (cloud unreachable, credentials, ...); other bindings are still checked | error |
+
+Exit codes: `0` everything in sync, `2` drift, an incomplete or an expired binding, `1` at least one binding could not be checked (errors win over drift). With `--json` the output is an array of `{agent, role, module, status, changes, error}`. An `--agent` or `--role` that doesn't exist is an error, so a typo can't make the check pass.
+
+The check never writes to the state, and the built-in modules only read from the cloud in a plan. A plugin's plan is as read-only as the plugin makes it: agentctl sends it `dry_run: true` and trusts it to honour that, which is one more reason to read a plugin before `agentctl module trust`.
+
+Run it from CI or cron. A GitHub Actions job that fails when the cloud has drifted:
+
+```yaml
+- name: Check for drift
+  run: agentctl sync --check
+  env:
+    AGENTCTL_IDENTITY: ${{ secrets.AGENTCTL_IDENTITY }}
+```
+
+or a nightly cron line that mails the report on drift:
+
+```
+0 6 * * *  cd /srv/agents && agentctl sync --check || mail -s "agentctl drift" ops@example.com
+```
+
+Fix drift with `agentctl sync`.
 
 ### Checking permission names
 
@@ -82,10 +123,40 @@ agentctl expire -y                                # remove it (run this from cro
 | Command | |
 |---|---|
 | `agentctl module list` / `info MODULE` | built-in and plugin modules, their config and role spec keys |
+| `agentctl doctor` | check identity, workspace, modules and runtimes (see [Doctor](#doctor)) |
 | `agentctl audit` | audit log (`--agent`, `--limit`, 0 for all) |
 | `agentctl tui` | the interactive UI (also `agentctl` with no arguments in a terminal) |
 | `agentctl completion bash\|zsh\|fish\|powershell` | shell completion |
 | `agentctl version` | the version |
+
+## Doctor
+
+`agentctl doctor` prints one line per check, `ok`, `warn` or `fail`, with a `fix:` hint under each warning and failure:
+
+```
+ok    identity           /home/me/.config/agentctl/identity.txt (key age1...)
+ok    workspace          acme (/srv/agents): 3 agent(s), 4 role(s), 6 binding(s)
+warn  gitignore          .agentctl/ is not in .gitignore (it holds per-machine data and credentials)
+                         fix: echo '.agentctl/' >> /srv/agents/.gitignore
+ok    module gcp         project proj-1
+fail  module github      github API 401: A JSON web token could not be decoded
+                         fix: check modules.github in agentctl.yaml and your credentials
+warn  module slack       untrusted plugin, not run
+                         fix: agentctl module trust slack
+skip  modules            not configured: aws, kubernetes
+info  runtime docker     no agent uses the docker runtime
+info  version            agentctl v0.4.0, state format 2
+```
+
+| Check | What it looks at |
+|---|---|
+| identity | the identity file (`AGENTCTL_IDENTITY_FILE`) or `AGENTCTL_IDENTITY` loads; on Unix the file is not readable by group or others (`chmod 600`) |
+| workspace | the workspace is found, the state decrypts with your key, validates, and your key is in the recipient list; shows the counts; warns when `.agentctl/` is not git-ignored in a git repo, and about expired bindings (`agentctl expire`), incomplete bindings (bind again) and orphans (`agentctl orphan list`) |
+| module NAME | one cheap authenticated read per built-in module that has a `modules.NAME` entry in `agentctl.yaml` or is used by a role, plus every discovered plugin; 10 seconds each, all at once. AWS: STS GetCallerIdentity (prints account and ARN); GCP: read the project's IAM policy; GitHub: `GET /app` with the App key (PAT roles are checked when bound); Kubernetes: `GET /version` for the server version, then a SelfSubjectAccessReview, which proves the credentials work (`/version` alone answers without them) and warns if they can't create service accounts. Plugins are only checked for answering `info`. Untrusted workspace plugins are reported and never run |
+| runtime | with Docker agents: the `docker` CLI exists and the daemon answers; for local agents: the command binary is on `PATH` (warn) |
+| version | agentctl version and state format |
+
+Exit code `0` unless a check failed (warnings are fine), `1` otherwise. `--json` prints `[{check, status, message, hint}]`; `status` is `ok`, `warn`, `fail`, `info` or `skip`. Secrets are never printed.
 
 ## Environment variables
 

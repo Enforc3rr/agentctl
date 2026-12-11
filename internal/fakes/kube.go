@@ -107,6 +107,7 @@ func kerr(w http.ResponseWriter, code int, reason, msg string) {
 }
 
 var kubeDiscovery = map[string]any{
+	"/version": map[string]any{"major": "1", "minor": "30", "gitVersion": "v1.30.0-fake"},
 	"/api/v1": map[string]any{"kind": "APIResourceList", "groupVersion": "v1", "resources": []any{
 		res("pods", "Pod", true, "create", "delete", "get", "list", "patch", "update", "watch"),
 		res("pods/log", "Pod", true, "get"),
@@ -148,6 +149,11 @@ func res(name, kind string, namespaced bool, verbs ...string) map[string]any {
 func (k *Kube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	// Like a real cluster, /version needs no credentials.
+	if r.URL.Path == "/version" && r.Method == "GET" {
+		writeJSON(w, kubeDiscovery["/version"])
+		return
+	}
 	if r.Header.Get("Authorization") != "Bearer "+k.Token {
 		kerr(w, 401, "Unauthorized", "Unauthorized")
 		return
@@ -159,6 +165,12 @@ func (k *Kube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if p == "/apis/metrics.k8s.io/v1beta1" {
 		kerr(w, 503, "ServiceUnavailable", "the server is currently unable to handle the request")
+		return
+	}
+	if p == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" && r.Method == "POST" {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(201)
+		_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview", "status": map[string]any{"allowed": true}})
 		return
 	}
 	seg := strings.Split(strings.Trim(p, "/"), "/")

@@ -749,3 +749,18 @@ func (g *GCP) RolePermissions(spec map[string]any) []string {
 	}
 	return out
 }
+
+// Check reads the configured project's IAM policy (module.Checker).
+func (g *GCP) Check(env *module.Env) (string, error) {
+	c, err := g.client(env)
+	if err != nil {
+		return "", err
+	}
+	if c.defaultProject == "" {
+		return "", errors.New("modules.gcp.project is not set")
+	}
+	if _, err := c.getPolicy(c.defaultProject); err != nil {
+		return "", err
+	}
+	return "project " + c.defaultProject, nil
+}

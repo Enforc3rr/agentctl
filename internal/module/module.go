@@ -98,6 +98,15 @@ type PermissionRefs interface {
 	RolePermissions(spec map[string]any) []string
 }
 
+// Checker is an optional interface for `agentctl doctor`: Check makes the
+// cheapest authenticated read the module can, to prove its config and
+// credentials work. It returns a short detail for the report (never a
+// secret). Modules without it are only checked for loading. Plugins do not
+// implement it.
+type Checker interface {
+	Check(env *Env) (detail string, err error)
+}
+
 var (
 	mu       sync.RWMutex
 	builtins = map[string]Module{}
