@@ -5,6 +5,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"filippo.io/age"
+	"filippo.io/age/armor"
+
+	"github.com/Enforc3rr/agentctl/internal/model"
 )
 
 func newWS(t *testing.T) (*Workspace, *[]string) {
@@ -63,5 +68,54 @@ func TestRecipientChangeWarning(t *testing.T) {
 	}
 	if len(*warns) != 1 || !strings.Contains((*warns)[0], "recipient list") {
 		t.Fatalf("want recipient warning, got %v", *warns)
+	}
+}
+
+// writeRawState encrypts a hand-written state for the workspace's own key.
+func writeRawState(t *testing.T, ws *Workspace, yamlText string) {
+	t.Helper()
+	rc, err := age.ParseX25519Recipient(ws.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(ws.Dir, StateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	aw := armor.NewWriter(f)
+	w, err := age.Encrypt(aw, rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(yamlText)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := aw.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStateVersion(t *testing.T) {
+	ws, _ := newWS(t)
+	// A format-1 state (before binding expiry) loads and is upgraded on save.
+	writeRawState(t, ws, "version: 1\nagents: []\nroles: []\nbindings: []\norphans: []\naudit: []\n")
+	st, err := ws.Load()
+	if err != nil {
+		t.Fatalf("old state: %v", err)
+	}
+	if err := ws.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = ws.Load(); err != nil || st.Version != model.StateVersion {
+		t.Fatalf("after save: version %v, %v", st, err)
+	}
+	// A newer format is refused, so this build can't drop fields it doesn't know.
+	writeRawState(t, ws, "version: 99\n")
+	if _, err := ws.Load(); err == nil || !strings.Contains(err.Error(), "newer agentctl") {
+		t.Fatalf("newer state: %v", err)
 	}
 }

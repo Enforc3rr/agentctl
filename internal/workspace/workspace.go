@@ -346,6 +346,9 @@ func (w *Workspace) Load() (*model.State, error) {
 	if err := yaml.Unmarshal(data, st); err != nil {
 		return nil, fmt.Errorf("parse state: %w", err)
 	}
+	if st.Version > model.StateVersion {
+		return nil, fmt.Errorf("%s was written by a newer agentctl (state format %d, this build knows %d): upgrade agentctl", StateFile, st.Version, model.StateVersion)
+	}
 	if st.Secrets == nil {
 		st.Secrets = map[string]string{}
 	}
@@ -372,6 +375,7 @@ func (w *Workspace) Save(st *model.State) error {
 		recips = append(recips, rc)
 	}
 	st.Revision++
+	st.Version = model.StateVersion
 	plain, err := yaml.Marshal(st)
 	if err != nil {
 		st.Revision--

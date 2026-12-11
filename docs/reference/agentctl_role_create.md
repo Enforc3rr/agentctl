@@ -24,6 +24,7 @@ agentctl role create NAME --module MODULE [flags]
 ```
       --description string   what the role is for
   -m, --module string        module: aws, gcp, github, kubernetes or a plugin
+      --no-check             do not check permission names against the module's catalogue
       --set stringArray      spec key=value; values parse as YAML (repeatable)
   -f, --spec-file string     YAML or JSON spec file (- for stdin)
 ```

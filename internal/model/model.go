@@ -74,6 +74,34 @@ type Binding struct {
 	Incomplete bool      `yaml:"incomplete,omitempty" json:"incomplete,omitempty"`
 	CreatedAt  time.Time `yaml:"created_at" json:"created_at"`
 	CreatedBy  string    `yaml:"created_by" json:"created_by"`
+	// ExpiresAt makes the binding time-boxed: no credentials are issued after
+	// it, and `agentctl expire` removes it. Nil means no expiry.
+	ExpiresAt *time.Time `yaml:"expires_at,omitempty" json:"expires_at,omitempty"`
+}
+
+// Expired reports whether the binding has an expiry that has passed.
+func (b *Binding) Expired(now time.Time) bool {
+	return b.ExpiresAt != nil && !now.Before(*b.ExpiresAt)
+}
+
+// ExpiryText describes the expiry for people: "", "expires in 3h12m" or "EXPIRED".
+func (b *Binding) ExpiryText(now time.Time) string {
+	switch {
+	case b.ExpiresAt == nil:
+		return ""
+	case b.Expired(now):
+		return "EXPIRED"
+	}
+	d := b.ExpiresAt.Sub(now)
+	switch {
+	case d >= 48*time.Hour:
+		return fmt.Sprintf("expires in %dd%dh", int(d.Hours())/24, int(d.Hours())%24)
+	case d >= time.Hour:
+		return fmt.Sprintf("expires in %dh%dm", int(d.Hours()), int(d.Minutes())%60)
+	case d >= time.Minute:
+		return fmt.Sprintf("expires in %dm", int(d.Minutes()))
+	}
+	return "expires in <1m"
 }
 
 // Orphan is a cloud resource kept after its agent was deleted or unbound.
@@ -109,9 +137,15 @@ type State struct {
 	Audit    []AuditEntry      `yaml:"audit" json:"audit"`
 }
 
+// StateVersion is the state format this build writes. 2 added binding
+// expiry; a build that knows only an older format refuses to load a newer
+// one, so it can't silently drop fields it doesn't know (and with them, e.g.,
+// a binding's expiry) on its next save.
+const StateVersion = 2
+
 // New returns an empty state.
 func New() *State {
-	return &State{Version: 1, Secrets: map[string]string{}}
+	return &State{Version: StateVersion, Secrets: map[string]string{}}
 }
 
 // NewID returns a short random id with a prefix, e.g. "ag_3f9c1a2b".

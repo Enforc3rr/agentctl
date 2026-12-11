@@ -62,6 +62,15 @@ flowchart TD
 4. `creds`, `run` and `agent start` ask each module for fresh short-lived credentials. Nothing long-lived is stored for the agent.
 5. `agent delete` and `unbind` ask what to do with the cloud resources every time, unless you pass `--delete-resources` or `--keep-resources`.
 
+## Expiring bindings
+
+`bind --for 4h` (or `--until TIME`) gives an agent a role only for a while, so nothing stays granted by default. Two things enforce the expiry:
+
+- After the expiry, `creds`, `run` and `agent start` issue no credentials for that binding and print a warning instead.
+- `agentctl expire` finds every expired binding and unbinds it, deleting the cloud resources made for it (IAM role, service account, RoleBinding, and so on). Each removal is written to the audit log as `unbind.expired`.
+
+Nothing runs by itself: **the cloud resources stay until `agentctl expire` runs**, and credentials that were already issued stay valid until their own lifetime ends. Run `agentctl expire -y` from cron or CI, at least as often as you want expired access cleaned up. Bindings last at most 90 days. Expiry is compared with the clock of the machine running agentctl, so keep team machines and CI on NTP.
+
 ## Plans
 
 Every change goes through a plan first. A plan is a list of steps, each with an operation:

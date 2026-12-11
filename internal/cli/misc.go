@@ -230,7 +230,7 @@ func permsCmd() *cobra.Command {
 					cur = p.Module
 					fmt.Fprintf(w, "[%s]\n", strings.ToUpper(cur))
 				}
-				fmt.Fprintf(w, "  role %s\n", p.Role)
+				fmt.Fprintf(w, "  role %s%s\n", p.Role, expirySuffix(p.Expiry))
 				if p.Error != "" {
 					fmt.Fprintf(w, "    ! %s\n", p.Error)
 				}
@@ -502,6 +502,10 @@ func syncCmd() *cobra.Command {
 				r := st.RoleByID(b.RoleID)
 				ag := st.AgentByID(b.AgentID)
 				if r == nil || ag == nil || (role != "" && r.Name != role) {
+					continue
+				}
+				if b.Expired(time.Now()) {
+					fmt.Fprintf(cmd.ErrOrStderr(), "skipping %s/%s: expired (run `agentctl expire`)\n", ag.Name, r.Name)
 					continue
 				}
 				todo = append(todo, pair{ag.Name, r.Name})
