@@ -70,6 +70,15 @@ GCP_URL="http://127.0.0.1:$GCP_PORT"; GH_URL="http://127.0.0.1:$GH_PORT"; KUBE_U
 
 DOCKER=0
 if command -v docker >/dev/null 2>&1 && docker version >/dev/null 2>&1; then DOCKER=1; fi
+# Pull the sandbox image up front, with retries: registries time out now and then.
+if [ "$DOCKER" = 1 ]; then
+	for i in 1 2 3 4 5; do
+		docker image inspect alpine:3 >/dev/null 2>&1 && break
+		docker pull -q alpine:3 >/dev/null 2>&1 && break
+		echo "docker pull alpine:3 failed (attempt $i), retrying" >&2
+		sleep $((i * 5))
+	done
+fi
 
 AWS=0
 AWS_URL="${AGENTCTL_AWS_ENDPOINT:-}"
