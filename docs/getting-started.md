@@ -61,6 +61,8 @@ agentctl config set modules.kubernetes.kubeconfig /tmp/kubeconfig
 
 Against real providers you would leave out the endpoints and `access_token_env`: the GCP module then uses Application Default Credentials, and GitHub uses `https://api.github.com`. The module pages list every key.
 
+Check that agentctl can reach each module with `agentctl doctor`: it prints `ok`, `warn` or `fail` per check, with a hint to fix each problem.
+
 `agentctl secret set` stores the App's private key inside the encrypted state, so teammates get it too and it never sits in a plain file in the repo.
 
 ## 5. Create agents

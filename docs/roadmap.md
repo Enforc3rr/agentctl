@@ -10,6 +10,7 @@
 - Searchable permission catalogue per module
 - TUI and scriptable commands with `--json`
 - Audit log
+- Drift detection (`agentctl sync --check`) and a setup check (`agentctl doctor`)
 
 ## Phase 2: clock-in and chat
 
@@ -40,7 +41,6 @@ The pieces Phase 1 already puts in place for this:
 ### Also planned
 
 - Create agents and roles from the TUI.
-- Drift detection: `agentctl sync --check` reports cloud resources that no longer match their role without changing anything.
 - A database backend for teams that outgrow a single encrypted file.
 - More modules as plugins: Slack, Vault, Postgres roles, Azure.
 

@@ -122,3 +122,13 @@ func (u untrusted) Credentials(*module.Env, module.Target) (*module.Credentials,
 	return nil, u.err()
 }
 func (u untrusted) Effective(*module.Env, module.Target) ([]string, error) { return nil, u.err() }
+
+// Plugins lists discovered plugins without running them: untrusted workspace
+// plugins are wrapped (see IsUntrusted). Used by `agentctl doctor`.
+func (a *App) Plugins() []module.Module { return a.externals() }
+
+// IsUntrusted reports whether m is a workspace plugin this machine has not trusted.
+func IsUntrusted(m module.Module) bool {
+	_, ok := m.(untrusted)
+	return ok
+}

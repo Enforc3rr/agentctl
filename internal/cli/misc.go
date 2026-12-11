@@ -482,11 +482,19 @@ to keep doing it, e.g. agentctl refresh --every 15m.`,
 
 // sync re-applies every binding (after a role update).
 func syncCmd() *cobra.Command {
-	var role string
+	var role, agent string
+	var check bool
 	c := &cobra.Command{
 		Use:   "sync",
 		Short: "Re-apply bindings so the cloud matches each role's current spec",
-		Args:  cobra.NoArgs,
+		Long: `Plans every binding and, after you confirm, applies the changes so the cloud
+matches each role's current spec.
+
+With --check nothing is applied, asked or written: it only reports which
+bindings drifted. Exit code 0 means everything is in sync, 2 means drift (or
+an incomplete binding), 1 means a binding could not be checked. Use it in CI
+or cron.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			a, err := openApp(cmd)
 			if err != nil {
@@ -496,12 +504,15 @@ func syncCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if check {
+				return runSyncCheck(cmd, a, st, role, agent)
+			}
 			type pair struct{ agent, role string }
 			var todo []pair
 			for _, b := range st.Bindings {
 				r := st.RoleByID(b.RoleID)
 				ag := st.AgentByID(b.AgentID)
-				if r == nil || ag == nil || (role != "" && r.Name != role) {
+				if r == nil || ag == nil || (role != "" && r.Name != role) || (agent != "" && ag.Name != agent) {
 					continue
 				}
 				if b.Expired(time.Now()) {
@@ -543,6 +554,8 @@ func syncCmd() *cobra.Command {
 		},
 	}
 	c.Flags().StringVar(&role, "role", "", "only bindings of this role")
+	c.Flags().StringVar(&agent, "agent", "", "only bindings of this agent")
+	c.Flags().BoolVar(&check, "check", false, "only report drift (read-only); exit 2 if the cloud differs from the roles")
 	return c
 }
 

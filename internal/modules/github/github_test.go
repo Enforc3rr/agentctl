@@ -207,3 +207,19 @@ func TestPlainHTTPEndpointRefused(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestCheck(t *testing.T) {
+	_, env := setup(t, nil)
+	detail, err := (&GitHub{}).Check(env)
+	if err != nil || detail != "App agentctl-fake" {
+		t.Fatalf("Check = %q, %v", detail, err)
+	}
+	env.Config["app_id"] = "999"
+	if _, err := (&GitHub{}).Check(env); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("wrong app id: %v", err)
+	}
+	delete(env.Config, "app_id")
+	if detail, err := (&GitHub{}).Check(env); err != nil || !strings.Contains(detail, "no App") {
+		t.Fatalf("no app: %q, %v", detail, err)
+	}
+}
