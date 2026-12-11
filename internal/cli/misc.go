@@ -230,7 +230,7 @@ func permsCmd() *cobra.Command {
 					cur = p.Module
 					fmt.Fprintf(w, "[%s]\n", strings.ToUpper(cur))
 				}
-				fmt.Fprintf(w, "  role %s\n", p.Role)
+				fmt.Fprintf(w, "  role %s%s\n", p.Role, expirySuffix(p.Expiry))
 				if p.Error != "" {
 					fmt.Fprintf(w, "    ! %s\n", p.Error)
 				}

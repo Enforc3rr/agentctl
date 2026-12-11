@@ -10,6 +10,7 @@ agentctl role update NAME [flags]
 
 ```
       --description string   new description
+      --no-check             do not check permission names against the module's catalogue
       --set stringArray      change one key=value (repeatable)
   -f, --spec-file string     replace the whole spec from this file
 ```

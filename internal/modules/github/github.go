@@ -501,3 +501,17 @@ func (g *GitHub) Catalog(env *module.Env, query string) ([]module.Permission, er
 	}
 	return module.Filter(perms, query), nil
 }
+
+// RolePermissions lists the App permissions in a spec as name:level ids.
+// PAT roles carry no permissions of their own.
+func (g *GitHub) RolePermissions(spec map[string]any) []string {
+	if strings.ToLower(module.Str(spec, "auth")) == "pat" {
+		return nil
+	}
+	var out []string
+	for name, level := range module.StrMap(spec, "permissions") {
+		out = append(out, name+":"+level)
+	}
+	sort.Strings(out)
+	return out
+}

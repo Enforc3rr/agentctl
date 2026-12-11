@@ -165,7 +165,7 @@ func agentShowCmd() *cobra.Command {
 				var roles []map[string]any
 				for _, b := range st.BindingsForAgent(ag.ID) {
 					if r := st.RoleByID(b.RoleID); r != nil {
-						roles = append(roles, map[string]any{"role": r.Name, "module": r.Module, "state": b.State, "bound_at": b.CreatedAt, "bound_by": b.CreatedBy})
+						roles = append(roles, map[string]any{"role": r.Name, "module": r.Module, "state": b.State, "bound_at": b.CreatedAt, "bound_by": b.CreatedBy, "expires_at": b.ExpiresAt})
 					}
 				}
 				return printJSON(cmd.OutOrStdout(), map[string]any{"agent": ag, "roles": roles, "permissions": perms})
@@ -203,7 +203,7 @@ func agentShowCmd() *cobra.Command {
 					cur = p.Module
 					fmt.Fprintf(w, "\n[%s]\n", strings.ToUpper(cur))
 				}
-				fmt.Fprintf(w, "  role %s\n", p.Role)
+				fmt.Fprintf(w, "  role %s%s\n", p.Role, expirySuffix(p.Expiry))
 				if p.Error != "" {
 					fmt.Fprintf(w, "    ! %s\n", p.Error)
 				}

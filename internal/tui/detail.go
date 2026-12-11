@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -283,11 +284,14 @@ func (m *Model) detailView() (string, string) {
 	starts := make([]int, len(roles))
 	for i, br := range roles {
 		starts[i] = len(lines)
-		head := fmt.Sprintf("role %s  %s", br.role.Name, dimStyle.Render(fmt.Sprintf("[%s] bound %s by %s", br.role.Module, br.b.CreatedAt.Format("2006-01-02"), br.b.CreatedBy)))
+		info := fmt.Sprintf("[%s] bound %s by %s", br.role.Module, br.b.CreatedAt.Format("2006-01-02"), br.b.CreatedBy)
+		if exp := br.b.ExpiryText(time.Now()); exp != "" {
+			info += ", " + exp
+		}
 		if i == m.detail.cursor {
-			lines = append(lines, selStyle.Render("> role "+br.role.Name)+"  "+dimStyle.Render(fmt.Sprintf("[%s] bound %s by %s", br.role.Module, br.b.CreatedAt.Format("2006-01-02"), br.b.CreatedBy)))
+			lines = append(lines, selStyle.Render("> role "+br.role.Name)+"  "+dimStyle.Render(info))
 		} else {
-			lines = append(lines, "  "+head)
+			lines = append(lines, "  role "+br.role.Name+"  "+dimStyle.Render(info))
 		}
 		items, errText, ok := m.permsFor(br.role)
 		switch {
