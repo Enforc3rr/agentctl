@@ -119,7 +119,10 @@ func (l Local) Start(s Spec) (string, error) {
 		return "", err
 	}
 	pid := cmd.Process.Pid
-	_ = cmd.Process.Release()
+	// Reap the child if it exits while this process lives on (the TUI), so a
+	// stopped agent never lingers as a zombie that still answers kill(0). On
+	// macOS there is no zombie check, so without this Stop waits 5s.
+	go func() { _ = cmd.Wait() }()
 	// The handle carries the process start time where the OS exposes it, so a
 	// recycled pid is never mistaken for the agent (and never signalled).
 	if st := procStart(pid); st != "" {
