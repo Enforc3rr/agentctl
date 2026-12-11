@@ -191,7 +191,7 @@ func choose(cmd *cobra.Command, q string, options []string) (string, error) {
 	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	line = strings.TrimSpace(line)
 	for i, o := range options {
-		if line == fmt.Sprint(i+1) || strings.EqualFold(line, strings.Fields(o)[0]) {
+		if line == fmt.Sprint(i+1) || strings.EqualFold(line, choiceKey(o)) {
 			return o, nil
 		}
 	}
@@ -278,4 +278,14 @@ func marshalYAML(v any) []byte {
 	_ = enc.Encode(v)
 	_ = enc.Close()
 	return []byte(b.String())
+}
+
+// choiceKey is the first word of a menu option without trailing punctuation:
+// "keep:   keep them ..." -> "keep".
+func choiceKey(o string) string {
+	f := strings.Fields(o)
+	if len(f) == 0 {
+		return ""
+	}
+	return strings.TrimRight(f[0], ":")
 }

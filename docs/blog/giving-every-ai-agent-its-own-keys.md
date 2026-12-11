@@ -45,12 +45,12 @@ This one came up while I was working out what should happen when you delete an a
 So agentctl asks every time:
 
 ```
-Role bq-writer — deleting its resources would:
+Role bq-writer: deleting its resources would:
   - detach  roles/bigquery.dataEditor  (project proj-1)
   - delete  service account ag-indexer-bq-writer@proj-1.iam.gserviceaccount.com
 What should happen to the cloud resources made for this agent?
-  1) delete  — remove them from the cloud
-  2) keep    — keep them as orphans a new agent can adopt
+  1) delete: remove them from the cloud
+  2) keep:   keep them as orphans a new agent can adopt
   3) cancel
 ```
 
