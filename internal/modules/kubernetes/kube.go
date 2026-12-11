@@ -923,3 +923,12 @@ func (k *Kube) Catalog(env *module.Env, query string) ([]module.Permission, erro
 	})
 	return module.Filter(perms, query), nil
 }
+
+// RolePermissions lists the ClusterRole a spec binds. Inline rules are not
+// checked: the catalogue's verb entries are not an exhaustive rule grammar.
+func (k *Kube) RolePermissions(spec map[string]any) []string {
+	if cr := module.Str(spec, "cluster_role"); cr != "" {
+		return []string{cr}
+	}
+	return nil
+}

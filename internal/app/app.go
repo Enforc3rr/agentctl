@@ -453,12 +453,27 @@ func (a *App) bindInputs(st *model.State, agentRef, roleRef, adopt string) (*mod
 
 // Bind applies the binding (idempotent: re-binding syncs it).
 func (a *App) Bind(agentRef, roleRef, adopt string) ([]module.Change, error) {
+	return a.BindExpiring(agentRef, roleRef, adopt, nil)
+}
+
+// BindExpiring is Bind that also sets when the binding expires. A nil
+// expires leaves an existing expiry as it is (and a new binding has none);
+// a zero time makes the binding permanent. Re-binding an expired binding
+// with nil expires is refused: renewing it must be a deliberate choice.
+func (a *App) BindExpiring(agentRef, roleRef, adopt string, expires *time.Time) ([]module.Change, error) {
 	var changes []module.Change
 	var failure error
 	err := a.WS.Update(func(st *model.State) error {
 		ag, r, m, state, err := a.bindInputs(st, agentRef, roleRef, adopt)
 		if err != nil {
 			return err
+		}
+		if b := st.Binding(ag.ID, r.ID); b != nil && expires == nil && b.Expired(time.Now()) {
+			return fmt.Errorf("the binding %s/%s expired at %s: renew it with --for or --until, make it permanent with --permanent, or remove it with `agentctl expire`", ag.Name, r.Name, b.ExpiresAt.Format(time.RFC3339))
+		}
+		permanent := expires != nil && expires.IsZero()
+		if permanent {
+			expires = nil
 		}
 		env := a.Env(r.Module, st)
 		target := module.Target{Agent: ag, Role: r, State: state}
@@ -474,7 +489,7 @@ func (a *App) Bind(agentRef, roleRef, adopt string) ([]module.Change, error) {
 			if perr != nil || len(partial) == 0 || !anyExists(plan) {
 				return err
 			}
-			st.Bindings = append(st.Bindings, &model.Binding{ID: model.NewID("bi"), AgentID: ag.ID, RoleID: r.ID, State: partial, Incomplete: true, CreatedAt: time.Now().UTC(), CreatedBy: a.Actor()})
+			st.Bindings = append(st.Bindings, &model.Binding{ID: model.NewID("bi"), AgentID: ag.ID, RoleID: r.ID, State: partial, Incomplete: true, ExpiresAt: expires, CreatedAt: time.Now().UTC(), CreatedBy: a.Actor()})
 			if adopt != "" {
 				st.RemoveOrphan(adopt)
 			}
@@ -486,11 +501,23 @@ func (a *App) Bind(agentRef, roleRef, adopt string) ([]module.Change, error) {
 		if b := st.Binding(ag.ID, r.ID); b != nil {
 			b.State = newState
 			b.Incomplete = false
-			st.Log(a.Actor(), "bind.sync", ag.Name+"/"+r.Name, summarize(ch))
+			detail := summarize(ch)
+			switch {
+			case permanent:
+				b.ExpiresAt = nil
+				detail += "; no expiry"
+			case expires != nil:
+				b.ExpiresAt = expires
+				detail += "; expires " + expires.Format(time.RFC3339)
+			}
+			st.Log(a.Actor(), "bind.sync", ag.Name+"/"+r.Name, detail)
 			return nil
 		}
-		st.Bindings = append(st.Bindings, &model.Binding{ID: model.NewID("bi"), AgentID: ag.ID, RoleID: r.ID, State: newState, CreatedAt: time.Now().UTC(), CreatedBy: a.Actor()})
+		st.Bindings = append(st.Bindings, &model.Binding{ID: model.NewID("bi"), AgentID: ag.ID, RoleID: r.ID, State: newState, ExpiresAt: expires, CreatedAt: time.Now().UTC(), CreatedBy: a.Actor()})
 		detail := summarize(ch)
+		if expires != nil {
+			detail += "; expires " + expires.Format(time.RFC3339)
+		}
 		if adopt != "" {
 			st.RemoveOrphan(adopt)
 			detail = "adopted " + adopt + "; " + detail
@@ -573,6 +600,71 @@ func (a *App) Unbind(agentRef, roleRef string, mode DeleteMode) error {
 	})
 }
 
+// ExpiredBinding is a binding whose expiry has passed.
+type ExpiredBinding struct {
+	Agent     string    `json:"agent"`
+	Role      string    `json:"role"`
+	Module    string    `json:"module"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Error     string    `json:"error,omitempty"` // set by Expire when removal failed
+}
+
+// ListExpired returns every binding that has expired, oldest expiry first.
+func (a *App) ListExpired() ([]ExpiredBinding, error) {
+	st, err := a.Load()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	var out []ExpiredBinding
+	for _, b := range st.Bindings {
+		if !b.Expired(now) {
+			continue
+		}
+		ag, r := st.AgentByID(b.AgentID), st.RoleByID(b.RoleID)
+		if ag == nil || r == nil {
+			continue
+		}
+		out = append(out, ExpiredBinding{Agent: ag.Name, Role: r.Name, Module: r.Module, ExpiresAt: *b.ExpiresAt})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ExpiresAt.Before(out[j].ExpiresAt) })
+	return out, nil
+}
+
+// Expire removes the given expired bindings and deletes their cloud
+// resources. It keeps going after a failure and records it in Error. A
+// binding that was renewed since it was listed is left alone.
+func (a *App) Expire(items []ExpiredBinding) []ExpiredBinding {
+	for i := range items {
+		it := &items[i]
+		it.Error = ""
+		err := a.WS.Update(func(st *model.State) error {
+			ag, err := st.Agent(it.Agent)
+			if err != nil {
+				return err
+			}
+			r, err := st.Role(it.Role)
+			if err != nil {
+				return err
+			}
+			b := st.Binding(ag.ID, r.ID)
+			if b == nil || !b.Expired(time.Now()) {
+				return nil
+			}
+			exp := b.ExpiresAt.Format(time.RFC3339)
+			if err := a.releaseBinding(st, ag, r, b, ModeDelete); err != nil {
+				return err
+			}
+			st.Log(a.Actor(), "unbind.expired", ag.Name+"/"+r.Name, "binding expired at "+exp)
+			return nil
+		})
+		if err != nil {
+			it.Error = err.Error()
+		}
+	}
+	return items
+}
+
 // PurgeOrphan deletes an orphan's cloud resources.
 func (a *App) PurgeOrphan(id string) error {
 	return a.WS.Update(func(st *model.State) error {
@@ -606,6 +698,8 @@ type ModulePerms struct {
 	Role   string   `json:"role"`
 	Items  []string `json:"items"`
 	Error  string   `json:"error,omitempty"`
+	// Expiry is "expires in 3h12m" or "EXPIRED" for a time-boxed binding.
+	Expiry string `json:"expiry,omitempty"`
 }
 
 // Effective returns what the agent can do, per binding.
@@ -624,7 +718,7 @@ func (a *App) Effective(agentRef, onlyModule string) ([]ModulePerms, error) {
 		if r == nil || (onlyModule != "" && r.Module != onlyModule) {
 			continue
 		}
-		mp := ModulePerms{Module: r.Module, Role: r.Name}
+		mp := ModulePerms{Module: r.Module, Role: r.Name, Expiry: b.ExpiryText(time.Now())}
 		m, err := a.Module(r.Module)
 		if err == nil {
 			mp.Items, err = m.Effective(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State})
@@ -681,6 +775,10 @@ func (a *App) IssueCredentials(agentRef, onlyModule string) (*model.Agent, *Issu
 	for _, b := range st.BindingsForAgent(ag.ID) {
 		r := st.RoleByID(b.RoleID)
 		if r == nil || (onlyModule != "" && r.Module != onlyModule) {
+			continue
+		}
+		if b.Expired(time.Now()) {
+			is.Warnings = append(is.Warnings, fmt.Sprintf("binding %s/%s expired at %s: no credentials issued (run `agentctl expire` to remove it, or bind again with --for)", r.Module, r.Name, b.ExpiresAt.Format(time.RFC3339)))
 			continue
 		}
 		m, err := a.Module(r.Module)

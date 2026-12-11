@@ -30,6 +30,7 @@ agentctl
 - [`agentctl completion`](agentctl_completion.md) Generate the autocompletion script for the specified shell
 - [`agentctl config`](agentctl_config.md) Read and change agentctl.yaml
 - [`agentctl creds`](agentctl_creds.md) Issue short-lived credentials for an agent
+- [`agentctl expire`](agentctl_expire.md) Remove bindings whose time is up and delete their cloud resources
 - [`agentctl init`](agentctl_init.md) Create a workspace (agentctl.yaml + encrypted state.age)
 - [`agentctl keygen`](agentctl_keygen.md) Create your identity if missing and print your public key
 - [`agentctl module`](agentctl_module.md) List modules and see their config and role spec

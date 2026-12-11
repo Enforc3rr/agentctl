@@ -25,6 +25,7 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
     - [`agentctl config show`](agentctl_config_show.md) Print agentctl.yaml
     - [`agentctl config unset`](agentctl_config_unset.md) Remove a module config key, e.g. modules.aws.endpoint
   - [`agentctl creds`](agentctl_creds.md) Issue short-lived credentials for an agent
+  - [`agentctl expire`](agentctl_expire.md) Remove bindings whose time is up and delete their cloud resources
   - [`agentctl init`](agentctl_init.md) Create a workspace (agentctl.yaml + encrypted state.age)
   - [`agentctl keygen`](agentctl_keygen.md) Create your identity if missing and print your public key
   - [`agentctl module`](agentctl_module.md) List modules and see their config and role spec

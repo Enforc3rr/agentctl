@@ -39,6 +39,9 @@ func (f *fakeModule) ValidateRole(_ *module.Env, spec map[string]any) error {
 func (f *fakeModule) Catalog(_ *module.Env, q string) ([]module.Permission, error) {
 	return module.Filter([]module.Permission{{ID: "read", Kind: "scope"}, {ID: "write", Kind: "scope"}}, q), nil
 }
+func (f *fakeModule) RolePermissions(spec map[string]any) []string {
+	return module.StrList(spec, "perms")
+}
 func (f *fakeModule) name(t module.Target) string {
 	if n := t.State["resource"]; n != "" {
 		return n

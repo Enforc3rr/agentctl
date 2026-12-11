@@ -286,6 +286,11 @@ s4_roles() {
 	must_fail "kube role without namespace" role create kube-bad -m kubernetes --set cluster_role=view
 	must_fail "echo role with unknown scope" role create echo-bad -m echo --set 'scopes=[echo:nope]'
 	must_fail "duplicate role" role create gcp-bq -m gcp --set 'roles=[roles/viewer]'
+	must_fail "gcp role with a typo'd permission" role create gcp-typo -m gcp --set 'roles=[roles/bigquery.dataViewr]'
+	has "$LAST_OUT" "did you mean roles/bigquery.dataViewer" "typo suggests the right role"
+	must_fail "github role with a typo'd level" role create gh-typo -m github --set owner=acme --set 'permissions={contents: raed}'
+	ac role create gcp-typo -m gcp --set 'roles=[roles/bigquery.dataViewr]' --no-check >/dev/null || fail "--no-check did not bypass the check"
+	ac role delete gcp-typo >/dev/null
 	out=$(ac role list --json)
 	jcheck "$out" 'len(d)==(7 if '"$AWS"' else 6)' "role list count"
 
@@ -353,6 +358,19 @@ s4_roles() {
 	jcheck "$role" '"watch" in d["rules"][0]["verbs"] and "pods/log" in d["rules"][0]["resources"]' "Role updated in the cluster"
 	out=$(ac sync -y 2>&1)
 	has "$out" "in sync" "second sync is a no-op"
+
+	# Time-boxed binding: expires, then `expire` removes it.
+	must_fail "bind --for beyond 90 days" bind agent-c echo-read --for 91d
+	ac bind agent-c echo-read --for 1s -y >/dev/null 2>&1 || fail "bind agent-c echo-read --for 1s"
+	out=$(ac perms agent-c)
+	has "$out" "role echo-read  (" "perms shows the expiry"
+	sleep 2
+	out=$(ac expire -y 2>&1)
+	has "$out" "Removed  agent-c / echo-read" "expire removed the expired binding"
+	st=$(ac agent show agent-c --json)
+	jcheck "$st" 'all(r["role"]!="echo-read" for r in d["roles"]) and any(r["role"]=="gh-ci" for r in d["roles"])' "only the expired binding is gone"
+	out=$(ac expire -y)
+	has "$out" "No expired bindings" "expire with nothing to do"
 }
 
 # ---------- 5. permissions, credentials, sandboxes ----------

@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -78,8 +80,47 @@ func withModuleFlag(c *cobra.Command, mod *string) *cobra.Command {
 	return c
 }
 
+// checkRolePermissions rejects a spec that names permissions missing from the
+// module's catalogue. If the catalogue cannot be read it only warns.
+// checkTimeout bounds the catalogue load: a slow or unreachable cloud only
+// skips the check, it never holds up saving a role.
+var checkTimeout = 20 * time.Second
+
+func checkRolePermissions(cmd *cobra.Command, a *app.App, mod string, old, spec map[string]any) error {
+	type result struct {
+		unknown []app.UnknownPermission
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		u, err := a.CheckNewPermissions(mod, old, spec)
+		done <- result{u, err}
+	}()
+	var unknown []app.UnknownPermission
+	var err error
+	select {
+	case r := <-done:
+		unknown, err = r.unknown, r.err
+	case <-time.After(checkTimeout):
+		err = fmt.Errorf("timed out after %s", checkTimeout)
+	}
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not check permissions against the %s catalogue: %v\n", mod, err)
+		return nil
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	var lines []string
+	for _, u := range unknown {
+		lines = append(lines, u.Describe())
+	}
+	return fmt.Errorf("%s\nuse --no-check to save anyway", strings.Join(lines, "\n"))
+}
+
 func roleCreateCmd() *cobra.Command {
 	var mod, desc, specFile string
+	var noCheck bool
 	var sets []string
 	c := &cobra.Command{
 		Use:   "create NAME --module MODULE",
@@ -104,6 +145,11 @@ permissions with ` + "`agentctl catalog <module> [query]`" + `.`,
 			if err != nil {
 				return err
 			}
+			if !noCheck {
+				if err := checkRolePermissions(cmd, a, mod, nil, spec); err != nil {
+					return err
+				}
+			}
 			r, err := a.CreateRole(args[0], mod, desc, spec)
 			if err != nil {
 				return err
@@ -119,11 +165,13 @@ permissions with ` + "`agentctl catalog <module> [query]`" + `.`,
 	c.Flags().StringVar(&desc, "description", "", "what the role is for")
 	c.Flags().StringVarP(&specFile, "spec-file", "f", "", "YAML or JSON spec file (- for stdin)")
 	c.Flags().StringArrayVar(&sets, "set", nil, "spec key=value; values parse as YAML (repeatable)")
+	c.Flags().BoolVar(&noCheck, "no-check", false, "do not check permission names against the module's catalogue")
 	return c
 }
 
 func roleUpdateCmd() *cobra.Command {
 	var desc, specFile string
+	var noCheck bool
 	var sets []string
 	c := &cobra.Command{
 		Use:   "update NAME",
@@ -142,6 +190,10 @@ func roleUpdateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			old := map[string]any{}
+			for k, v := range r.Spec {
+				old[k] = v
+			}
 			spec := r.Spec
 			if specFile != "" {
 				spec = map[string]any{}
@@ -155,6 +207,11 @@ func roleUpdateCmd() *cobra.Command {
 			}
 			for k, v := range extra {
 				spec[k] = v
+			}
+			if !noCheck {
+				if err := checkRolePermissions(cmd, a, r.Module, old, spec); err != nil {
+					return err
+				}
 			}
 			if err := a.UpdateRole(args[0], desc, spec); err != nil {
 				return err
@@ -171,6 +228,7 @@ func roleUpdateCmd() *cobra.Command {
 	c.Flags().StringVar(&desc, "description", "", "new description")
 	c.Flags().StringVarP(&specFile, "spec-file", "f", "", "replace the whole spec from this file")
 	c.Flags().StringArrayVar(&sets, "set", nil, "change one key=value (repeatable)")
+	c.Flags().BoolVar(&noCheck, "no-check", false, "do not check permission names against the module's catalogue")
 	return c
 }
 
@@ -248,22 +306,38 @@ func roleDeleteCmd() *cobra.Command {
 // ---------- bind / unbind ----------
 
 func bindCmd() *cobra.Command {
-	var dry bool
-	var adopt string
+	var dry, permanent bool
+	var adopt, forStr, until string
 	c := &cobra.Command{
 		Use:   "bind AGENT ROLE",
 		Short: "Give an agent a role: shows the plan, then creates the cloud resources",
 		Long: `Shows what will change in the cloud, asks for confirmation, then applies it.
 Binding again syncs the agent with the role's current spec.
---adopt reuses resources kept from a deleted agent (see agentctl orphan list).`,
+--adopt reuses resources kept from a deleted agent (see agentctl orphan list).
+--for or --until time-boxes the binding (at most 90 days): credentials stop at
+expiry and ` + "`agentctl expire`" + ` removes the binding. Binding again with --for or
+--until renews it, --permanent removes the expiry; without them an existing
+expiry is left as it is, and an expired binding must be renewed explicitly.`,
 		Example: `  agentctl bind reviewer s3-reader
   agentctl bind reviewer s3-reader --dry-run
+  agentctl bind reviewer s3-reader --for 4h
+  agentctl bind reviewer s3-reader --until 2026-12-31T18:00:00Z
   agentctl bind new-agent s3-reader --adopt or_1a2b3c4d`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := openApp(cmd)
 			if err != nil {
 				return err
+			}
+			expires, err := parseExpiry(forStr, until, time.Now())
+			if err != nil {
+				return err
+			}
+			if permanent {
+				if expires != nil {
+					return errors.New("use --permanent or --for/--until, not both")
+				}
+				expires = &time.Time{} // zero time: clear any expiry
 			}
 			plan, err := a.PlanBind(args[0], args[1], adopt)
 			if err != nil {
@@ -285,19 +359,26 @@ Binding again syncs the agent with the role's current spec.
 					return orAbort(err)
 				}
 			}
-			applied, err := a.Bind(args[0], args[1], adopt)
+			applied, err := a.BindExpiring(args[0], args[1], adopt, expires)
 			if err != nil {
 				return err
 			}
 			if g.json {
 				return printJSON(cmd.OutOrStdout(), applied)
 			}
+			if expires != nil && !expires.IsZero() {
+				fmt.Fprintf(cmd.OutOrStdout(), "Bound %s to %s until %s.\n", args[0], args[1], expires.Format(time.RFC3339))
+				return nil
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Bound %s to %s.\n", args[0], args[1])
 			return nil
 		},
 	}
 	c.Flags().BoolVar(&dry, "dry-run", false, "only show the plan")
+	c.Flags().BoolVar(&permanent, "permanent", false, "remove the binding's expiry")
 	c.Flags().StringVar(&adopt, "adopt", "", "orphan id to reuse")
+	c.Flags().StringVar(&forStr, "for", "", "expire the binding after this long (4h, 30m, 2d; max 90d)")
+	c.Flags().StringVar(&until, "until", "", "expire the binding at this time (RFC3339)")
 	return c
 }
 

@@ -719,3 +719,16 @@ func (m *Module) Effective(env *module.Env, t module.Target) ([]string, error) {
 	}
 	return out, nil
 }
+
+// RolePermissions lists the actions and AWS-managed policy ARNs in a spec.
+// Customer-managed policies are not checked: the catalogue only lists those
+// of the first configured account.
+func (m *Module) RolePermissions(spec map[string]any) []string {
+	out := module.StrList(spec, "actions")
+	for _, p := range module.StrList(spec, "managed_policies") {
+		if strings.HasPrefix(p, "arn:aws:iam::aws:policy/") {
+			out = append(out, p)
+		}
+	}
+	return out
+}

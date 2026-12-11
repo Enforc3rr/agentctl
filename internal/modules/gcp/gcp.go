@@ -736,3 +736,16 @@ func (g *GCP) Catalog(env *module.Env, query string) ([]module.Permission, error
 	sort.Slice(perms, func(i, j int) bool { return perms[i].ID < perms[j].ID })
 	return module.Filter(perms, query), nil
 }
+
+// RolePermissions lists the predefined roles in a spec. Project and
+// organization custom roles are skipped: the catalogue only knows the
+// default project's.
+func (g *GCP) RolePermissions(spec map[string]any) []string {
+	var out []string
+	for _, r := range module.StrList(spec, "roles") {
+		if strings.HasPrefix(r, "roles/") {
+			out = append(out, r)
+		}
+	}
+	return out
+}

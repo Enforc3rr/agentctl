@@ -91,6 +91,13 @@ type Module interface {
 	Effective(env *Env, t Target) ([]string, error)
 }
 
+// PermissionRefs is an optional interface: a module that implements it lists
+// the permission ids in a role spec that should exist in its Catalog, so
+// typos can be caught before the role is saved. Plugins do not implement it.
+type PermissionRefs interface {
+	RolePermissions(spec map[string]any) []string
+}
+
 var (
 	mu       sync.RWMutex
 	builtins = map[string]Module{}
