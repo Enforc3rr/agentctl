@@ -267,13 +267,13 @@ Without --delete-resources or --keep-resources you are asked every time.`,
 				}
 				choice, err := choose(cmd, "What should happen to the cloud resources made for this agent?", []string{
 					"delete: remove them from the cloud",
-					"keep  : keep them as orphans a new agent can adopt",
+					"keep:   keep them as orphans a new agent can adopt",
 					"cancel",
 				})
 				if err != nil {
 					return err
 				}
-				switch strings.Fields(choice)[0] {
+				switch choiceKey(choice) {
 				case "keep":
 					mode = app.ModeKeep
 				case "cancel":
