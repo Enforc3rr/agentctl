@@ -28,6 +28,7 @@ Then delete the downloaded `.pem`, since the key now lives in the encrypted stat
 | `api_url` | API base URL (default `https://api.github.com`; GitHub Enterprise Server: `https://HOST/api/v3`) |
 | `app_id` | GitHub App id, for App auth |
 | `installation_id` | App installation id; if empty it is looked up from the role's owner |
+| `api_url` | API base URL; must be https unless the host is loopback |
 | `app_key_secret` | name of the agentctl secret holding the App's PEM private key |
 
 ## Role spec
@@ -39,7 +40,7 @@ Then delete the downloaded `.pem`, since the key now lives in the encrypted stat
 | `repositories` | []string | bare repository names; empty means every repository the installation can see |
 | `permissions` | map | App permissions and levels, e.g. `{contents: read, pull_requests: write}`. Required for App auth |
 | `installation_id` | string | override the configured installation id |
-| `pat_secret` | string | name of the agentctl secret holding the token (PAT auth, required) |
+| `pat_secret` | string | name of the agentctl secret holding the token (PAT auth, required). It may not name the secret behind any `*_secret` key of the module config (`app_key_secret`, `token_secret`), because a PAT role hands its secret to the agent |
 
 Unknown permission names and invalid levels are rejected when the role is created. `agentctl catalog github` lists the valid ones.
 
@@ -60,6 +61,8 @@ App auth checks that the installation is reachable and records it. PAT auth chec
 Plan: bind reviewer to repo-ci
   = noop    GitHub App installation 1 (acme)  (tokens are minted per run, limited to api, web with contents=read,pull_requests=write)
 ```
+
+If the role's `owner` or `installation_id` later changes, the next bind (and its dry run) detects it, shows an `update` and records the new installation instead of keeping the old one.
 
 Because nothing is created, unbinding or deleting the agent leaves no orphan. A minted App token stays valid until it expires (at most one hour).
 

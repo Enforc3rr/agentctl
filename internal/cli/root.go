@@ -110,7 +110,12 @@ func openApp(cmd *cobra.Command) (*app.App, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return app.Open(ctx)
+	a, err := app.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	a.WS.OnWarn = func(m string) { fmt.Fprintln(cmd.ErrOrStderr(), m) }
+	return a, nil
 }
 
 // ---------- output helpers ----------

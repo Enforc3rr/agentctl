@@ -53,7 +53,7 @@ export AGENTCTL_CACHE_DIR="$WORK/cache"
 export AGENTCTL_USER=e2e-user
 unset AGENTCTL_IDENTITY AGENTCTL_WORKSPACE || true
 export FAKECLOUD_QUIET=1
-export GCP_ACCESS_TOKEN=fake-operator-token
+export AGENTCTL_GCP_ACCESS_TOKEN=fake-operator-token
 # The operator's AWS credentials (the emulator accepts any).
 export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_DEFAULT_REGION=us-east-1
 unset AWS_PROFILE AWS_SESSION_TOKEN || true
@@ -187,7 +187,7 @@ s1_team() {
 # ---------- 2. module config ----------
 s2_config() {
 	ac config set modules.gcp.project proj-e2e >/dev/null
-	ac config set modules.gcp.access_token_env GCP_ACCESS_TOKEN >/dev/null
+	ac config set modules.gcp.access_token_env AGENTCTL_GCP_ACCESS_TOKEN >/dev/null
 	for k in iam_endpoint crm_endpoint iamcredentials_endpoint; do ac config set "modules.gcp.$k" "$GCP_URL" >/dev/null; done
 	ac config set modules.github.api_url "$GH_URL" >/dev/null
 	ac config set modules.github.app_id 12345 >/dev/null
@@ -301,7 +301,7 @@ s4_roles() {
 	# Dry run creates nothing.
 	out=$(ac bind agent-a gcp-bq --dry-run)
 	has "$out" "+ create" "gcp dry-run plan"
-	[ "$(gcp_get ag-agent-a-gcp-bq@proj-e2e.iam.gserviceaccount.com)" = 404 ] || fail "dry-run created a GCP service account"
+	[ "$(gcp_get ag-agent-a--gcp-bq@proj-e2e.iam.gserviceaccount.com)" = 404 ] || fail "dry-run created a GCP service account"
 	ok "gcp dry-run created nothing"
 	out=$(ac bind agent-a kube-pods --dry-run)
 	has "$out" "+ create" "kube dry-run plan"
@@ -310,7 +310,7 @@ s4_roles() {
 	if [ "$AWS" = 1 ]; then
 		out=$(ac bind agent-a s3-read --dry-run)
 		has "$out" "+ create" "aws dry-run plan"
-		[ "$(aws_role_exists agentctl-agent-a-s3-read)" = no ] || fail "aws dry-run created the role"
+		[ "$(aws_role_exists agentctl-agent-a--s3-read)" = no ] || fail "aws dry-run created the role"
 		ok "aws dry-run created nothing"
 	fi
 	st=$(ac agent show agent-a --json)
@@ -320,11 +320,11 @@ s4_roles() {
 	for r in gcp-bq gh-ci kube-view kube-pods echo-read; do ac bind agent-a "$r" -y >/dev/null 2>&1 || fail "bind agent-a $r"; done
 	[ "$AWS" = 1 ] && { ac bind agent-a s3-read -y >/dev/null 2>&1 || fail "bind agent-a s3-read"; }
 	ok "agent-a bound to all roles"
-	[ "$(gcp_get ag-agent-a-gcp-bq@proj-e2e.iam.gserviceaccount.com)" = 200 ] || fail "GCP service account missing after bind"
+	[ "$(gcp_get ag-agent-a--gcp-bq@proj-e2e.iam.gserviceaccount.com)" = 200 ] || fail "GCP service account missing after bind"
 	[ "$(kube_get team-a/serviceaccounts/agentctl-agent-a)" = 200 ] || fail "ServiceAccount missing after bind"
-	[ "$(kube_get_rbac team-a/roles/agentctl-agent-a-kube-pods)" = 200 ] || fail "Role missing after bind"
-	[ "$(kube_get_rbac team-a/rolebindings/agentctl-agent-a-kube-view)" = 200 ] || fail "RoleBinding missing after bind"
-	if [ "$AWS" = 1 ]; then [ "$(aws_role_exists agentctl-agent-a-s3-read)" = yes ] || fail "IAM role missing after bind"; fi
+	[ "$(kube_get_rbac team-a/roles/agentctl-agent-a--kube-pods)" = 200 ] || fail "Role missing after bind"
+	[ "$(kube_get_rbac team-a/rolebindings/agentctl-agent-a--kube-view)" = 200 ] || fail "RoleBinding missing after bind"
+	if [ "$AWS" = 1 ]; then [ "$(aws_role_exists agentctl-agent-a--s3-read)" = yes ] || fail "IAM role missing after bind"; fi
 	ok "cloud resources exist"
 
 	for r in gcp-bq gh-pat kube-pods echo-read; do ac bind agent-b "$r" -y >/dev/null 2>&1 || fail "bind agent-b $r"; done
@@ -340,7 +340,7 @@ s4_roles() {
 	has "$out" "agentctl sync" "role update points at sync"
 	out=$(ac sync -y 2>&1)
 	has "$out" "Synced" "sync applied the update"
-	role=$(curl -s -H "Authorization: Bearer fake-admin-token" "$KUBE_URL/apis/rbac.authorization.k8s.io/v1/namespaces/team-a/roles/agentctl-agent-a-kube-pods")
+	role=$(curl -s -H "Authorization: Bearer fake-admin-token" "$KUBE_URL/apis/rbac.authorization.k8s.io/v1/namespaces/team-a/roles/agentctl-agent-a--kube-pods")
 	jcheck "$role" '"watch" in d["rules"][0]["verbs"] and "pods/log" in d["rules"][0]["resources"]' "Role updated in the cluster"
 	out=$(ac sync -y 2>&1)
 	has "$out" "in sync" "second sync is a no-op"
@@ -474,11 +474,11 @@ s6_lifecycle() {
 	# github (App tokens) and echo? echo creates a token id, so it is kept. GitHub has nothing to keep.
 	jcheck "$orph" 'all(o["former_agent"]=="agent-a" for o in d) and "github" not in {o["module"] for o in d}' "orphans from agent-a, none for github"
 	jcheck "$orph" '{o["role_name"] for o in d} >= {"gcp-bq","kube-view","kube-pods"}' "gcp and kube resources kept"
-	[ "$(gcp_get ag-agent-a-gcp-bq@proj-e2e.iam.gserviceaccount.com)" = 200 ] || fail "keep mode deleted the GCP service account"
-	[ "$(kube_get_rbac team-a/roles/agentctl-agent-a-kube-pods)" = 200 ] || fail "keep mode deleted the Role"
+	[ "$(gcp_get ag-agent-a--gcp-bq@proj-e2e.iam.gserviceaccount.com)" = 200 ] || fail "keep mode deleted the GCP service account"
+	[ "$(kube_get_rbac team-a/roles/agentctl-agent-a--kube-pods)" = 200 ] || fail "keep mode deleted the Role"
 	if [ "$AWS" = 1 ]; then
 		jcheck "$orph" '"s3-read" in {o["role_name"] for o in d}' "aws role kept"
-		[ "$(aws_role_exists agentctl-agent-a-s3-read)" = yes ] || fail "keep mode deleted the IAM role"
+		[ "$(aws_role_exists agentctl-agent-a--s3-read)" = yes ] || fail "keep mode deleted the IAM role"
 	fi
 	ok "resources still exist"
 
@@ -499,12 +499,12 @@ for o in json.load(sys.stdin): print(o["id"]+":"+o["role_name"])'); do
 	jcheck "$out" 'd["env"]["CLOUDSDK_AUTH_ACCESS_TOKEN"].startswith("ya29")' "agent-d gets tokens for the adopted service account"
 
 	# Delete agent-b with its resources.
-	out=$(ac agent delete agent-b --delete-resources)
+	out=$(ac agent delete agent-b --delete-resources -y)
 	has "$out" "Deleted agent agent-b" "delete agent-b with resources"
-	[ "$(gcp_get ag-agent-b-gcp-bq@proj-e2e.iam.gserviceaccount.com)" = 404 ] || fail "GCP service account of agent-b still exists"
+	[ "$(gcp_get ag-agent-b--gcp-bq@proj-e2e.iam.gserviceaccount.com)" = 404 ] || fail "GCP service account of agent-b still exists"
 	[ "$(kube_get team-a/serviceaccounts/agentctl-agent-b)" = 404 ] || fail "ServiceAccount of agent-b still exists"
-	[ "$(kube_get_rbac team-a/roles/agentctl-agent-b-kube-pods)" = 404 ] || fail "Role of agent-b still exists"
-	if [ "$AWS" = 1 ]; then [ "$(aws_role_exists agentctl-agent-b-s3-read)" = no ] || fail "IAM role of agent-b still exists"; fi
+	[ "$(kube_get_rbac team-a/roles/agentctl-agent-b--kube-pods)" = 404 ] || fail "Role of agent-b still exists"
+	if [ "$AWS" = 1 ]; then [ "$(aws_role_exists agentctl-agent-b--s3-read)" = no ] || fail "IAM role of agent-b still exists"; fi
 	ok "agent-b's cloud resources are gone"
 	if [ "$DOCKER" = 1 ]; then
 		docker ps -aq --filter "label=agentctl.name=agent-b" | grep -q . && fail "agent-b container left behind"
@@ -517,14 +517,14 @@ for o in json.load(sys.stdin): print(o["id"]+":"+o["role_name"])'); do
 	must_fail "purge without --yes (no terminal)" orphan purge "$oid"
 	has "$LAST_OUT" "--yes" "purge explains --yes"
 	ac orphan purge "$oid" -y >/dev/null
-	[ "$(kube_get_rbac team-a/roles/agentctl-agent-a-kube-pods)" = 404 ] || fail "purge left the Role"
+	[ "$(kube_get_rbac team-a/roles/agentctl-agent-a--kube-pods)" = 404 ] || fail "purge left the Role"
 	ok "orphan purged"
 
 	# Roles survive agents; delete is blocked while bound.
 	must_fail "delete bound role" role delete gcp-bq
 	has "$LAST_OUT" "agent-d" "error names the bound agent"
-	ac unbind agent-d gcp-bq --delete-resources >/dev/null
-	[ "$(gcp_get ag-agent-a-gcp-bq@proj-e2e.iam.gserviceaccount.com)" = 404 ] || fail "unbind --delete-resources left the service account"
+	ac unbind agent-d gcp-bq --delete-resources -y >/dev/null
+	[ "$(gcp_get ag-agent-a--gcp-bq@proj-e2e.iam.gserviceaccount.com)" = 404 ] || fail "unbind --delete-resources left the service account"
 	ok "unbind deleted the adopted service account"
 	ac role delete gcp-bq >/dev/null
 	out=$(ac role list --json)
@@ -611,7 +611,7 @@ print("    ok: interactive bind and delete prompts work")
 PY
 	out=$(ac orphan list --json)
 	jcheck "$out" 'any(o["former_agent"]=="agent-g" for o in d)' "interactive keep made an orphan"
-	ac agent delete agent-e --delete-resources >/dev/null
+	ac agent delete agent-e --delete-resources -y >/dev/null
 	must_fail "unknown agent" agent show nobody
 	must_fail "unknown command" frobnicate
 	out=$(cd "$WORK" && timeout 10 "$BIN" agents 2>&1 || true)

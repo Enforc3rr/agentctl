@@ -325,6 +325,12 @@ func unbindCmd() *cobra.Command {
 					return err
 				}
 				printChanges(cmd.ErrOrStderr(), fmt.Sprintf("Plan: unbind %s from %s", args[1], args[0]), plan)
+				if del && hasRealChanges(plan) {
+					ok, err := confirm(cmd, "Delete these cloud resources?")
+					if err != nil || !ok {
+						return orAbort(err)
+					}
+				}
 				if !del && hasRealChanges(plan) {
 					if g.yes {
 						return fmt.Errorf("pass --delete-resources or --keep-resources with --yes")

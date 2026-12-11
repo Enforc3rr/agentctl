@@ -373,3 +373,6 @@ func matchLabels(o map[string]any, sel string) bool {
 	}
 	return true
 }
+
+// Put stores an object directly (tests seed pre-existing resources).
+func (k *Kube) Put(coll, name string, obj map[string]any) { k.put(coll, name, obj) }

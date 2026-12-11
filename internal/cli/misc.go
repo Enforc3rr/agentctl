@@ -409,7 +409,7 @@ func runCmd() *cobra.Command {
 				return err
 			}
 			c := exec.Command(args[1], args[2:]...)
-			c.Env = append(os.Environ(), runtime.EnvList(ag.Runtime.Env)...)
+			c.Env = append(runtime.AgentBaseEnv(os.Environ()), runtime.EnvList(ag.Runtime.Env)...)
 			c.Env = append(c.Env, runtime.EnvList(runtime.ExpandEnv(is.Env, dir))...)
 			c.Stdin, c.Stdout, c.Stderr = os.Stdin, cmd.OutOrStdout(), cmd.ErrOrStderr()
 			if ag.Runtime.Workdir != "" {

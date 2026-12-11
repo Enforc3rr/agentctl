@@ -9,7 +9,7 @@ import (
 
 func TestRoleNameFitsIAMLimit(t *testing.T) {
 	n := RoleName("agentctl-", "agent-a", "s3-reader")
-	if n != "agentctl-agent-a-s3-reader" {
+	if n != "agentctl-agent-a--s3-reader" {
 		t.Fatalf("got %q", n)
 	}
 	long := RoleName("agentctl-", strings.Repeat("a", 40), strings.Repeat("b", 40))

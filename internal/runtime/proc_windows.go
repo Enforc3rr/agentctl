@@ -17,11 +17,13 @@ func alive(pid int) bool {
 
 func containsNoTasks(s string) bool { return len(s) < 10 || s[:4] == "INFO" }
 
-func terminate(pid int) error {
+func terminate(pid int, _ bool) error {
 	p, err := os.FindProcess(pid)
 	if err != nil {
 		return err
 	}
 	return p.Kill()
 }
-func kill(pid int) error { return terminate(pid) }
+func kill(pid int, _ bool) error { return terminate(pid, false) }
+
+func groupAlive(int) bool { return false }

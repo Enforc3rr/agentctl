@@ -4,12 +4,16 @@ package workspace
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/user"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 
 	"filippo.io/age"
@@ -51,6 +55,62 @@ type Workspace struct {
 	Dir      string
 	Config   *Config
 	identity *age.X25519Identity
+	// OnWarn, if set, receives integrity warnings (state rollback, recipient
+	// list changes). Each distinct message is delivered once per Workspace.
+	OnWarn func(string)
+	warned map[string]bool
+}
+
+func (w *Workspace) warn(msg string) {
+	if w.OnWarn == nil || w.warned[msg] {
+		return
+	}
+	if w.warned == nil {
+		w.warned = map[string]bool{}
+	}
+	w.warned[msg] = true
+	w.OnWarn(msg)
+}
+
+func (w *Workspace) recipientsHash() string {
+	var parts []string
+	for _, r := range w.Config.Recipients {
+		parts = append(parts, r.Key)
+	}
+	sort.Strings(parts)
+	h := sha256.Sum256([]byte(strings.Join(parts, "\n")))
+	return hex.EncodeToString(h[:])
+}
+
+func (w *Workspace) readLocal(name string) string {
+	b, _ := os.ReadFile(w.LocalPath(name))
+	return strings.TrimSpace(string(b))
+}
+
+func (w *Workspace) writeLocal(name, val string) {
+	if os.MkdirAll(w.LocalPath(), 0o700) == nil {
+		_ = os.WriteFile(w.LocalPath(name), []byte(val+"\n"), 0o600)
+	}
+}
+
+// checkIntegrity compares what this machine last saw (.agentctl/last-revision,
+// .agentctl/recipients-hash) with what was just loaded. age does not
+// authenticate the writer, so this is a tripwire, not a guarantee.
+func (w *Workspace) checkIntegrity(st *model.State) {
+	if last, err := strconv.ParseInt(w.readLocal("last-revision"), 10, 64); err == nil {
+		if st.Revision < last {
+			w.warn(fmt.Sprintf("WARNING: %s revision %d is older than %d, which this machine saw before: the state may have been rolled back. Check git history.", StateFile, st.Revision, last))
+		} else if st.Revision > last {
+			w.writeLocal("last-revision", strconv.FormatInt(st.Revision, 10))
+		}
+	} else {
+		w.writeLocal("last-revision", strconv.FormatInt(st.Revision, 10))
+	}
+	cur := w.recipientsHash()
+	if prev := w.readLocal("recipients-hash"); prev != "" && prev != cur {
+		w.warn(fmt.Sprintf("WARNING: the recipient list in %s changed since this machine last saw it. Anyone listed can decrypt all secrets; review the change.", ConfigFile))
+	}
+	w.writeLocal("recipients-hash", cur)
 }
 
 // IdentityPath returns where this user's age identity lives.
@@ -149,6 +209,9 @@ func Find(start string) (string, error) {
 func Init(dir, name, member string) (*Workspace, error) {
 	if _, err := os.Stat(filepath.Join(dir, ConfigFile)); err == nil {
 		return nil, fmt.Errorf("%s already exists in %s", ConfigFile, dir)
+	}
+	if _, err := os.Stat(filepath.Join(dir, StateFile)); err == nil {
+		return nil, fmt.Errorf("%s exists without %s; restore %s from git instead of re-initialising", StateFile, ConfigFile, ConfigFile)
 	}
 	id, _, err := EnsureIdentity()
 	if err != nil {
@@ -291,6 +354,7 @@ func (w *Workspace) Load() (*model.State, error) {
 	if err := st.Validate(); err != nil {
 		return nil, fmt.Errorf("state %s is invalid: %w", StateFile, err)
 	}
+	w.checkIntegrity(st)
 	return st, nil
 }
 
@@ -307,8 +371,10 @@ func (w *Workspace) Save(st *model.State) error {
 		}
 		recips = append(recips, rc)
 	}
+	st.Revision++
 	plain, err := yaml.Marshal(st)
 	if err != nil {
+		st.Revision--
 		return err
 	}
 	var buf bytes.Buffer
@@ -326,7 +392,12 @@ func (w *Workspace) Save(st *model.State) error {
 	if err := aw.Close(); err != nil {
 		return err
 	}
-	return atomicWrite(filepath.Join(w.Dir, StateFile), buf.Bytes(), 0o600)
+	if err := atomicWrite(filepath.Join(w.Dir, StateFile), buf.Bytes(), 0o600); err != nil {
+		return err
+	}
+	w.writeLocal("last-revision", strconv.FormatInt(st.Revision, 10))
+	w.writeLocal("recipients-hash", w.recipientsHash())
+	return nil
 }
 
 // Update locks the workspace, loads the state, runs fn, and saves if fn succeeds.

@@ -6,7 +6,7 @@ Each binding creates one IAM role for one agent, in the account the role spec na
 
 For agent `reviewer` and role `s3-reader`:
 
-- IAM role `agentctl-reviewer-s3-reader` (prefix configurable; names longer than 64 characters are cut and given a hash suffix).
+- IAM role `agentctl-reviewer--s3-reader` (prefix configurable; agent and role names are joined with `--`, which names may not contain, so `a-b` + `c` and `a` + `b-c` never collide; names longer than 64 characters are cut and given a hash suffix).
   - Trust policy: allows `sts:AssumeRole` from `trust_principal`, which defaults to the root of the account your own credentials belong to.
   - Tags: `agentctl:agent=reviewer`, `agentctl:agent-id=ag_...`, `agentctl:role=s3-reader`.
   - Permissions boundary, if `permission_boundary_arn` is set.
@@ -17,6 +17,8 @@ For agent `reviewer` and role `s3-reader`:
 The binding state records `account_id`, `role_name`, `role_arn` and the policies agentctl attached.
 
 Unbinding with `--delete-resources` detaches the managed policies, deletes the inline policies and deletes the role.
+
+agentctl only touches a role it owns: the `agentctl:agent-id` tag must match the agent, or the role must already be recorded in the binding state. An existing role with that name that belongs to someone else (or has no tag) is refused with an error, in dry runs too; pick another role name, or use `--adopt` with the orphan that owns it. On every sync the trust policy is reconciled to `trust_principal` (the plan shows "update trust policy" when it differs).
 
 Adopting an orphan keeps the IAM role and its ARN, and updates the `agentctl:agent` tag to the new agent. Anything that trusts that ARN (bucket policies, KMS key policies) keeps working.
 
@@ -30,7 +32,7 @@ Adopting an orphan keeps the IAM role and its ARN, and updates the `agentctl:age
 | `profile` | named profile for your own credentials; otherwise the default credential chain |
 | `endpoint` | custom endpoint for IAM and STS, for emulators such as moto or LocalStack |
 | `accounts` | list of `{name, id, admin_role_arn}`. agentctl assumes `admin_role_arn` to manage IAM in that account |
-| `trust_principal` | ARN allowed to assume agent roles (default: root of your own account) |
+| `trust_principal` | ARN allowed to assume agent roles (default: root of your own account; see below to narrow it) |
 | `role_prefix` | IAM role name prefix (default `agentctl-`) |
 | `permission_boundary_arn` | boundary policy attached to every agent role |
 | `max_session_seconds` | default credential lifetime (default 3600) |
@@ -56,7 +58,7 @@ agentctl config set modules.aws.accounts '[
 
 With one account listed, roles that don't name an account use it. With several, every role must set `account`.
 
-Credentials are always issued by assuming the agent role with your own (operator) credentials, so the agent role's trust policy must allow your principal. The default, the root of your own account, allows any principal in that account whose own IAM policy grants `sts:AssumeRole` on the agent roles. For cross-account roles this means your account trusts into the member account, which is the usual Organizations setup.
+Credentials are always issued by assuming the agent role with your own (operator) credentials, so the agent role's trust policy must allow your principal. The default, the root of your own account, allows any principal in that account whose own IAM policy grants `sts:AssumeRole` on the agent roles. The root principal is broad: any identity in the account with `sts:AssumeRole` permission can assume agent roles. To narrow it, set `trust_principal` to a specific role ARN (for example `arn:aws:iam::111111111111:role/agentctl-operator`) and run `agentctl sync`, which rewrites each agent role's trust policy. For cross-account roles this means your account trusts into the member account, which is the usual Organizations setup.
 
 ## Role spec
 

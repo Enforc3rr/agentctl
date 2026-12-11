@@ -106,7 +106,7 @@ func (l Local) Start(s Spec) (string, error) {
 	defer logf.Close()
 	cmd := exec.Command(a.Runtime.Command[0], a.Runtime.Command[1:]...)
 	cmd.Dir = a.Runtime.Workdir
-	env := os.Environ()
+	env := AgentBaseEnv(os.Environ())
 	env = append(env, EnvList(a.Runtime.Env)...)
 	env = append(env, EnvList(ExpandEnv(s.Env, l.CredDir(s.AgentDir)))...)
 	cmd.Env = env
@@ -128,24 +128,29 @@ func (l Local) Start(s Spec) (string, error) {
 }
 
 // localPID returns the agent's pid if that exact process is still alive.
-func localPID(handle string) (int, bool) {
+// verified is true only when the recorded start time matched, which is the
+// only case where it is safe to signal the whole process group.
+func localPID(handle string) (pid int, verified, ok bool) {
 	p, start, _ := strings.Cut(handle, ":")
 	pid, err := strconv.Atoi(p)
-	if err != nil || pid <= 0 || !alive(pid) {
-		return 0, false
+	if err != nil || pid <= 1 || !alive(pid) {
+		return 0, false, false
 	}
-	if start != "" && procStart(pid) != start {
-		return 0, false // pid reused by another process
+	if start != "" {
+		if procStart(pid) != start {
+			return 0, false, false // pid reused by another process
+		}
+		return pid, true, true
 	}
-	return pid, true
+	return pid, false, true
 }
 
 func (Local) Stop(a *model.Agent) error {
-	pid, ok := localPID(a.Runtime.Handle)
+	pid, group, ok := localPID(a.Runtime.Handle)
 	if !ok {
 		return nil
 	}
-	if err := terminate(pid); err != nil {
+	if err := terminate(pid, group); err != nil {
 		if !alive(pid) {
 			return nil
 		}
@@ -153,11 +158,18 @@ func (Local) Stop(a *model.Agent) error {
 	}
 	for i := 0; i < 50; i++ {
 		if !alive(pid) {
-			return nil
+			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return kill(pid)
+	if alive(pid) {
+		return kill(pid, group)
+	}
+	// Leader gone: make sure no group members linger.
+	if group && groupAlive(pid) {
+		_ = kill(pid, true)
+	}
+	return nil
 }
 
 func (Local) Status(a *model.Agent) (string, error) {
@@ -170,7 +182,7 @@ func (Local) Status(a *model.Agent) (string, error) {
 		}
 		return a.Status, nil
 	}
-	if _, ok := localPID(a.Runtime.Handle); ok {
+	if _, _, ok := localPID(a.Runtime.Handle); ok {
 		return model.StatusRunning, nil
 	}
 	if a.Status == model.StatusStopped {
@@ -262,7 +274,11 @@ func (d Docker) Start(s Spec) (string, error) {
 	envFile := filepath.Join(s.AgentDir, "docker.env")
 	var buf strings.Builder
 	for _, kv := range EnvList(env) {
-		buf.WriteString(strings.ReplaceAll(kv, "\n", "\\n") + "\n")
+		if strings.ContainsAny(kv, "\n\r") {
+			k, _, _ := strings.Cut(kv, "=")
+			return "", fmt.Errorf("value of %s contains a newline, which docker env-files cannot carry; use a file-based credential or a runtime other than docker", k)
+		}
+		buf.WriteString(kv + "\n")
 	}
 	if err := os.WriteFile(envFile, []byte(buf.String()), 0o600); err != nil {
 		return "", err
@@ -350,3 +366,27 @@ func (None) Logs(*model.Agent, string, io.Writer) error { return nil }
 
 // noSuch reports a docker "no such container/object" error (wording and case vary by version).
 func noSuch(err error) bool { return strings.Contains(strings.ToLower(err.Error()), "no such") }
+
+// AgentBaseEnv filters the operator's environment (KEY=VALUE pairs) down to an
+// allowlist, so agents never inherit AGENTCTL_IDENTITY or unrelated cloud
+// credentials (AWS_*, GITHUB_TOKEN, KUBECONFIG, ...). Agents get this plus
+// their own Runtime.Env and the credentials issued to them.
+func AgentBaseEnv(environ []string) []string {
+	var out []string
+	for _, kv := range environ {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok && baseEnvAllowed(k) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+func baseEnvAllowed(k string) bool {
+	switch strings.ToUpper(k) {
+	case "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TZ", "TMPDIR",
+		"SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY":
+		return k == strings.ToUpper(k) || strings.HasSuffix(strings.ToUpper(k), "_PROXY")
+	}
+	return strings.HasPrefix(k, "LC_")
+}

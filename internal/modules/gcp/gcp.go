@@ -43,7 +43,7 @@ func (g *GCP) Info() module.Info {
 		Description: "Google Cloud: one service account per agent, project IAM roles, short-lived access tokens",
 		Config: []module.Field{
 			{Name: "project", Type: "string", Description: "default project id for roles that don't set one", Example: "my-project"},
-			{Name: "access_token_env", Type: "string", Description: "env var holding an access token to use instead of Application Default Credentials", Example: "GCP_ACCESS_TOKEN"},
+			{Name: "access_token_env", Type: "string", Description: "env var holding an access token to use instead of Application Default Credentials", Example: "AGENTCTL_GCP_ACCESS_TOKEN"},
 			{Name: "iam_endpoint", Type: "string", Description: "IAM API base URL", Example: "https://iam.googleapis.com"},
 			{Name: "crm_endpoint", Type: "string", Description: "Cloud Resource Manager API base URL", Example: "https://cloudresourcemanager.googleapis.com"},
 			{Name: "iamcredentials_endpoint", Type: "string", Description: "IAM Credentials API base URL", Example: "https://iamcredentials.googleapis.com"},
@@ -76,6 +76,14 @@ func (g *GCP) client(env *module.Env) (*client, error) {
 	ctx := env.Ctx
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	for _, k := range []string{"iam_endpoint", "crm_endpoint", "iamcredentials_endpoint"} {
+		if err := module.CheckEndpoint("modules.gcp."+k, module.Str(env.Config, k)); err != nil {
+			return nil, err
+		}
+	}
+	if err := module.CheckEnvName("modules.gcp.access_token_env", module.Str(env.Config, "access_token_env"), "GOOGLE_OAUTH_ACCESS_TOKEN", "CLOUDSDK_AUTH_ACCESS_TOKEN"); err != nil {
+		return nil, err
 	}
 	c := &client{
 		ctx:            ctx,
@@ -316,7 +324,7 @@ var saIDRe = regexp.MustCompile(`^[a-z]([-a-z0-9]*[a-z0-9])$`)
 
 // accountID builds the service account id for agent+role: 6-30 chars.
 func accountID(agent, role string) string {
-	id := strings.ToLower(module.ShortName(30, "ag", agent, role))
+	id := strings.ToLower(module.ShortName(30, "ag-"+agent+"--"+role))
 	id = strings.Trim(id, "-")
 	for len(id) < 6 {
 		id += "0"
@@ -331,17 +339,41 @@ func (c *client) saURL(project, email string) string {
 }
 
 func (c *client) saExists(project, email string) (bool, error) {
-	err := c.do("GET", c.saURL(project, email), nil, nil)
-	if err == nil {
-		return true, nil
-	}
-	if isStatus(err, 404) {
-		return false, nil
-	}
-	return false, fmt.Errorf("get service account %s: %w", email, err)
+	ok, _, err := c.saGet(project, email)
+	return ok, err
 }
 
-func (c *client) createSA(project, id, agent, role string) (string, error) {
+func (c *client) saGet(project, email string) (bool, string, error) {
+	var out struct {
+		Description string `json:"description"`
+		DisplayName string `json:"displayName"`
+	}
+	err := c.do("GET", c.saURL(project, email), nil, &out)
+	if err == nil {
+		return true, out.Description + "\n" + out.DisplayName, nil
+	}
+	if isStatus(err, 404) {
+		return false, "", nil
+	}
+	return false, "", fmt.Errorf("get service account %s: %w", email, err)
+}
+
+const ownerMarker = "agentctl agent-id="
+
+// saOwner extracts the agent id recorded in a service account's text, or "".
+func saOwner(text string) string {
+	i := strings.Index(text, ownerMarker)
+	if i < 0 {
+		return ""
+	}
+	rest := text[i+len(ownerMarker):]
+	if j := strings.IndexAny(rest, " \n;,"); j >= 0 {
+		rest = rest[:j]
+	}
+	return rest
+}
+
+func (c *client) createSA(project, id, agent, agentID, role string) (string, error) {
 	var out struct {
 		Email string `json:"email"`
 	}
@@ -349,12 +381,9 @@ func (c *client) createSA(project, id, agent, role string) (string, error) {
 		"accountId": id,
 		"serviceAccount": map[string]any{
 			"displayName": "agentctl " + agent + " / " + role,
-			"description": "Managed by agentctl for agent " + agent + ", role " + role,
+			"description": "Managed by agentctl for agent " + agent + ", role " + role + "; " + ownerMarker + agentID,
 		},
 	}, &out)
-	if isStatus(err, 409) {
-		return saEmail(id, project), nil
-	}
 	if err != nil {
 		return "", fmt.Errorf("create service account %s: %w", id, err)
 	}
@@ -434,9 +463,17 @@ func (g *GCP) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Chan
 		return nil, nil, err
 	}
 	var changes []module.Change
-	exists, err := c.saExists(project, email)
+	exists, text, err := c.saGet(project, email)
 	if err != nil {
 		return nil, nil, err
+	}
+	if exists && t.State["sa_email"] != email {
+		if owner := saOwner(text); owner != t.Agent.ID {
+			if owner == "" {
+				owner = "none: not created by agentctl"
+			}
+			return nil, nil, fmt.Errorf("service account %s already exists and is not managed by this binding (owned by agent-id %s); use --adopt with its orphan id, or pick another role name", email, owner)
+		}
 	}
 	saRes := "service account " + email
 	if !exists {
@@ -465,7 +502,7 @@ func (g *GCP) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Chan
 	}
 	if !exists {
 		id := strings.SplitN(email, "@", 2)[0]
-		got, err := c.createSA(project, id, t.Agent.Name, t.Role.Name)
+		got, err := c.createSA(project, id, t.Agent.Name, t.Agent.ID, t.Role.Name)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -505,9 +542,14 @@ func (g *GCP) Unbind(env *module.Env, t module.Target, dryRun bool) ([]module.Ch
 	for _, r := range rolesOf(p, member, true) {
 		changes = append(changes, module.Change{Op: "detach", Resource: r, Detail: "project " + project})
 	}
-	exists, err := c.saExists(project, email)
+	exists, text, err := c.saGet(project, email)
 	if err != nil {
 		return nil, err
+	}
+	if exists && t.State["sa_email"] == "" {
+		if owner := saOwner(text); owner != t.Agent.ID {
+			return nil, fmt.Errorf("service account %s is not managed by this binding (owner %q); refusing to delete it", email, owner)
+		}
 	}
 	if exists {
 		changes = append(changes, module.Change{Op: "delete", Resource: "service account " + email})
@@ -556,7 +598,10 @@ func (g *GCP) Credentials(env *module.Env, t module.Target) (*module.Credentials
 			"GOOGLE_CLOUD_PROJECT":       project,
 			"CLOUDSDK_CORE_PROJECT":      project,
 		},
-		Files: map[string]string{"gcp-access-token": out.AccessToken + "\n"},
+		Files: map[string]string{
+			"gcp-access-token":                out.AccessToken + "\n",
+			"gcp-access-token-" + t.Role.Name: out.AccessToken + "\n",
+		},
 	}
 	if ts, err := time.Parse(time.RFC3339, out.ExpireTime); err == nil {
 		cr.Expires = &ts

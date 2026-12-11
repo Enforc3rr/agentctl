@@ -44,9 +44,9 @@ The identity file is your private key. Anyone with it can decrypt the workspace 
 ## 4. Point the modules at the fake cloud
 
 ```sh
-export GCP_TOKEN=anything
+export AGENTCTL_GCP_TOKEN=anything
 agentctl config set modules.gcp.project proj-1
-agentctl config set modules.gcp.access_token_env GCP_TOKEN
+agentctl config set modules.gcp.access_token_env AGENTCTL_GCP_TOKEN
 for e in iam_endpoint crm_endpoint iamcredentials_endpoint; do
   agentctl config set modules.gcp.$e http://127.0.0.1:9101
 done
@@ -116,7 +116,7 @@ agentctl bind indexer bq-writer
 
 ```
 Plan: bind indexer to bq-writer
-  + create  service account ag-indexer-bq-writer@proj-1.iam.gserviceaccount.com  (project proj-1)
+  + create  service account ag-indexer--bq-writer@proj-1.iam.gserviceaccount.com  (project proj-1)
   + attach  roles/bigquery.dataEditor  (project proj-1)
 Apply these changes? [y/N] y
 Bound indexer to bq-writer.
@@ -148,7 +148,7 @@ agentctl perms indexer
 ```
 [GCP]
   role bq-writer
-    - service account: ag-indexer-bq-writer@proj-1.iam.gserviceaccount.com
+    - service account: ag-indexer--bq-writer@proj-1.iam.gserviceaccount.com
     - role: roles/bigquery.dataEditor on project proj-1
 ```
 
@@ -180,10 +180,10 @@ eval "$(agentctl creds indexer)"
 export AGENTCTL_AGENT_ID='ag_51a3a524'
 export AGENTCTL_AGENT_NAME='indexer'
 export AGENTCTL_CREDENTIALS_DIR='/home/prateek/fleet/.agentctl/agents/ag_51a3a524/credentials'
-export CLOUDSDK_AUTH_ACCESS_TOKEN='ya29.fake-ag-indexer-bq-writer-1'
+export CLOUDSDK_AUTH_ACCESS_TOKEN='ya29.fake-ag-indexer--bq-writer-1'
 export CLOUDSDK_CORE_PROJECT='proj-1'
 export GOOGLE_CLOUD_PROJECT='proj-1'
-export GOOGLE_OAUTH_ACCESS_TOKEN='ya29.fake-ag-indexer-bq-writer-1'
+export GOOGLE_OAUTH_ACCESS_TOKEN='ya29.fake-ag-indexer--bq-writer-1'
 # expires 2026-12-11T10:57:04Z
 ```
 
@@ -202,7 +202,7 @@ Without a flag, agentctl shows what deleting the resources would do and asks:
 ```
 Role bq-writer — deleting its resources would:
   - detach  roles/bigquery.dataEditor  (project proj-1)
-  - delete  service account ag-indexer-bq-writer@proj-1.iam.gserviceaccount.com
+  - delete  service account ag-indexer--bq-writer@proj-1.iam.gserviceaccount.com
 What should happen to the cloud resources made for this agent?
   1) delete  — remove them from the cloud
   2) keep    — keep them as orphans a new agent can adopt
@@ -219,7 +219,7 @@ agentctl orphan list
 
 ```
 ID           MODULE  ROLE       FORMER AGENT  SINCE       RESOURCES
-or_4e412761  gcp     bq-writer  indexer       2026-12-11  project=proj-1 sa_email=ag-indexer-bq-writer@proj-1.iam.gserviceaccount.com
+or_4e412761  gcp     bq-writer  indexer       2026-12-11  project=proj-1 sa_email=ag-indexer--bq-writer@proj-1.iam.gserviceaccount.com
 ```
 
 ```sh
@@ -229,7 +229,7 @@ agentctl bind indexer-v2 bq-writer --adopt or_4e412761
 
 ```
 Plan: bind indexer-v2 to bq-writer
-  = noop    service account ag-indexer-bq-writer@proj-1.iam.gserviceaccount.com  (exists)
+  = noop    service account ag-indexer--bq-writer@proj-1.iam.gserviceaccount.com  (exists)
   = noop    project IAM policy proj-1  (roles already granted)
 Bound indexer-v2 to bq-writer.
 ```

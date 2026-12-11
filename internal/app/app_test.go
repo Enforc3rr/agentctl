@@ -21,6 +21,7 @@ type fakeModule struct {
 	mu        sync.Mutex
 	resources map[string]bool // resource name -> exists
 	failApply bool            // create the resource, then fail
+	failEarly bool            // fail before creating anything
 }
 
 var fake = &fakeModule{resources: map[string]bool{}}
@@ -52,6 +53,9 @@ func (f *fakeModule) Bind(_ *module.Env, t module.Target, dry bool) ([]module.Ch
 		op = "noop"
 	}
 	if !dry {
+		if f.failEarly {
+			return nil, nil, fmt.Errorf("early failure")
+		}
 		f.resources[n] = true
 		if f.failApply {
 			return nil, nil, fmt.Errorf("injected failure")
@@ -314,5 +318,76 @@ func TestPartialBindIsRecorded(t *testing.T) {
 	}
 	if fake.exists("res-pa-pr") {
 		t.Fatal("partial resource leaked")
+	}
+}
+
+func TestFailedBindNothingCreatedNotRecorded(t *testing.T) {
+	a := newApp(t)
+	a.CreateAgent(CreateAgentOpts{Name: "ea", Runtime: model.Runtime{Type: "none"}})
+	a.CreateRole("er", "fake", "", map[string]any{"perms": "read"})
+	fake.mu.Lock()
+	fake.failEarly = true
+	fake.mu.Unlock()
+	_, err := a.Bind("ea", "er", "")
+	fake.mu.Lock()
+	fake.failEarly = false
+	fake.mu.Unlock()
+	if err == nil || strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("err = %v", err)
+	}
+	if st, _ := a.Load(); len(st.Bindings) != 0 {
+		t.Fatalf("binding recorded though nothing was created: %+v", st.Bindings)
+	}
+}
+
+func TestWriteCredentialsPrunesStaleFiles(t *testing.T) {
+	a := newApp(t)
+	ag, err := a.CreateAgent(CreateAgentOpts{Name: "pr1", Runtime: model.Runtime{Type: "none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := a.WriteCredentials(ag, &Issued{Env: map[string]string{}, Files: map[string]string{"old-pat": "x", "keep": "y"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.WriteCredentials(ag, &Issued{Env: map[string]string{}, Files: map[string]string{"keep": "y"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "old-pat")); err == nil {
+		t.Fatal("stale credential file kept")
+	}
+	for _, f := range []string{"keep", "credentials.env"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Fatalf("%s removed: %v", f, err)
+		}
+	}
+	// Partial issuance must not prune.
+	if _, err := a.WriteCredentials(ag, &Issued{Env: map[string]string{}, Files: map[string]string{"other": "z"}, Partial: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "keep")); err != nil {
+		t.Fatal("partial write pruned files")
+	}
+}
+
+func TestCredentialFileCollisionWarns(t *testing.T) {
+	a := newApp(t)
+	a.CreateAgent(CreateAgentOpts{Name: "ca", Runtime: model.Runtime{Type: "none"}})
+	for _, r := range []string{"c1", "c2"} {
+		a.CreateRole(r, "fake", "", map[string]any{"perms": "read"})
+		if _, err := a.Bind("ca", r, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, is, err := a.IssueCredentials("ca", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, w := range is.Warnings {
+		found = found || strings.Contains(w, "file fake is written by roles")
+	}
+	if !found {
+		t.Fatalf("no collision warning: %v", is.Warnings)
 	}
 }

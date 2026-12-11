@@ -246,6 +246,18 @@ Without --delete-resources or --keep-resources you are asked every time.`,
 				mode = app.ModeKeep
 			case del:
 				mode = app.ModeDelete
+				var names []string
+				for n := range plans {
+					names = append(names, n)
+				}
+				sort.Strings(names)
+				for _, n := range names {
+					printChanges(cmd.ErrOrStderr(), "Role "+n+": deleting its resources would:", plans[n])
+				}
+				ok, err := confirm(cmd, fmt.Sprintf("Delete agent %s and its cloud resources?", args[0]))
+				if err != nil || !ok {
+					return orAbort(err)
+				}
 			case len(plans) == 0:
 				// nothing in the cloud: just confirm
 				ok, err := confirm(cmd, fmt.Sprintf("Delete agent %s?", args[0]))
@@ -280,7 +292,11 @@ Without --delete-resources or --keep-resources you are asked every time.`,
 					return fmt.Errorf("aborted")
 				}
 			}
-			if err := a.DeleteAgent(args[0], mode); err != nil {
+			warns, err := a.DeleteAgentWarn(args[0], mode)
+			for _, w := range warns {
+				fmt.Fprintln(cmd.ErrOrStderr(), "warning:", w)
+			}
+			if err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Deleted agent %s (cloud resources: %s).\n", args[0], mode)

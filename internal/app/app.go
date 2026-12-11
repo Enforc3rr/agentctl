@@ -223,7 +223,15 @@ func (a *App) PlanDeleteAgent(ref string) (map[string][]module.Change, error) {
 // DeleteAgent stops the agent, deletes or keeps its cloud resources, removes
 // its local credentials and drops it from the state.
 func (a *App) DeleteAgent(ref string, mode DeleteMode) error {
+	_, err := a.DeleteAgentWarn(ref, mode)
+	return err
+}
+
+// DeleteAgentWarn is DeleteAgent that also returns non-fatal warnings (e.g. the
+// runtime could not stop the agent) for the caller to show.
+func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
 	var failure error
+	var warnings []string
 	err := a.WS.Update(func(st *model.State) error {
 		ag, err := st.Agent(ref)
 		if err != nil {
@@ -231,13 +239,14 @@ func (a *App) DeleteAgent(ref string, mode DeleteMode) error {
 		}
 		if rt, err := runtime.Get(ag.Runtime.Type); err == nil {
 			if err := rt.Stop(ag); err != nil {
-				return fmt.Errorf("stop agent: %w", err)
+				warnings = append(warnings, fmt.Sprintf("could not stop agent %s (continuing; check for a leftover process or container): %v", ag.Name, err))
 			}
 		}
 		for _, b := range st.BindingsForAgent(ag.ID) {
 			r := st.RoleByID(b.RoleID)
 			if r == nil {
 				st.RemoveBinding(b.ID)
+				st.Log(a.Actor(), "unbind", ag.Name+"/"+b.RoleID, "binding to missing role dropped")
 				continue
 			}
 			if err := a.releaseBinding(st, ag, r, b, mode); err != nil {
@@ -251,9 +260,9 @@ func (a *App) DeleteAgent(ref string, mode DeleteMode) error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return warnings, err
 	}
-	return failure
+	return warnings, failure
 }
 
 // hasResources reports whether deleting the binding would change anything in
@@ -461,8 +470,8 @@ func (a *App) Bind(agentRef, roleRef, adopt string) ([]module.Change, error) {
 			// The apply may have created some resources before failing.
 			// Record the binding with the state a plan reports now, so a
 			// retry finishes it and unbind/delete can clean it up.
-			_, partial, perr := m.Bind(env, target, true)
-			if perr != nil || len(partial) == 0 {
+			plan, partial, perr := m.Bind(env, target, true)
+			if perr != nil || len(partial) == 0 || !anyExists(plan) {
 				return err
 			}
 			st.Bindings = append(st.Bindings, &model.Binding{ID: model.NewID("bi"), AgentID: ag.ID, RoleID: r.ID, State: partial, Incomplete: true, CreatedAt: time.Now().UTC(), CreatedBy: a.Actor()})
@@ -493,6 +502,17 @@ func (a *App) Bind(agentRef, roleRef, adopt string) ([]module.Change, error) {
 		err = failure
 	}
 	return changes, err
+}
+
+// anyExists reports whether a plan shows at least one resource that already
+// exists (noop/keep), i.e. a failed apply left something behind.
+func anyExists(ch []module.Change) bool {
+	for _, c := range ch {
+		if c.Op == "noop" || c.Op == "keep" {
+			return true
+		}
+	}
+	return false
 }
 
 func summarize(ch []module.Change) string {
@@ -637,6 +657,7 @@ type Issued struct {
 	Expires  *time.Time
 	Errors   []string
 	Warnings []string
+	Partial  bool // issued for one module only: WriteCredentials must not prune other files
 }
 
 // IssueCredentials mints fresh credentials for every binding of the agent.
@@ -654,7 +675,9 @@ func (a *App) IssueCredentials(agentRef, onlyModule string) (*model.Agent, *Issu
 		"AGENTCTL_AGENT_NAME":      ag.Name,
 		"AGENTCTL_CREDENTIALS_DIR": runtime.CredDirVar,
 	}, Files: map[string]string{}}
+	is.Partial = onlyModule != ""
 	from := map[string]string{} // env var -> role that set it
+	fileFrom := map[string]string{}
 	for _, b := range st.BindingsForAgent(ag.ID) {
 		r := st.RoleByID(b.RoleID)
 		if r == nil || (onlyModule != "" && r.Module != onlyModule) {
@@ -682,10 +705,15 @@ func (a *App) IssueCredentials(agentRef, onlyModule string) (*model.Agent, *Issu
 			from[k] = r.Name
 		}
 		for k, v := range c.Files {
-			if old, ok := is.Files[k]; ok && k == "aws-credentials" {
-				v = old + "\n" + v // several AWS roles: one profile each
+			if old, ok := is.Files[k]; ok {
+				if k == "aws-credentials" {
+					v = old + "\n" + v // several AWS roles: one profile each
+				} else {
+					is.Warnings = append(is.Warnings, fmt.Sprintf("file %s is written by roles %s and %s; %s wins", k, fileFrom[k], r.Name, r.Name))
+				}
 			}
 			is.Files[k] = v
+			fileFrom[k] = r.Name
 		}
 		if c.Expires != nil && (is.Expires == nil || c.Expires.Before(*is.Expires)) {
 			is.Expires = c.Expires
@@ -724,6 +752,22 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 		}
 		if err := writeAtomic(filepath.Join(credDir, name), []byte(content), fileMode); err != nil {
 			return "", err
+		}
+	}
+	// Drop files from roles that were unbound, so a running agent does not
+	// keep old credentials (a PAT, a kubeconfig) on disk.
+	if !is.Partial {
+		ents, err := os.ReadDir(credDir)
+		if err != nil {
+			return "", err
+		}
+		for _, e := range ents {
+			if _, keep := is.Files[e.Name()]; keep || e.Name() == "credentials.env" {
+				continue
+			}
+			if err := os.RemoveAll(filepath.Join(credDir, e.Name())); err != nil {
+				return "", err
+			}
 		}
 	}
 	rt, err := runtime.Get(ag.Runtime.Type)

@@ -17,9 +17,9 @@ func setup(t *testing.T) (*fakes.GCP, *module.Env) {
 	f.Token = "admin-tok"
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	t.Setenv("FAKE_GCP_TOKEN", "admin-tok")
+	t.Setenv("AGENTCTL_FAKE_GCP_TOKEN", "admin-tok")
 	env := &module.Env{Ctx: context.Background(), CacheDir: t.TempDir(), Config: map[string]any{
-		"project": "proj-1", "access_token_env": "FAKE_GCP_TOKEN",
+		"project": "proj-1", "access_token_env": "AGENTCTL_FAKE_GCP_TOKEN",
 		"iam_endpoint": srv.URL, "crm_endpoint": srv.URL, "iamcredentials_endpoint": srv.URL,
 	}}
 	return f, env
@@ -56,7 +56,7 @@ func TestBindLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	email := state["sa_email"]
-	if !strings.HasPrefix(email, "ag-agent-a-bq-writer@proj-1.") || !f.HasSA("proj-1", email) {
+	if !strings.HasPrefix(email, "ag-agent-a--bq-writer@proj-1.") || !f.HasSA("proj-1", email) {
 		t.Fatalf("sa %q not created", email)
 	}
 	if got := f.Members("proj-1", "serviceAccount:"+email); strings.Join(got, ",") != "roles/bigquery.dataEditor,roles/storage.objectViewer" {
@@ -171,5 +171,75 @@ func TestAccountID(t *testing.T) {
 		if !saIDRe.MatchString(id) || len(id) < 6 || len(id) > 30 {
 			t.Errorf("accountID(%q,%q) = %q", c[0], c[1], id)
 		}
+	}
+}
+
+func TestNameCollisionAndOwnership(t *testing.T) {
+	f, env := setup(t)
+	g := &GCP{}
+	// agent "a-b"+role "c" and agent "a"+role "b-c" no longer share a name.
+	if accountID("a-b", "c") == accountID("a", "b-c") {
+		t.Fatal("names collide")
+	}
+	// A pre-existing account without our marker is refused (dry run too).
+	tg := tgtRoles("roles/viewer")
+	email := saEmail(accountID(tg.Agent.Name, tg.Role.Name), "proj-1")
+	f.AddSA("proj-1", email, "someone else's account")
+	for _, dry := range []bool{true, false} {
+		if _, _, err := g.Bind(env, tg, dry); err == nil || !strings.Contains(err.Error(), "not managed by this binding") {
+			t.Fatalf("dry=%v err = %v", dry, err)
+		}
+	}
+	if len(f.Members("proj-1", "serviceAccount:"+email)) != 0 {
+		t.Fatal("foreign account was granted roles")
+	}
+	// Owned by another agent id: refused.
+	f.AddSA("proj-1", email, "Managed by agentctl; agentctl agent-id=ag_other")
+	if _, _, err := g.Bind(env, tg, true); err == nil || !strings.Contains(err.Error(), "ag_other") {
+		t.Fatalf("err = %v", err)
+	}
+	// Unbind of an unrecorded, foreign account is refused.
+	if _, err := g.Unbind(env, tg, false); err == nil {
+		t.Fatal("unbind deleted a foreign account")
+	}
+	// Adopt: state records the account, so another agent id may take it over.
+	tg.State = map[string]string{"project": "proj-1", "sa_email": email}
+	if _, _, err := g.Bind(env, tg, false); err != nil {
+		t.Fatalf("adopt refused: %v", err)
+	}
+	// Our own marker is accepted without state.
+	f.AddSA("proj-1", email, "Managed by agentctl; agentctl agent-id=ag_1")
+	tg.State = nil
+	if _, _, err := g.Bind(env, tg, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPerRoleTokenFile(t *testing.T) {
+	_, env := setup(t)
+	g := &GCP{}
+	tg := tgtRoles("roles/viewer")
+	if _, st, err := g.Bind(env, tg, false); err != nil {
+		t.Fatal(err)
+	} else {
+		tg.State = st
+	}
+	cr, err := g.Credentials(env, tg)
+	if err != nil || cr.Files["gcp-access-token-bq-writer"] == "" || cr.Files["gcp-access-token"] != cr.Files["gcp-access-token-bq-writer"] {
+		t.Fatalf("files = %v %v", cr.Files, err)
+	}
+}
+
+func TestEndpointAndEnvGuards(t *testing.T) {
+	_, env := setup(t)
+	g := &GCP{}
+	env.Config["iam_endpoint"] = "http://iam.example.com"
+	if _, _, err := g.Bind(env, tgtRoles("roles/viewer"), true); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("plain http accepted: %v", err)
+	}
+	env.Config["iam_endpoint"] = "https://iam.example.com"
+	env.Config["access_token_env"] = "AWS_SECRET_ACCESS_KEY"
+	if _, _, err := g.Bind(env, tgtRoles("roles/viewer"), true); err == nil || !strings.Contains(err.Error(), "AGENTCTL_") {
+		t.Fatalf("arbitrary env accepted: %v", err)
 	}
 }

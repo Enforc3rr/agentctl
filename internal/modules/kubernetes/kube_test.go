@@ -92,7 +92,7 @@ func TestRulesLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	tg.State = st
-	rb := f.Get(rbs, "agentctl-agent-a-pod-reader")
+	rb := f.Get(rbs, "agentctl-agent-a--pod-reader")
 	if rb["roleRef"].(map[string]any)["kind"] != "ClusterRole" || len(f.Names(roles)) != 0 {
 		t.Fatalf("switch failed: %v roles=%v", rb["roleRef"], f.Names(roles))
 	}
@@ -175,9 +175,68 @@ func TestDirectServerConfig(t *testing.T) {
 	f := fakes.NewKube("admin")
 	srv := httptest.NewServer(f)
 	defer srv.Close()
-	t.Setenv("KTOK", "admin")
-	env := &module.Env{Ctx: context.Background(), Config: map[string]any{"server": srv.URL, "token_env": "KTOK"}}
+	t.Setenv("AGENTCTL_KTOK", "admin")
+	env := &module.Env{Ctx: context.Background(), Config: map[string]any{"server": srv.URL, "token_env": "AGENTCTL_KTOK"}}
 	if _, err := (&Kube{}).Catalog(env, "nodes"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNameCollisionAndOwnership(t *testing.T) {
+	f, env := setup(t)
+	k := &Kube{}
+	a := tgt("a-b", "c", rulesSpec())
+	b := tgt("a", "b-c", rulesSpec())
+	if resolve(a, mustSpec(t, a)).binding == resolve(b, mustSpec(t, b)).binding {
+		t.Fatal("binding names collide")
+	}
+	// Pre-existing objects without our label are refused, in dry runs too.
+	tg := tgt("agent-a", "pod-reader", rulesSpec())
+	f.Put(rbs, "agentctl-agent-a--pod-reader", map[string]any{"metadata": map[string]any{"labels": map[string]any{"foo": "bar"}}})
+	for _, dry := range []bool{true, false} {
+		if _, _, err := k.Bind(env, tg, dry); err == nil || !strings.Contains(err.Error(), "not managed by this binding") {
+			t.Fatalf("dry=%v err = %v", dry, err)
+		}
+	}
+	// A ServiceAccount of another agent id is refused.
+	f.Put(rbs, "agentctl-agent-a--pod-reader", map[string]any{"metadata": map[string]any{"labels": map[string]any{agentIDLabel: "ag_agent-a"}}})
+	f.Put(saColl, "agentctl-agent-a", map[string]any{"metadata": map[string]any{"labels": map[string]any{agentIDLabel: "ag_other"}}})
+	if _, _, err := k.Bind(env, tg, true); err == nil || !strings.Contains(err.Error(), "ag_other") {
+		t.Fatalf("err = %v", err)
+	}
+	// Adopt: state records the names, so the former owner's label is fine.
+	tg.State = map[string]string{"namespace": "team", "service_account": "agentctl-agent-a", "role_binding": "agentctl-agent-a--pod-reader", "role": "agentctl-agent-a--pod-reader"}
+	if _, _, err := k.Bind(env, tg, false); err != nil {
+		t.Fatalf("adopt refused: %v", err)
+	}
+}
+
+func mustSpec(t *testing.T, tg module.Target) *spec {
+	t.Helper()
+	sp, err := parseSpec(tg.Role.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sp
+}
+
+func TestPerRoleKubeconfigAndGuards(t *testing.T) {
+	_, env := setup(t)
+	k := &Kube{}
+	tg := tgt("agent-a", "pod-reader", rulesSpec())
+	_, st, err := k.Bind(env, tg, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg.State = st
+	cr, err := k.Credentials(env, tg)
+	if err != nil || cr.Files["kubeconfig-pod-reader"] == "" || cr.Files["kubeconfig"] != cr.Files["kubeconfig-pod-reader"] {
+		t.Fatalf("files %v %v", cr.Files, err)
+	}
+	if err := module.CheckEndpoint("server", "http://10.0.0.1:6443"); err == nil {
+		t.Fatal("plain http accepted")
+	}
+	if _, err := connect(&module.Env{Config: map[string]any{"server": "https://k.example.com", "token_env": "HOME"}}); err == nil || !strings.Contains(err.Error(), "AGENTCTL_") {
+		t.Fatalf("arbitrary token_env accepted: %v", err)
 	}
 }

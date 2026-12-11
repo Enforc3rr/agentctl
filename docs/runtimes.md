@@ -19,7 +19,7 @@ agentctl agent create summarizer -- python3 -c "print('a, b')"
 - `--cmd` takes a comma-separated list. To pass arguments that contain commas or quotes, put the command after `--` instead.
 - The process starts in `--workdir`, or in the folder you ran `agent start` from.
 - Output goes to `.agentctl/agents/<id>/agent.log`; read it with `agentctl agent logs <name>`.
-- The process gets your environment, then the agent's `--env` values, then its credentials.
+- The process gets a filtered copy of your environment, then the agent's `--env` values, then its credentials. Only an allowlist passes through: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TZ`, `TMPDIR`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` (and lowercase forms). Your own `AGENTCTL_IDENTITY` (the age private key), `AWS_*`, `GOOGLE_*`, `GITHUB_TOKEN`, `KUBECONFIG` and the like are never passed on, so an agent only holds what its roles grant. `agentctl run` uses the same filter. If an agent needs another variable, set it with `--env`.
 - `agent stop` sends SIGTERM to the process group, waits up to 5 seconds, then sends SIGKILL.
 - The process belongs to this machine. Another teammate running `agentctl agents` sees the status recorded in the shared state, not a live one.
 
@@ -46,7 +46,7 @@ docker run -d --name agentctl-<name>-<id> \
 ```
 
 - Credentials are mounted read-only at `/run/agentctl`. Env values that point at credential files use that path.
-- Environment values go through an env file, so tokens don't appear on the `docker run` command line or in `ps`. The file is deleted once Docker has read it. Anyone who can run `docker inspect` on the container can still read its environment, as with any container.
+- Environment values go through an env file, so tokens don't appear on the `docker run` command line or in `ps`. The file is deleted once Docker has read it. Values containing a newline are rejected for docker agents (the env-file format cannot carry them); use a file-based credential instead. Anyone who can run `docker inspect` on the container can still read its environment, as with any container.
 - `agent stop` and `agent delete` remove the container.
 - Containers use Docker's default bridge network. If a module endpoint points at `127.0.0.1` (an emulator on the host), the container can't reach it.
 
@@ -96,3 +96,7 @@ agentctl refresh --every 15m     # keep going
 `refresh` rewrites the credential files of every running agent. Clients that read credentials from files pick up the new ones: AWS SDKs re-read the shared credentials file, and `kubectl` reads the kubeconfig on each call. Environment variables can't change inside a running process, so prefer the file forms (`AWS_SHARED_CREDENTIALS_FILE`, `KUBECONFIG`, `$AGENTCTL_CREDENTIALS_DIR/github-token`) in long-running agents.
 
 Run `agentctl refresh --every 15m` under systemd, launchd or a terminal multiplexer on the machine that runs the agents. Restarting an agent (`agent stop` then `agent start`) also gives it fresh credentials.
+
+When credentials are rewritten, files in the credentials folder that no bound role produces any more (for example a token file after `unbind`) are removed. If two roles write the same file name, the later role wins and a warning is shown; `aws-credentials` is merged instead.
+
+When stopping a local agent, agentctl signals the process group only if the recorded process start time still matches (so a recycled pid is never touched), never signals pid 1 or below, and kills leftover group members after the leader exits.

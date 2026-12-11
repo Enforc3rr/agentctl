@@ -90,6 +90,15 @@ Removing someone from the team does not remove their own cloud access. agentctl 
 - **The audit log's integrity against a team member.** Anyone with a key can rewrite the state, including the log. The git history is the tamper-evident record; protect the branch.
 - **Docker isolation beyond Docker's defaults.** Containers run with Docker's default settings. Add your own hardening (user namespaces, seccomp, read-only root) through the image.
 
+## Rollback and tampering
+
+State is encrypted but not signed: age hides the contents from outsiders, but does not prove who wrote them. Anyone with push access to the repository can edit `agentctl.yaml` (for example add themselves as a recipient) or replace `state.age` with an older or crafted version. agentctl cannot prevent that. It adds two local tripwires:
+
+- The state carries a `revision` counter that rises on every save. Each machine records the highest revision it has seen in `.agentctl/last-revision` and prints a warning if it later loads a lower one (a possible rollback).
+- Each machine records a hash of the recipient list in `.agentctl/recipients-hash` and warns when it changes outside its own saves.
+
+These only catch changes a machine can compare against its own history; a fresh clone has no history to compare with. Protect the main branch, require review on changes to `agentctl.yaml` and `state.age`, and read the recipient diff in every pull request. Loaded state is also validated (ids, names, runtime handles, images, commands, env names) before use.
+
 ## Reporting a vulnerability
 
 Please report security issues privately through GitHub's security advisories on the repository rather than in a public issue.
