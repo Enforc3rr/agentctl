@@ -22,7 +22,7 @@ indexer   custom       created  none     gcp                1
 
 $ agentctl bind indexer bq-writer
 Plan: bind indexer to bq-writer
-  + create  service account ag-indexer-bq-writer@proj-1.iam.gserviceaccount.com
+  + create  service account ag-indexer--bq-writer@proj-1.iam.gserviceaccount.com
   + attach  roles/bigquery.dataEditor  (project proj-1)
 Apply these changes? [y/N] y
 Bound indexer to bq-writer.
@@ -47,7 +47,7 @@ So agentctl asks every time:
 ```
 Role bq-writer: deleting its resources would:
   - detach  roles/bigquery.dataEditor  (project proj-1)
-  - delete  service account ag-indexer-bq-writer@proj-1.iam.gserviceaccount.com
+  - delete  service account ag-indexer--bq-writer@proj-1.iam.gserviceaccount.com
 What should happen to the cloud resources made for this agent?
   1) delete: remove them from the cloud
   2) keep:   keep them as orphans a new agent can adopt

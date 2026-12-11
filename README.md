@@ -10,7 +10,7 @@ indexer   custom       created  none     gcp                1      ag_51a3a524
 
 $ agentctl bind indexer bq-writer
 Plan: bind indexer to bq-writer
-  + create  service account ag-indexer-bq-writer@proj-1.iam.gserviceaccount.com  (project proj-1)
+  + create  service account ag-indexer--bq-writer@proj-1.iam.gserviceaccount.com  (project proj-1)
   + attach  roles/bigquery.dataEditor  (project proj-1)
 Apply these changes? [y/N] y
 Bound indexer to bq-writer.
