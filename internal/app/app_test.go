@@ -152,7 +152,7 @@ func TestLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	env, _ := os.ReadFile(filepath.Join(dir, "credentials.env"))
-	if !strings.Contains(string(env), runtime.DotenvLine("FAKE_FILE", filepath.Join(dir, "fake"))) {
+	if !strings.Contains(string(env), runtime.DotenvLine("FAKE_FILE", dir+"/fake")) {
 		t.Fatalf("credentials.env not expanded:\n%s", env)
 	}
 	if err := a.DeleteRole("reader"); err == nil {
