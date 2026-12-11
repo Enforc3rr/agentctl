@@ -18,6 +18,12 @@ type cliFake struct{}
 
 var cliFakeUnbinds int
 
+// Controls for cliFake's dry-run plan: in sync (noop), or a plan error.
+var (
+	cliFakeInSync  bool
+	cliFakePlanErr error
+)
+
 func init() { module.Register(cliFake{}) }
 
 func (cliFake) Info() module.Info { return module.Info{Name: "clifake"} }
@@ -28,7 +34,13 @@ func (cliFake) Catalog(_ *module.Env, q string) ([]module.Permission, error) {
 	return module.Filter([]module.Permission{{ID: "read", Kind: "scope"}, {ID: "write", Kind: "scope"}}, q), nil
 }
 func (cliFake) RolePermissions(spec map[string]any) []string { return module.StrList(spec, "perms") }
-func (cliFake) Bind(_ *module.Env, t module.Target, _ bool) ([]module.Change, map[string]string, error) {
+func (cliFake) Bind(_ *module.Env, t module.Target, dry bool) ([]module.Change, map[string]string, error) {
+	if dry && cliFakePlanErr != nil {
+		return nil, nil, cliFakePlanErr
+	}
+	if dry && cliFakeInSync {
+		return []module.Change{{Op: "noop", Resource: "res-" + t.Agent.Name}}, map[string]string{"r": "1"}, nil
+	}
 	return []module.Change{{Op: "create", Resource: "res-" + t.Agent.Name}}, map[string]string{"r": "1"}, nil
 }
 func (cliFake) Unbind(_ *module.Env, _ module.Target, dry bool) ([]module.Change, error) {
@@ -65,6 +77,7 @@ func setup(t *testing.T) {
 	}
 	t.Setenv("AGENTCTL_WORKSPACE", ws)
 	cliFakeUnbinds = 0
+	cliFakeInSync, cliFakePlanErr = false, nil
 }
 
 func TestParseExpiry(t *testing.T) {

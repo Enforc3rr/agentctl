@@ -107,6 +107,7 @@ func kerr(w http.ResponseWriter, code int, reason, msg string) {
 }
 
 var kubeDiscovery = map[string]any{
+	"/version": map[string]any{"major": "1", "minor": "30", "gitVersion": "v1.30.0-fake"},
 	"/api/v1": map[string]any{"kind": "APIResourceList", "groupVersion": "v1", "resources": []any{
 		res("pods", "Pod", true, "create", "delete", "get", "list", "patch", "update", "watch"),
 		res("pods/log", "Pod", true, "get"),

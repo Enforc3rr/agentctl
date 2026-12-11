@@ -932,3 +932,18 @@ func (k *Kube) RolePermissions(spec map[string]any) []string {
 	}
 	return nil
 }
+
+// Check reads /version with the configured credentials (module.Checker).
+func (k *Kube) Check(env *module.Env) (string, error) {
+	c, err := connect(env)
+	if err != nil {
+		return "", err
+	}
+	var v struct {
+		GitVersion string `json:"gitVersion"`
+	}
+	if err := c.do("GET", "/version", nil, &v); err != nil {
+		return "", err
+	}
+	return "server " + v.GitVersion, nil
+}

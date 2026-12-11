@@ -256,3 +256,19 @@ func TestPerRoleKubeconfigAndGuards(t *testing.T) {
 		t.Fatalf("arbitrary token_env accepted: %v", err)
 	}
 }
+
+func TestCheck(t *testing.T) {
+	_, env := setup(t)
+	detail, err := (&Kube{}).Check(env)
+	if err != nil || !strings.Contains(detail, "v1.30") {
+		t.Fatalf("Check = %q, %v", detail, err)
+	}
+	f := fakes.NewKube("other")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	t.Setenv("AGENTCTL_KTOK", "wrong")
+	bad := &module.Env{Ctx: context.Background(), Config: map[string]any{"server": srv.URL, "token_env": "AGENTCTL_KTOK"}}
+	if _, err := (&Kube{}).Check(bad); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("bad token: %v", err)
+	}
+}

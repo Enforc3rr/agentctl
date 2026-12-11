@@ -37,8 +37,7 @@ var TUIFunc func(*app.App) error
 func Execute() int {
 	root := NewRoot()
 	if err := root.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		return 1
+		return exitCode(err)
 	}
 	return 0
 }
@@ -71,7 +70,7 @@ Run with no arguments in a terminal to open the interactive TUI.`,
 		initCmd(), keygenCmd(), whoamiCmd(), teamCmd(),
 		agentCmd(), agentsAlias(), roleCmd(), bindCmd(), unbindCmd(), expireCmd(), permsCmd(),
 		catalogCmd(), credsCmd(), runCmd(), refreshCmd(), moduleCmd(), orphanCmd(),
-		secretCmd(), auditCmd(), configCmd(), syncCmd(), tuiCmd(), versionCmd(),
+		secretCmd(), auditCmd(), configCmd(), syncCmd(), doctorCmd(), tuiCmd(), versionCmd(),
 	)
 	return root
 }

@@ -515,3 +515,27 @@ func (g *GitHub) RolePermissions(spec map[string]any) []string {
 	sort.Strings(out)
 	return out
 }
+
+// Check proves, when an App is configured, that its id and private key are
+// accepted (GET /app). Fine-grained PATs live in per-role secrets, so there is
+// nothing to check for them here (module.Checker).
+func (g *GitHub) Check(env *module.Env) (string, error) {
+	a, err := g.api(env)
+	if err != nil {
+		return "", err
+	}
+	if module.Str(env.Config, "app_id") == "" {
+		return "no App configured (PAT roles are checked when bound)", nil
+	}
+	jwt, err := g.appJWT(env)
+	if err != nil {
+		return "", err
+	}
+	var app struct {
+		Slug string `json:"slug"`
+	}
+	if _, err := a.do("GET", "/app", jwt, nil, &app); err != nil {
+		return "", err
+	}
+	return "App " + app.Slug, nil
+}

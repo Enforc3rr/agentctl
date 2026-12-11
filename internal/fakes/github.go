@@ -134,6 +134,12 @@ func (g *GitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("X-OAuth-Scopes", "repo, read:org")
 		writeJSON(w, map[string]any{"login": login, "id": 42})
+	case r.Method == "GET" && r.URL.Path == "/app":
+		if err := g.verifyJWT(bearer); err != nil {
+			ghErr(w, 401, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"id": atoi(g.AppID), "slug": "agentctl-fake"})
 	case r.Method == "GET" && len(seg) == 3 && (seg[0] == "orgs" || seg[0] == "users") && seg[2] == "installation":
 		if err := g.verifyJWT(bearer); err != nil {
 			ghErr(w, 401, err.Error())

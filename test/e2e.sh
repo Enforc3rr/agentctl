@@ -231,6 +231,18 @@ s2_config() {
 		has "$out" "Role spec" "module info $m"
 	done
 	must_fail "unknown module" module info nope
+
+	# doctor: configured modules answer a cheap probe; the untrusted-then-trusted plugin loads.
+	rc=0; out=$(ac doctor 2>&1) || rc=$?
+	[ "$rc" = 0 ] || { printf '%s\n' "$out" | sed 's/^/      | /' >&2; fail "doctor exit $rc (want 0)"; }
+	has "$out" "ok    module gcp" "doctor: gcp probe ok"
+	has "$out" "ok    module github" "doctor: github probe ok"
+	has "$out" "ok    module kubernetes" "doctor: kubernetes probe ok"
+	has "$out" "ok    module echo" "doctor: plugin loads"
+	hasnt "$out" "PRIVATE KEY" "doctor prints no secrets"
+	if [ "$AWS" = 1 ]; then has "$out" "ok    module aws" "doctor: aws probe ok"; fi
+	out=$(ac doctor --json)
+	jcheck "$out" 'all(r["status"] != "fail" for r in d) and any(r["check"]=="identity" for r in d)' "doctor --json has no failures"
 }
 
 # ---------- 3. agents ----------
@@ -358,6 +370,27 @@ s4_roles() {
 	jcheck "$role" '"watch" in d["rules"][0]["verbs"] and "pods/log" in d["rules"][0]["resources"]' "Role updated in the cluster"
 	out=$(ac sync -y 2>&1)
 	has "$out" "in sync" "second sync is a no-op"
+
+	# Drift detection: sync --check is read-only and exits 2 on drift.
+	rc=0; out=$(ac sync --check 2>&1) || rc=$?
+	[ "$rc" = 0 ] || fail "sync --check exit $rc after sync (want 0): $out"
+	has "$out" "a / kube-pods: in sync" "sync --check: everything in sync, exit 0"
+	ac role update kube-pods --set 'rules=[{apiGroups: [""], resources: [pods], verbs: [get, list]}]' >/dev/null
+	rc=0; out=$(ac sync --check 2>&1) || rc=$?
+	[ "$rc" = 2 ] || fail "sync --check exit $rc after role update (want 2): $out"
+	has "$out" "agent-a / kube-pods: drift" "sync --check reports the drifted binding"
+	hasnt "$out" "error:" "drift exit has no error line"
+	out=$(ac sync --check --json) || true
+	jcheck "$out" 'any(r["agent"]=="agent-a" and r["role"]=="kube-pods" and r["status"]=="drift" and r["changes"] for r in d) and any(r["status"]=="in_sync" for r in d)' "sync --check --json statuses"
+	rc=0; ac sync --check --agent agent-c >/dev/null 2>&1 || rc=$?
+	[ "$rc" = 0 ] || fail "sync --check --agent agent-c exit $rc (want 0: it has no kube-pods)"
+	ok "sync --check --agent filter"
+	ac sync -y >/dev/null 2>&1 || fail "sync -y after drift"
+	rc=0; ac sync --check >/dev/null 2>&1 || rc=$?
+	[ "$rc" = 0 ] || fail "sync --check exit $rc after sync -y (want 0)"
+	ok "sync -y clears the drift"
+	ac role update kube-pods --set 'rules=[{apiGroups: [""], resources: [pods, pods/log], verbs: [get, list, watch]}]' >/dev/null
+	ac sync -y >/dev/null 2>&1 || fail "sync -y restoring kube-pods"
 
 	# Time-boxed binding: expires, then `expire` removes it.
 	must_fail "bind --for beyond 90 days" bind agent-c echo-read --for 91d
