@@ -258,11 +258,31 @@ func (a *App) DeleteAgent(ref string, mode DeleteMode) error {
 	return failure
 }
 
+// hasResources reports whether deleting the binding would change anything in
+// the cloud. Bindings with nothing to delete (e.g. GitHub App tokens) are not
+// kept as orphans.
+func (a *App) hasResources(st *model.State, ag *model.Agent, r *model.Role, b *model.Binding) bool {
+	m, err := a.Module(r.Module)
+	if err != nil {
+		return true
+	}
+	ch, err := m.Unbind(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State}, true)
+	if err != nil {
+		return true
+	}
+	for _, c := range ch {
+		if c.Op != "noop" && c.Op != "keep" {
+			return true
+		}
+	}
+	return false
+}
+
 // releaseBinding unbinds (mode delete) or orphans (mode keep) one binding.
 func (a *App) releaseBinding(st *model.State, ag *model.Agent, r *model.Role, b *model.Binding, mode DeleteMode) error {
 	switch mode {
 	case ModeKeep:
-		if len(b.State) > 0 {
+		if len(b.State) > 0 && a.hasResources(st, ag, r, b) {
 			st.Orphans = append(st.Orphans, &model.Orphan{
 				ID: model.NewID("or"), Module: r.Module, RoleID: r.ID, RoleName: r.Name,
 				FormerAgent: ag.Name, State: b.State, OrphanedAt: time.Now().UTC(),
@@ -584,10 +604,11 @@ func (a *App) Effective(agentRef, onlyModule string) ([]ModulePerms, error) {
 
 // Issued is the merged credentials for an agent.
 type Issued struct {
-	Env     map[string]string
-	Files   map[string]string
-	Expires *time.Time
-	Errors  []string
+	Env      map[string]string
+	Files    map[string]string
+	Expires  *time.Time
+	Errors   []string
+	Warnings []string
 }
 
 // IssueCredentials mints fresh credentials for every binding of the agent.
@@ -605,6 +626,7 @@ func (a *App) IssueCredentials(agentRef, onlyModule string) (*model.Agent, *Issu
 		"AGENTCTL_AGENT_NAME":      ag.Name,
 		"AGENTCTL_CREDENTIALS_DIR": runtime.CredDirVar,
 	}, Files: map[string]string{}}
+	from := map[string]string{} // env var -> role that set it
 	for _, b := range st.BindingsForAgent(ag.ID) {
 		r := st.RoleByID(b.RoleID)
 		if r == nil || (onlyModule != "" && r.Module != onlyModule) {
@@ -621,7 +643,11 @@ func (a *App) IssueCredentials(agentRef, onlyModule string) (*model.Agent, *Issu
 			continue
 		}
 		for k, v := range c.Env {
+			if prev, ok := is.Env[k]; ok && prev != v && from[k] != "" {
+				is.Warnings = append(is.Warnings, fmt.Sprintf("%s is set by roles %s and %s; %s wins (use the per-role files in the credentials folder for the other)", k, from[k], r.Name, r.Name))
+			}
 			is.Env[k] = v
+			from[k] = r.Name
 		}
 		for k, v := range c.Files {
 			if old, ok := is.Files[k]; ok && k == "aws-credentials" {

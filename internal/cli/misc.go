@@ -323,7 +323,10 @@ access tokens, GitHub App tokens, Kubernetes service-account tokens).
 				return err
 			}
 			for _, e := range is.Errors {
-				fmt.Fprintln(cmd.ErrOrStderr(), "warning:", e)
+				fmt.Fprintln(cmd.ErrOrStderr(), "error:", e)
+			}
+			for _, w := range is.Warnings {
+				fmt.Fprintln(cmd.ErrOrStderr(), "warning:", w)
 			}
 			dir, err := a.WriteCredentials(ag, is)
 			if err != nil {

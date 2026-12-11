@@ -1,0 +1,183 @@
+package kubernetes
+
+import (
+	"context"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/Enforc3rr/agentctl/internal/fakes"
+	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/module"
+)
+
+const (
+	saColl = "/api/v1/namespaces/team/serviceaccounts"
+	roles  = "/apis/rbac.authorization.k8s.io/v1/namespaces/team/roles"
+	rbs    = "/apis/rbac.authorization.k8s.io/v1/namespaces/team/rolebindings"
+)
+
+func setup(t *testing.T) (*fakes.Kube, *module.Env) {
+	t.Helper()
+	f := fakes.NewKube("admin")
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	kc := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := f.WriteKubeconfig(kc, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	return f, &module.Env{Ctx: context.Background(), Config: map[string]any{"kubeconfig": kc}}
+}
+
+func tgt(agent, role string, spec map[string]any) module.Target {
+	return module.Target{Agent: &model.Agent{ID: "ag_" + agent, Name: agent}, Role: &model.Role{Name: role, Module: "kubernetes", Spec: spec}}
+}
+
+func rulesSpec() map[string]any {
+	var s map[string]any
+	_ = yaml.Unmarshal([]byte(`{namespace: team, rules: [{apiGroups: [""], resources: [pods, pods/log], verbs: [get, list]}]}`), &s)
+	return s
+}
+
+func TestRulesLifecycle(t *testing.T) {
+	f, env := setup(t)
+	k := &Kube{}
+	tg := tgt("agent-a", "pod-reader", rulesSpec())
+	if err := k.ValidateRole(env, tg.Role.Spec); err != nil {
+		t.Fatal(err)
+	}
+	plan, _, err := k.Bind(env, tg, true)
+	if err != nil || len(plan) != 3 || len(f.Names(saColl)) != 0 {
+		t.Fatalf("plan %+v %v", plan, err)
+	}
+	_, st, err := k.Bind(env, tg, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(f.Names(saColl), ",") != "agentctl-agent-a" || len(f.Names(roles)) != 1 || len(f.Names(rbs)) != 1 {
+		t.Fatalf("objects: %v %v %v", f.Names(saColl), f.Names(roles), f.Names(rbs))
+	}
+	tg.State = st
+	plan, _, err = k.Bind(env, tg, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range plan {
+		if c.Op != "noop" {
+			t.Fatalf("rebind not idempotent: %+v", plan)
+		}
+	}
+	// Update the rules: Role is updated in place.
+	tg.Role.Spec["rules"] = []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"get", "list", "watch"}}}
+	if _, _, err = k.Bind(env, tg, false); err != nil {
+		t.Fatal(err)
+	}
+	eff, err := k.Effective(env, tg)
+	if err != nil || !strings.Contains(strings.Join(eff, "|"), "get,list,watch on pods (core) in ns team") {
+		t.Fatalf("effective %v %v", eff, err)
+	}
+	cr, err := k.Credentials(env, tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cr.Env["KUBECONFIG"] != "${AGENTCTL_CREDENTIALS_DIR}/kubeconfig" || !strings.Contains(cr.Files["kubeconfig"], "fake-sa-token-team-agentctl-agent-a") || !strings.Contains(cr.Files["kubeconfig"], "namespace: team") {
+		t.Fatalf("creds %+v", cr)
+	}
+	// Switch to a ClusterRole: binding is recreated, old Role deleted.
+	tg.Role.Spec = map[string]any{"namespace": "team", "cluster_role": "view"}
+	if _, st, err = k.Bind(env, tg, false); err != nil {
+		t.Fatal(err)
+	}
+	tg.State = st
+	rb := f.Get(rbs, "agentctl-agent-a-pod-reader")
+	if rb["roleRef"].(map[string]any)["kind"] != "ClusterRole" || len(f.Names(roles)) != 0 {
+		t.Fatalf("switch failed: %v roles=%v", rb["roleRef"], f.Names(roles))
+	}
+	if _, err := k.Unbind(env, tg, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Names(saColl))+len(f.Names(rbs)) != 0 {
+		t.Fatalf("leftovers %v %v", f.Names(saColl), f.Names(rbs))
+	}
+}
+
+func TestSharedServiceAccountKept(t *testing.T) {
+	f, env := setup(t)
+	k := &Kube{}
+	a := tgt("agent-a", "viewer", map[string]any{"namespace": "team", "cluster_role": "view"})
+	b := tgt("agent-a", "pod-reader", rulesSpec())
+	_, sa, err := k.Bind(env, a, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := k.Bind(env, b, false); err != nil {
+		t.Fatal(err)
+	}
+	a.State = sa
+	plan, err := k.Unbind(env, a, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Names(saColl)) != 1 || plan[len(plan)-1].Op != "keep" {
+		t.Fatalf("SA should be kept: %+v %v", plan, f.Names(saColl))
+	}
+}
+
+func TestCatalog(t *testing.T) {
+	_, env := setup(t)
+	k := &Kube{}
+	all, err := k.Catalog(env, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) < 50 {
+		t.Fatalf("catalog small: %d", len(all))
+	}
+	exec, _ := k.Catalog(env, "pods/exec create")
+	if len(exec) != 1 || exec[0].ID != "pods/exec: create" {
+		t.Fatalf("%+v", exec)
+	}
+	dep, _ := k.Catalog(env, "deployments.apps: patch")
+	if len(dep) != 1 {
+		t.Fatalf("%+v", dep)
+	}
+	view, _ := k.Catalog(env, "view")
+	found := false
+	for _, p := range view {
+		if p.Kind == "role" && p.ID == "view" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("ClusterRole view missing")
+	}
+}
+
+func TestValidate(t *testing.T) {
+	k := &Kube{}
+	for _, s := range []map[string]any{
+		{"cluster_role": "view"},
+		{"namespace": "x"},
+		{"namespace": "x", "cluster_role": "view", "rules": []any{map[string]any{"resources": []any{"pods"}, "verbs": []any{"get"}}}},
+		{"namespace": "x", "rules": []any{map[string]any{"resources": []any{"pods"}}}},
+		{"namespace": "x", "cluster_role": "view", "token_seconds": 60},
+	} {
+		if err := k.ValidateRole(nil, s); err == nil {
+			t.Errorf("%v: want error", s)
+		}
+	}
+}
+
+func TestDirectServerConfig(t *testing.T) {
+	f := fakes.NewKube("admin")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	t.Setenv("KTOK", "admin")
+	env := &module.Env{Ctx: context.Background(), Config: map[string]any{"server": srv.URL, "token_env": "KTOK"}}
+	if _, err := (&Kube{}).Catalog(env, "nodes"); err != nil {
+		t.Fatal(err)
+	}
+}

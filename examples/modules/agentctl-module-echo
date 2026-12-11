@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""agentctl-module-echo: an example agentctl plugin module (Python 3, stdlib only).
+
+agentctl runs this executable as `agentctl-module-echo <method>` and writes one
+JSON request to stdin. The plugin prints one JSON response to stdout. On
+failure it prints {"error": "..."} (exit code does not matter then).
+
+The "echo" service is fictional: binding an agent "creates" a token id, and
+credentials are a fake token derived from it. Copy this file to start a real
+module: replace the bodies of the handlers below.
+
+Install: put it on PATH or in <workspace>/modules/, and make it executable.
+"""
+import hashlib
+import json
+import sys
+
+PERMISSIONS = [
+    {"id": "echo:read", "kind": "scope", "title": "Read echoes"},
+    {"id": "echo:write", "kind": "scope", "title": "Send echoes"},
+    {"id": "echo:admin", "kind": "scope", "title": "Manage the echo service"},
+    {"id": "channels:list", "kind": "action", "title": "List channels"},
+    {"id": "channels:join", "kind": "action", "title": "Join a channel"},
+]
+KNOWN = {p["id"] for p in PERMISSIONS}
+
+
+def scopes_of(spec):
+    s = spec.get("scopes") or []
+    if isinstance(s, str):
+        s = [x.strip() for x in s.split(",") if x.strip()]
+    return s
+
+
+def info(req):
+    return {"info": {
+        "name": "echo",
+        "description": "Example plugin for a fictional echo service",
+        "config": [{"name": "endpoint", "type": "string", "description": "Echo service URL", "example": "https://echo.example.com"}],
+        "role_spec": [{"name": "scopes", "type": "[]string", "required": True,
+                       "description": "Scopes to grant", "example": "[echo:read, channels:list]"}],
+    }}
+
+
+def validate(req):
+    scopes = scopes_of(req.get("spec") or {})
+    if not scopes:
+        raise ValueError("spec.scopes is required")
+    unknown = [s for s in scopes if s not in KNOWN]
+    if unknown:
+        raise ValueError("unknown scopes: " + ", ".join(unknown) + " (see `agentctl catalog echo`)")
+    return {}
+
+
+def catalog(req):
+    q = (req.get("query") or "").lower().split()
+    out = [p for p in PERMISSIONS if all(w in (p["id"] + " " + p["title"]).lower() for w in q)]
+    return {"permissions": out}
+
+
+def target(req):
+    t = req.get("target") or {}
+    return t.get("agent") or {}, t.get("role") or {}, t.get("state") or {}
+
+
+def bind(req):
+    agent, role, state = target(req)
+    token_id = state.get("token_id") or "tok-" + hashlib.sha256(
+        (agent.get("id", "") + role.get("id", "")).encode()).hexdigest()[:10]
+    scopes = scopes_of(role.get("spec") or {})
+    if state.get("token_id"):
+        changes = [{"op": "noop", "resource": "echo token " + token_id, "detail": "scopes " + ",".join(scopes)}]
+    else:
+        changes = [{"op": "create", "resource": "echo token " + token_id, "detail": "scopes " + ",".join(scopes)}]
+    # A real module would call its API here unless req["dry_run"] is true.
+    return {"changes": changes, "state": {"token_id": token_id}}
+
+
+def unbind(req):
+    _, _, state = target(req)
+    if not state.get("token_id"):
+        return {"changes": [{"op": "noop", "resource": "nothing to delete"}]}
+    return {"changes": [{"op": "delete", "resource": "echo token " + state["token_id"]}]}
+
+
+def credentials(req):
+    agent, _, state = target(req)
+    if not state.get("token_id"):
+        raise ValueError("not bound")
+    secret = hashlib.sha256(state["token_id"].encode()).hexdigest()[:24]
+    return {"credentials": {
+        "env": {"ECHO_TOKEN": secret, "ECHO_TOKEN_FILE": "${AGENTCTL_CREDENTIALS_DIR}/echo-token"},
+        "files": {"echo-token": secret + "\n"},
+    }}
+
+
+def effective(req):
+    _, role, state = target(req)
+    return {"effective": [s + " (token " + state.get("token_id", "?") + ")" for s in scopes_of(role.get("spec") or {})]}
+
+
+HANDLERS = {"info": info, "validate": validate, "catalog": catalog, "bind": bind,
+            "unbind": unbind, "credentials": credentials, "effective": effective}
+
+
+def main():
+    method = sys.argv[1] if len(sys.argv) > 1 else ""
+    raw = sys.stdin.read()
+    try:
+        req = json.loads(raw) if raw.strip() else {}
+        if req.get("protocol", 1) != 1:
+            raise ValueError("unsupported protocol %s" % req.get("protocol"))
+        method = req.get("method") or method
+        if method not in HANDLERS:
+            raise ValueError("unknown method " + repr(method))
+        resp = HANDLERS[method](req)
+    except Exception as e:  # report every failure as JSON
+        resp = {"error": str(e)}
+    json.dump(resp, sys.stdout)
+    sys.stdout.write("\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,175 @@
+package gcp
+
+import (
+	"context"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Enforc3rr/agentctl/internal/fakes"
+	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/module"
+)
+
+func setup(t *testing.T) (*fakes.GCP, *module.Env) {
+	t.Helper()
+	f := fakes.NewGCP()
+	f.Token = "admin-tok"
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	t.Setenv("FAKE_GCP_TOKEN", "admin-tok")
+	env := &module.Env{Ctx: context.Background(), CacheDir: t.TempDir(), Config: map[string]any{
+		"project": "proj-1", "access_token_env": "FAKE_GCP_TOKEN",
+		"iam_endpoint": srv.URL, "crm_endpoint": srv.URL, "iamcredentials_endpoint": srv.URL,
+	}}
+	return f, env
+}
+
+func tgtRoles(roles ...string) module.Target {
+	rs := []any{}
+	for _, r := range roles {
+		rs = append(rs, r)
+	}
+	return module.Target{
+		Agent: &model.Agent{ID: "ag_1", Name: "agent-a"},
+		Role:  &model.Role{ID: "ro_1", Name: "bq-writer", Module: "gcp", Spec: map[string]any{"roles": rs}},
+	}
+}
+
+func TestBindLifecycle(t *testing.T) {
+	f, env := setup(t)
+	g := &GCP{}
+	tg := tgtRoles("roles/bigquery.dataEditor", "roles/storage.objectViewer")
+
+	plan, _, err := g.Bind(env, tg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan[0].Op != "create" || len(plan) != 3 {
+		t.Fatalf("plan = %+v", plan)
+	}
+	if f.SetCalls != 0 || len(f.SAs["proj-1"]) != 0 {
+		t.Fatal("dry run changed the fake")
+	}
+	_, state, err := g.Bind(env, tg, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	email := state["sa_email"]
+	if !strings.HasPrefix(email, "ag-agent-a-bq-writer@proj-1.") || !f.HasSA("proj-1", email) {
+		t.Fatalf("sa %q not created", email)
+	}
+	if got := f.Members("proj-1", "serviceAccount:"+email); strings.Join(got, ",") != "roles/bigquery.dataEditor,roles/storage.objectViewer" {
+		t.Fatalf("roles = %v", got)
+	}
+	// Idempotent: second bind changes nothing.
+	tg.State = state
+	calls := f.SetCalls
+	plan, _, err = g.Bind(env, tg, false)
+	if err != nil || f.SetCalls != calls {
+		t.Fatalf("rebind changed policy: %v %+v", err, plan)
+	}
+	// Spec change: drop storage, add pubsub.
+	tg.Role.Spec["roles"] = []any{"roles/bigquery.dataEditor", "roles/pubsub.publisher"}
+	plan, _, err = g.Bind(env, tg, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Members("proj-1", "serviceAccount:"+email); strings.Join(got, ",") != "roles/bigquery.dataEditor,roles/pubsub.publisher" {
+		t.Fatalf("after sync roles = %v (plan %+v)", got, plan)
+	}
+	eff, err := g.Effective(env, tg)
+	if err != nil || len(eff) != 3 {
+		t.Fatalf("effective = %v %v", eff, err)
+	}
+	cr, err := g.Credentials(env, tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(cr.Env["CLOUDSDK_AUTH_ACCESS_TOKEN"], "ya29.fake-") || cr.Expires == nil || cr.Env["GOOGLE_CLOUD_PROJECT"] != "proj-1" {
+		t.Fatalf("creds = %+v", cr)
+	}
+	ch, err := g.Unbind(env, tg, true)
+	if err != nil || len(ch) != 3 || !f.HasSA("proj-1", email) {
+		t.Fatalf("unbind plan %+v %v", ch, err)
+	}
+	if _, err := g.Unbind(env, tg, false); err != nil {
+		t.Fatal(err)
+	}
+	if f.HasSA("proj-1", email) || len(f.Members("proj-1", "serviceAccount:"+email)) != 0 {
+		t.Fatal("unbind left resources")
+	}
+	// The admin binding must survive.
+	if got := f.Members("proj-1", "user:admin@example.com"); len(got) != 1 {
+		t.Fatalf("admin binding lost: %v", got)
+	}
+}
+
+func TestAdoptReusesServiceAccount(t *testing.T) {
+	f, env := setup(t)
+	g := &GCP{}
+	tg := tgtRoles("roles/viewer")
+	_, state, err := g.Bind(env, tg, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := tgtRoles("roles/viewer")
+	newer.Agent = &model.Agent{ID: "ag_2", Name: "agent-b"}
+	newer.State = state
+	_, st2, err := g.Bind(env, newer, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st2["sa_email"] != state["sa_email"] || len(f.SAs["proj-1"]) != 1 {
+		t.Fatalf("adopt created a new SA: %v", f.SAs)
+	}
+}
+
+func TestCatalogPagingAndCache(t *testing.T) {
+	f, env := setup(t)
+	g := &GCP{}
+	all, err := g.Catalog(env, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != len(f.Roles)+1 { // + project custom role
+		t.Fatalf("got %d roles, want %d", len(all), len(f.Roles)+1)
+	}
+	n := len(f.Requests)
+	bq, err := g.Catalog(env, "bigquery data")
+	if err != nil || len(bq) != 2 {
+		t.Fatalf("query = %v %v", bq, err)
+	}
+	for _, r := range f.Requests[n:] {
+		if strings.HasSuffix(r, "/v1/roles") {
+			t.Fatal("predefined roles not served from cache")
+		}
+	}
+}
+
+func TestValidate(t *testing.T) {
+	g := &GCP{}
+	env := &module.Env{Config: map[string]any{}}
+	for _, s := range []map[string]any{
+		{"roles": []any{"roles/viewer"}},           // no project
+		{"project": "p", "roles": []any{}},         // no roles
+		{"project": "p", "roles": []any{"viewer"}}, // bad role
+		{"project": "p", "roles": []any{"roles/viewer"}, "token_lifetime_seconds": 5},
+	} {
+		if err := g.ValidateRole(env, s); err == nil {
+			t.Errorf("spec %v: want error", s)
+		}
+	}
+	if err := g.ValidateRole(env, map[string]any{"project": "p", "roles": []any{"roles/viewer", "projects/p/roles/custom"}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAccountID(t *testing.T) {
+	for _, c := range [][2]string{{"a", "b"}, {"very-long-agent-name-here", "very-long-role-name"}} {
+		id := accountID(c[0], c[1])
+		if !saIDRe.MatchString(id) || len(id) < 6 || len(id) > 30 {
+			t.Errorf("accountID(%q,%q) = %q", c[0], c[1], id)
+		}
+	}
+}
