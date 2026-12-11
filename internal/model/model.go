@@ -137,9 +137,15 @@ type State struct {
 	Audit    []AuditEntry      `yaml:"audit" json:"audit"`
 }
 
+// StateVersion is the state format this build writes. 2 added binding
+// expiry; a build that knows only an older format refuses to load a newer
+// one, so it can't silently drop fields it doesn't know (and with them, e.g.,
+// a binding's expiry) on its next save.
+const StateVersion = 2
+
 // New returns an empty state.
 func New() *State {
-	return &State{Version: 1, Secrets: map[string]string{}}
+	return &State{Version: StateVersion, Secrets: map[string]string{}}
 }
 
 // NewID returns a short random id with a prefix, e.g. "ag_3f9c1a2b".

@@ -55,6 +55,7 @@ bob    age1qy...
 `state.age` is one encrypted blob, so git can't merge two people's changes to it. Treat it like a lock file:
 
 - `git pull` before you change anything, and commit and push right after.
+- Everyone on the team should run the same agentctl release. The state file carries a format version; a build refuses a state written in a newer format ("upgrade agentctl") instead of loading it and dropping fields it doesn't know, such as a binding's expiry. Builds from before format 2 don't have that check, so upgrade the whole team together.
 - If a pull reports a conflict on `state.age`, keep the remote version (`git checkout --theirs state.age`), then redo your change with agentctl. Your cloud changes already happened; re-running `bind` is safe because binds are idempotent, and it records them again.
 
 ### Removing someone

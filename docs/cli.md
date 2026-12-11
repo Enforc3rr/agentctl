@@ -67,7 +67,7 @@ agentctl expire --dry-run                         # list what has expired
 agentctl expire -y                                # remove it (run this from cron or CI)
 ```
 
-`--for` and `--until` are mutually exclusive, must be in the future and at most 90 days away. Binding again with one of them renews the expiry; binding again without them leaves it as it is. `agentctl perms` and `agent show` print `expires in 3h12m` or `EXPIRED` next to the role. See [concepts](concepts.md#expiring-bindings) for what is enforced and when.
+`--for` and `--until` are mutually exclusive, must be in the future and at most 90 days away. Binding again with one of them renews the expiry, and `--permanent` removes it; binding again without them leaves it as it is. An expired binding is not renewed by a plain `bind`: pass `--for`, `--until` or `--permanent`, or remove it with `agentctl expire`. `sync` skips expired bindings. `role update` checks only permissions the update adds, so a role saved earlier with `--no-check` can still be edited. `agentctl perms` and `agent show` print `expires in 3h12m` or `EXPIRED` next to the role. See [concepts](concepts.md#expiring-bindings) for what is enforced and when.
 
 ## Credentials
 

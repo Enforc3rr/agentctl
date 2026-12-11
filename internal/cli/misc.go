@@ -504,6 +504,10 @@ func syncCmd() *cobra.Command {
 				if r == nil || ag == nil || (role != "" && r.Name != role) {
 					continue
 				}
+				if b.Expired(time.Now()) {
+					fmt.Fprintf(cmd.ErrOrStderr(), "skipping %s/%s: expired (run `agentctl expire`)\n", ag.Name, r.Name)
+					continue
+				}
 				todo = append(todo, pair{ag.Name, r.Name})
 			}
 			if len(todo) == 0 {

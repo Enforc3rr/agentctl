@@ -21,6 +21,13 @@ type UnknownPermission struct {
 // (plugins) are not checked. An error means the catalogue could not be
 // loaded: callers should warn and carry on.
 func (a *App) CheckPermissions(moduleName string, spec map[string]any) ([]UnknownPermission, error) {
+	return a.CheckNewPermissions(moduleName, nil, spec)
+}
+
+// CheckNewPermissions is CheckPermissions for an updated spec: ids already
+// in old are not checked again, so a role saved earlier (or with --no-check)
+// can still be edited. With nothing new to check the catalogue isn't loaded.
+func (a *App) CheckNewPermissions(moduleName string, old, spec map[string]any) ([]UnknownPermission, error) {
 	m, err := a.Module(moduleName)
 	if err != nil {
 		return nil, err
@@ -29,7 +36,18 @@ func (a *App) CheckPermissions(moduleName string, spec map[string]any) ([]Unknow
 	if !ok {
 		return nil, nil
 	}
-	ids := refs.RolePermissions(spec)
+	seen := map[string]bool{}
+	if old != nil {
+		for _, id := range refs.RolePermissions(old) {
+			seen[id] = true
+		}
+	}
+	var ids []string
+	for _, id := range refs.RolePermissions(spec) {
+		if !seen[id] {
+			ids = append(ids, id)
+		}
+	}
 	if len(ids) == 0 {
 		return nil, nil
 	}

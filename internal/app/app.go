@@ -457,7 +457,9 @@ func (a *App) Bind(agentRef, roleRef, adopt string) ([]module.Change, error) {
 }
 
 // BindExpiring is Bind that also sets when the binding expires. A nil
-// expires leaves an existing expiry as it is (and a new binding has none).
+// expires leaves an existing expiry as it is (and a new binding has none);
+// a zero time makes the binding permanent. Re-binding an expired binding
+// with nil expires is refused: renewing it must be a deliberate choice.
 func (a *App) BindExpiring(agentRef, roleRef, adopt string, expires *time.Time) ([]module.Change, error) {
 	var changes []module.Change
 	var failure error
@@ -465,6 +467,13 @@ func (a *App) BindExpiring(agentRef, roleRef, adopt string, expires *time.Time) 
 		ag, r, m, state, err := a.bindInputs(st, agentRef, roleRef, adopt)
 		if err != nil {
 			return err
+		}
+		if b := st.Binding(ag.ID, r.ID); b != nil && expires == nil && b.Expired(time.Now()) {
+			return fmt.Errorf("the binding %s/%s expired at %s: renew it with --for or --until, make it permanent with --permanent, or remove it with `agentctl expire`", ag.Name, r.Name, b.ExpiresAt.Format(time.RFC3339))
+		}
+		permanent := expires != nil && expires.IsZero()
+		if permanent {
+			expires = nil
 		}
 		env := a.Env(r.Module, st)
 		target := module.Target{Agent: ag, Role: r, State: state}
@@ -493,7 +502,11 @@ func (a *App) BindExpiring(agentRef, roleRef, adopt string, expires *time.Time) 
 			b.State = newState
 			b.Incomplete = false
 			detail := summarize(ch)
-			if expires != nil {
+			switch {
+			case permanent:
+				b.ExpiresAt = nil
+				detail += "; no expiry"
+			case expires != nil:
 				b.ExpiresAt = expires
 				detail += "; expires " + expires.Format(time.RFC3339)
 			}

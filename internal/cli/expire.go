@@ -61,13 +61,13 @@ func parseExpiry(forStr, until string, now time.Time) (*time.Time, error) {
 	default:
 		return nil, nil
 	}
+	at = at.UTC().Truncate(time.Second)
 	if !at.After(now) {
 		return nil, errors.New("the expiry must be in the future")
 	}
 	if at.Sub(now) > maxBindingLife {
 		return nil, errors.New("the expiry is more than 90 days away: bindings can be time-boxed for at most 90 days")
 	}
-	at = at.UTC().Truncate(time.Second)
 	return &at, nil
 }
 

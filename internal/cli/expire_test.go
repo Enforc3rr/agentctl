@@ -175,3 +175,58 @@ func TestBindForAndExpire(t *testing.T) {
 		t.Fatalf("bindings left: %+v", st.Bindings)
 	}
 }
+
+func TestDescriptionOnlyUpdateNotBlocked(t *testing.T) {
+	setup(t)
+	if _, _, err := run(t, "role", "create", "r", "-m", "clifake", "--set", "perms=[wirte]", "--no-check"); err != nil {
+		t.Fatal(err)
+	}
+	// The unknown id was saved deliberately earlier; editing the text must still work.
+	if _, _, err := run(t, "role", "update", "r", "--description", "just the text"); err != nil {
+		t.Fatalf("description-only update blocked: %v", err)
+	}
+	// A newly added unknown id is still caught.
+	if _, _, err := run(t, "role", "update", "r", "--set", "perms=[wirte, raed]"); err == nil || !strings.Contains(err.Error(), `"raed"`) || strings.Contains(err.Error(), `"wirte"`) {
+		t.Fatalf("update with a new typo: %v", err)
+	}
+}
+
+func TestRebindExpired(t *testing.T) {
+	setup(t)
+	for _, args := range [][]string{
+		{"agent", "create", "bot", "--runtime", "none"},
+		{"role", "create", "r1", "-m", "clifake", "--set", "perms=[read]"},
+		{"bind", "bot", "r1", "--for", "1h"},
+	} {
+		if _, _, err := run(t, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	ws, err := workspace.Open(os.Getenv("AGENTCTL_WORKSPACE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Minute)
+	if err := ws.Update(func(st *model.State) error {
+		st.Bindings[0].ExpiresAt = &past
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := run(t, "bind", "bot", "r1"); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("re-bind of an expired binding without --for: %v", err)
+	}
+	if _, _, err := run(t, "bind", "bot", "r1", "--permanent", "--for", "1h"); err == nil {
+		t.Fatal("--permanent with --for accepted")
+	}
+	if _, _, err := run(t, "bind", "bot", "r1", "--permanent"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := ws.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Bindings[0].ExpiresAt != nil {
+		t.Fatalf("--permanent left expiry %v", st.Bindings[0].ExpiresAt)
+	}
+}

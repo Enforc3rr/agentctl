@@ -7,7 +7,8 @@ Binding again syncs the agent with the role's current spec.
 --adopt reuses resources kept from a deleted agent (see agentctl orphan list).
 --for or --until time-boxes the binding (at most 90 days): credentials stop at
 expiry and `agentctl expire` removes the binding. Binding again with --for or
---until renews it; without them an existing expiry is left as it is.
+--until renews it, --permanent removes the expiry; without them an existing
+expiry is left as it is, and an expired binding must be renewed explicitly.
 
 ```
 agentctl bind AGENT ROLE [flags]
@@ -29,6 +30,7 @@ agentctl bind AGENT ROLE [flags]
       --adopt string   orphan id to reuse
       --dry-run        only show the plan
       --for string     expire the binding after this long (4h, 30m, 2d; max 90d)
+      --permanent      remove the binding's expiry
       --until string   expire the binding at this time (RFC3339)
 ```
 
