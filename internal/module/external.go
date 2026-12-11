@@ -208,3 +208,9 @@ func (e *External) Effective(env *Env, t Target) ([]string, error) {
 	}
 	return resp.Effective, nil
 }
+
+// Name is the plugin's module name (from its file name; runs nothing).
+func (e *External) Name() string { return e.name }
+
+// Path is the plugin executable's path.
+func (e *External) Path() string { return e.path }

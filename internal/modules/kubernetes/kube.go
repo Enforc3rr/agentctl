@@ -47,7 +47,8 @@ func (k *Kube) Info() module.Info {
 			{Name: "context", Type: "string", Description: "kubeconfig context (default: current-context)", Example: "prod-cluster"},
 			{Name: "server", Type: "string", Description: "API server URL, instead of a kubeconfig", Example: "https://10.0.0.1:6443"},
 			{Name: "token_env", Type: "string", Description: "env var holding an admin bearer token (with server)", Example: "KUBE_ADMIN_TOKEN"},
-			{Name: "token", Type: "string", Description: "admin bearer token (with server; prefer token_env)"},
+			{Name: "token_secret", Type: "string", Description: "name of an agentctl secret holding an admin bearer token (with server)", Example: "kube-admin-token"},
+			{Name: "token", Type: "string", Description: "admin bearer token in plain agentctl.yaml, which is committed: use token_secret or token_env instead"},
 			{Name: "ca_file", Type: "string", Description: "CA bundle for server"},
 			{Name: "insecure", Type: "bool", Description: "skip TLS verification (testing only)"},
 		},
@@ -139,6 +140,13 @@ func connect(env *module.Env) (*conn, error) {
 	if server := module.Str(cfg, "server"); server != "" {
 		c.server = server
 		c.token = module.Str(cfg, "token")
+		if n := module.Str(cfg, "token_secret"); n != "" && env.Secret != nil {
+			v, err := env.Secret(n)
+			if err != nil {
+				return nil, fmt.Errorf("kubernetes: token_secret: %w", err)
+			}
+			c.token = v
+		}
 		if n := module.Str(cfg, "token_env"); n != "" {
 			c.token = os.Getenv(n)
 			if c.token == "" {

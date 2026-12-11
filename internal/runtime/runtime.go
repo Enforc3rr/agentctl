@@ -97,7 +97,7 @@ func (l Local) Start(s Spec) (string, error) {
 		return "", errors.New("local agent has no command: set one with --cmd")
 	}
 	if st, _ := l.Status(a); st == model.StatusRunning {
-		return "", fmt.Errorf("agent %s is already running (pid %s)", a.Name, a.Runtime.Handle)
+		return "", fmt.Errorf("agent %s is already running (pid %s)", a.Name, strings.SplitN(a.Runtime.Handle, ":", 2)[0])
 	}
 	logf, err := os.OpenFile(filepath.Join(s.AgentDir, "agent.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -119,18 +119,36 @@ func (l Local) Start(s Spec) (string, error) {
 	}
 	pid := cmd.Process.Pid
 	_ = cmd.Process.Release()
+	// The handle carries the process start time where the OS exposes it, so a
+	// recycled pid is never mistaken for the agent (and never signalled).
+	if st := procStart(pid); st != "" {
+		return strconv.Itoa(pid) + ":" + st, nil
+	}
 	return strconv.Itoa(pid), nil
 }
 
-func (Local) Stop(a *model.Agent) error {
-	pid, err := strconv.Atoi(a.Runtime.Handle)
-	if err != nil || pid <= 0 {
-		return nil
+// localPID returns the agent's pid if that exact process is still alive.
+func localPID(handle string) (int, bool) {
+	p, start, _ := strings.Cut(handle, ":")
+	pid, err := strconv.Atoi(p)
+	if err != nil || pid <= 0 || !alive(pid) {
+		return 0, false
 	}
-	if !alive(pid) {
+	if start != "" && procStart(pid) != start {
+		return 0, false // pid reused by another process
+	}
+	return pid, true
+}
+
+func (Local) Stop(a *model.Agent) error {
+	pid, ok := localPID(a.Runtime.Handle)
+	if !ok {
 		return nil
 	}
 	if err := terminate(pid); err != nil {
+		if !alive(pid) {
+			return nil
+		}
 		return err
 	}
 	for i := 0; i < 50; i++ {
@@ -143,8 +161,7 @@ func (Local) Stop(a *model.Agent) error {
 }
 
 func (Local) Status(a *model.Agent) (string, error) {
-	pid, err := strconv.Atoi(a.Runtime.Handle)
-	if err != nil || pid <= 0 {
+	if a.Runtime.Handle == "" {
 		if a.Status == model.StatusRunning {
 			return model.StatusExited, nil
 		}
@@ -153,7 +170,7 @@ func (Local) Status(a *model.Agent) (string, error) {
 		}
 		return a.Status, nil
 	}
-	if alive(pid) {
+	if _, ok := localPID(a.Runtime.Handle); ok {
 		return model.StatusRunning, nil
 	}
 	if a.Status == model.StatusStopped {
@@ -212,6 +229,9 @@ func (d Docker) Start(s Spec) (string, error) {
 		return "", err
 	}
 	a := s.Agent
+	if st, _ := d.Status(a); st == model.StatusRunning {
+		return "", fmt.Errorf("agent %s is already running (container %s)", a.Name, a.Runtime.Handle)
+	}
 	if a.Runtime.Image == "" {
 		return "", errors.New("docker agent has no image: set one with --image")
 	}
@@ -250,6 +270,7 @@ func (d Docker) Start(s Spec) (string, error) {
 	args = append(args, "--env-file", envFile, a.Runtime.Image)
 	args = append(args, a.Runtime.Command...)
 	id, err := d.run(args...)
+	_ = os.Remove(envFile) // docker read it at run time; don't leave tokens on disk
 	if err != nil {
 		return "", err
 	}
@@ -263,7 +284,7 @@ func (d Docker) Stop(a *model.Agent) error {
 	if a.Runtime.Handle == "" {
 		return nil
 	}
-	if _, err := d.run("rm", "-f", a.Runtime.Handle); err != nil && !strings.Contains(err.Error(), "No such container") {
+	if _, err := d.run("rm", "-f", a.Runtime.Handle); err != nil && !noSuch(err) {
 		return err
 	}
 	return nil
@@ -278,7 +299,7 @@ func (d Docker) Status(a *model.Agent) (string, error) {
 	}
 	out, err := d.run("inspect", "-f", "{{.State.Status}}", a.Runtime.Handle)
 	if err != nil {
-		if strings.Contains(err.Error(), "No such") {
+		if noSuch(err) {
 			if a.Status == model.StatusStopped {
 				return model.StatusStopped, nil
 			}
@@ -326,3 +347,6 @@ func (None) Status(a *model.Agent) (string, error) {
 	return a.Status, nil
 }
 func (None) Logs(*model.Agent, string, io.Writer) error { return nil }
+
+// noSuch reports a docker "no such container/object" error (wording and case vary by version).
+func noSuch(err error) bool { return strings.Contains(strings.ToLower(err.Error()), "no such") }

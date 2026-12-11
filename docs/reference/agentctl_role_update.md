@@ -1,0 +1,24 @@
+# agentctl role update
+
+Replace a role's spec (then run `agentctl sync` to apply it to bound agents)
+
+```
+agentctl role update NAME [flags]
+```
+
+## Flags
+
+```
+      --description string   new description
+      --set stringArray      change one key=value (repeatable)
+  -f, --spec-file string     replace the whole spec from this file
+```
+
+## Global flags
+
+```
+      --json   print machine-readable JSON
+  -y, --yes    answer yes to confirmations (for scripts)
+```
+
+See also: [`agentctl role`](agentctl_role.md)

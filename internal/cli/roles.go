@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 )
@@ -34,9 +33,11 @@ func roleListCmd() *cobra.Command {
 			}
 			var rows [][]string
 			type jr struct {
-				Name, Module, Description string
-				Agents                    []string
-				Spec                      map[string]any
+				Name        string         `json:"name"`
+				Module      string         `json:"module"`
+				Description string         `json:"description,omitempty"`
+				Agents      []string       `json:"agents"`
+				Spec        map[string]any `json:"spec"`
 			}
 			var js []jr
 			for _, r := range st.Roles {
@@ -126,7 +127,7 @@ func roleUpdateCmd() *cobra.Command {
 	var sets []string
 	c := &cobra.Command{
 		Use:   "update NAME",
-		Short: "Replace a role's spec (then run `agentctl bind` again to sync bound agents)",
+		Short: "Replace a role's spec (then run `agentctl sync` to apply it to bound agents)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := openApp(cmd)
@@ -210,7 +211,7 @@ func roleShowCmd() *cobra.Command {
 			} else {
 				fmt.Fprintf(w, "Agents   %s\n", strings.Join(agents, ", "))
 			}
-			out, _ := yaml.Marshal(r.Spec)
+			out := marshalYAML(r.Spec)
 			fmt.Fprintf(w, "Spec:\n%s", indent(string(out), "  "))
 			return nil
 		},
@@ -329,8 +330,8 @@ func unbindCmd() *cobra.Command {
 						return fmt.Errorf("pass --delete-resources or --keep-resources with --yes")
 					}
 					choice, err := choose(cmd, "What should happen to the cloud resources made for this binding?", []string{
-						"delete  — remove them from the cloud",
-						"keep    — keep them as an orphan a new agent can adopt",
+						"delete: remove them from the cloud",
+						"keep  : keep them as an orphan a new agent can adopt",
 						"cancel",
 					})
 					if err != nil {

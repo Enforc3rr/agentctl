@@ -1,0 +1,228 @@
+# Writing a module
+
+A module teaches agentctl about one more place agents need access to: Slack, a database, Vault, an internal API. You can write one in any language. agentctl finds it as an executable and talks to it with one JSON request and one JSON response per call.
+
+## Finding plugins
+
+agentctl looks for executables named `agentctl-module-<name>` in:
+
+1. `<workspace>/modules/`
+2. every folder on `PATH`
+
+The first match wins. A plugin can't replace a built-in module (`aws`, `gcp`, `github`, `kubernetes`). The file must be executable.
+
+```
+$ agentctl module list
+MODULE      SOURCE                                  CONFIG          DESCRIPTION
+aws         built-in                                not configured  AWS IAM: one IAM role per agent per role, ...
+echo        /home/me/fleet/modules/agentctl-module-echo  not configured  Example plugin for a fictional echo service
+...
+```
+
+## The protocol
+
+For every call, agentctl runs:
+
+```
+agentctl-module-<name> <method>
+```
+
+writes one JSON request to the plugin's stdin, and reads one JSON response from its stdout. Anything on stderr is shown to the user if the call fails. A call has 5 minutes to finish.
+
+To report an error, print `{"error": "message"}`. The exit code is then ignored. If the plugin exits non-zero without printing an error, the call fails with its stderr.
+
+### Request
+
+Every request has the same shape. Fields that don't apply to a method are left out.
+
+```json
+{
+  "protocol": 1,
+  "method": "bind",
+  "config": { "region": "x", "secrets": ["gh-pat-bot"] },
+  "spec": { },
+  "query": "",
+  "target": {
+    "agent": {
+      "id": "ag_053e96b3",
+      "name": "reviewer",
+      "kind": "claude-code",
+      "runtime": { "type": "local", "command": ["./agent.sh"] },
+      "status": "stopped",
+      "created_at": "2026-12-11T09:57:00Z",
+      "created_by": "prateek"
+    },
+    "role": {
+      "id": "ro_1fc9decd",
+      "name": "spyrole",
+      "module": "spy",
+      "spec": { "a": 1 },
+      "created_at": "2026-12-11T10:00:41Z",
+      "created_by": "prateek"
+    },
+    "state": { }
+  },
+  "dry_run": false,
+  "secrets": { "gh-pat-bot": "ghp_..." },
+  "cache_dir": "/home/me/.cache/agentctl/spy"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `protocol` | always `1` for now. Refuse versions you don't know |
+| `method` | same as the first argument |
+| `config` | `modules.<name>` from `agentctl.yaml` |
+| `spec` | the role spec, for `validate` only |
+| `query` | the search text, for `catalog` only |
+| `target` | the agent, the role and the binding state, for `bind`, `unbind`, `credentials` and `effective` |
+| `target.state` | what your `bind` returned earlier. Empty on a first bind. On `--adopt` it is the orphan's state from a different agent |
+| `dry_run` | for `bind` and `unbind`: plan only, change nothing |
+| `secrets` | the agentctl secrets named in `config.secrets`, decrypted. Store keys with `agentctl secret set <name>` and list the names in your config |
+| `cache_dir` | a folder you may use for caches (created for you) |
+
+### Response
+
+```json
+{
+  "error": "",
+  "info": { },
+  "permissions": [ ],
+  "changes": [ ],
+  "state": { },
+  "credentials": { },
+  "effective": [ ]
+}
+```
+
+Fill in only the field for the method you handle.
+
+## Methods
+
+### info
+
+Describe the module. Called by `module list` and `module info`.
+
+```json
+{"info": {
+  "name": "echo",
+  "description": "Example plugin for a fictional echo service",
+  "config": [
+    {"name": "endpoint", "type": "string", "description": "Echo service URL", "example": "https://echo.example.com"}
+  ],
+  "role_spec": [
+    {"name": "scopes", "type": "[]string", "required": true, "description": "Scopes to grant", "example": "[echo:read, channels:list]"}
+  ]
+}}
+```
+
+The name agentctl uses always comes from the file name, whatever `info.name` says.
+
+### validate
+
+Check a role spec before it is saved (`role create`, `role update`). Return `{}` if it is fine, or an error that tells the user what to fix.
+
+### catalog
+
+List everything a role could grant. agentctl filters the list by `query` again on its side, so returning the full list every time is fine.
+
+```json
+{"permissions": [
+  {"id": "echo:read", "kind": "scope", "title": "Read echoes"},
+  {"id": "channels:join", "kind": "action", "title": "Join a channel", "description": "optional longer text"}
+]}
+```
+
+`kind` is free text; the built-in modules use `action`, `policy`, `role`, `scope` and `verb`. `agentctl catalog <module> --kind <kind>` filters on it.
+
+### bind
+
+Create what the agent needs for the role, or with `dry_run: true`, describe what you would create. Return the plan and the state to store.
+
+```json
+{
+  "changes": [{"op": "create", "resource": "echo token tok-1a2b3c", "detail": "scopes echo:read"}],
+  "state": {"token_id": "tok-1a2b3c"}
+}
+```
+
+Rules:
+
+- **Be idempotent.** `bind` runs again for `sync`, after `role update`, and after a failed apply. Read what exists, create what's missing, fix what differs, and report `noop` for what is already right.
+- **Make the dry run accurate.** Read the live state and report what a real run would do. Users approve the plan, then the real run happens.
+- **Use deterministic names.** If an apply fails halfway, the next bind should find what the first one created. Derive names from the agent and role names, not random ids.
+- **Honour `target.state`.** On adopt it names resources made for a different agent. Reuse them and update ownership tags or labels.
+- **Keep state small.** It is a string map, stored encrypted in the workspace and sent back on every later call.
+
+Ops: `create`, `attach`, `update`, `delete`, `detach`, `noop`, `keep`. A plan made only of `noop` and `keep` is applied without asking.
+
+### unbind
+
+Delete what `bind` created, or describe it with `dry_run: true`. agentctl calls the dry run when it asks the user whether to keep or delete resources, and to decide whether there is anything worth keeping: if your dry run returns only `noop` changes, no orphan is recorded.
+
+`unbind` is also used by `orphan purge`, where `target.agent.id` is empty and `target.agent.name` is the former agent's name. Work from `target.state`.
+
+Tolerate resources that are already gone.
+
+### credentials
+
+Return short-lived credentials for the binding.
+
+```json
+{"credentials": {
+  "env": {"ECHO_TOKEN": "...", "ECHO_TOKEN_FILE": "${AGENTCTL_CREDENTIALS_DIR}/echo-token"},
+  "files": {"echo-token": "...\n"},
+  "expires": "2026-12-11T11:00:00Z"
+}}
+```
+
+- `files` are written into the agent's credentials folder with mode 0600. Names must be plain file names with no slashes.
+- `${AGENTCTL_CREDENTIALS_DIR}` in env values is replaced with the folder's path as the agent sees it: a host path for local agents, `/run/agentctl` inside Docker.
+- If an agent can hold several roles of your module, also set per-role variables and files (the GitHub module uses `GITHUB_TOKEN_<ROLE>` and `github-token-<role>`). agentctl warns when two roles set the same variable to different values.
+- Prefer file-based credentials when the client can re-read them. `agentctl refresh` rewrites the files under running agents; environment variables can't change after a process starts.
+
+### effective
+
+Return human-readable lines describing what the agent can do through this binding. Read the live system if you can.
+
+```json
+{"effective": ["echo:read (token tok-1a2b3c)"]}
+```
+
+## Examples
+
+Two working plugins ship with agentctl:
+
+- [`examples/modules/agentctl-module-echo`](../examples/modules/agentctl-module-echo): Python 3, standard library only, about 120 lines. Copy it to start a new module.
+- [`examples/modules/go-plugin`](../examples/modules/go-plugin/main.go): a Go plugin with its own copies of the protocol types, so it doesn't import agentctl. Build it with `go build -o modules/agentctl-module-hello ./examples/modules/go-plugin`.
+
+Trying the echo plugin:
+
+```sh
+mkdir -p modules && cp examples/modules/agentctl-module-echo modules/
+agentctl module trust echo   # workspace plugins only run after you trust them on your machine
+agentctl module info echo
+agentctl catalog echo chan
+agentctl role create echo-reader -m echo --set 'scopes=[echo:read, channels:list]'
+agentctl bind reviewer echo-reader -y
+agentctl creds reviewer -m echo
+```
+
+Plugins written in Go can import `github.com/Enforc3rr/agentctl/internal/module` only from inside this repository (Go's internal package rule). Outside it, copy the types as the Go example does.
+
+## Testing a plugin
+
+- Call it by hand: `echo '{"protocol":1,"method":"catalog","config":{}}' | ./agentctl-module-echo catalog`.
+- Go tests in this repo run plugins through the real host code: see `internal/module/external_test.go`.
+- Run the full flow in a throwaway workspace: `AGENTCTL_IDENTITY_FILE=/tmp/id.txt agentctl init /tmp/ws`, then create, bind, creds, delete with `--keep-resources`, adopt, purge.
+- Check that a second `bind` returns only `noop`, and that `bind --dry-run` changes nothing.
+
+## Trusting workspace plugins
+
+Plugins on your `PATH` run as soon as agentctl finds them. Plugins in the workspace `modules/` folder come from the shared repo, so anyone who can push could add one. agentctl lists them as `UNTRUSTED` and refuses to run them until you read the file and run:
+
+```sh
+agentctl module trust echo
+```
+
+Trust is stored per machine in `.agentctl/trusted-modules.json` together with the file's SHA-256. If the file changes, for example after a `git pull`, it is untrusted again until you review and trust it again.

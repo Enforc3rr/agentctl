@@ -27,23 +27,23 @@ const (
 
 // Recipient is a team member who can decrypt the state.
 type Recipient struct {
-	Name string `yaml:"name"`
-	Key  string `yaml:"key"`
+	Name string `yaml:"name" json:"name"`
+	Key  string `yaml:"key" json:"key"`
 }
 
 // RuntimeConfig holds runtime defaults.
 type RuntimeConfig struct {
-	Default     string `yaml:"default,omitempty"`      // local | docker
-	DockerImage string `yaml:"docker_image,omitempty"` // default image for docker agents
+	Default     string `yaml:"default,omitempty" json:"default,omitempty"`           // local | docker
+	DockerImage string `yaml:"docker_image,omitempty" json:"docker_image,omitempty"` // default image for docker agents
 }
 
 // Config is agentctl.yaml.
 type Config struct {
-	Version    int                       `yaml:"version"`
-	Name       string                    `yaml:"name"`
-	Recipients []Recipient               `yaml:"recipients"`
-	Runtime    RuntimeConfig             `yaml:"runtime,omitempty"`
-	Modules    map[string]map[string]any `yaml:"modules,omitempty"`
+	Version    int                       `yaml:"version" json:"version"`
+	Name       string                    `yaml:"name" json:"name"`
+	Recipients []Recipient               `yaml:"recipients" json:"recipients"`
+	Runtime    RuntimeConfig             `yaml:"runtime,omitempty" json:"runtime"`
+	Modules    map[string]map[string]any `yaml:"modules,omitempty" json:"modules"`
 }
 
 // Workspace is a loaded workspace.
@@ -285,6 +285,11 @@ func (w *Workspace) Load() (*model.State, error) {
 	}
 	if st.Secrets == nil {
 		st.Secrets = map[string]string{}
+	}
+	// age encrypts but does not authenticate the writer: anyone who can push
+	// to the repo could craft a state. Reject ids that would escape local paths.
+	if err := st.Validate(); err != nil {
+		return nil, fmt.Errorf("state %s is invalid: %w", StateFile, err)
 	}
 	return st, nil
 }

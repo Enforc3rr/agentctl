@@ -20,6 +20,7 @@ import (
 type fakeModule struct {
 	mu        sync.Mutex
 	resources map[string]bool // resource name -> exists
+	failApply bool            // create the resource, then fail
 }
 
 var fake = &fakeModule{resources: map[string]bool{}}
@@ -52,6 +53,9 @@ func (f *fakeModule) Bind(_ *module.Env, t module.Target, dry bool) ([]module.Ch
 	}
 	if !dry {
 		f.resources[n] = true
+		if f.failApply {
+			return nil, nil, fmt.Errorf("injected failure")
+		}
 	}
 	return []module.Change{{Op: op, Resource: n}}, map[string]string{"resource": n}, nil
 }
@@ -279,5 +283,36 @@ func TestShortName(t *testing.T) {
 	}
 	if module.ShortName(30, "ag", "a") != "ag-a" {
 		t.Fatal("short name changed")
+	}
+}
+
+func TestPartialBindIsRecorded(t *testing.T) {
+	a := newApp(t)
+	if _, err := a.CreateAgent(CreateAgentOpts{Name: "pa", Runtime: model.Runtime{Type: "none"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CreateRole("pr", "fake", "", map[string]any{"perms": "read"}); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.failApply = true
+	fake.mu.Unlock()
+	_, err := a.Bind("pa", "pr", "")
+	fake.mu.Lock()
+	fake.failApply = false
+	fake.mu.Unlock()
+	if err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("err = %v", err)
+	}
+	st, _ := a.Load()
+	if len(st.Bindings) != 1 || !st.Bindings[0].Incomplete {
+		t.Fatalf("binding not recorded as incomplete: %+v", st.Bindings)
+	}
+	// Deleting the agent cleans up the partially created resource.
+	if err := a.DeleteAgent("pa", ModeDelete); err != nil {
+		t.Fatal(err)
+	}
+	if fake.exists("res-pa-pr") {
+		t.Fatal("partial resource leaked")
 	}
 }
