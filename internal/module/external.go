@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"time"
@@ -69,15 +70,16 @@ func Discover(dirs ...string) []*External {
 			if !strings.HasPrefix(n, ExternalPrefix) || e.IsDir() {
 				continue
 			}
-			name := strings.TrimSuffix(strings.TrimPrefix(n, ExternalPrefix), ".exe")
-			if name == "" || seen[name] {
+			name, ok := pluginName(n)
+			if !ok || seen[name] {
 				continue
 			}
 			if _, ok := Builtin(name); ok {
 				continue
 			}
 			p := filepath.Join(d, n)
-			if st, err := os.Stat(p); err != nil || st.Mode()&0o111 == 0 {
+			st, err := os.Stat(p)
+			if err != nil || (goruntime.GOOS != "windows" && st.Mode()&0o111 == 0) {
 				continue
 			}
 			seen[name] = true
@@ -86,6 +88,19 @@ func Discover(dirs ...string) []*External {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
 	return out
+}
+
+// pluginName returns the module name for a file called agentctl-module-<name>.
+// Windows has no execute bit, so there a plugin must be an .exe.
+func pluginName(file string) (string, bool) {
+	n := strings.TrimPrefix(file, ExternalPrefix)
+	if goruntime.GOOS == "windows" {
+		if !strings.EqualFold(filepath.Ext(n), ".exe") {
+			return "", false
+		}
+		n = n[:len(n)-len(".exe")]
+	}
+	return n, n != ""
 }
 
 // NewExternal wraps a plugin executable.

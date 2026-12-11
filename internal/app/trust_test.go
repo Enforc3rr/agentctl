@@ -3,11 +3,15 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestWorkspacePluginNeedsTrust(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake plugin is a shell script")
+	}
 	a := newApp(t)
 	dir := filepath.Join(a.WS.Dir, "modules")
 	if err := os.MkdirAll(dir, 0o755); err != nil {

@@ -108,7 +108,33 @@ func TestExternalAllMethods(t *testing.T) {
 	}
 }
 
+// noShellOnWindows skips tests whose fake plugin is a #!/bin/sh script.
+func noShellOnWindows(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake plugin is a shell script")
+	}
+}
+
+func TestDiscoverWindowsNeedsExe(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("windows only")
+	}
+	dir := t.TempDir()
+	for _, n := range []string{"agentctl-module-win.exe", "agentctl-module-script", "agentctl-module-batch.bat"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", "")
+	found := Discover(dir)
+	if len(found) != 1 || found[0].Name() != "win" {
+		t.Fatalf("Discover = %v", found)
+	}
+}
+
 func TestExternalSecretsPassed(t *testing.T) {
+	noShellOnWindows(t)
 	dir := t.TempDir()
 	// A plugin that echoes back the secrets it received as effective items.
 	script := "#!/bin/sh\ncat > /dev/null\necho '{\"effective\":[\"ok\"]}'\n"
@@ -126,6 +152,7 @@ func TestExternalSecretsPassed(t *testing.T) {
 }
 
 func TestExternalBadJSON(t *testing.T) {
+	noShellOnWindows(t)
 	dir := t.TempDir()
 	p := filepath.Join(dir, "agentctl-module-bad")
 	if err := os.WriteFile(p, []byte("#!/bin/sh\necho not json\n"), 0o755); err != nil {

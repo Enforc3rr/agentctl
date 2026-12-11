@@ -13,6 +13,7 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
+	"github.com/Enforc3rr/agentctl/internal/runtime"
 	"github.com/Enforc3rr/agentctl/internal/workspace"
 )
 
@@ -151,7 +152,7 @@ func TestLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	env, _ := os.ReadFile(filepath.Join(dir, "credentials.env"))
-	if !strings.Contains(string(env), "FAKE_FILE="+filepath.Join(dir, "fake")) {
+	if !strings.Contains(string(env), runtime.DotenvLine("FAKE_FILE", filepath.Join(dir, "fake"))) {
 		t.Fatalf("credentials.env not expanded:\n%s", env)
 	}
 	if err := a.DeleteRole("reader"); err == nil {
