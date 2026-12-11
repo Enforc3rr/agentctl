@@ -11,7 +11,7 @@ For agent `indexer` and role `bq-writer` in project `proj-1`:
 
 ```
 Plan: bind indexer to bq-writer
-  + create  service account ag-indexer-bq-writer@proj-1.iam.gserviceaccount.com  (project proj-1)
+  + create  service account ag-indexer--bq-writer@proj-1.iam.gserviceaccount.com  (project proj-1)
   + attach  roles/bigquery.dataEditor  (project proj-1)
 ```
 
