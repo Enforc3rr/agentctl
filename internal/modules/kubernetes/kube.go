@@ -462,12 +462,22 @@ func (c *conn) get(path string) (*object, error) {
 // checkOwner refuses to touch an existing object that this binding does not
 // own: it must carry our agent-id label, or its name must be recorded in the
 // binding's state (sync, or adopt of an orphan).
-func checkOwner(kind string, ns string, o *object, id string, recorded bool) error {
+func checkOwner(kind string, ns string, o *object, id string, recorded bool, legacyName ...string) error {
+	legacy := ""
+	if len(legacyName) > 0 {
+		legacy = legacyName[0]
+	}
 	if o == nil || recorded {
 		return nil
 	}
 	owner := o.Metadata.Labels[agentIDLabel]
 	if owner == id {
+		return nil
+	}
+	// Objects made before agent-id labels existed: accept if agentctl made
+	// them for an agent of this name. Only the per-agent ServiceAccount
+	// passes legacyName, since it is shared by all of that agent's roles.
+	if owner == "" && legacy != "" && o.Metadata.Labels[managedLabel] == "agentctl" && o.Metadata.Labels[agentLabel] == legacy {
 		return nil
 	}
 	if owner == "" {
@@ -509,7 +519,7 @@ func (k *Kube) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Cha
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := checkOwner("ServiceAccount", n.ns, sa, t.Agent.ID, t.State["service_account"] != ""); err != nil {
+	if err := checkOwner("ServiceAccount", n.ns, sa, t.Agent.ID, t.State["service_account"] != "", t.Agent.Name); err != nil {
 		return nil, nil, err
 	}
 	if sa == nil {

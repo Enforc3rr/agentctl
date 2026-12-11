@@ -332,6 +332,9 @@ access tokens, GitHub App tokens, Kubernetes service-account tokens).
 			for _, w := range is.Warnings {
 				fmt.Fprintln(cmd.ErrOrStderr(), "warning:", w)
 			}
+			if len(is.Errors) > 0 {
+				is.Partial = true // keep files of roles that failed this time
+			}
 			dir, err := a.WriteCredentials(ag, is)
 			if err != nil {
 				return err

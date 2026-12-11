@@ -211,6 +211,22 @@ func TestNameCollisionAndOwnership(t *testing.T) {
 	}
 }
 
+func TestLegacyServiceAccountAccepted(t *testing.T) {
+	f, env := setup(t)
+	k := &Kube{}
+	// A ServiceAccount made before agent-id labels existed, for this agent name.
+	f.Put(saColl, "agentctl-agent-a", map[string]any{"metadata": map[string]any{"labels": map[string]any{managedLabel: "agentctl", agentLabel: "agent-a"}}})
+	tg := tgt("agent-a", "pod-reader", rulesSpec())
+	if _, _, err := k.Bind(env, tg, true); err != nil {
+		t.Fatalf("legacy SA refused: %v", err)
+	}
+	// Same legacy labels but another agent name: refused.
+	f.Put(saColl, "agentctl-agent-a", map[string]any{"metadata": map[string]any{"labels": map[string]any{managedLabel: "agentctl", agentLabel: "someone-else"}}})
+	if _, _, err := k.Bind(env, tg, true); err == nil {
+		t.Fatal("foreign legacy SA accepted")
+	}
+}
+
 func mustSpec(t *testing.T, tg module.Target) *spec {
 	t.Helper()
 	sp, err := parseSpec(tg.Role.Spec)

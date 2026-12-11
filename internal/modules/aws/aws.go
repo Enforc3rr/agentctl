@@ -135,6 +135,9 @@ func ctxOf(env *module.Env) context.Context {
 }
 
 func (s settings) baseConfig(ctx context.Context) (sdk.Config, error) {
+	if err := module.CheckEndpoint("modules.aws.endpoint", s.Endpoint); err != nil {
+		return sdk.Config{}, err
+	}
 	opts := []func(*config.LoadOptions) error{config.WithRegion(s.Region)}
 	if s.Profile != "" {
 		opts = append(opts, config.WithSharedConfigProfile(s.Profile))

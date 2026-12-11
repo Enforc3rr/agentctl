@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -383,10 +384,20 @@ func AgentBaseEnv(environ []string) []string {
 }
 
 func baseEnvAllowed(k string) bool {
-	switch strings.ToUpper(k) {
+	u := k
+	if goruntime.GOOS == "windows" {
+		u = strings.ToUpper(k) // Windows env names are case-insensitive ("Path")
+	} else if strings.HasSuffix(strings.ToLower(k), "_proxy") {
+		u = strings.ToUpper(k) // http_proxy and friends are lowercase by convention
+	}
+	switch u {
 	case "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TZ", "TMPDIR",
-		"SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY":
-		return k == strings.ToUpper(k) || strings.HasSuffix(strings.ToUpper(k), "_PROXY")
+		"SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+		"XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+		// Windows essentials
+		"SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+		"TEMP", "TMP", "PROGRAMDATA", "PROGRAMFILES", "HOMEDRIVE", "HOMEPATH", "USERNAME":
+		return true
 	}
 	return strings.HasPrefix(k, "LC_")
 }
