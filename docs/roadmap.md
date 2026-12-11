@@ -1,0 +1,47 @@
+# Roadmap
+
+## Phase 1 (done)
+
+- Registry of agents, roles, bindings and orphans in an age-encrypted workspace that a team shares through git
+- Sandboxes: local process, Docker container, or none
+- Built-in modules for AWS, GCP, GitHub and Kubernetes; plugins in any language
+- Plan before every change; ask on every delete whether to keep or delete cloud resources; adopt or purge kept resources
+- Short-lived credentials, refreshed in place for running agents
+- Searchable permission catalogue per module
+- TUI and scriptable commands with `--json`
+- Audit log
+
+## Phase 2: clock-in and chat
+
+Phase 2 makes agents report to agentctl and lets you talk to them.
+
+### Clock-in (heartbeats)
+
+Today agentctl knows whether an agent's process or container is up, but not whether the agent is doing anything. In Phase 2 each agent clocks in:
+
+- `agentctl serve` runs a small control server (a Unix socket for local agents, a TCP port with TLS for remote and Docker agents).
+- When an agent starts, it gets two more variables: `AGENTCTL_CONTROL_URL` and `AGENTCTL_AGENT_TOKEN`, a per-agent token written into its credentials folder like any other credential.
+- The agent, or a tiny wrapper around it, sends a heartbeat every N seconds: `{agent_id, state: idle|working|blocked, task, timestamp}`. The token proves which agent is calling, so one agent can't clock in as another.
+- agentctl keeps the last heartbeat per agent and shows it in `agentctl agents` and the TUI: active, idle for 12 minutes, missed 3 heartbeats, and so on.
+- Heartbeats go to a per-machine store under `.agentctl/`. They change too often for the shared encrypted state; only events worth auditing (first clock-in, agent went silent) are written to the audit log.
+
+The pieces Phase 1 already puts in place for this:
+
+- Every agent has a stable `AGENTCTL_AGENT_ID` that never changes, even if its name is reused later.
+- Every agent has a private credentials folder (`AGENTCTL_CREDENTIALS_DIR`, mounted read-only at `/run/agentctl` in Docker) where the control token will go.
+- `agentctl refresh` already rewrites credentials under running agents, so rotating the control token follows the same path.
+
+### Chat
+
+- The same control channel carries messages both ways. From the TUI, open an agent and press a key to get a conversation pane; from the command line, `agentctl chat <agent>`.
+- For Claude Code agents, a wrapper passes messages to the session and streams replies back. Other agents implement a small message protocol (newline-delimited JSON over the control connection), with a reference client in Go and Python.
+- Conversations are stored per machine, not in the shared state.
+
+### Also planned
+
+- Create agents and roles from the TUI.
+- Drift detection: `agentctl sync --check` reports cloud resources that no longer match their role without changing anything.
+- A database backend for teams that outgrow a single encrypted file.
+- More modules as plugins: Slack, Vault, Postgres roles, Azure.
+
+Ideas and pull requests are welcome; see [CONTRIBUTING.md](../CONTRIBUTING.md).

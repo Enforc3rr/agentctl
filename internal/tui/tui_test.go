@@ -44,7 +44,11 @@ func setup(t *testing.T) *app.App {
 	if err := os.WriteFile(filepath.Join(dir, "modules", "agentctl-module-echo"), data, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return &app.App{WS: ws, Ctx: context.Background()}
+	a := &app.App{WS: ws, Ctx: context.Background()}
+	if _, err := a.TrustModule("echo"); err != nil {
+		t.Fatal(err)
+	}
+	return a
 }
 
 func mustAgent(t *testing.T, a *app.App, name, rt string) {

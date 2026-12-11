@@ -1,0 +1,19 @@
+# agentctl team remove
+
+Remove a member and re-encrypt without them
+
+Re-encrypts the state without this member. They can still read old copies
+from git history, so rotate any secrets they could see (agentctl secret set).
+
+```
+agentctl team remove NAME
+```
+
+## Global flags
+
+```
+      --json   print machine-readable JSON
+  -y, --yes    answer yes to confirmations (for scripts)
+```
+
+See also: [`agentctl team`](agentctl_team.md)

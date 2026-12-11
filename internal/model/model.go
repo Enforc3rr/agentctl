@@ -64,12 +64,14 @@ type Role struct {
 // Binding joins an agent to a role. State is what the module created for it
 // (for example the ARN of the IAM role made for this agent).
 type Binding struct {
-	ID        string            `yaml:"id" json:"id"`
-	AgentID   string            `yaml:"agent_id" json:"agent_id"`
-	RoleID    string            `yaml:"role_id" json:"role_id"`
-	State     map[string]string `yaml:"state,omitempty" json:"state,omitempty"`
-	CreatedAt time.Time         `yaml:"created_at" json:"created_at"`
-	CreatedBy string            `yaml:"created_by" json:"created_by"`
+	ID      string            `yaml:"id" json:"id"`
+	AgentID string            `yaml:"agent_id" json:"agent_id"`
+	RoleID  string            `yaml:"role_id" json:"role_id"`
+	State   map[string]string `yaml:"state,omitempty" json:"state,omitempty"`
+	// Incomplete is set when an apply failed partway; bind again to finish.
+	Incomplete bool      `yaml:"incomplete,omitempty" json:"incomplete,omitempty"`
+	CreatedAt  time.Time `yaml:"created_at" json:"created_at"`
+	CreatedBy  string    `yaml:"created_by" json:"created_by"`
 }
 
 // Orphan is a cloud resource kept after its agent was deleted or unbound.
@@ -301,4 +303,55 @@ func ParseKV(pairs []string) (map[string]string, error) {
 		out[k] = v
 	}
 	return out, nil
+}
+
+// ValidID reports whether id looks like one NewID makes ("ag_0123abcd").
+func ValidID(id string) bool {
+	p, h, ok := strings.Cut(id, "_")
+	if !ok || len(p) < 2 || len(p) > 3 || len(h) != 8 {
+		return false
+	}
+	for _, r := range p {
+		if r < 'a' || r > 'z' {
+			return false
+		}
+	}
+	for _, r := range h {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// Validate checks ids and names, which are used in local file paths and
+// cloud resource names.
+func (s *State) Validate() error {
+	for _, a := range s.Agents {
+		if !ValidID(a.ID) {
+			return fmt.Errorf("agent %q has a malformed id %q", a.Name, a.ID)
+		}
+		if err := ValidName(a.Name); err != nil {
+			return fmt.Errorf("agent %s: %w", a.ID, err)
+		}
+	}
+	for _, r := range s.Roles {
+		if !ValidID(r.ID) {
+			return fmt.Errorf("role %q has a malformed id %q", r.Name, r.ID)
+		}
+		if err := ValidName(r.Name); err != nil {
+			return fmt.Errorf("role %s: %w", r.ID, err)
+		}
+	}
+	for _, b := range s.Bindings {
+		if !ValidID(b.ID) || !ValidID(b.AgentID) || !ValidID(b.RoleID) {
+			return fmt.Errorf("binding %q has a malformed id", b.ID)
+		}
+	}
+	for _, o := range s.Orphans {
+		if !ValidID(o.ID) {
+			return fmt.Errorf("orphan has a malformed id %q", o.ID)
+		}
+	}
+	return nil
 }

@@ -1,0 +1,19 @@
+# agentctl orphan
+
+Cloud resources kept from deleted agents
+
+Aliases: orphans
+
+## Global flags
+
+```
+      --json   print machine-readable JSON
+  -y, --yes    answer yes to confirmations (for scripts)
+```
+
+## Subcommands
+
+- [`agentctl orphan list`](agentctl_orphan_list.md) List kept resources that a new agent can adopt
+- [`agentctl orphan purge`](agentctl_orphan_purge.md) Delete an orphan's cloud resources
+
+See also: [`agentctl`](agentctl.md)

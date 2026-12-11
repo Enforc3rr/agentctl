@@ -1,0 +1,87 @@
+# GCP module
+
+Each binding creates a service account for one agent and grants it the role's IAM roles on a project. Agents get short-lived access tokens for that service account through the IAM Credentials API, so nobody downloads a service account key.
+
+## What a binding creates
+
+For agent `indexer` and role `bq-writer` in project `proj-1`:
+
+- Service account `ag-indexer-bq-writer@proj-1.iam.gserviceaccount.com`. Account ids must be 6 to 30 characters, so long names are cut and given a hash suffix.
+- A member `serviceAccount:<email>` in the project IAM policy, for each role in the spec. The policy is read and written with its etag, so concurrent edits by others are not lost. On a later sync, roles that left the spec are removed from the member.
+
+```
+Plan: bind indexer to bq-writer
+  + create  service account ag-indexer-bq-writer@proj-1.iam.gserviceaccount.com  (project proj-1)
+  + attach  roles/bigquery.dataEditor  (project proj-1)
+```
+
+The binding state holds `project` and `sa_email`.
+
+Unbinding with `--delete-resources` removes the member from every binding in the project policy and deletes the service account. Adopting an orphan reuses the same service account, so grants made to it elsewhere (a bucket ACL, a dataset) still apply.
+
+## Configuration
+
+| Key | Description |
+|---|---|
+| `project` | default project id for roles that don't set one |
+| `access_token_env` | name of an env var holding an access token to use instead of Application Default Credentials (useful in CI and tests) |
+| `iam_endpoint` | IAM API base URL (default `https://iam.googleapis.com`) |
+| `crm_endpoint` | Cloud Resource Manager base URL (default `https://cloudresourcemanager.googleapis.com`) |
+| `iamcredentials_endpoint` | IAM Credentials base URL (default `https://iamcredentials.googleapis.com`) |
+
+Without `access_token_env`, agentctl uses Application Default Credentials (`gcloud auth application-default login`, `GOOGLE_APPLICATION_CREDENTIALS`, or the metadata server) with the `cloud-platform` scope.
+
+```sh
+agentctl config set modules.gcp.project my-project
+```
+
+## Role spec
+
+| Key | Type | Description |
+|---|---|---|
+| `project` | string | project to grant roles in (default: the config project) |
+| `roles` | []string | IAM roles to grant, predefined (`roles/...`) or custom (`projects/<p>/roles/<r>`). Required |
+| `token_lifetime_seconds` | int | access token lifetime, default 3600. Values above 3600 need the `iam.allowServiceAccountCredentialLifetimeExtension` org policy |
+
+```sh
+agentctl role create bq-writer -m gcp --set 'roles=[roles/bigquery.dataEditor, roles/bigquery.jobUser]'
+agentctl role create gcs-reader -m gcp --set project=data-lake --set 'roles=[roles/storage.objectViewer]'
+```
+
+## Catalogue
+
+`agentctl catalog gcp <query>` lists every predefined IAM role (`roles.list`), plus the custom roles of the configured project. The list is cached for 7 days.
+
+```
+$ agentctl catalog gcp bigquery --limit 3
+PERMISSION                 KIND  DESCRIPTION
+roles/bigquery.dataEditor  role  BigQuery Data Editor
+roles/bigquery.dataViewer  role  BigQuery Data Viewer
+roles/bigquery.jobUser     role  BigQuery Job User
+```
+
+## Credentials
+
+agentctl calls `generateAccessToken` on the agent's service account and gives the agent:
+
+| Variable | Value |
+|---|---|
+| `CLOUDSDK_AUTH_ACCESS_TOKEN` | the token (read by `gcloud`) |
+| `GOOGLE_OAUTH_ACCESS_TOKEN` | the token (read by Terraform and some client libraries) |
+| `GOOGLE_CLOUD_PROJECT`, `CLOUDSDK_CORE_PROJECT` | the role's project |
+
+The token is also written to `gcp-access-token` in the credentials folder.
+
+## Permissions agentctl needs
+
+The identity agentctl runs as needs, on each project it manages:
+
+- `roles/iam.serviceAccountAdmin` to create and delete service accounts;
+- `roles/resourcemanager.projectIamAdmin` to read and change the project IAM policy;
+- `roles/iam.serviceAccountTokenCreator` to mint tokens for the agents' service accounts. You can grant this on the project or on each agent service account.
+
+The IAM, Cloud Resource Manager and IAM Credentials APIs must be enabled on the project.
+
+## Trying it locally
+
+`fakecloud --gcp 127.0.0.1:9101` imitates the three APIs. Set the three endpoint keys to that URL and `access_token_env` to any variable that holds a value. See [getting-started.md](../getting-started.md).

@@ -1,0 +1,22 @@
+# agentctl role
+
+Reusable permission bundles that can be bound to any agent
+
+Aliases: roles
+
+## Global flags
+
+```
+      --json   print machine-readable JSON
+  -y, --yes    answer yes to confirmations (for scripts)
+```
+
+## Subcommands
+
+- [`agentctl role create`](agentctl_role_create.md) Create a role from a spec file or --set pairs
+- [`agentctl role delete`](agentctl_role_delete.md) Delete a role that no agent is bound to
+- [`agentctl role list`](agentctl_role_list.md) List roles
+- [`agentctl role show`](agentctl_role_show.md) Show a role's spec and the agents bound to it
+- [`agentctl role update`](agentctl_role_update.md) Replace a role's spec (then run `agentctl sync` to apply it to bound agents)
+
+See also: [`agentctl`](agentctl.md)

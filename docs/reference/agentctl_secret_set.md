@@ -1,0 +1,23 @@
+# agentctl secret set
+
+Store a secret read from stdin (or typed at a hidden prompt)
+
+```
+agentctl secret set NAME
+```
+
+## Examples
+
+```
+  agentctl secret set github-app-key < app.private-key.pem
+  agentctl secret set gh-pat-bot
+```
+
+## Global flags
+
+```
+      --json   print machine-readable JSON
+  -y, --yes    answer yes to confirmations (for scripts)
+```
+
+See also: [`agentctl secret`](agentctl_secret.md)

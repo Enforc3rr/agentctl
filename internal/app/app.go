@@ -52,9 +52,7 @@ func (a *App) Load() (*model.State, error) { return a.WS.Load() }
 func (a *App) Modules() []module.Module {
 	var out []module.Module
 	out = append(out, module.Builtins()...)
-	for _, e := range module.Discover(filepath.Join(a.WS.Dir, "modules")) {
-		out = append(out, e)
-	}
+	out = append(out, a.externals()...)
 	sort.Slice(out, func(i, j int) bool { return out[i].Info().Name < out[j].Info().Name })
 	return out
 }
@@ -64,8 +62,8 @@ func (a *App) Module(name string) (module.Module, error) {
 	if m, ok := module.Builtin(name); ok {
 		return m, nil
 	}
-	for _, e := range module.Discover(filepath.Join(a.WS.Dir, "modules")) {
-		if e.Info().Name == name {
+	for _, e := range a.externals() {
+		if e.(interface{ Name() string }).Name() == name {
 			return e, nil
 		}
 	}
@@ -447,18 +445,38 @@ func (a *App) bindInputs(st *model.State, agentRef, roleRef, adopt string) (*mod
 // Bind applies the binding (idempotent: re-binding syncs it).
 func (a *App) Bind(agentRef, roleRef, adopt string) ([]module.Change, error) {
 	var changes []module.Change
+	var failure error
 	err := a.WS.Update(func(st *model.State) error {
 		ag, r, m, state, err := a.bindInputs(st, agentRef, roleRef, adopt)
 		if err != nil {
 			return err
 		}
-		ch, newState, err := m.Bind(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: state}, false)
+		env := a.Env(r.Module, st)
+		target := module.Target{Agent: ag, Role: r, State: state}
+		ch, newState, err := m.Bind(env, target, false)
 		if err != nil {
-			return err
+			if st.Binding(ag.ID, r.ID) != nil {
+				return err
+			}
+			// The apply may have created some resources before failing.
+			// Record the binding with the state a plan reports now, so a
+			// retry finishes it and unbind/delete can clean it up.
+			_, partial, perr := m.Bind(env, target, true)
+			if perr != nil || len(partial) == 0 {
+				return err
+			}
+			st.Bindings = append(st.Bindings, &model.Binding{ID: model.NewID("bi"), AgentID: ag.ID, RoleID: r.ID, State: partial, Incomplete: true, CreatedAt: time.Now().UTC(), CreatedBy: a.Actor()})
+			if adopt != "" {
+				st.RemoveOrphan(adopt)
+			}
+			st.Log(a.Actor(), "bind.failed", ag.Name+"/"+r.Name, err.Error())
+			failure = fmt.Errorf("%w\nthe binding is recorded as incomplete: run `agentctl bind %s %s` again to finish it, or unbind it", err, ag.Name, r.Name)
+			return nil
 		}
 		changes = ch
 		if b := st.Binding(ag.ID, r.ID); b != nil {
 			b.State = newState
+			b.Incomplete = false
 			st.Log(a.Actor(), "bind.sync", ag.Name+"/"+r.Name, summarize(ch))
 			return nil
 		}
@@ -471,6 +489,9 @@ func (a *App) Bind(agentRef, roleRef, adopt string) ([]module.Change, error) {
 		st.Log(a.Actor(), "bind", ag.Name+"/"+r.Name, detail)
 		return nil
 	})
+	if err == nil {
+		err = failure
+	}
 	return changes, err
 }
 
@@ -591,6 +612,13 @@ func (a *App) Effective(agentRef, onlyModule string) ([]ModulePerms, error) {
 		if err != nil {
 			mp.Error = err.Error()
 		}
+		if b.Incomplete {
+			msg := fmt.Sprintf("binding incomplete (an apply failed partway): run `agentctl bind %s %s` again", ag.Name, r.Name)
+			if mp.Error != "" {
+				msg += "; " + mp.Error
+			}
+			mp.Error = msg
+		}
 		out = append(out, mp)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -643,6 +671,10 @@ func (a *App) IssueCredentials(agentRef, onlyModule string) (*model.Agent, *Issu
 			continue
 		}
 		for k, v := range c.Env {
+			if !runtime.ValidEnvKey(k) {
+				is.Errors = append(is.Errors, fmt.Sprintf("%s/%s: invalid environment variable name %q", r.Module, r.Name, k))
+				continue
+			}
 			if prev, ok := is.Env[k]; ok && prev != v && from[k] != "" {
 				is.Warnings = append(is.Warnings, fmt.Sprintf("%s is set by roles %s and %s; %s wins (use the per-role files in the credentials folder for the other)", k, from[k], r.Name, r.Name))
 			}
@@ -670,14 +702,27 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 		return "", err
 	}
 	credDir := filepath.Join(agentDir, "credentials")
-	if err := os.MkdirAll(credDir, 0o700); err != nil {
+	// Docker agents may run as a non-root user, so the mounted folder must be
+	// readable by everyone inside the container. On the host it stays private:
+	// the agent folder above it is 0700.
+	dirMode, fileMode := os.FileMode(0o700), os.FileMode(0o600)
+	if ag.Runtime.Type == "docker" {
+		dirMode, fileMode = 0o755, 0o644
+	}
+	if err := os.MkdirAll(credDir, dirMode); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(agentDir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(credDir, dirMode); err != nil {
 		return "", err
 	}
 	for name, content := range is.Files {
-		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." || name == "credentials.env" {
 			return "", fmt.Errorf("module returned unsafe file name %q", name)
 		}
-		if err := os.WriteFile(filepath.Join(credDir, name), []byte(content), 0o600); err != nil {
+		if err := writeAtomic(filepath.Join(credDir, name), []byte(content), fileMode); err != nil {
 			return "", err
 		}
 	}
@@ -687,13 +732,34 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 	}
 	env := runtime.ExpandEnv(is.Env, rt.CredDir(agentDir))
 	var b strings.Builder
-	for _, kv := range runtime.EnvList(env) {
-		b.WriteString(kv + "\n")
+	for _, k := range runtime.SortedKeys(env) {
+		b.WriteString(runtime.DotenvLine(k, env[k]) + "\n")
 	}
-	if err := os.WriteFile(filepath.Join(credDir, "credentials.env"), []byte(b.String()), 0o600); err != nil {
+	if err := writeAtomic(filepath.Join(credDir, "credentials.env"), []byte(b.String()), fileMode); err != nil {
 		return "", err
 	}
 	return credDir, nil
+}
+
+// writeAtomic replaces path so a running agent never reads a half-written file.
+func writeAtomic(path string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // StartAgent issues credentials, writes them, and starts the agent's sandbox.

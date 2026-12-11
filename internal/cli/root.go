@@ -269,3 +269,13 @@ func normalize(v any) any {
 	}
 	return v
 }
+
+// marshalYAML renders v as YAML with 2-space indentation.
+func marshalYAML(v any) []byte {
+	var b strings.Builder
+	enc := yaml.NewEncoder(&b)
+	enc.SetIndent(2)
+	_ = enc.Encode(v)
+	_ = enc.Close()
+	return []byte(b.String())
+}

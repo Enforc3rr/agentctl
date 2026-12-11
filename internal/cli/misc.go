@@ -17,6 +17,7 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/module"
 	"github.com/Enforc3rr/agentctl/internal/runtime"
 	"github.com/Enforc3rr/agentctl/internal/workspace"
 )
@@ -276,6 +277,9 @@ func catalogCmd() *cobra.Command {
 				perms = perms[:limit]
 			}
 			if g.json {
+				if perms == nil {
+					perms = []module.Permission{}
+				}
 				return printJSON(cmd.OutOrStdout(), perms)
 			}
 			var rows [][]string
@@ -332,12 +336,11 @@ access tokens, GitHub App tokens, Kubernetes service-account tokens).
 			if err != nil {
 				return err
 			}
-			rt, _ := runtime.Get(ag.Runtime.Type)
-			credDir := dir
-			if rt != nil && ag.Runtime.Type == "docker" && !write {
-				credDir = dir // host view for printing
+			// Printed values use the host path, also for docker agents.
+			env := runtime.ExpandEnv(is.Env, dir)
+			if g.json {
+				format = "json"
 			}
-			env := runtime.ExpandEnv(is.Env, credDir)
 			if write {
 				fmt.Fprintf(cmd.OutOrStdout(), "Wrote credentials to %s\n", dir)
 				return nil
@@ -346,8 +349,8 @@ access tokens, GitHub App tokens, Kubernetes service-account tokens).
 			case "json":
 				return printJSON(cmd.OutOrStdout(), map[string]any{"env": env, "files": keys(is.Files), "dir": dir, "expires": is.Expires})
 			case "dotenv":
-				for _, kv := range runtime.EnvList(env) {
-					fmt.Fprintln(cmd.OutOrStdout(), kv)
+				for _, k := range sortedKeys(env) {
+					fmt.Fprintln(cmd.OutOrStdout(), runtime.DotenvLine(k, env[k]))
 				}
 			default:
 				for _, k := range sortedKeys(env) {
@@ -541,6 +544,27 @@ func syncCmd() *cobra.Command {
 func moduleCmd() *cobra.Command {
 	c := &cobra.Command{Use: "module", Aliases: []string{"modules"}, Short: "List modules and see their config and role spec"}
 	c.AddCommand(&cobra.Command{
+		Use:   "trust NAME",
+		Short: "Allow a plugin from the workspace modules/ folder to run on this machine",
+		Long: `Plugins in <workspace>/modules/ come from the shared repo, so they do not run
+until you have read them and trusted them on this machine. Trust is stored
+per machine (.agentctl/trusted-modules.json) with the file's SHA-256; if the
+file changes (for example after a git pull) you must trust it again.
+Plugins installed on your PATH are always trusted.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			h, err := a.TrustModule(args[0])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Trusted plugin %s (sha256 %s) on this machine.\n", args[0], h[:16])
+			return nil
+		},
+	}, &cobra.Command{
 		Use:   "list",
 		Short: "List built-in and plugin modules",
 		Args:  cobra.NoArgs,
@@ -821,7 +845,7 @@ func configCmd() *cobra.Command {
 			if g.json {
 				return printJSON(cmd.OutOrStdout(), a.WS.Config)
 			}
-			out, _ := yaml.Marshal(a.WS.Config)
+			out := marshalYAML(a.WS.Config)
 			_, err = cmd.OutOrStdout().Write(out)
 			return err
 		},

@@ -1,0 +1,98 @@
+# Runtimes and credentials
+
+Each agent has a runtime that says where it runs. Set it with `agent create --runtime`. The workspace default is `runtime.default` in `agentctl.yaml` (`local` after `init`).
+
+```sh
+agentctl config set runtime.default docker
+agentctl config set runtime.docker_image node:22
+```
+
+## local
+
+The agent runs as a detached process on the machine where you run `agent start`.
+
+```sh
+agentctl agent create indexer --runtime local --cmd python3,indexer.py --workdir /srv/indexer
+agentctl agent create summarizer -- python3 -c "print('a, b')"
+```
+
+- `--cmd` takes a comma-separated list. To pass arguments that contain commas or quotes, put the command after `--` instead.
+- The process starts in `--workdir`, or in the folder you ran `agent start` from.
+- Output goes to `.agentctl/agents/<id>/agent.log`; read it with `agentctl agent logs <name>`.
+- The process gets your environment, then the agent's `--env` values, then its credentials.
+- `agent stop` sends SIGTERM to the process group, waits up to 5 seconds, then sends SIGKILL.
+- The process belongs to this machine. Another teammate running `agentctl agents` sees the status recorded in the shared state, not a live one.
+
+The local runtime gives no isolation beyond the separate credentials: the agent runs as your OS user and can read your files. Use Docker when that matters.
+
+## docker
+
+One container per agent, through the `docker` CLI (set `AGENTCTL_DOCKER` to use `podman` or another compatible binary).
+
+```sh
+agentctl agent create reviewer --runtime docker --image node:22 \
+  -- npx -y @anthropic-ai/claude-code -p "review open PRs"
+```
+
+`agent start` runs:
+
+```
+docker run -d --name agentctl-<name>-<id> \
+  --label agentctl.agent=<id> --label agentctl.name=<name> \
+  --restart unless-stopped \
+  -v <workspace>/.agentctl/agents/<id>/credentials:/run/agentctl:ro \
+  --env-file <temporary file, deleted after start> \
+  <image> <command...>
+```
+
+- Credentials are mounted read-only at `/run/agentctl`. Env values that point at credential files use that path.
+- Environment values go through an env file, so tokens don't appear on the `docker run` command line or in `ps`. The file is deleted once Docker has read it. Anyone who can run `docker inspect` on the container can still read its environment, as with any container.
+- `agent stop` and `agent delete` remove the container.
+- Containers use Docker's default bridge network. If a module endpoint points at `127.0.0.1` (an emulator on the host), the container can't reach it.
+
+## none
+
+For agents that run somewhere agentctl doesn't control: a CI job, a server, a teammate's laptop. `agent start` refuses; the agent gets credentials with:
+
+```sh
+eval "$(agentctl creds ci-bot)"          # shell exports
+agentctl creds ci-bot --format dotenv     # KEY=VALUE lines
+agentctl creds ci-bot --format json       # env, file names, folder, expiry
+agentctl run ci-bot -- ./deploy.sh        # one command with the credentials
+```
+
+## The credentials folder
+
+Every time credentials are issued, agentctl writes them to `.agentctl/agents/<agent-id>/credentials/` (mode 0700, files 0600):
+
+| File | Written by |
+|---|---|
+| `credentials.env` | always: every variable, as KEY=VALUE |
+| `aws-credentials` | aws: one profile per AWS role |
+| `gcp-access-token` | gcp |
+| `github-token`, `github-token-<role>` | github |
+| `kubeconfig` | kubernetes |
+| anything else | plugins |
+
+Every agent also gets:
+
+| Variable | Value |
+|---|---|
+| `AGENTCTL_AGENT_ID` | the agent's id |
+| `AGENTCTL_AGENT_NAME` | the agent's name |
+| `AGENTCTL_CREDENTIALS_DIR` | the folder, as the agent sees it |
+
+`agent stop` deletes the folder. `agent delete` deletes the agent's whole local folder.
+
+## Refreshing credentials
+
+Credentials are short-lived: one hour by default for AWS, GCP and GitHub App tokens, and `token_seconds` for Kubernetes. A long-running agent needs new ones before they expire.
+
+```sh
+agentctl refresh                 # once, for every running agent
+agentctl refresh --every 15m     # keep going
+```
+
+`refresh` rewrites the credential files of every running agent. Clients that read credentials from files pick up the new ones: AWS SDKs re-read the shared credentials file, and `kubectl` reads the kubeconfig on each call. Environment variables can't change inside a running process, so prefer the file forms (`AWS_SHARED_CREDENTIALS_FILE`, `KUBECONFIG`, `$AGENTCTL_CREDENTIALS_DIR/github-token`) in long-running agents.
+
+Run `agentctl refresh --every 15m` under systemd, launchd or a terminal multiplexer on the machine that runs the agents. Restarting an agent (`agent stop` then `agent start`) also gives it fresh credentials.

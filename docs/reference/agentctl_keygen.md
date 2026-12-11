@@ -1,0 +1,18 @@
+# agentctl keygen
+
+Create your identity if missing and print your public key
+
+Prints your age public key. Send it to a teammate so they can run `agentctl team add <you> <key>`.
+
+```
+agentctl keygen
+```
+
+## Global flags
+
+```
+      --json   print machine-readable JSON
+  -y, --yes    answer yes to confirmations (for scripts)
+```
+
+See also: [`agentctl`](agentctl.md)

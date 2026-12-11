@@ -78,13 +78,23 @@ func agentCreateCmd() *cobra.Command {
 	var kind, rt, image, workdir, desc string
 	var command, labels, envs []string
 	c := &cobra.Command{
-		Use:   "create NAME",
+		Use:   "create NAME [-- COMMAND [ARGS...]]",
 		Short: "Register a new agent",
 		Example: `  agentctl agent create reviewer --kind claude-code --runtime docker --image node:22 --cmd "npx,@anthropic-ai/claude-code"
   agentctl agent create indexer --runtime local --cmd "python3,indexer.py"
-  agentctl agent create ci-bot --runtime none     # runs elsewhere, only fetches credentials`,
-		Args: cobra.ExactArgs(1),
+  agentctl agent create ci-bot --runtime none     # runs elsewhere, only fetches credentials
+  agentctl agent create summarizer -- python3 -c "print('a, b')"   # command after -- keeps commas and quotes`,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 1 {
+				if cmd.ArgsLenAtDash() != 1 {
+					return fmt.Errorf("unexpected arguments %q: put the agent's command after --", args[1:])
+				}
+				if len(command) > 0 {
+					return fmt.Errorf("use either --cmd or a command after --, not both")
+				}
+				command = args[1:]
+			}
 			a, err := openApp(cmd)
 			if err != nil {
 				return err
@@ -250,14 +260,14 @@ Without --delete-resources or --keep-resources you are asked every time.`,
 				}
 				sort.Strings(names)
 				for _, n := range names {
-					printChanges(w, "Role "+n+" — deleting its resources would:", plans[n])
+					printChanges(w, "Role "+n+": deleting its resources would:", plans[n])
 				}
 				if g.yes {
 					return fmt.Errorf("agent has cloud resources: pass --delete-resources or --keep-resources with --yes")
 				}
 				choice, err := choose(cmd, "What should happen to the cloud resources made for this agent?", []string{
-					"delete  — remove them from the cloud",
-					"keep    — keep them as orphans a new agent can adopt",
+					"delete: remove them from the cloud",
+					"keep  : keep them as orphans a new agent can adopt",
 					"cancel",
 				})
 				if err != nil {
@@ -306,7 +316,7 @@ func agentStartCmd() *cobra.Command {
 			if g.json {
 				return printJSON(cmd.OutOrStdout(), ag)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Started %s (%s %s).\n", ag.Name, ag.Runtime.Type, ag.Runtime.Handle)
+			fmt.Fprintf(cmd.OutOrStdout(), "Started %s (%s %s).\n", ag.Name, ag.Runtime.Type, strings.SplitN(ag.Runtime.Handle, ":", 2)[0])
 			return nil
 		},
 	}
