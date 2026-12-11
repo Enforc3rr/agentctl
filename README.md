@@ -68,7 +68,7 @@ agentctl config set modules.aws.region us-east-1
 agentctl agent create reviewer --kind claude-code --runtime local --cmd ./run-reviewer.sh
 
 # A reusable role, then give it to the agent
-agentctl catalog aws s3 get                         # search what can be granted
+agentctl catalog aws s3 get                         # search what can be granted (the first AWS search downloads a big action list)
 agentctl role create s3-reader -m aws \
   --set 'managed_policies=[arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess]'
 agentctl bind reviewer s3-reader                    # shows the plan, asks, applies

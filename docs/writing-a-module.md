@@ -196,10 +196,10 @@ Two working plugins ship with agentctl:
 - [`examples/modules/agentctl-module-echo`](../examples/modules/agentctl-module-echo): Python 3, standard library only, about 120 lines. Copy it to start a new module.
 - [`examples/modules/go-plugin`](../examples/modules/go-plugin/main.go): a Go plugin with its own copies of the protocol types, so it doesn't import agentctl. Build it with `go build -o modules/agentctl-module-hello ./examples/modules/go-plugin`.
 
-Trying the echo plugin:
+Trying the echo plugin. Run this from your workspace folder, and replace `/path/to/agentctl` with your clone of this repository:
 
 ```sh
-mkdir -p modules && cp examples/modules/agentctl-module-echo modules/
+mkdir -p modules && cp /path/to/agentctl/examples/modules/agentctl-module-echo modules/
 agentctl module trust echo   # workspace plugins only run after you trust them on your machine
 agentctl module info echo
 agentctl catalog echo chan
