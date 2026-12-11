@@ -1,0 +1,328 @@
+// Package runtime starts and stops agents in their sandbox: a Docker
+// container, a local process, or nothing at all ("none").
+package runtime
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Enforc3rr/agentctl/internal/model"
+)
+
+// ContainerCredDir is where the credentials folder is mounted in containers.
+const ContainerCredDir = "/run/agentctl"
+
+// CredDirVar is the placeholder modules use in env values for file paths.
+const CredDirVar = "${AGENTCTL_CREDENTIALS_DIR}"
+
+// Spec is what Start needs.
+type Spec struct {
+	Agent    *model.Agent
+	AgentDir string            // per-agent folder (holds credentials/ and agent.log)
+	Env      map[string]string // credentials env, with CredDirVar not yet expanded
+}
+
+// Runtime is a sandbox backend.
+type Runtime interface {
+	Name() string
+	Available() error
+	Start(s Spec) (handle string, err error)
+	Stop(a *model.Agent) error
+	Status(a *model.Agent) (string, error)
+	Logs(a *model.Agent, agentDir string, w io.Writer) error
+	// CredDir is the credentials folder path as the agent sees it.
+	CredDir(agentDir string) string
+}
+
+// Get returns the runtime by name.
+func Get(name string) (Runtime, error) {
+	switch name {
+	case "local", "":
+		return Local{}, nil
+	case "docker":
+		return Docker{Bin: dockerBin()}, nil
+	case "none":
+		return None{}, nil
+	}
+	return nil, fmt.Errorf("unknown runtime %q (use local, docker or none)", name)
+}
+
+func dockerBin() string {
+	if b := os.Getenv("AGENTCTL_DOCKER"); b != "" {
+		return b
+	}
+	return "docker"
+}
+
+// ExpandEnv replaces CredDirVar with dir in every value.
+func ExpandEnv(env map[string]string, dir string) map[string]string {
+	out := map[string]string{}
+	for k, v := range env {
+		out[k] = strings.ReplaceAll(v, CredDirVar, dir)
+	}
+	return out
+}
+
+// EnvList turns a map into sorted KEY=VALUE pairs.
+func EnvList(env map[string]string) []string {
+	var out []string
+	for k, v := range env {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ---------- local ----------
+
+// Local runs the agent as a detached local process.
+type Local struct{}
+
+func (Local) Name() string                   { return "local" }
+func (Local) Available() error               { return nil }
+func (Local) CredDir(agentDir string) string { return filepath.Join(agentDir, "credentials") }
+
+func (l Local) Start(s Spec) (string, error) {
+	a := s.Agent
+	if len(a.Runtime.Command) == 0 {
+		return "", errors.New("local agent has no command: set one with --cmd")
+	}
+	if st, _ := l.Status(a); st == model.StatusRunning {
+		return "", fmt.Errorf("agent %s is already running (pid %s)", a.Name, a.Runtime.Handle)
+	}
+	logf, err := os.OpenFile(filepath.Join(s.AgentDir, "agent.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return "", err
+	}
+	defer logf.Close()
+	cmd := exec.Command(a.Runtime.Command[0], a.Runtime.Command[1:]...)
+	cmd.Dir = a.Runtime.Workdir
+	env := os.Environ()
+	env = append(env, EnvList(a.Runtime.Env)...)
+	env = append(env, EnvList(ExpandEnv(s.Env, l.CredDir(s.AgentDir)))...)
+	cmd.Env = env
+	cmd.Stdout = logf
+	cmd.Stderr = logf
+	cmd.Stdin = nil
+	detach(cmd)
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	pid := cmd.Process.Pid
+	_ = cmd.Process.Release()
+	return strconv.Itoa(pid), nil
+}
+
+func (Local) Stop(a *model.Agent) error {
+	pid, err := strconv.Atoi(a.Runtime.Handle)
+	if err != nil || pid <= 0 {
+		return nil
+	}
+	if !alive(pid) {
+		return nil
+	}
+	if err := terminate(pid); err != nil {
+		return err
+	}
+	for i := 0; i < 50; i++ {
+		if !alive(pid) {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return kill(pid)
+}
+
+func (Local) Status(a *model.Agent) (string, error) {
+	pid, err := strconv.Atoi(a.Runtime.Handle)
+	if err != nil || pid <= 0 {
+		if a.Status == model.StatusRunning {
+			return model.StatusExited, nil
+		}
+		if a.Status == "" {
+			return model.StatusCreated, nil
+		}
+		return a.Status, nil
+	}
+	if alive(pid) {
+		return model.StatusRunning, nil
+	}
+	if a.Status == model.StatusStopped {
+		return model.StatusStopped, nil
+	}
+	return model.StatusExited, nil
+}
+
+func (Local) Logs(a *model.Agent, agentDir string, w io.Writer) error {
+	f, err := os.Open(filepath.Join(agentDir, "agent.log"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(w, f)
+	return err
+}
+
+// ---------- docker ----------
+
+// Docker runs the agent in a container, using the docker CLI.
+type Docker struct{ Bin string }
+
+func (Docker) Name() string          { return "docker" }
+func (Docker) CredDir(string) string { return ContainerCredDir }
+func containerName(a *model.Agent) string {
+	return "agentctl-" + a.Name + "-" + strings.TrimPrefix(a.ID, "ag_")
+}
+
+func (d Docker) run(args ...string) (string, error) {
+	cmd := exec.Command(d.Bin, args...)
+	var out, errb bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("docker %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+func (d Docker) Available() error {
+	if _, err := exec.LookPath(d.Bin); err != nil {
+		return fmt.Errorf("docker runtime needs the docker CLI on PATH: %w", err)
+	}
+	if _, err := d.run("version", "--format", "{{.Server.Version}}"); err != nil {
+		return fmt.Errorf("docker daemon not reachable: %w", err)
+	}
+	return nil
+}
+
+func (d Docker) Start(s Spec) (string, error) {
+	if err := d.Available(); err != nil {
+		return "", err
+	}
+	a := s.Agent
+	if a.Runtime.Image == "" {
+		return "", errors.New("docker agent has no image: set one with --image")
+	}
+	name := containerName(a)
+	// Remove an old stopped container with the same name.
+	_, _ = d.run("rm", "-f", name)
+	credDir := filepath.Join(s.AgentDir, "credentials")
+	if err := os.MkdirAll(credDir, 0o700); err != nil {
+		return "", err
+	}
+	args := []string{"run", "-d", "--name", name,
+		"--label", "agentctl.agent=" + a.ID,
+		"--label", "agentctl.name=" + a.Name,
+		"--restart", "unless-stopped",
+		"-v", credDir + ":" + ContainerCredDir + ":ro",
+	}
+	if a.Runtime.Workdir != "" {
+		args = append(args, "-w", a.Runtime.Workdir)
+	}
+	env := map[string]string{}
+	for k, v := range a.Runtime.Env {
+		env[k] = v
+	}
+	for k, v := range ExpandEnv(s.Env, ContainerCredDir) {
+		env[k] = v
+	}
+	// Pass env through an env-file so values never show in `ps`.
+	envFile := filepath.Join(s.AgentDir, "docker.env")
+	var buf strings.Builder
+	for _, kv := range EnvList(env) {
+		buf.WriteString(strings.ReplaceAll(kv, "\n", "\\n") + "\n")
+	}
+	if err := os.WriteFile(envFile, []byte(buf.String()), 0o600); err != nil {
+		return "", err
+	}
+	args = append(args, "--env-file", envFile, a.Runtime.Image)
+	args = append(args, a.Runtime.Command...)
+	id, err := d.run(args...)
+	if err != nil {
+		return "", err
+	}
+	if len(id) > 12 {
+		id = id[:12]
+	}
+	return id, nil
+}
+
+func (d Docker) Stop(a *model.Agent) error {
+	if a.Runtime.Handle == "" {
+		return nil
+	}
+	if _, err := d.run("rm", "-f", a.Runtime.Handle); err != nil && !strings.Contains(err.Error(), "No such container") {
+		return err
+	}
+	return nil
+}
+
+func (d Docker) Status(a *model.Agent) (string, error) {
+	if a.Runtime.Handle == "" {
+		if a.Status == "" {
+			return model.StatusCreated, nil
+		}
+		return a.Status, nil
+	}
+	out, err := d.run("inspect", "-f", "{{.State.Status}}", a.Runtime.Handle)
+	if err != nil {
+		if strings.Contains(err.Error(), "No such") {
+			if a.Status == model.StatusStopped {
+				return model.StatusStopped, nil
+			}
+			return model.StatusExited, nil
+		}
+		return model.StatusUnknown, err
+	}
+	switch out {
+	case "running", "restarting":
+		return model.StatusRunning, nil
+	case "created":
+		return model.StatusCreated, nil
+	default:
+		return model.StatusExited, nil
+	}
+}
+
+func (d Docker) Logs(a *model.Agent, _ string, w io.Writer) error {
+	if a.Runtime.Handle == "" {
+		return nil
+	}
+	cmd := exec.Command(d.Bin, "logs", a.Runtime.Handle)
+	cmd.Stdout = w
+	cmd.Stderr = w
+	return cmd.Run()
+}
+
+// ---------- none ----------
+
+// None is for agents agentctl does not run (they run elsewhere and only
+// fetch credentials with `agentctl creds`).
+type None struct{}
+
+func (None) Name() string                   { return "none" }
+func (None) Available() error               { return nil }
+func (None) CredDir(agentDir string) string { return filepath.Join(agentDir, "credentials") }
+func (None) Start(Spec) (string, error) {
+	return "", errors.New("this agent runs outside agentctl (runtime none): use `agentctl creds` or `agentctl run` instead")
+}
+func (None) Stop(*model.Agent) error { return nil }
+func (None) Status(a *model.Agent) (string, error) {
+	if a.Status == "" {
+		return model.StatusCreated, nil
+	}
+	return a.Status, nil
+}
+func (None) Logs(*model.Agent, string, io.Writer) error { return nil }

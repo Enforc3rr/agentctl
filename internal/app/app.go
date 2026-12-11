@@ -1,0 +1,751 @@
+// Package app holds the operations shared by the CLI and the TUI.
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/module"
+	"github.com/Enforc3rr/agentctl/internal/runtime"
+	"github.com/Enforc3rr/agentctl/internal/workspace"
+)
+
+// App is an opened workspace.
+type App struct {
+	WS  *workspace.Workspace
+	Ctx context.Context
+}
+
+// Open finds and opens the workspace from the current folder.
+func Open(ctx context.Context) (*App, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := workspace.Find(wd)
+	if err != nil {
+		return nil, err
+	}
+	ws, err := workspace.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	return &App{WS: ws, Ctx: ctx}, nil
+}
+
+// Actor is who is acting, for the audit log.
+func (a *App) Actor() string { return a.WS.Actor() }
+
+// Load reads the state without locking (read-only use).
+func (a *App) Load() (*model.State, error) { return a.WS.Load() }
+
+// ---------- modules ----------
+
+// Modules returns built-in plus external modules.
+func (a *App) Modules() []module.Module {
+	var out []module.Module
+	out = append(out, module.Builtins()...)
+	for _, e := range module.Discover(filepath.Join(a.WS.Dir, "modules")) {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Info().Name < out[j].Info().Name })
+	return out
+}
+
+// Module returns a module by name.
+func (a *App) Module(name string) (module.Module, error) {
+	if m, ok := module.Builtin(name); ok {
+		return m, nil
+	}
+	for _, e := range module.Discover(filepath.Join(a.WS.Dir, "modules")) {
+		if e.Info().Name == name {
+			return e, nil
+		}
+	}
+	return nil, fmt.Errorf("unknown module %q (built-in: %s; plugins are executables named %s<name> on PATH or in ./modules)", name, strings.Join(builtinNames(), ", "), module.ExternalPrefix)
+}
+
+func builtinNames() []string {
+	var n []string
+	for _, m := range module.Builtins() {
+		n = append(n, m.Info().Name)
+	}
+	return n
+}
+
+// Env builds the module env. st may be nil (then secrets are loaded lazily).
+func (a *App) Env(name string, st *model.State) *module.Env {
+	cache := filepath.Join(userCacheDir(), "agentctl", name)
+	_ = os.MkdirAll(cache, 0o700)
+	return &module.Env{
+		Ctx:      a.Ctx,
+		Config:   a.WS.ModuleConfig(name),
+		CacheDir: cache,
+		Secret: func(n string) (string, error) {
+			s := st
+			if s == nil {
+				var err error
+				if s, err = a.WS.Load(); err != nil {
+					return "", err
+				}
+			}
+			v, ok := s.Secrets[n]
+			if !ok {
+				return "", fmt.Errorf("secret %q not set: run `agentctl secret set %s`", n, n)
+			}
+			return v, nil
+		},
+	}
+}
+
+func userCacheDir() string {
+	if d := os.Getenv("AGENTCTL_CACHE_DIR"); d != "" {
+		return d
+	}
+	d, err := os.UserCacheDir()
+	if err != nil {
+		return os.TempDir()
+	}
+	return d
+}
+
+// Catalog returns a module's permission catalogue filtered by query.
+func (a *App) Catalog(name, query string) ([]module.Permission, error) {
+	m, err := a.Module(name)
+	if err != nil {
+		return nil, err
+	}
+	return m.Catalog(a.Env(name, nil), query)
+}
+
+// ---------- agents ----------
+
+// CreateAgentOpts are the inputs to CreateAgent.
+type CreateAgentOpts struct {
+	Name, Kind, Description string
+	Runtime                 model.Runtime
+	Labels                  map[string]string
+}
+
+// CreateAgent adds an agent.
+func (a *App) CreateAgent(o CreateAgentOpts) (*model.Agent, error) {
+	if err := model.ValidName(o.Name); err != nil {
+		return nil, err
+	}
+	if o.Kind == "" {
+		o.Kind = model.KindCustom
+	}
+	if o.Runtime.Type == "" {
+		o.Runtime.Type = a.WS.Config.Runtime.Default
+		if o.Runtime.Type == "" {
+			o.Runtime.Type = "local"
+		}
+	}
+	if _, err := runtime.Get(o.Runtime.Type); err != nil {
+		return nil, err
+	}
+	if o.Runtime.Type == "docker" && o.Runtime.Image == "" {
+		o.Runtime.Image = a.WS.Config.Runtime.DockerImage
+	}
+	var ag *model.Agent
+	err := a.WS.Update(func(st *model.State) error {
+		if _, err := st.Agent(o.Name); err == nil {
+			return fmt.Errorf("agent %q already exists", o.Name)
+		}
+		ag = &model.Agent{
+			ID: model.NewID("ag"), Name: o.Name, Kind: o.Kind, Description: o.Description,
+			Runtime: o.Runtime, Status: model.StatusCreated, Labels: o.Labels,
+			CreatedAt: time.Now().UTC(), CreatedBy: a.Actor(),
+		}
+		st.Agents = append(st.Agents, ag)
+		st.Log(a.Actor(), "agent.create", ag.Name, fmt.Sprintf("id=%s kind=%s runtime=%s", ag.ID, ag.Kind, ag.Runtime.Type))
+		return nil
+	})
+	return ag, err
+}
+
+// RefreshStatus asks each agent's runtime for its live status (does not save).
+func (a *App) RefreshStatus(st *model.State) {
+	for _, ag := range st.Agents {
+		rt, err := runtime.Get(ag.Runtime.Type)
+		if err != nil {
+			ag.Status = model.StatusUnknown
+			continue
+		}
+		if s, err := rt.Status(ag); err == nil {
+			ag.Status = s
+		}
+	}
+}
+
+// DeleteMode says what happens to cloud resources made for an agent.
+type DeleteMode string
+
+const (
+	ModeDelete DeleteMode = "delete" // remove them from the cloud
+	ModeKeep   DeleteMode = "keep"   // keep them as orphans that a new agent can adopt
+)
+
+// PlanDeleteAgent returns, per binding, what deleting the resources would do.
+func (a *App) PlanDeleteAgent(ref string) (map[string][]module.Change, error) {
+	st, err := a.Load()
+	if err != nil {
+		return nil, err
+	}
+	ag, err := st.Agent(ref)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]module.Change{}
+	for _, b := range st.BindingsForAgent(ag.ID) {
+		r := st.RoleByID(b.RoleID)
+		if r == nil {
+			continue
+		}
+		m, err := a.Module(r.Module)
+		if err != nil {
+			return nil, err
+		}
+		ch, err := m.Unbind(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State}, true)
+		if err != nil {
+			return nil, fmt.Errorf("plan unbind %s: %w", r.Name, err)
+		}
+		out[r.Name] = ch
+	}
+	return out, nil
+}
+
+// DeleteAgent stops the agent, deletes or keeps its cloud resources, removes
+// its local credentials and drops it from the state.
+func (a *App) DeleteAgent(ref string, mode DeleteMode) error {
+	var failure error
+	err := a.WS.Update(func(st *model.State) error {
+		ag, err := st.Agent(ref)
+		if err != nil {
+			return err
+		}
+		if rt, err := runtime.Get(ag.Runtime.Type); err == nil {
+			if err := rt.Stop(ag); err != nil {
+				return fmt.Errorf("stop agent: %w", err)
+			}
+		}
+		for _, b := range st.BindingsForAgent(ag.ID) {
+			r := st.RoleByID(b.RoleID)
+			if r == nil {
+				st.RemoveBinding(b.ID)
+				continue
+			}
+			if err := a.releaseBinding(st, ag, r, b, mode); err != nil {
+				failure = fmt.Errorf("role %s: %w (agent kept; fix and retry)", r.Name, err)
+				return nil // save what was done so far
+			}
+		}
+		st.RemoveAgent(ag.ID)
+		st.Log(a.Actor(), "agent.delete", ag.Name, "resources="+string(mode))
+		_ = os.RemoveAll(a.WS.LocalPath("agents", ag.ID))
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return failure
+}
+
+// releaseBinding unbinds (mode delete) or orphans (mode keep) one binding.
+func (a *App) releaseBinding(st *model.State, ag *model.Agent, r *model.Role, b *model.Binding, mode DeleteMode) error {
+	switch mode {
+	case ModeKeep:
+		if len(b.State) > 0 {
+			st.Orphans = append(st.Orphans, &model.Orphan{
+				ID: model.NewID("or"), Module: r.Module, RoleID: r.ID, RoleName: r.Name,
+				FormerAgent: ag.Name, State: b.State, OrphanedAt: time.Now().UTC(),
+			})
+		}
+		st.RemoveBinding(b.ID)
+		st.Log(a.Actor(), "unbind", ag.Name+"/"+r.Name, "resources kept as orphan")
+		return nil
+	case ModeDelete:
+		m, err := a.Module(r.Module)
+		if err != nil {
+			return err
+		}
+		if _, err := m.Unbind(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State}, false); err != nil {
+			return err
+		}
+		st.RemoveBinding(b.ID)
+		st.Log(a.Actor(), "unbind", ag.Name+"/"+r.Name, "resources deleted")
+		return nil
+	}
+	return fmt.Errorf("unknown mode %q", mode)
+}
+
+// ---------- roles ----------
+
+// CreateRole validates and stores a role.
+func (a *App) CreateRole(name, mod, desc string, spec map[string]any) (*model.Role, error) {
+	if err := model.ValidName(name); err != nil {
+		return nil, err
+	}
+	m, err := a.Module(mod)
+	if err != nil {
+		return nil, err
+	}
+	if spec == nil {
+		spec = map[string]any{}
+	}
+	if err := m.ValidateRole(a.Env(mod, nil), spec); err != nil {
+		return nil, fmt.Errorf("invalid %s role spec: %w", mod, err)
+	}
+	var role *model.Role
+	err = a.WS.Update(func(st *model.State) error {
+		if _, err := st.Role(name); err == nil {
+			return fmt.Errorf("role %q already exists", name)
+		}
+		role = &model.Role{ID: model.NewID("ro"), Name: name, Module: mod, Description: desc, Spec: spec, CreatedAt: time.Now().UTC(), CreatedBy: a.Actor()}
+		st.Roles = append(st.Roles, role)
+		st.Log(a.Actor(), "role.create", name, "module="+mod)
+		return nil
+	})
+	return role, err
+}
+
+// UpdateRole replaces a role's spec. Existing bindings are re-applied by
+// `agentctl sync`, not here.
+func (a *App) UpdateRole(name, desc string, spec map[string]any) error {
+	st, err := a.Load()
+	if err != nil {
+		return err
+	}
+	r, err := st.Role(name)
+	if err != nil {
+		return err
+	}
+	m, err := a.Module(r.Module)
+	if err != nil {
+		return err
+	}
+	if err := m.ValidateRole(a.Env(r.Module, nil), spec); err != nil {
+		return fmt.Errorf("invalid %s role spec: %w", r.Module, err)
+	}
+	return a.WS.Update(func(st *model.State) error {
+		r, err := st.Role(name)
+		if err != nil {
+			return err
+		}
+		r.Spec = spec
+		if desc != "" {
+			r.Description = desc
+		}
+		st.Log(a.Actor(), "role.update", name, "")
+		return nil
+	})
+}
+
+// DeleteRole removes a role that has no bindings.
+func (a *App) DeleteRole(name string) error {
+	return a.WS.Update(func(st *model.State) error {
+		r, err := st.Role(name)
+		if err != nil {
+			return err
+		}
+		if bs := st.BindingsForRole(r.ID); len(bs) > 0 {
+			var names []string
+			for _, b := range bs {
+				if ag := st.AgentByID(b.AgentID); ag != nil {
+					names = append(names, ag.Name)
+				}
+			}
+			return fmt.Errorf("role %s is bound to %s: unbind first", name, strings.Join(names, ", "))
+		}
+		for _, o := range st.Orphans {
+			if o.RoleID == r.ID {
+				return fmt.Errorf("role %s has orphaned resources (%s): purge or adopt them first", name, o.ID)
+			}
+		}
+		st.RemoveRole(r.ID)
+		st.Log(a.Actor(), "role.delete", name, "")
+		return nil
+	})
+}
+
+// ---------- bindings ----------
+
+// PlanBind returns what binding agent to role would change.
+func (a *App) PlanBind(agentRef, roleRef, adopt string) ([]module.Change, error) {
+	st, err := a.Load()
+	if err != nil {
+		return nil, err
+	}
+	ag, r, m, state, err := a.bindInputs(st, agentRef, roleRef, adopt)
+	if err != nil {
+		return nil, err
+	}
+	ch, _, err := m.Bind(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: state}, true)
+	return ch, err
+}
+
+func (a *App) bindInputs(st *model.State, agentRef, roleRef, adopt string) (*model.Agent, *model.Role, module.Module, map[string]string, error) {
+	ag, err := st.Agent(agentRef)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	r, err := st.Role(roleRef)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	m, err := a.Module(r.Module)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	var state map[string]string
+	if b := st.Binding(ag.ID, r.ID); b != nil {
+		state = b.State // re-bind = sync
+	}
+	if adopt != "" {
+		o, err := st.Orphan(adopt)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		if o.RoleID != r.ID {
+			return nil, nil, nil, nil, fmt.Errorf("orphan %s belongs to role %s, not %s", o.ID, o.RoleName, r.Name)
+		}
+		if st.Binding(ag.ID, r.ID) != nil {
+			return nil, nil, nil, nil, fmt.Errorf("%s is already bound to %s", ag.Name, r.Name)
+		}
+		state = o.State
+	}
+	return ag, r, m, state, nil
+}
+
+// Bind applies the binding (idempotent: re-binding syncs it).
+func (a *App) Bind(agentRef, roleRef, adopt string) ([]module.Change, error) {
+	var changes []module.Change
+	err := a.WS.Update(func(st *model.State) error {
+		ag, r, m, state, err := a.bindInputs(st, agentRef, roleRef, adopt)
+		if err != nil {
+			return err
+		}
+		ch, newState, err := m.Bind(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: state}, false)
+		if err != nil {
+			return err
+		}
+		changes = ch
+		if b := st.Binding(ag.ID, r.ID); b != nil {
+			b.State = newState
+			st.Log(a.Actor(), "bind.sync", ag.Name+"/"+r.Name, summarize(ch))
+			return nil
+		}
+		st.Bindings = append(st.Bindings, &model.Binding{ID: model.NewID("bi"), AgentID: ag.ID, RoleID: r.ID, State: newState, CreatedAt: time.Now().UTC(), CreatedBy: a.Actor()})
+		detail := summarize(ch)
+		if adopt != "" {
+			st.RemoveOrphan(adopt)
+			detail = "adopted " + adopt + "; " + detail
+		}
+		st.Log(a.Actor(), "bind", ag.Name+"/"+r.Name, detail)
+		return nil
+	})
+	return changes, err
+}
+
+func summarize(ch []module.Change) string {
+	var parts []string
+	for _, c := range ch {
+		if c.Op == "noop" {
+			continue
+		}
+		parts = append(parts, c.Op+" "+c.Resource)
+	}
+	if len(parts) == 0 {
+		return "no changes"
+	}
+	return strings.Join(parts, "; ")
+}
+
+// PlanUnbind returns what deleting the binding's resources would change.
+func (a *App) PlanUnbind(agentRef, roleRef string) ([]module.Change, error) {
+	st, err := a.Load()
+	if err != nil {
+		return nil, err
+	}
+	ag, err := st.Agent(agentRef)
+	if err != nil {
+		return nil, err
+	}
+	r, err := st.Role(roleRef)
+	if err != nil {
+		return nil, err
+	}
+	b := st.Binding(ag.ID, r.ID)
+	if b == nil {
+		return nil, fmt.Errorf("%s is not bound to %s", ag.Name, r.Name)
+	}
+	m, err := a.Module(r.Module)
+	if err != nil {
+		return nil, err
+	}
+	return m.Unbind(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State}, true)
+}
+
+// Unbind removes one binding, deleting or keeping its resources.
+func (a *App) Unbind(agentRef, roleRef string, mode DeleteMode) error {
+	return a.WS.Update(func(st *model.State) error {
+		ag, err := st.Agent(agentRef)
+		if err != nil {
+			return err
+		}
+		r, err := st.Role(roleRef)
+		if err != nil {
+			return err
+		}
+		b := st.Binding(ag.ID, r.ID)
+		if b == nil {
+			return fmt.Errorf("%s is not bound to %s", ag.Name, r.Name)
+		}
+		return a.releaseBinding(st, ag, r, b, mode)
+	})
+}
+
+// PurgeOrphan deletes an orphan's cloud resources.
+func (a *App) PurgeOrphan(id string) error {
+	return a.WS.Update(func(st *model.State) error {
+		o, err := st.Orphan(id)
+		if err != nil {
+			return err
+		}
+		m, err := a.Module(o.Module)
+		if err != nil {
+			return err
+		}
+		role := st.RoleByID(o.RoleID)
+		if role == nil {
+			role = &model.Role{ID: o.RoleID, Name: o.RoleName, Module: o.Module, Spec: map[string]any{}}
+		}
+		ghost := &model.Agent{ID: "", Name: o.FormerAgent}
+		if _, err := m.Unbind(a.Env(o.Module, st), module.Target{Agent: ghost, Role: role, State: o.State}, false); err != nil {
+			return err
+		}
+		st.RemoveOrphan(id)
+		st.Log(a.Actor(), "orphan.purge", id, o.Module+"/"+o.RoleName+" from "+o.FormerAgent)
+		return nil
+	})
+}
+
+// ---------- permissions and credentials ----------
+
+// ModulePerms is one binding's effective permissions.
+type ModulePerms struct {
+	Module string   `json:"module"`
+	Role   string   `json:"role"`
+	Items  []string `json:"items"`
+	Error  string   `json:"error,omitempty"`
+}
+
+// Effective returns what the agent can do, per binding.
+func (a *App) Effective(agentRef, onlyModule string) ([]ModulePerms, error) {
+	st, err := a.Load()
+	if err != nil {
+		return nil, err
+	}
+	ag, err := st.Agent(agentRef)
+	if err != nil {
+		return nil, err
+	}
+	var out []ModulePerms
+	for _, b := range st.BindingsForAgent(ag.ID) {
+		r := st.RoleByID(b.RoleID)
+		if r == nil || (onlyModule != "" && r.Module != onlyModule) {
+			continue
+		}
+		mp := ModulePerms{Module: r.Module, Role: r.Name}
+		m, err := a.Module(r.Module)
+		if err == nil {
+			mp.Items, err = m.Effective(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State})
+		}
+		if err != nil {
+			mp.Error = err.Error()
+		}
+		out = append(out, mp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Module != out[j].Module {
+			return out[i].Module < out[j].Module
+		}
+		return out[i].Role < out[j].Role
+	})
+	return out, nil
+}
+
+// Issued is the merged credentials for an agent.
+type Issued struct {
+	Env     map[string]string
+	Files   map[string]string
+	Expires *time.Time
+	Errors  []string
+}
+
+// IssueCredentials mints fresh credentials for every binding of the agent.
+func (a *App) IssueCredentials(agentRef, onlyModule string) (*model.Agent, *Issued, error) {
+	st, err := a.Load()
+	if err != nil {
+		return nil, nil, err
+	}
+	ag, err := st.Agent(agentRef)
+	if err != nil {
+		return nil, nil, err
+	}
+	is := &Issued{Env: map[string]string{
+		"AGENTCTL_AGENT_ID":        ag.ID,
+		"AGENTCTL_AGENT_NAME":      ag.Name,
+		"AGENTCTL_CREDENTIALS_DIR": runtime.CredDirVar,
+	}, Files: map[string]string{}}
+	for _, b := range st.BindingsForAgent(ag.ID) {
+		r := st.RoleByID(b.RoleID)
+		if r == nil || (onlyModule != "" && r.Module != onlyModule) {
+			continue
+		}
+		m, err := a.Module(r.Module)
+		if err != nil {
+			is.Errors = append(is.Errors, err.Error())
+			continue
+		}
+		c, err := m.Credentials(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State})
+		if err != nil {
+			is.Errors = append(is.Errors, fmt.Sprintf("%s/%s: %v", r.Module, r.Name, err))
+			continue
+		}
+		for k, v := range c.Env {
+			is.Env[k] = v
+		}
+		for k, v := range c.Files {
+			if old, ok := is.Files[k]; ok && k == "aws-credentials" {
+				v = old + "\n" + v // several AWS roles: one profile each
+			}
+			is.Files[k] = v
+		}
+		if c.Expires != nil && (is.Expires == nil || c.Expires.Before(*is.Expires)) {
+			is.Expires = c.Expires
+		}
+	}
+	return ag, is, nil
+}
+
+// WriteCredentials writes credential files and credentials.env into the
+// agent's local folder, returning the folder.
+func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
+	agentDir, err := a.WS.AgentDir(ag.ID)
+	if err != nil {
+		return "", err
+	}
+	credDir := filepath.Join(agentDir, "credentials")
+	if err := os.MkdirAll(credDir, 0o700); err != nil {
+		return "", err
+	}
+	for name, content := range is.Files {
+		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+			return "", fmt.Errorf("module returned unsafe file name %q", name)
+		}
+		if err := os.WriteFile(filepath.Join(credDir, name), []byte(content), 0o600); err != nil {
+			return "", err
+		}
+	}
+	rt, err := runtime.Get(ag.Runtime.Type)
+	if err != nil {
+		return "", err
+	}
+	env := runtime.ExpandEnv(is.Env, rt.CredDir(agentDir))
+	var b strings.Builder
+	for _, kv := range runtime.EnvList(env) {
+		b.WriteString(kv + "\n")
+	}
+	if err := os.WriteFile(filepath.Join(credDir, "credentials.env"), []byte(b.String()), 0o600); err != nil {
+		return "", err
+	}
+	return credDir, nil
+}
+
+// StartAgent issues credentials, writes them, and starts the agent's sandbox.
+func (a *App) StartAgent(ref string) (*model.Agent, error) {
+	ag, is, err := a.IssueCredentials(ref, "")
+	if err != nil {
+		return nil, err
+	}
+	if len(is.Errors) > 0 {
+		return nil, errors.New("could not issue credentials:\n  " + strings.Join(is.Errors, "\n  "))
+	}
+	if _, err := a.WriteCredentials(ag, is); err != nil {
+		return nil, err
+	}
+	rt, err := runtime.Get(ag.Runtime.Type)
+	if err != nil {
+		return nil, err
+	}
+	agentDir, _ := a.WS.AgentDir(ag.ID)
+	handle, err := rt.Start(runtime.Spec{Agent: ag, AgentDir: agentDir, Env: is.Env})
+	if err != nil {
+		return nil, err
+	}
+	err = a.WS.Update(func(st *model.State) error {
+		cur, err := st.Agent(ag.ID)
+		if err != nil {
+			return err
+		}
+		cur.Runtime.Handle = handle
+		cur.Status = model.StatusRunning
+		st.Log(a.Actor(), "agent.start", cur.Name, rt.Name()+" "+handle)
+		ag = cur
+		return nil
+	})
+	return ag, err
+}
+
+// StopAgent stops the agent's sandbox and wipes its credential files.
+func (a *App) StopAgent(ref string) error {
+	return a.WS.Update(func(st *model.State) error {
+		ag, err := st.Agent(ref)
+		if err != nil {
+			return err
+		}
+		rt, err := runtime.Get(ag.Runtime.Type)
+		if err != nil {
+			return err
+		}
+		if err := rt.Stop(ag); err != nil {
+			return err
+		}
+		ag.Status = model.StatusStopped
+		_ = os.RemoveAll(a.WS.LocalPath("agents", ag.ID, "credentials"))
+		st.Log(a.Actor(), "agent.stop", ag.Name, "")
+		return nil
+	})
+}
+
+// RefreshRunning re-issues credentials for every running agent.
+func (a *App) RefreshRunning() (map[string]error, error) {
+	st, err := a.Load()
+	if err != nil {
+		return nil, err
+	}
+	a.RefreshStatus(st)
+	out := map[string]error{}
+	for _, ag := range st.Agents {
+		if ag.Status != model.StatusRunning {
+			continue
+		}
+		_, is, err := a.IssueCredentials(ag.ID, "")
+		if err == nil && len(is.Errors) > 0 {
+			err = errors.New(strings.Join(is.Errors, "; "))
+		}
+		if err == nil {
+			_, err = a.WriteCredentials(ag, is)
+		}
+		out[ag.Name] = err
+	}
+	return out, nil
+}
