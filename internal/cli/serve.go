@@ -1,0 +1,125 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/Enforc3rr/agentctl/internal/control"
+)
+
+func serveCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "serve",
+		Short: "Run the control server that agents clock in to",
+		Long: `Listens on a Unix socket in the workspace's .agentctl folder (control.sock,
+mode 0600) and records the heartbeats that agents send with 'agentctl heartbeat'.
+Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			if _, err := a.Load(); err != nil { // fail early if the state is unreadable
+				return err
+			}
+			if err := os.MkdirAll(a.WS.LocalPath(), 0o700); err != nil {
+				return err
+			}
+			srv := control.NewServer(a.ControlSocket(), a.ControlTokens(), a.HeartbeatStore(), func(id string) {
+				if err := a.RecordFirstClockIn(id); err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not audit first clock-in: %v\n", err)
+				}
+			})
+			ln, err := srv.Listen()
+			if err != nil {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			fmt.Fprintf(cmd.ErrOrStderr(), "agentctl serve: listening on %s\n", srv.Socket)
+			return srv.Serve(ctx, ln)
+		},
+	}
+}
+
+func heartbeatCmd() *cobra.Command {
+	var state, task string
+	var every time.Duration
+	c := &cobra.Command{
+		Use:   "heartbeat",
+		Short: "Clock in from inside an agent (needs agentctl serve running)",
+		Long: `Sends a heartbeat to 'agentctl serve'. Run it from an agent started by agentctl:
+it reads AGENTCTL_CONTROL_URL and the agent's token (the control-token file in
+AGENTCTL_CREDENTIALS_DIR, else AGENTCTL_AGENT_TOKEN). With --every it keeps
+sending until killed. It never needs the workspace or the state.`,
+		Example: `  agentctl heartbeat --state working --task "indexing repo"
+  agentctl heartbeat --every 30s --task "waiting for jobs" --state idle`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !control.ValidState(state) {
+				return fmt.Errorf("--state must be idle, working or blocked")
+			}
+			url := os.Getenv("AGENTCTL_CONTROL_URL")
+			if url == "" {
+				return errors.New("AGENTCTL_CONTROL_URL is not set: heartbeat only works inside an agent started by `agentctl agent start` (local runtime)")
+			}
+			send := func() error {
+				tok := agentToken()
+				if tok == "" {
+					return errors.New("no control token: AGENTCTL_AGENT_TOKEN is not set and there is no control-token file in AGENTCTL_CREDENTIALS_DIR")
+				}
+				return control.Send(url, tok, control.Request{Type: "heartbeat", State: state, Task: task}, 5*time.Second)
+			}
+			if err := send(); err != nil {
+				return err
+			}
+			if every <= 0 {
+				return nil
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			t := time.NewTicker(every)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-t.C:
+					if err := send(); err != nil {
+						if errors.Is(err, control.ErrRejected) {
+							return err // the token is wrong or revoked: retrying cannot help
+						}
+						fmt.Fprintf(cmd.ErrOrStderr(), "%s  heartbeat failed: %v\n", time.Now().Format(time.TimeOnly), err)
+					}
+				}
+			}
+		},
+	}
+	c.Flags().StringVar(&state, "state", control.StateWorking, "idle, working or blocked")
+	c.Flags().StringVar(&task, "task", "", "what the agent is doing (shortened to 200 characters)")
+	c.Flags().DurationVar(&every, "every", 0, "keep sending at this interval until killed")
+	return c
+}
+
+// agentToken prefers the token file, which stays current if the token is
+// rotated, over the environment copy made at start.
+func agentToken() string {
+	if dir := os.Getenv("AGENTCTL_CREDENTIALS_DIR"); dir != "" {
+		if b, err := os.ReadFile(filepath.Join(dir, control.TokenFile)); err == nil {
+			if t := strings.TrimSpace(string(b)); t != "" {
+				return t
+			}
+		}
+	}
+	return os.Getenv("AGENTCTL_AGENT_TOKEN")
+}

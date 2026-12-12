@@ -32,6 +32,7 @@ agentctl
 - [`agentctl creds`](agentctl_creds.md) Issue short-lived credentials for an agent
 - [`agentctl doctor`](agentctl_doctor.md) Check your identity, workspace, modules and runtimes
 - [`agentctl expire`](agentctl_expire.md) Remove bindings whose time is up and delete their cloud resources
+- [`agentctl heartbeat`](agentctl_heartbeat.md) Clock in from inside an agent (needs agentctl serve running)
 - [`agentctl init`](agentctl_init.md) Create a workspace (agentctl.yaml + encrypted state.age)
 - [`agentctl keygen`](agentctl_keygen.md) Create your identity if missing and print your public key
 - [`agentctl module`](agentctl_module.md) List modules and see their config and role spec
@@ -41,6 +42,7 @@ agentctl
 - [`agentctl role`](agentctl_role.md) Reusable permission bundles that can be bound to any agent
 - [`agentctl run`](agentctl_run.md) Run a command locally with the agent's credentials
 - [`agentctl secret`](agentctl_secret.md) Secrets kept in the encrypted state (GitHub App keys, PATs, ...)
+- [`agentctl serve`](agentctl_serve.md) Run the control server that agents clock in to
 - [`agentctl sync`](agentctl_sync.md) Re-apply bindings so the cloud matches each role's current spec
 - [`agentctl team`](agentctl_team.md) Manage who can decrypt the workspace state
 - [`agentctl tui`](agentctl_tui.md) Open the interactive terminal UI

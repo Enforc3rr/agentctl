@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -159,6 +160,14 @@ func (m *Model) onDeletePlan(msg deletePlanMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// activityCell is the ACTIVITY column: "working 2m ago", "silent 15m" or "-".
+func (m *Model) activityCell(id string) string {
+	if x, ok := m.act[id]; ok {
+		return x.Short(time.Now())
+	}
+	return "-"
+}
+
 func (m *Model) agentsView() (string, string) {
 	foot := hints("enter", "open", "n", "new", "s/x", "start/stop", "d", "delete", "/", "filter", "R", "roles", "c", "catalogue", "a", "audit", "?", "help", "q", "quit")
 	var b strings.Builder
@@ -180,16 +189,16 @@ func (m *Model) agentsView() (string, string) {
 		b.WriteString(dimStyle.Render("No agents match the filter.") + "\n")
 		return b.String(), foot
 	}
-	header := []string{"NAME", "KIND", "STATUS", "RUNTIME", "MODULES", "ROLES"}
+	header := []string{"NAME", "KIND", "STATUS", "ACTIVITY", "RUNTIME", "MODULES", "ROLES"}
 	var rows [][]string
 	for _, a := range agents {
 		mods := strings.Join(m.st.ModulesForAgent(a.ID), ",")
 		if mods == "" {
 			mods = "-"
 		}
-		rows = append(rows, []string{a.Name, a.Kind, a.Status, a.Runtime.Type, mods, fmt.Sprint(len(m.st.BindingsForAgent(a.ID)))})
+		rows = append(rows, []string{a.Name, a.Kind, a.Status, m.activityCell(a.ID), a.Runtime.Type, mods, fmt.Sprint(len(m.st.BindingsForAgent(a.ID)))})
 	}
-	w := colWidths(header, rows, []int{30, 14, 9, 8, 30, 5}, m.width)
+	w := colWidths(header, rows, []int{30, 14, 9, 20, 8, 30, 5}, m.width)
 	line := "  "
 	for i, h := range header {
 		line += pad(h, w[i]) + "  "

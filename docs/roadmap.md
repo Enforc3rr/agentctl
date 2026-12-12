@@ -18,11 +18,13 @@
 
 Phase 2 makes agents report to agentctl and lets you talk to them.
 
-### Clock-in (heartbeats)
+### Clock-in (heartbeats): first part done
+
+Shipped: `agentctl serve` (Unix socket), per-agent tokens, `agentctl heartbeat`, the per-machine heartbeat store, the ACTIVITY column and TUI display, and the first clock-in audit entry. See [clock-in](clock-in.md). Still to do: TCP with TLS for Docker and remote agents, token rotation on `refresh`, and a "went silent" audit event.
 
 Today agentctl knows whether an agent's process or container is up, but not whether the agent is doing anything. In Phase 2 each agent clocks in:
 
-- `agentctl serve` runs a small control server (a Unix socket for local agents, a TCP port with TLS for remote and Docker agents).
+- `agentctl serve` runs a small control server (a Unix socket for local agents: done; a TCP port with TLS for remote and Docker agents: to do).
 - When an agent starts, it gets two more variables: `AGENTCTL_CONTROL_URL` and `AGENTCTL_AGENT_TOKEN`, a per-agent token written into its credentials folder like any other credential.
 - The agent, or a tiny wrapper around it, sends a heartbeat every N seconds: `{agent_id, state: idle|working|blocked, task, timestamp}`. The token proves which agent is calling, so one agent can't clock in as another.
 - agentctl keeps the last heartbeat per agent and shows it in `agentctl agents` and the TUI: active, idle for 12 minutes, missed 3 heartbeats, and so on.

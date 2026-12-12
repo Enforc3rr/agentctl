@@ -19,16 +19,16 @@ Without a terminal, commands that would ask a question fail with a message namin
 | `agentctl keygen` | create your key if missing and print the public half |
 | `agentctl whoami` | your name, key and workspace |
 | `agentctl team list` / `add NAME KEY` / `remove NAME` | who can decrypt the state |
-| `agentctl config show` / `set KEY VALUE` / `unset KEY` | edit `agentctl.yaml` (`runtime.default`, `runtime.docker_image`, `name`, `modules.<module>.<key>`) |
+| `agentctl config show` / `set KEY VALUE` / `unset KEY` | edit `agentctl.yaml` (`runtime.default`, `runtime.docker_image`, `clock_in.interval`, `name`, `modules.<module>.<key>`) |
 | `agentctl secret set NAME` / `list` / `remove NAME` | secrets inside the encrypted state; `set` reads stdin or a hidden prompt |
 
 ## Agents
 
 | Command | |
 |---|---|
-| `agentctl agents` | list agents (same as `agent list`) |
+| `agentctl agents` | list agents (same as `agent list`); the ACTIVITY column shows the last heartbeat, see [clock-in](clock-in.md) |
 | `agentctl agent create NAME [-- COMMAND...]` | `--kind`, `--runtime`, `--image`, `--cmd`, `--workdir`, `--description`, `--label k=v`, `--env K=V` |
-| `agentctl agent show NAME` | details, roles and effective permissions |
+| `agentctl agent show NAME` | details, activity (state, task, last seen), roles and effective permissions |
 | `agentctl agent start NAME` / `stop NAME` | run or stop in the sandbox |
 | `agentctl agent logs NAME` | output of the agent |
 | `agentctl agent delete NAME` | asks what to do with cloud resources (`--delete-resources`, `--keep-resources`) |
@@ -151,6 +151,8 @@ agentctl expire -y                                # remove it (run this from cro
 | `agentctl creds AGENT` | print credentials as shell exports (`--format env\|dotenv\|json`, `-m`, `--write`) |
 | `agentctl run AGENT -- COMMAND...` | run one command with the agent's credentials |
 | `agentctl refresh` | re-issue credential files for running agents (`--every 15m`) |
+| `agentctl serve` | run the control server agents clock in to (Unix socket in `.agentctl/`); see [clock-in](clock-in.md) |
+| `agentctl heartbeat` | from inside an agent: send a heartbeat (`--state`, `--task`, `--every`) |
 
 ## Modules, audit, UI
 

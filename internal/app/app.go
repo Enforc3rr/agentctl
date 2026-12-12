@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
 	"github.com/Enforc3rr/agentctl/internal/runtime"
@@ -264,6 +265,7 @@ func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
 		st.RemoveAgent(ag.ID)
 		st.Log(a.Actor(), "agent.delete", ag.Name, "resources="+string(mode))
 		_ = os.RemoveAll(a.WS.LocalPath("agents", ag.ID))
+		_ = a.ControlTokens().Remove(ag.ID)
 		return nil
 	})
 	if err != nil {
@@ -952,7 +954,7 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 			return "", err
 		}
 		for _, e := range ents {
-			if _, keep := is.Files[e.Name()]; keep || e.Name() == "credentials.env" {
+			if _, keep := is.Files[e.Name()]; keep || e.Name() == "credentials.env" || e.Name() == control.TokenFile {
 				continue
 			}
 			if err := os.RemoveAll(filepath.Join(credDir, e.Name())); err != nil {
@@ -1013,7 +1015,18 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 		return nil, err
 	}
 	agentDir, _ := a.WS.AgentDir(ag.ID)
-	handle, err := rt.Start(runtime.Spec{Agent: ag, AgentDir: agentDir, Env: is.Env})
+	env := map[string]string{}
+	for k, v := range is.Env {
+		env[k] = v
+	}
+	cenv, err := a.issueControlToken(ag, filepath.Join(agentDir, "credentials"))
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range cenv {
+		env[k] = v
+	}
+	handle, err := rt.Start(runtime.Spec{Agent: ag, AgentDir: agentDir, Env: env})
 	if err != nil {
 		return nil, err
 	}
@@ -1047,6 +1060,7 @@ func (a *App) StopAgent(ref string) error {
 		}
 		ag.Status = model.StatusStopped
 		_ = os.RemoveAll(a.WS.LocalPath("agents", ag.ID, "credentials"))
+		_ = a.ControlTokens().Remove(ag.ID) // revoke: the token file is gone too
 		st.Log(a.Actor(), "agent.stop", ag.Name, "")
 		return nil
 	})

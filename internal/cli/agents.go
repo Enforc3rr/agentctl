@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/runtime"
 )
@@ -42,14 +43,20 @@ func agentListCmd() *cobra.Command {
 				return err
 			}
 			a.RefreshStatus(st)
+			act := a.Activity(st)
 			if g.json {
 				type row struct {
 					*model.Agent
-					Modules []string `json:"modules"`
+					Modules  []string          `json:"modules"`
+					Activity *control.Activity `json:"activity"`
 				}
 				var rows []row
 				for _, ag := range st.Agents {
-					rows = append(rows, row{ag, st.ModulesForAgent(ag.ID)})
+					r := row{Agent: ag, Modules: st.ModulesForAgent(ag.ID)}
+					if x, ok := act[ag.ID]; ok {
+						r.Activity = &x
+					}
+					rows = append(rows, r)
 				}
 				if rows == nil {
 					rows = []row{}
@@ -66,9 +73,13 @@ func agentListCmd() *cobra.Command {
 				if mods == "" {
 					mods = "-"
 				}
-				rows = append(rows, []string{ag.Name, ag.Kind, ag.Status, ag.Runtime.Type, mods, fmt.Sprint(len(st.BindingsForAgent(ag.ID))), ag.ID})
+				cell := "-"
+				if x, ok := act[ag.ID]; ok {
+					cell = x.Short(time.Now())
+				}
+				rows = append(rows, []string{ag.Name, ag.Kind, ag.Status, cell, ag.Runtime.Type, mods, fmt.Sprint(len(st.BindingsForAgent(ag.ID))), ag.ID})
 			}
-			table(cmd.OutOrStdout(), "NAME\tKIND\tSTATUS\tRUNTIME\tMODULES\tROLES\tID", rows)
+			table(cmd.OutOrStdout(), "NAME\tKIND\tSTATUS\tACTIVITY\tRUNTIME\tMODULES\tROLES\tID", rows)
 			return nil
 		},
 	}
@@ -161,6 +172,10 @@ func agentShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var activity *control.Activity
+			if x, ok := a.Activity(st)[ag.ID]; ok {
+				activity = &x
+			}
 			if g.json {
 				var roles []map[string]any
 				for _, b := range st.BindingsForAgent(ag.ID) {
@@ -168,7 +183,7 @@ func agentShowCmd() *cobra.Command {
 						roles = append(roles, map[string]any{"role": r.Name, "module": r.Module, "state": b.State, "bound_at": b.CreatedAt, "bound_by": b.CreatedBy, "expires_at": b.ExpiresAt})
 					}
 				}
-				return printJSON(cmd.OutOrStdout(), map[string]any{"agent": ag, "roles": roles, "permissions": perms})
+				return printJSON(cmd.OutOrStdout(), map[string]any{"agent": ag, "roles": roles, "permissions": perms, "activity": activity})
 			}
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "Agent      %s (%s)\nKind       %s\nStatus     %s\nRuntime    %s", ag.Name, ag.ID, ag.Kind, ag.Status, ag.Runtime.Type)
@@ -181,7 +196,8 @@ func agentShowCmd() *cobra.Command {
 			if ag.Runtime.Handle != "" {
 				fmt.Fprintf(w, "  handle=%s", ag.Runtime.Handle)
 			}
-			fmt.Fprintf(w, "\nCreated    %s by %s\n", ag.CreatedAt.Format(time.RFC3339), ag.CreatedBy)
+			fmt.Fprintf(w, "\nActivity   %s\n", activityLong(activity))
+			fmt.Fprintf(w, "Created    %s by %s\n", ag.CreatedAt.Format(time.RFC3339), ag.CreatedBy)
 			if ag.Description != "" {
 				fmt.Fprintf(w, "About      %s\n", ag.Description)
 			}
@@ -214,6 +230,21 @@ func agentShowCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// activityLong is the one-line activity for `agent show`.
+func activityLong(x *control.Activity) string {
+	if x == nil {
+		return "never clocked in"
+	}
+	s := x.Short(time.Now())
+	if x.State != "" && x.Silent {
+		s += " (last state " + x.State + ")"
+	}
+	if x.Task != "" {
+		s += ", task: " + x.Task
+	}
+	return s + " (last seen " + x.LastSeen.Local().Format(time.RFC3339) + ")"
 }
 
 func agentDeleteCmd() *cobra.Command {
