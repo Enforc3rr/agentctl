@@ -32,7 +32,7 @@ func (a *App) CheckNewPermissions(moduleName string, old, spec map[string]any) (
 	if err != nil {
 		return nil, err
 	}
-	refs, ok := m.(module.PermissionRefs)
+	refs, ok := module.AsPermissionRefs(m)
 	if !ok {
 		return nil, nil
 	}

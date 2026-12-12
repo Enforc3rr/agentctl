@@ -25,7 +25,7 @@ const ProtocolVersion = 1
 // The method is also passed as the first argument.
 type Request struct {
 	Protocol int               `json:"protocol"`
-	Method   string            `json:"method"` // info | validate | catalog | bind | unbind | credentials | effective
+	Method   string            `json:"method"` // info | validate | catalog | bind | unbind | credentials | effective | check | permissions | add_permissions | remove_permissions | usage
 	Config   map[string]any    `json:"config"`
 	Spec     map[string]any    `json:"spec,omitempty"`
 	Query    string            `json:"query,omitempty"`
@@ -33,6 +33,7 @@ type Request struct {
 	DryRun   bool              `json:"dry_run,omitempty"`
 	Secrets  map[string]string `json:"secrets,omitempty"`
 	CacheDir string            `json:"cache_dir,omitempty"`
+	IDs      []string          `json:"ids,omitempty"`
 }
 
 // Response is read from an external module's stdout as JSON.
@@ -44,6 +45,10 @@ type Response struct {
 	State       map[string]string `json:"state,omitempty"`
 	Credentials *Credentials      `json:"credentials,omitempty"`
 	Effective   []string          `json:"effective,omitempty"`
+	Detail      string            `json:"detail,omitempty"`
+	IDs         []string          `json:"ids,omitempty"`
+	Spec        map[string]any    `json:"spec,omitempty"`
+	Usage       *Usage            `json:"usage,omitempty"`
 }
 
 // External runs a plugin executable.

@@ -628,6 +628,9 @@ Plugins installed on your PATH are always trusted.`,
 				return err
 			}
 			in := m.Info()
+			if !app.IsUntrusted(m) {
+				in.Capabilities = module.Capabilities(m)
+			}
 			if g.json {
 				return printJSON(cmd.OutOrStdout(), in)
 			}
@@ -640,10 +643,31 @@ Plugins installed on your PATH are always trusted.`,
 			for _, f := range in.RoleSpec {
 				printField(w, f.Name, f.Type, f.Required, f.Description, f.Example)
 			}
+			fmt.Fprintf(w, "\nSupports: %s\n", supportsLine(in.Capabilities))
 			return nil
 		},
 	})
 	return c
+}
+
+// supportsLine names the commands a module's optional capabilities enable.
+func supportsLine(caps []string) string {
+	names := map[string]string{
+		module.CapCheck:       "doctor credential check",
+		module.CapPermissions: "permission name check",
+		module.CapEdit:        "role add/remove",
+		module.CapUsage:       "unused",
+	}
+	var out []string
+	for _, c := range caps {
+		if n, ok := names[c]; ok {
+			out = append(out, n)
+		}
+	}
+	if len(out) == 0 {
+		return "core methods only"
+	}
+	return strings.Join(out, ", ")
 }
 
 func printField(w io.Writer, name, typ string, req bool, desc, ex string) {

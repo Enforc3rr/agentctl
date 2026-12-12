@@ -399,7 +399,7 @@ func (a *App) EditRolePermissions(roleName string, add, remove []string) (map[st
 		if err != nil {
 			return err
 		}
-		ed, ok := m.(module.PermissionEditor)
+		ed, ok := module.AsPermissionEditor(m)
 		if !ok {
 			return fmt.Errorf("module %s does not support role add/remove: use role update", r.Module)
 		}

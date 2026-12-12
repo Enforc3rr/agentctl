@@ -56,7 +56,7 @@ func (a *App) UnusedPermissions(agentRef string, since time.Duration) ([]UsageRe
 			out = append(out, rep)
 			continue
 		}
-		ur, ok := m.(module.UsageReporter)
+		ur, ok := module.AsUsageReporter(m)
 		if !ok {
 			rep.Message = "not supported for " + r.Module
 			out = append(out, rep)
@@ -108,7 +108,7 @@ func (a *App) reviewSuggestion(rep *UsageReport, m module.Module, spec map[strin
 		rep.Suggest = nil
 		return "bound " + bound.UTC().Format("2006-01-02") + ", within the --since window: unused permissions may just not have been needed yet, so no removals are suggested"
 	}
-	if refs, ok := m.(module.PermissionRefs); ok && len(rep.Suggest) > 0 && len(rep.Suggest) == len(refs.RolePermissions(spec)) {
+	if refs, ok := module.AsPermissionRefs(m); ok && len(rep.Suggest) > 0 && len(rep.Suggest) == len(refs.RolePermissions(spec)) {
 		rep.Suggest = nil
 		notes = append(notes, "nothing in this role was used: consider `agentctl unbind "+agent+" "+rep.Role+"` instead of emptying a role other agents may share")
 	}
@@ -126,7 +126,7 @@ func (a *App) reviewSuggestion(rep *UsageReport, m module.Module, spec map[strin
 	}
 	if len(rep.Suggest) > 0 && covered < unused {
 		notes = append(notes, "some unused permissions come from grants that can't be trimmed one by one (e.g. managed policies): replace those with explicit actions to narrow them")
-	} else if _, canEdit := m.(module.PermissionEditor); canEdit && len(rep.Suggest) == 0 && len(notes) == 0 {
+	} else if _, canEdit := module.AsPermissionEditor(m); canEdit && len(rep.Suggest) == 0 && len(notes) == 0 {
 		notes = append(notes, "the unused permissions come from grants that can't be trimmed one by one (e.g. managed policies): replace those with explicit actions to narrow them")
 	}
 	return strings.Join(notes, "; ")
@@ -146,8 +146,8 @@ func joinNotes(a, b string) string {
 // an unused row covers: the same id, or for a whole service (no ":") an id
 // of that service such as s3:* or s3:GetObject. Nothing is invented.
 func suggestRemovals(m module.Module, spec map[string]any, rows []UsageRow) []string {
-	_, canEdit := m.(module.PermissionEditor)
-	refs, hasRefs := m.(module.PermissionRefs)
+	_, canEdit := module.AsPermissionEditor(m)
+	refs, hasRefs := module.AsPermissionRefs(m)
 	if !canEdit || !hasRefs {
 		return nil
 	}
