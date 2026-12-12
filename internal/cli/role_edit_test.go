@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
@@ -241,5 +242,16 @@ func TestRoleUpdateDottedSetThroughScalarAndNoOp(t *testing.T) {
 	after, _, _ := run(t, "audit")
 	if strings.Count(after, "role.update") != strings.Count(before, "role.update") {
 		t.Fatalf("no-op update was audited:\n%s", after)
+	}
+}
+
+func TestTruncRunesKeepsUTF8Valid(t *testing.T) {
+	in := strings.Repeat("é", 100)
+	got := truncRunes(in, 80)
+	if !utf8.ValidString(got) || len([]rune(got)) != 80 || !strings.HasSuffix(got, "...") {
+		t.Fatalf("bad truncation: %q", got)
+	}
+	if truncRunes("short", 80) != "short" {
+		t.Fatal("short string changed")
 	}
 }

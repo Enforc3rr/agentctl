@@ -23,6 +23,9 @@ type fakeModule struct {
 	resources map[string]bool // resource name -> exists
 	failApply bool            // create the resource, then fail
 	failEarly bool            // fail before creating anything
+	onUnbind  func()          // called on a real (non-dry) unbind
+	credCalls int             // Credentials calls
+	failCreds bool            // Credentials fails
 }
 
 var fake = &fakeModule{resources: map[string]bool{}}
@@ -73,10 +76,20 @@ func (f *fakeModule) Unbind(_ *module.Env, t module.Target, dry bool) ([]module.
 	n := f.name(t)
 	if !dry {
 		delete(f.resources, n)
+		if f.onUnbind != nil {
+			f.onUnbind()
+		}
 	}
 	return []module.Change{{Op: "delete", Resource: n}}, nil
 }
 func (f *fakeModule) Credentials(_ *module.Env, t module.Target) (*module.Credentials, error) {
+	f.mu.Lock()
+	f.credCalls++
+	fail := f.failCreds
+	f.mu.Unlock()
+	if fail {
+		return nil, fmt.Errorf("credentials unavailable")
+	}
 	return &module.Credentials{
 		Env:   map[string]string{"FAKE_TOKEN": "tok-" + f.name(t), "FAKE_FILE": "${AGENTCTL_CREDENTIALS_DIR}/fake"},
 		Files: map[string]string{"fake": "secret"},
@@ -393,5 +406,124 @@ func TestCredentialFileCollisionWarns(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("no collision warning: %v", is.Warnings)
+	}
+}
+
+func TestUnbindRemovesRoleCredentialFiles(t *testing.T) {
+	a := newApp(t)
+	if _, err := a.CreateAgent(CreateAgentOpts{Name: "ub", Runtime: model.Runtime{Type: "none"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CreateRole("ubr", "fake", "", map[string]any{"perms": []any{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Bind("ub", "ubr", ""); err != nil {
+		t.Fatal(err)
+	}
+	ag, is, err := a.IssueCredentials("ub", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := a.WriteCredentials(ag, is)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := filepath.Join(dir, "control-token")
+	if err := os.WriteFile(tok, []byte("t"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls := fake.credCalls
+	if err := a.Unbind("ub", "ubr", ModeDelete); err != nil {
+		t.Fatal(err)
+	}
+	if fake.credCalls != calls {
+		t.Fatal("a stopped agent's cleanup made credential calls")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "credentials.env")); !os.IsNotExist(err) {
+		t.Fatalf("credentials.env still there: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "fake")); !os.IsNotExist(err) {
+		t.Fatalf("role credential file still on disk: %v", err)
+	}
+	env, _ := os.ReadFile(filepath.Join(dir, "credentials.env"))
+	if strings.Contains(string(env), "FAKE_TOKEN") {
+		t.Fatalf("credentials.env still has the role's env:\n%s", env)
+	}
+	if _, err := os.Stat(tok); err != nil {
+		t.Fatalf("control-token was removed: %v", err)
+	}
+}
+
+func TestDeleteAgentKeepsCredentialsWhenSaveFails(t *testing.T) {
+	a := newApp(t)
+	if _, err := a.CreateAgent(CreateAgentOpts{Name: "da", Runtime: model.Runtime{Type: "none"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CreateRole("dar", "fake", "", map[string]any{"perms": []any{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Bind("da", "dar", ""); err != nil {
+		t.Fatal(err)
+	}
+	ag, is, _ := a.IssueCredentials("da", "")
+	dir, err := a.WriteCredentials(ag, is)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := a.WS.Config.Recipients
+	// Make the state save fail after the agent was removed in memory.
+	fake.onUnbind = func() { a.WS.Config.Recipients = []workspace.Recipient{{Name: "bad", Key: "nope"}} }
+	t.Cleanup(func() { fake.onUnbind = nil })
+	if _, err := a.DeleteAgentWarn("da", ModeDelete); err == nil {
+		t.Fatal("want save error")
+	}
+	a.WS.Config.Recipients = good
+	if _, err := os.Stat(filepath.Join(dir, "fake")); err != nil {
+		t.Fatalf("credentials removed although the agent still exists: %v", err)
+	}
+	st, _ := a.Load()
+	if _, err := st.Agent("da"); err != nil {
+		t.Fatalf("agent gone from state: %v", err)
+	}
+}
+
+func TestUnbindRunningAgentWarnsWhenReissueFails(t *testing.T) {
+	a := newApp(t)
+	if _, err := a.CreateAgent(CreateAgentOpts{Name: "rn", Runtime: model.Runtime{Type: "none"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []string{"rn1", "rn2"} {
+		if _, err := a.CreateRole(r, "fake", "", map[string]any{"perms": []any{"read"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Bind("rn", r, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.WS.Update(func(st *model.State) error {
+		ag, _ := st.Agent("rn")
+		ag.Status = model.StatusRunning
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ag, is, _ := a.IssueCredentials("rn", "")
+	dir, err := a.WriteCredentials(ag, is)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf strings.Builder
+	oldW := warnOut
+	warnOut = &buf
+	fake.failCreds = true
+	t.Cleanup(func() { warnOut = oldW; fake.failCreds = false })
+	if err := a.Unbind("rn", "rn1", ModeDelete); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "rn") || !strings.Contains(buf.String(), "agentctl creds rn --write") {
+		t.Fatalf("warning = %q", buf.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "fake")); err != nil {
+		t.Fatalf("files should stay when re-issue fails: %v", err)
 	}
 }

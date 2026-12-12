@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -238,13 +239,17 @@ func (a *App) DeleteAgent(ref string, mode DeleteMode) error {
 // DeleteAgentWarn is DeleteAgent that also returns non-fatal warnings (e.g. the
 // runtime could not stop the agent) for the caller to show.
 func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
+	defer guardInterrupt()()
 	var failure error
 	var warnings []string
+	var agentID string
+	removed := false
 	err := a.WS.Update(func(st *model.State) error {
 		ag, err := st.Agent(ref)
 		if err != nil {
 			return err
 		}
+		agentID = ag.ID
 		if rt, err := runtime.Get(ag.Runtime.Type); err == nil {
 			if err := rt.Stop(ag); err != nil {
 				warnings = append(warnings, fmt.Sprintf("could not stop agent %s (continuing; check for a leftover process or container): %v", ag.Name, err))
@@ -264,12 +269,17 @@ func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
 		}
 		st.RemoveAgent(ag.ID)
 		st.Log(a.Actor(), "agent.delete", ag.Name, "resources="+string(mode))
-		_ = os.RemoveAll(a.WS.LocalPath("agents", ag.ID))
-		a.revokeControl(ag.ID)
+		removed = true
 		return nil
 	})
 	if err != nil {
 		return warnings, err
+	}
+	// Only after the state is saved: a failed save keeps the agent, and it
+	// must keep its credentials folder too.
+	if removed {
+		_ = os.RemoveAll(a.WS.LocalPath("agents", agentID))
+		a.revokeControl(agentID)
 	}
 	return warnings, failure
 }
@@ -547,6 +557,7 @@ func (a *App) Bind(agentRef, roleRef, adopt string) ([]module.Change, error) {
 // a zero time makes the binding permanent. Re-binding an expired binding
 // with nil expires is refused: renewing it must be a deliberate choice.
 func (a *App) BindExpiring(agentRef, roleRef, adopt string, expires *time.Time) ([]module.Change, error) {
+	defer guardInterrupt()()
 	var changes []module.Change
 	var failure error
 	err := a.WS.Update(func(st *model.State) error {
@@ -669,7 +680,9 @@ func (a *App) PlanUnbind(agentRef, roleRef string) ([]module.Change, error) {
 
 // Unbind removes one binding, deleting or keeping its resources.
 func (a *App) Unbind(agentRef, roleRef string, mode DeleteMode) error {
-	return a.WS.Update(func(st *model.State) error {
+	defer guardInterrupt()()
+	var agentID string
+	err := a.WS.Update(func(st *model.State) error {
 		ag, err := st.Agent(agentRef)
 		if err != nil {
 			return err
@@ -682,8 +695,84 @@ func (a *App) Unbind(agentRef, roleRef string, mode DeleteMode) error {
 		if b == nil {
 			return fmt.Errorf("%s is not bound to %s", ag.Name, r.Name)
 		}
+		agentID = ag.ID
 		return a.releaseBinding(st, ag, r, b, mode)
 	})
+	if err == nil {
+		a.dropStaleCredentials(agentID)
+	}
+	return err
+}
+
+// warnOut receives warnings from cleanup that must not fail the command.
+var warnOut io.Writer = os.Stderr
+
+// dropStaleCredentials removes an unbound role's credentials from the local
+// folders of the given agents (each once). It does nothing for an agent with
+// no credentials folder yet, and nothing at all after an interrupt.
+//
+//   - Agent not running: the credential files and credentials.env are deleted.
+//     No cloud call is made; the next start or `creds --write` issues them again.
+//   - Agent running: the folder is rewritten from its remaining bindings. If
+//     that fails, a warning says so and the old files stay until the next
+//     `creds --write`.
+//
+// control-token is never touched. Tokens that were already issued are not
+// revoked; they expire on their own.
+func (a *App) dropStaleCredentials(agentIDs ...string) {
+	seen := map[string]bool{}
+	for _, id := range agentIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if Interrupted() {
+			return
+		}
+		credDir := a.WS.LocalPath("agents", id, "credentials")
+		if _, err := os.Stat(credDir); err != nil {
+			continue
+		}
+		st, err := a.Load()
+		if err != nil {
+			continue
+		}
+		ag, err := st.Agent(id)
+		if err != nil {
+			continue
+		}
+		if !a.agentRunning(ag) {
+			ents, _ := os.ReadDir(credDir)
+			for _, e := range ents {
+				if e.Name() == control.TokenFile {
+					continue
+				}
+				if err := os.RemoveAll(filepath.Join(credDir, e.Name())); err != nil {
+					fmt.Fprintf(warnOut, "warning: could not remove %s from the credentials of %s: %v\n", e.Name(), ag.Name, err)
+				}
+			}
+			continue
+		}
+		ag, is, err := a.IssueCredentials(id, "")
+		if err == nil && len(is.Errors) > 0 {
+			err = errors.New(strings.Join(is.Errors, "; "))
+		}
+		if err == nil {
+			_, err = a.WriteCredentials(ag, is)
+		}
+		if err != nil {
+			fmt.Fprintf(warnOut, "warning: the unbound role's credential files may still be in the credentials folder of %s (%v); run `agentctl creds %s --write`\n", ag.Name, err, ag.Name)
+		}
+	}
+}
+
+func (a *App) agentRunning(ag *model.Agent) bool {
+	rt, err := runtime.Get(ag.Runtime.Type)
+	if err != nil {
+		return false
+	}
+	st, _ := rt.Status(ag)
+	return st == model.StatusRunning
 }
 
 // ExpiredBinding is a binding whose expiry has passed.
@@ -722,13 +811,20 @@ func (a *App) ListExpired() ([]ExpiredBinding, error) {
 // resources. It keeps going after a failure and records it in Error. A
 // binding that was renewed since it was listed is left alone.
 func (a *App) Expire(items []ExpiredBinding) []ExpiredBinding {
+	defer guardInterrupt()()
+	var affected []string
 	for i := range items {
 		it := &items[i]
 		it.Error = ""
+		if Interrupted() {
+			it.Error = "interrupted before this one was started"
+			continue
+		}
 		if it.BindingID == "" {
 			it.Error = "no binding id: list expired bindings with ListExpired (agentctl expire) first"
 			continue
 		}
+		var agentID string
 		err := a.WS.Update(func(st *model.State) error {
 			// By binding id, so an agent or role deleted and re-created
 			// under the same name since the listing is never touched.
@@ -745,6 +841,7 @@ func (a *App) Expire(items []ExpiredBinding) []ExpiredBinding {
 			if ag == nil || r == nil {
 				return fmt.Errorf("binding %s refers to a missing agent or role", b.ID)
 			}
+			agentID = ag.ID
 			exp := b.ExpiresAt.Format(time.RFC3339)
 			if err := a.releaseBinding(st, ag, r, b, ModeDelete); err != nil {
 				return err
@@ -754,13 +851,17 @@ func (a *App) Expire(items []ExpiredBinding) []ExpiredBinding {
 		})
 		if err != nil {
 			it.Error = err.Error()
+		} else if agentID != "" {
+			affected = append(affected, agentID)
 		}
 	}
+	a.dropStaleCredentials(affected...)
 	return items
 }
 
 // PurgeOrphan deletes an orphan's cloud resources.
 func (a *App) PurgeOrphan(id string) error {
+	defer guardInterrupt()()
 	return a.WS.Update(func(st *model.State) error {
 		o, err := st.Orphan(id)
 		if err != nil {

@@ -3,6 +3,7 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -184,5 +185,119 @@ func TestInitGitignoreNegationCRLFAndErrors(t *testing.T) {
 	ws, err = Init(dir2, "t", "me")
 	if err != nil || ws.GitignoreErr == nil {
 		t.Fatalf("want workspace plus GitignoreErr, got %v / %v", err, ws.GitignoreErr)
+	}
+}
+
+func TestEnsureIdentityLosingRaceKeepsWinnersKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "id")
+	t.Setenv("AGENTCTL_IDENTITY", "")
+	t.Setenv("AGENTCTL_IDENTITY_FILE", path)
+	var winner *age.X25519Identity
+	beforeIdentityWrite = func() { // a concurrent first run wins the race
+		beforeIdentityWrite = nil
+		winner, _ = age.GenerateX25519Identity()
+		content := "# x\n" + winner.String() + "\n"
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { beforeIdentityWrite = nil })
+	id, created, err := EnsureIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ents, _ := os.ReadDir(filepath.Dir(path)); len(ents) != 1 {
+		t.Fatalf("temp file left behind: %v", ents)
+	}
+	if created || id.String() != winner.String() {
+		t.Fatalf("created=%v: got a different key than the one on disk", created)
+	}
+	final, _ := LoadIdentity()
+	if final.String() != winner.String() {
+		t.Fatal("winner's key was overwritten")
+	}
+}
+
+func TestUpdateConfigKeepsConcurrentEdit(t *testing.T) {
+	ws, _ := newWS(t)
+	stale, err := Open(ws.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.UpdateConfig(func(c *Config) error { c.Name = "other"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	// stale was opened before the edit; its update must build on the file, not its copy.
+	if err := stale.UpdateConfig(func(c *Config) error {
+		if c.Name != "other" {
+			t.Errorf("stale update saw name %q", c.Name)
+		}
+		c.Runtime.DockerImage = "x:1"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := Open(ws.Dir)
+	if got.Config.Name != "other" || got.Config.Runtime.DockerImage != "x:1" {
+		t.Fatalf("lost an edit: %+v", got.Config)
+	}
+}
+
+func TestUpdateConfigStateRollsBackConfigOnSaveFailure(t *testing.T) {
+	ws, _ := newWS(t)
+	before, _ := os.ReadFile(filepath.Join(ws.Dir, ConfigFile))
+	err := ws.UpdateConfigState(func(c *Config, _ *model.State) error {
+		c.Recipients = append(c.Recipients, Recipient{Name: "bad", Key: "not-a-key"})
+		return nil
+	})
+	if err == nil {
+		t.Fatal("want save error")
+	}
+	after, _ := os.ReadFile(filepath.Join(ws.Dir, ConfigFile))
+	if string(before) != string(after) {
+		t.Fatalf("config not rolled back:\n%s", after)
+	}
+	if len(ws.Config.Recipients) != 1 {
+		t.Fatalf("in-memory config not restored: %+v", ws.Config.Recipients)
+	}
+}
+
+func TestEnsureIdentityReplacesEmptyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "id")
+	t.Setenv("AGENTCTL_IDENTITY", "")
+	t.Setenv("AGENTCTL_IDENTITY_FILE", path)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warned []string
+	old := identityWarn
+	identityWarn = func(m string) { warned = append(warned, m) }
+	t.Cleanup(func() { identityWarn = old })
+	id, created, err := EnsureIdentity()
+	if err != nil || !created {
+		t.Fatalf("created=%v err=%v", created, err)
+	}
+	if len(warned) != 1 || !strings.Contains(warned[0], "empty") {
+		t.Fatalf("warnings = %v", warned)
+	}
+	again, err := LoadIdentity()
+	if err != nil || again.String() != id.String() {
+		t.Fatalf("file does not hold the new key: %v", err)
+	}
+	if fi, _ := os.Stat(path); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode())
+	}
+}
+
+func TestEnsureIdentityKeepsBrokenNonEmptyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "id")
+	t.Setenv("AGENTCTL_IDENTITY", "")
+	t.Setenv("AGENTCTL_IDENTITY_FILE", path)
+	os.WriteFile(path, []byte("garbage\n"), 0o600)
+	if _, _, err := EnsureIdentity(); err == nil {
+		t.Fatal("want error")
+	}
+	if b, _ := os.ReadFile(path); string(b) != "garbage\n" {
+		t.Fatal("broken file was overwritten")
 	}
 }

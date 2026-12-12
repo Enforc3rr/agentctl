@@ -1,6 +1,8 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -191,5 +193,31 @@ func TestUpdateRoleUnchangedSpecSkipsValidation(t *testing.T) {
 	}
 	if err := a.UpdateRole("ur", "", map[string]any{"other": 1}); err == nil {
 		t.Fatal("a changed invalid spec was accepted")
+	}
+}
+
+func TestExpireClearsStaleCredentialsOncePerAgent(t *testing.T) {
+	a := expiryFixture(t)
+	setExpiry(t, a, "xa", "xr-live", time.Now().Add(-time.Second))
+	ag, is, _ := a.IssueCredentials("xa", "")
+	dir, err := a.WriteCredentials(ag, is)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := a.ListExpired()
+	if err != nil || len(items) != 2 {
+		t.Fatalf("%v %v", items, err)
+	}
+	calls := fake.credCalls
+	for _, it := range a.Expire(items) {
+		if it.Error != "" {
+			t.Fatal(it.Error)
+		}
+	}
+	if fake.credCalls != calls {
+		t.Fatal("stopped agent cleanup made credential calls")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "fake")); !os.IsNotExist(err) {
+		t.Fatalf("expired roles' files still on disk: %v", err)
 	}
 }
