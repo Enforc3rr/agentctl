@@ -254,11 +254,34 @@ func Init(dir, name, member string) (*Workspace, error) {
 	if err := ws.Save(model.New()); err != nil {
 		return nil, err
 	}
-	gi := filepath.Join(abs, ".gitignore")
-	if _, err := os.Stat(gi); errors.Is(err, os.ErrNotExist) {
-		_ = os.WriteFile(gi, []byte(LocalDir+"/\n"), 0o644)
-	}
+	ensureLocalDirIgnored(filepath.Join(abs, ".gitignore"))
 	return ws, nil
+}
+
+// ensureLocalDirIgnored makes sure .agentctl/ (credentials, logs) is in the
+// .gitignore at path, creating the file or appending to an existing one, so
+// initialising inside an existing repo never leaves credentials committable.
+func ensureLocalDirIgnored(path string) {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		switch strings.TrimSpace(line) {
+		case LocalDir, LocalDir + "/", "/" + LocalDir, "/" + LocalDir + "/", LocalDir + "/*", "**/" + LocalDir, "**/" + LocalDir + "/":
+			return
+		}
+	}
+	add := LocalDir + "/\n"
+	if len(data) > 0 && !strings.HasSuffix(string(data), "\n") {
+		add = "\n" + add
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.WriteString(add)
 }
 
 // Open loads the workspace at dir (found with Find) and the user's identity.
