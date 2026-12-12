@@ -13,10 +13,12 @@ type whoState struct {
 	query   string
 	holders []app.PermHolder
 	offset  int
+	seq     int // id of the latest search; older results are stale
 }
 
 type whoMsg struct {
 	f       *form
+	seq     int
 	query   string
 	holders []app.PermHolder
 	err     error
@@ -30,19 +32,26 @@ func (m *Model) newWhoForm() {
 	f.submit = func() tea.Cmd {
 		q, a := f.value(0), m.app
 		f.busy = true
+		m.who.seq++
+		seq := m.who.seq
 		return m.startBusy("searching…", func() tea.Msg {
 			h, err := a.WhoHas(q, "")
-			return whoMsg{f, q, h, err}
+			return whoMsg{f, seq, q, h, err}
 		})
 	}
 	m.form = f
 }
 
 func (m *Model) onWho(msg whoMsg) (tea.Model, tea.Cmd) {
-	m.clearBusy("searching…")
-	if m.form != msg.f {
-		return m, nil // closed while searching: nothing to show
+	if msg.seq != m.who.seq || m.form != msg.f {
+		// Closed while searching, or a newer search started: not ours to show
+		// or to clear the spinner for.
+		if msg.seq == m.who.seq {
+			m.clearBusy("searching…")
+		}
+		return m, nil
 	}
+	m.clearBusy("searching…")
 	if msg.err != nil {
 		msg.f.busy = false
 		msg.f.err = msg.err.Error()
@@ -50,7 +59,7 @@ func (m *Model) onWho(msg whoMsg) (tea.Model, tea.Cmd) {
 	}
 	m.form = nil
 	m.screen = scrWho
-	m.who = whoState{query: msg.query, holders: msg.holders}
+	m.who = whoState{query: msg.query, holders: msg.holders, seq: msg.seq}
 	return m, nil
 }
 
@@ -67,17 +76,28 @@ func (m *Model) whoLines() []string {
 		}
 		for _, ag := range h.Agents {
 			l := "    agent " + ag.Name
-			if ag.Expiry != "" {
-				l += dimStyle.Render("  (" + ag.Expiry + ")")
+			note := ag.Expiry
+			if ag.Incomplete {
+				note = strings.TrimLeft(note+"; incomplete: run `agentctl bind "+ag.Name+" "+h.Role+"` again", "; ")
+			}
+			if note != "" {
+				l += dimStyle.Render("  (" + note + ")")
 			}
 			lines = append(lines, l)
 		}
 	}
 	if len(lines) == 0 {
-		lines = append(lines, dimStyle.Render("No role grants "+m.who.query+"."))
+		msg := "No role grants " + m.who.query + "."
+		if len(skipped) > 0 {
+			msg = fmt.Sprintf("No role grants %s (%d role(s) skipped, see below).", m.who.query, len(skipped))
+		}
+		lines = append(lines, dimStyle.Render(msg))
 	}
 	if len(skipped) > 0 {
-		lines = append(lines, "", errStyle.Render(fmt.Sprintf("skipped %d role(s): %s", len(skipped), strings.Join(skipped, "; "))))
+		lines = append(lines, "", errStyle.Render(fmt.Sprintf("Skipped %d role(s) that could not be checked:", len(skipped))))
+		for _, s := range skipped {
+			lines = append(lines, errStyle.Render("  - "+s))
+		}
 	}
 	return lines
 }

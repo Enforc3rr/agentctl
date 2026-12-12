@@ -15,6 +15,8 @@ type HolderAgent struct {
 	ID      string `json:"id"`
 	Expiry  string `json:"expiry,omitempty"` // "", "expires in 3h" or "EXPIRED"
 	Expired bool   `json:"expired,omitempty"`
+	// Incomplete: an apply failed partway, so the agent may hold only part of the role.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 // PermHolder is a role that grants a permission and the agents bound to it.
@@ -29,9 +31,10 @@ type PermHolder struct {
 }
 
 // WhoHas finds the roles that grant a permission and the agents bound to
-// them, from the state alone (no cloud calls). Roles that grant it but have
+// them, from the saved roles (no cloud API calls; a plugin module runs its
+// executable to list a role's permissions). Roles that grant it but have
 // no agents are included. Roles whose module is unknown or cannot list its
-// permissions offline come back with Error set. Sorted by module, then role.
+// permissions (not trusted, plugin failed, no support) come back with Error set. Sorted by module, then role.
 func (a *App) WhoHas(query, onlyModule string) ([]PermHolder, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
@@ -53,12 +56,14 @@ func (a *App) WhoHas(query, onlyModule string) ([]PermHolder, error) {
 			continue
 		}
 		h := PermHolder{Role: r.Name, Module: r.Module, Agents: []HolderAgent{}}
-		var refs module.PermissionRefs
+		var ids []string
 		m, err := a.Module(r.Module)
 		if err == nil {
-			var ok bool
-			if refs, ok = module.AsPermissionRefs(m); !ok {
-				err = fmt.Errorf("module %s can't list its permissions offline", r.Module)
+			if err = whyUnavailable(m); err == nil {
+				var ok bool
+				if ids, ok, err = module.PermissionIDs(m, r.Spec); err == nil && !ok {
+					err = fmt.Errorf("module %s can't list its permissions offline", r.Module)
+				}
 			}
 		}
 		if err != nil {
@@ -67,7 +72,7 @@ func (a *App) WhoHas(query, onlyModule string) ([]PermHolder, error) {
 			continue
 		}
 		seen := map[string]bool{}
-		for _, g := range refs.RolePermissions(r.Spec) {
+		for _, g := range ids {
 			if !seen[g] && permMatches(g, query) {
 				seen[g] = true
 				h.Matched = append(h.Matched, g)
@@ -78,7 +83,7 @@ func (a *App) WhoHas(query, onlyModule string) ([]PermHolder, error) {
 		}
 		for _, b := range st.BindingsForRole(r.ID) {
 			if ag := st.AgentByID(b.AgentID); ag != nil {
-				h.Agents = append(h.Agents, HolderAgent{Name: ag.Name, ID: ag.ID, Expiry: b.ExpiryText(now), Expired: b.Expired(now)})
+				h.Agents = append(h.Agents, HolderAgent{Name: ag.Name, ID: ag.ID, Expiry: b.ExpiryText(now), Expired: b.Expired(now), Incomplete: b.Incomplete})
 			}
 		}
 		sort.Slice(h.Agents, func(i, j int) bool { return h.Agents[i].Name < h.Agents[j].Name })

@@ -249,7 +249,7 @@ func whoCmd() *cobra.Command {
 		Use:   "who PERMISSION",
 		Short: "Show which roles grant a permission, and which agents hold those roles",
 		Long: `Reverse of perms: find the roles that grant PERMISSION and the agents bound to them.
-Reads the workspace only, no cloud calls. Matching ignores case; "*" matches any run
+Reads the saved roles; it does not call cloud APIs (plugin modules run their executable to list a role's permissions). Matching ignores case; "*" matches any run
 of characters on either side, so a role granting s3:* matches s3:GetObject and the
 query s3:Get* matches a role granting s3:GetObject. There is no substring match.`,
 		Args: cobra.ExactArgs(1),
@@ -285,14 +285,25 @@ query s3:Get* matches a role granting s3:GetObject. There is no substring match.
 					fmt.Fprintln(w, "    - no agents bound")
 				}
 				for _, ag := range h.Agents {
-					fmt.Fprintf(w, "    - agent %s%s\n", ag.Name, expirySuffix(ag.Expiry))
+					note := ag.Expiry
+					if ag.Incomplete {
+						note = strings.TrimLeft(note+"; incomplete: run `agentctl bind "+ag.Name+" "+h.Role+"` again", "; ")
+					}
+					fmt.Fprintf(w, "    - agent %s%s\n", ag.Name, expirySuffix(note))
 				}
 			}
 			if !found {
-				fmt.Fprintf(w, "No role grants %s.\n", args[0])
+				if len(skipped) > 0 {
+					fmt.Fprintf(w, "No role grants %s (%d role(s) skipped, see below).\n", args[0], len(skipped))
+				} else {
+					fmt.Fprintf(w, "No role grants %s.\n", args[0])
+				}
 			}
 			if len(skipped) > 0 {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Note: skipped %d role(s): %s\n", len(skipped), strings.Join(skipped, "; "))
+				fmt.Fprintf(w, "Skipped %d role(s) that could not be checked:\n", len(skipped))
+				for _, s := range skipped {
+					fmt.Fprintf(w, "  - %s\n", s)
+				}
 			}
 			return nil
 		},

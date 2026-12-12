@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"time"
+
 	"encoding/json"
+	"github.com/Enforc3rr/agentctl/internal/module"
 	"strings"
 	"testing"
 )
@@ -55,5 +58,64 @@ func TestWho(t *testing.T) {
 	out, _, _ = run(t, "--json", "role", "show", "reader")
 	if !strings.Contains(out, `"agents"`) || !strings.Contains(out, `"bindings"`) || !strings.Contains(out, `"agent": "bot-1"`) {
 		t.Fatalf("role show json = %q", out)
+	}
+}
+
+// cliNoRefs can't list permissions offline.
+type cliNoRefs struct{ cliFake }
+
+func (cliNoRefs) Info() module.Info { return module.Info{Name: "clinorefs"} }
+func (cliNoRefs) RolePermissions()  {}
+
+func init() { module.Register(cliNoRefs{}) }
+
+func TestWhoAllRolesSkipped(t *testing.T) {
+	setup(t)
+	if _, _, err := run(t, "role", "create", "nr", "-m", "clinorefs", "--set", "perms=[read]", "--no-check"); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := run(t, "who", "read")
+	if err != nil || !strings.Contains(out, "No role grants read (1 role(s) skipped, see below).") || !strings.Contains(out, "nr (module clinorefs can't list its permissions offline)") {
+		t.Fatalf("who = %q, %v", out, err)
+	}
+	// With a filter for another module the skipped role is not mentioned.
+	out, _, _ = run(t, "who", "read", "-m", "clifake")
+	if out != "No role grants read.\n" {
+		t.Fatalf("filtered = %q", out)
+	}
+}
+
+func TestRoleShowJSONShape(t *testing.T) {
+	setup(t)
+	for _, args := range [][]string{
+		{"agent", "create", "a1", "--runtime", "none"},
+		{"agent", "create", "a2", "--runtime", "none"},
+		{"role", "create", "r", "-m", "clifake", "--set", "perms=[read]"},
+		{"role", "create", "empty", "-m", "clifake", "--set", "perms=[read]"},
+		{"bind", "a1", "r", "--for", "3h"},
+		{"bind", "a2", "r"},
+	} {
+		if _, _, err := run(t, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	out, _, err := run(t, "--json", "role", "show", "r")
+	var got struct {
+		Agents   []string
+		Bindings []map[string]any
+	}
+	if err != nil || json.Unmarshal([]byte(out), &got) != nil || len(got.Agents) != 2 || len(got.Bindings) != 2 {
+		t.Fatalf("json = %q, %v", out, err)
+	}
+	b := got.Bindings[0]
+	if _, err := time.Parse(time.RFC3339, b["expires_at"].(string)); err != nil || b["expired"] != false || b["agent"] != "a1" {
+		t.Fatalf("binding with expiry = %v", b)
+	}
+	if _, has := got.Bindings[1]["expires_at"]; has || got.Bindings[1]["expired"] != false {
+		t.Fatalf("binding without expiry = %v", got.Bindings[1])
+	}
+	out, _, _ = run(t, "--json", "role", "show", "empty")
+	if !strings.Contains(out, `"agents": []`) || !strings.Contains(out, `"bindings": []`) {
+		t.Fatalf("empty role json = %q", out)
 	}
 }

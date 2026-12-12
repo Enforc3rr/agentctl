@@ -371,22 +371,31 @@ func roleShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var agents, shown []string
+			agents, shown := []string{}, []string{}
 			type binding struct {
-				Agent  string `json:"agent"`
-				Expiry string `json:"expiry"`
+				Agent      string     `json:"agent"`
+				ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+				Expired    bool       `json:"expired"`
+				Incomplete bool       `json:"incomplete,omitempty"`
 			}
 			bindings := []binding{}
+			now := time.Now()
 			for _, b := range st.BindingsForRole(r.ID) {
 				if ag := st.AgentByID(b.AgentID); ag != nil {
-					exp := b.ExpiryText(time.Now())
+					var notes []string
+					if exp := b.ExpiryText(now); exp != "" {
+						notes = append(notes, exp)
+					}
+					if b.Incomplete {
+						notes = append(notes, "incomplete: run `agentctl bind "+ag.Name+" "+r.Name+"` again")
+					}
 					agents = append(agents, ag.Name)
-					if exp != "" {
-						shown = append(shown, ag.Name+" ("+exp+")")
+					if len(notes) > 0 {
+						shown = append(shown, ag.Name+" ("+strings.Join(notes, "; ")+")")
 					} else {
 						shown = append(shown, ag.Name)
 					}
-					bindings = append(bindings, binding{ag.Name, exp})
+					bindings = append(bindings, binding{ag.Name, b.ExpiresAt, b.Expired(now), b.Incomplete})
 				}
 			}
 			if g.json {

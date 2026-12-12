@@ -739,7 +739,7 @@ func TestWhoHas(t *testing.T) {
 		}
 	}
 	press(t, m, "enter")
-	wantIn(t, m.View(), "bound agents of reader", "bot-1", "bot-2  (expires in ")
+	wantIn(t, m.View(), "spec of reader", "bound agents of reader", "bot-1", "bot-2  (expires in ")
 	press(t, m, "enter")
 
 	press(t, m, "w")
@@ -766,5 +766,18 @@ func TestWhoHas(t *testing.T) {
 	m.Update(whoMsg{f: f, query: "x"})
 	if m.screen != scrRoles || m.form != nil {
 		t.Fatalf("stale result changed the screen: %v", m.screen)
+	}
+
+	// An older search's result must not clear a newer search's spinner.
+	m.who.seq, m.busy = 5, "searching…"
+	m.Update(whoMsg{f: f, seq: 4, query: "x"})
+	if m.busy == "" {
+		t.Fatal("stale result cleared the spinner")
+	}
+	// w does nothing while something else is busy.
+	m.busy = "loading modules…"
+	press(t, m, "w")
+	if m.form != nil {
+		t.Fatal("w opened a form while busy")
 	}
 }

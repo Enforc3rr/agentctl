@@ -43,6 +43,9 @@ func (m *Model) rolesKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.startBusy("loading modules…", roleModulesCmd(m.app))
 	case "w":
+		if m.busy != "" {
+			return m, nil
+		}
 		m.newWhoForm()
 	case "r":
 		return m, loadCmd(m.app)
@@ -85,23 +88,30 @@ func (m *Model) rolesView() (string, string) {
 	if m.roles.showSpec && m.roles.cursor < len(m.st.Roles) {
 		r := m.st.Roles[m.roles.cursor]
 		out, _ := yaml.Marshal(r.Spec)
+		spec = append(spec, "", headStyle.Render(fmt.Sprintf("spec of %s (%s)", r.Name, r.Module)))
+		for _, l := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+			spec = append(spec, "  "+l)
+		}
 		spec = append(spec, "", headStyle.Render(fmt.Sprintf("bound agents of %s", r.Name)))
 		bound := m.st.BindingsForRole(r.ID)
 		for _, b := range bound {
 			if a := m.st.AgentByID(b.AgentID); a != nil {
 				l := "  " + a.Name
+				var notes []string
 				if exp := b.ExpiryText(time.Now()); exp != "" {
-					l += dimStyle.Render("  (" + exp + ")")
+					notes = append(notes, exp)
+				}
+				if b.Incomplete {
+					notes = append(notes, "incomplete: run `agentctl bind "+a.Name+" "+r.Name+"` again")
+				}
+				if len(notes) > 0 {
+					l += dimStyle.Render("  (" + strings.Join(notes, "; ") + ")")
 				}
 				spec = append(spec, l)
 			}
 		}
 		if len(bound) == 0 {
 			spec = append(spec, "  "+dimStyle.Render("none"))
-		}
-		spec = append(spec, "", headStyle.Render(fmt.Sprintf("spec of %s (%s)", r.Name, r.Module)))
-		for _, l := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
-			spec = append(spec, "  "+l)
 		}
 		visible -= len(spec)
 		if visible < 3 {

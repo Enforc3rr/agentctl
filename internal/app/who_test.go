@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/module"
 )
 
 func TestPermMatches(t *testing.T) {
@@ -93,5 +94,28 @@ func TestWhoHas(t *testing.T) {
 	}
 	if _, err := a.WhoHas("read", "nope"); err == nil {
 		t.Error("unknown module accepted")
+	}
+}
+
+// noRefsModule can't list permissions, so its roles are reported as skipped.
+type noRefsModule struct{ fakeModule }
+
+func (*noRefsModule) Info() module.Info { return module.Info{Name: "norefs"} }
+func (*noRefsModule) RolePermissions()  {} // hides the embedded PermissionRefs method
+
+func init() { module.Register(&noRefsModule{}) }
+
+func TestWhoHasSkipsModulesWithoutPermissionRefs(t *testing.T) {
+	a := newApp(t)
+	if _, err := a.CreateRole("nr", "norefs", "", map[string]any{"perms": []any{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.WhoHas("read", "")
+	if err != nil || len(got) != 1 || got[0].Role != "nr" || !strings.Contains(got[0].Error, "norefs can't list its permissions") || len(got[0].Matched) != 0 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	// The module filter leaves other modules' roles (and their errors) out.
+	if got, _ := a.WhoHas("read", "fake"); len(got) != 0 {
+		t.Fatalf("filtered = %+v", got)
 	}
 }

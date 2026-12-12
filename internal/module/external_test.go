@@ -181,6 +181,21 @@ func capPlugin(t *testing.T, caps string, cases string) (*External, string) {
 	return NewExternal("cap", p), calls
 }
 
+func TestPermissionIDsReportsPluginError(t *testing.T) {
+	e, _ := capPlugin(t, `["permissions"]`, `permissions) echo '{"error":"boom"}';;`)
+	if _, ok, err := PermissionIDs(e, nil); !ok || err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	e, _ = capPlugin(t, `["permissions"]`, `permissions) echo '{"ids":["a","b"]}';;`)
+	if ids, ok, err := PermissionIDs(e, nil); !ok || err != nil || len(ids) != 2 {
+		t.Fatalf("ids=%v ok=%v err=%v", ids, ok, err)
+	}
+	e, _ = capPlugin(t, `[]`, "")
+	if _, ok, _ := PermissionIDs(e, nil); ok {
+		t.Fatal("ok without capability")
+	}
+}
+
 func TestAsHelpersWithoutCapabilities(t *testing.T) {
 	e, calls := capPlugin(t, `[]`, "")
 	var m Module = e
