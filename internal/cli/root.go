@@ -35,6 +35,7 @@ var TUIFunc func(*app.App) error
 
 // Execute runs the CLI.
 func Execute() int {
+	app.SetInterruptHold(true)
 	root := NewRoot()
 	if err := root.Execute(); err != nil {
 		return exitCode(err)
@@ -83,6 +84,7 @@ func runTUI(cmd *cobra.Command) error {
 	if TUIFunc == nil {
 		return errors.New("TUI not built into this binary")
 	}
+	app.SetInterruptHold(false) // the TUI owns the terminal
 	return TUIFunc(a)
 }
 

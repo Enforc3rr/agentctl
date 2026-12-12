@@ -314,10 +314,12 @@ func without(list []string, m string) []string {
 	return out
 }
 
-// updatePolicy runs edit on a fresh policy and writes it, retrying on etag conflicts.
-func (c *client) updatePolicy(project string, edit func(*policy) bool) error {
-	lagTries := 0
-	for attempt := 0; ; attempt++ {
+// updatePolicy runs edit on a fresh policy and writes it, retrying on etag
+// conflicts. With waitForSA (right after createSA) it also retries, on its own
+// budget, while the new service account is not yet visible.
+func (c *client) updatePolicy(project string, waitForSA bool, edit func(*policy) bool) error {
+	lagTries, etagTries := 0, 0
+	for {
 		p, err := c.getPolicy(project)
 		if err != nil {
 			return err
@@ -329,13 +331,14 @@ func (c *client) updatePolicy(project string, edit func(*policy) bool) error {
 		if err == nil {
 			return nil
 		}
-		if (isStatus(err, 409) || isStatus(err, 412)) && attempt < 4 {
-			sleep(time.Duration(attempt+1) * 300 * time.Millisecond)
+		if (isStatus(err, 409) || isStatus(err, 412)) && etagTries < 4 {
+			etagTries++
+			sleep(time.Duration(etagTries) * 300 * time.Millisecond)
 			continue
 		}
 		// A service account created moments ago may not be visible to the
 		// resource manager yet (eventual consistency): wait and retry.
-		if saNotVisible(err) && lagTries < saLagRetries {
+		if waitForSA && saNotVisible(err) && lagTries < saLagRetries {
 			lagTries++
 			sleep(time.Duration(lagTries) * time.Second)
 			continue
@@ -536,7 +539,7 @@ func (g *GCP) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Chan
 		member = "serviceAccount:" + email
 		state["sa_email"] = email
 	}
-	err = c.updatePolicy(project, func(p *policy) bool {
+	err = c.updatePolicy(project, true, func(p *policy) bool {
 		a, r := reconcile(p, member, sp.roles)
 		return len(a)+len(r) > 0
 	})
@@ -585,7 +588,7 @@ func (g *GCP) Unbind(env *module.Env, t module.Target, dryRun bool) ([]module.Ch
 	if dryRun {
 		return changes, nil
 	}
-	if err := c.updatePolicy(project, func(p *policy) bool { return len(removeAll(p, member)) > 0 }); err != nil {
+	if err := c.updatePolicy(project, false, func(p *policy) bool { return len(removeAll(p, member)) > 0 }); err != nil {
 		return nil, err
 	}
 	if exists {

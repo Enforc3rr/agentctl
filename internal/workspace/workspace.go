@@ -164,11 +164,19 @@ func LoadIdentity() (*age.X25519Identity, error) {
 }
 
 // beforeIdentityWrite is a test seam for the window between the existence
-// check and the write.
+// check and the link into place.
 var beforeIdentityWrite func()
+
+// identityWarn reports a repaired identity file; tests replace it.
+var identityWarn = func(msg string) { fmt.Fprintln(os.Stderr, msg) }
 
 // EnsureIdentity loads the identity, creating one if none exists.
 // It returns the identity and whether it was created.
+//
+// The key is written to a temp file next to the target, synced, and then
+// hard-linked into place: the identity file never exists half-written, and if
+// a concurrent first run linked first, theirs is kept. An empty file (left by
+// an older version that crashed between create and write) is replaced.
 func EnsureIdentity() (*age.X25519Identity, bool, error) {
 	id, err := LoadIdentity()
 	if err == nil {
@@ -181,36 +189,57 @@ func EnsureIdentity() (*age.X25519Identity, bool, error) {
 	if perr != nil {
 		return nil, false, perr
 	}
-	if _, serr := os.Stat(p); serr == nil {
-		return nil, false, err // file exists but is broken: don't overwrite it
+	replaceEmpty := false
+	if data, rerr := os.ReadFile(p); rerr == nil {
+		if len(strings.TrimSpace(string(data))) != 0 {
+			return nil, false, err // file exists but is broken: don't overwrite it
+		}
+		replaceEmpty = true
 	}
 	id, err = age.GenerateX25519Identity()
 	if err != nil {
 		return nil, false, err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, false, err
 	}
 	content := fmt.Sprintf("# agentctl identity. Keep this secret.\n# public key: %s\n%s\n", id.Recipient(), id)
-	if beforeIdentityWrite != nil {
-		beforeIdentityWrite()
-	}
-	// O_EXCL: if a concurrent first run created the file, keep theirs.
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp, err := os.CreateTemp(dir, ".identity-*")
 	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			existing, lerr := LoadIdentity()
-			return existing, false, lerr
-		}
 		return nil, false, err
 	}
-	_, werr := f.WriteString(content)
-	if cerr := f.Close(); werr == nil {
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return nil, false, err
+	}
+	_, werr := tmp.WriteString(content)
+	if werr == nil {
+		werr = tmp.Sync()
+	}
+	if cerr := tmp.Close(); werr == nil {
 		werr = cerr
 	}
 	if werr != nil {
-		os.Remove(p)
 		return nil, false, werr
+	}
+	if beforeIdentityWrite != nil {
+		beforeIdentityWrite()
+	}
+	if replaceEmpty {
+		identityWarn(fmt.Sprintf("warning: %s was empty (an earlier run was interrupted); creating a new identity", p))
+		if err := os.Rename(tmp.Name(), p); err != nil {
+			return nil, false, err
+		}
+		return id, true, nil
+	}
+	if err := os.Link(tmp.Name(), p); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			existing, lerr := LoadIdentity() // another run won
+			return existing, false, lerr
+		}
+		return nil, false, err
 	}
 	return id, true, nil
 }

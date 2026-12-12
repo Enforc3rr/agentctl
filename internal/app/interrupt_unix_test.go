@@ -10,6 +10,8 @@ import (
 
 func TestInterruptIsHeldThenSecondExits(t *testing.T) {
 	interrupted.Store(false)
+	SetInterruptHold(true)
+	t.Cleanup(func() { SetInterruptHold(false) })
 	exited := make(chan int, 1)
 	old := exitFn
 	exitFn = func(c int) { exited <- c }

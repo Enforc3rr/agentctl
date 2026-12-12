@@ -205,6 +205,9 @@ func TestEnsureIdentityLosingRaceKeepsWinnersKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if ents, _ := os.ReadDir(filepath.Dir(path)); len(ents) != 1 {
+		t.Fatalf("temp file left behind: %v", ents)
+	}
 	if created || id.String() != winner.String() {
 		t.Fatalf("created=%v: got a different key than the one on disk", created)
 	}
@@ -255,5 +258,45 @@ func TestUpdateConfigStateRollsBackConfigOnSaveFailure(t *testing.T) {
 	}
 	if len(ws.Config.Recipients) != 1 {
 		t.Fatalf("in-memory config not restored: %+v", ws.Config.Recipients)
+	}
+}
+
+func TestEnsureIdentityReplacesEmptyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "id")
+	t.Setenv("AGENTCTL_IDENTITY", "")
+	t.Setenv("AGENTCTL_IDENTITY_FILE", path)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warned []string
+	old := identityWarn
+	identityWarn = func(m string) { warned = append(warned, m) }
+	t.Cleanup(func() { identityWarn = old })
+	id, created, err := EnsureIdentity()
+	if err != nil || !created {
+		t.Fatalf("created=%v err=%v", created, err)
+	}
+	if len(warned) != 1 || !strings.Contains(warned[0], "empty") {
+		t.Fatalf("warnings = %v", warned)
+	}
+	again, err := LoadIdentity()
+	if err != nil || again.String() != id.String() {
+		t.Fatalf("file does not hold the new key: %v", err)
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode())
+	}
+}
+
+func TestEnsureIdentityKeepsBrokenNonEmptyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "id")
+	t.Setenv("AGENTCTL_IDENTITY", "")
+	t.Setenv("AGENTCTL_IDENTITY_FILE", path)
+	os.WriteFile(path, []byte("garbage\n"), 0o600)
+	if _, _, err := EnsureIdentity(); err == nil {
+		t.Fatal("want error")
+	}
+	if b, _ := os.ReadFile(path); string(b) != "garbage\n" {
+		t.Fatal("broken file was overwritten")
 	}
 }

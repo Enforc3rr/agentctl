@@ -25,12 +25,22 @@ var (
 	exitFn      = os.Exit // replaced in tests
 )
 
+var holdEnabled atomic.Bool
+
+// SetInterruptHold turns the hold on or off. The CLI turns it on; it turns it
+// off for the TUI, which owns the terminal and gets no SIGINT on ctrl-c. With
+// it off (the default) guarded operations do not touch signals.
+func SetInterruptHold(on bool) { holdEnabled.Store(on) }
+
 // Interrupted reports whether an interrupt arrived during a guarded
 // operation. Loops over bindings check it between items.
 func Interrupted() bool { return interrupted.Load() }
 
 // guardInterrupt starts holding interrupts until the returned func is called.
 func guardInterrupt() func() {
+	if !holdEnabled.Load() {
+		return func() {}
+	}
 	guardMu.Lock()
 	defer guardMu.Unlock()
 	if guardDepth == 0 {

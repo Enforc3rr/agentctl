@@ -140,7 +140,7 @@ func teamCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.WS.UpdateConfigState(func(cfg *workspace.Config, st *model.State) error {
+			err = a.WS.UpdateConfigState(func(cfg *workspace.Config, st *model.State) error {
 				for _, r := range cfg.Recipients {
 					if r.Name == args[0] || r.Key == args[1] {
 						return fmt.Errorf("%s is already a member", r.Name)
@@ -148,9 +148,13 @@ func teamCmd() *cobra.Command {
 				}
 				cfg.Recipients = append(cfg.Recipients, workspace.Recipient{Name: args[0], Key: args[1]})
 				st.Log(a.Actor(), "team.add", args[0], args[1])
-				fmt.Fprintf(cmd.OutOrStdout(), "Added %s. Commit agentctl.yaml and state.age so they can pull it.\n", args[0])
 				return nil
 			})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Added %s. Commit agentctl.yaml and state.age so they can pull it.\n", args[0])
+			return nil
 		},
 	}, &cobra.Command{
 		Use:   "remove NAME",
@@ -163,7 +167,8 @@ from git history, so rotate any secrets they could see (agentctl secret set).`,
 			if err != nil {
 				return err
 			}
-			return a.WS.UpdateConfigState(func(cfg *workspace.Config, st *model.State) error {
+			var secrets string
+			err = a.WS.UpdateConfigState(func(cfg *workspace.Config, st *model.State) error {
 				var keep []workspace.Recipient
 				found := false
 				for _, r := range cfg.Recipients {
@@ -184,9 +189,14 @@ from git history, so rotate any secrets they could see (agentctl secret set).`,
 				}
 				cfg.Recipients = keep
 				st.Log(a.Actor(), "team.remove", args[0], "")
-				fmt.Fprintf(cmd.OutOrStdout(), "Removed %s. Rotate secrets they could read: %s\n", args[0], strings.Join(st.SecretNames(), ", "))
+				secrets = strings.Join(st.SecretNames(), ", ")
 				return nil
 			})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Removed %s. Rotate secrets they could read: %s\n", args[0], secrets)
+			return nil
 		},
 	})
 	return c

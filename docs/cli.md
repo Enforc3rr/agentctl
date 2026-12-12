@@ -20,8 +20,9 @@ Without a terminal, commands that would ask a question fail with a message namin
 | `agentctl whoami` | your name, key and workspace |
 | `agentctl team list` / `add NAME KEY` / `remove NAME` | who can decrypt the state |
 | `agentctl config show` / `set KEY VALUE` / `unset KEY` | edit `agentctl.yaml` (`runtime.default`, `runtime.docker_image`, `clock_in.interval`, `name`, `modules.<module>.<key>`) |
-| | `team add/remove` and `config set/unset` re-read `agentctl.yaml` under the workspace lock, so two people editing at once do not lose each other's change. If saving the state fails, `agentctl.yaml` is put back as it was. |
 | `agentctl secret set NAME` / `list` / `remove NAME` | secrets inside the encrypted state; `set` reads stdin or a hidden prompt |
+
+`team add/remove` and `config set/unset` re-read `agentctl.yaml` under the workspace lock, so two people editing at once do not lose each other's change. If saving the state fails, `agentctl.yaml` is put back as it was and no success message is printed.
 
 ## Agents
 
@@ -44,7 +45,7 @@ Without a terminal, commands that would ask a question fail with a message namin
 | `agentctl role add ROLE PERMISSION...` / `remove ROLE PERMISSION...` | add or remove single permissions without rewriting the spec (see [Editing a role's permissions](#editing-a-roles-permissions)); `add` checks new names like create (`--no-check`) |
 | `agentctl bind AGENT ROLE` | plan, confirm, apply (`--dry-run`, `--adopt ORPHAN`, `--for 4h`, `--until TIME`) |
 | `agentctl expire` | remove expired bindings and delete their resources (`--dry-run`); it removes exactly the bindings it listed (by binding id, also in `--json`), so one renewed or re-created in between is left alone |
-| `agentctl unbind AGENT ROLE` | asks about resources (`--delete-resources`, `--keep-resources`); also rewrites the agent's local credentials folder so the role's files and env vars are gone (`control-token` is kept) |
+| `agentctl unbind AGENT ROLE` | asks about resources (`--delete-resources`, `--keep-resources`); also cleans the agent's local credentials folder, see below |
 | `agentctl sync` | re-apply bindings after `role update` (`--role`, `--agent` to limit) |
 | `agentctl sync --check` | report drift without changing anything; exit 2 on drift (see [Drift detection](#drift-detection)) |
 | `agentctl perms AGENT` | effective permissions per module (`-m` to limit) |
@@ -145,9 +146,13 @@ agentctl expire -y                                # remove it (run this from cro
 
 `--for` and `--until` are mutually exclusive, must be in the future and at most 90 days away. Binding again with one of them renews the expiry, and `--permanent` removes it; binding again without them leaves it as it is. An expired binding is not renewed by a plain `bind`: pass `--for`, `--until` or `--permanent`, or remove it with `agentctl expire`. `sync` skips expired bindings. `role update` checks only permissions the update adds, so a role saved earlier with `--no-check` can still be edited. `agentctl perms` and `agent show` print `expires in 3h12m` or `EXPIRED` next to the role. See [concepts](concepts.md#expiring-bindings) for what is enforced and when.
 
+### Credentials left on disk after `unbind` and `expire`
+
+After `unbind` (and once per affected agent after `expire`) agentctl cleans the agent's local credentials folder so the role's files and env vars do not linger. If the agent is not running, the credential files and `credentials.env` are deleted with no cloud call; the next `agent start` or `creds --write` issues them again. If it is running, the folder is rewritten from its remaining bindings; if that fails, a warning names the agent and suggests `agentctl creds AGENT --write`. `control-token` is never touched, and the step is skipped after a Ctrl-C. Tokens that were already issued are not revoked: they stay valid until they expire on their own.
+
 ### Ctrl-C during a change
 
-`bind`, `unbind`, `sync`, `expire`, `agent delete` and `orphan purge` do not cancel a cloud call half way, because that could leave a created resource out of the state. The first Ctrl-C (or SIGTERM) prints `finishing the current step ...; press Ctrl-C again to abort` and lets the running step finish and be recorded. `sync` and `expire` then stop before the next binding. A second Ctrl-C exits at once with code 130 and can leave a just-created resource out of the state, so use it only when the step is stuck.
+`bind`, `unbind`, `sync`, `expire`, `agent delete` and `orphan purge` do not cancel a cloud call half way, because that could leave a created resource out of the state. The first Ctrl-C (or SIGTERM) prints `finishing the current step ...; press Ctrl-C again to abort` and lets the running step finish and be recorded. `sync` and `expire` then stop before the next binding. This applies to the command line only; the TUI does not hold interrupts. A second Ctrl-C exits at once with code 130 and can leave a just-created resource out of the state, so use it only when the step is stuck.
 
 ## Credentials
 

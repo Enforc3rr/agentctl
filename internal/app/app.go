@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -703,20 +704,75 @@ func (a *App) Unbind(agentRef, roleRef string, mode DeleteMode) error {
 	return err
 }
 
-// dropStaleCredentials rewrites the agent's local credentials folder from the
-// bindings it still has, so an unbound role's files and env vars do not stay
-// on disk. It does nothing if the agent has no credentials folder yet, and
-// leaves the folder alone if a remaining binding cannot be issued right now
-// (the next `creds --write` or start fixes it). control-token is never touched.
-func (a *App) dropStaleCredentials(agentID string) {
-	if _, err := os.Stat(a.WS.LocalPath("agents", agentID, "credentials")); err != nil {
-		return
+// warnOut receives warnings from cleanup that must not fail the command.
+var warnOut io.Writer = os.Stderr
+
+// dropStaleCredentials removes an unbound role's credentials from the local
+// folders of the given agents (each once). It does nothing for an agent with
+// no credentials folder yet, and nothing at all after an interrupt.
+//
+//   - Agent not running: the credential files and credentials.env are deleted.
+//     No cloud call is made; the next start or `creds --write` issues them again.
+//   - Agent running: the folder is rewritten from its remaining bindings. If
+//     that fails, a warning says so and the old files stay until the next
+//     `creds --write`.
+//
+// control-token is never touched. Tokens that were already issued are not
+// revoked; they expire on their own.
+func (a *App) dropStaleCredentials(agentIDs ...string) {
+	seen := map[string]bool{}
+	for _, id := range agentIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if Interrupted() {
+			return
+		}
+		credDir := a.WS.LocalPath("agents", id, "credentials")
+		if _, err := os.Stat(credDir); err != nil {
+			continue
+		}
+		st, err := a.Load()
+		if err != nil {
+			continue
+		}
+		ag, err := st.Agent(id)
+		if err != nil {
+			continue
+		}
+		if !a.agentRunning(ag) {
+			ents, _ := os.ReadDir(credDir)
+			for _, e := range ents {
+				if e.Name() == control.TokenFile {
+					continue
+				}
+				if err := os.RemoveAll(filepath.Join(credDir, e.Name())); err != nil {
+					fmt.Fprintf(warnOut, "warning: could not remove %s from the credentials of %s: %v\n", e.Name(), ag.Name, err)
+				}
+			}
+			continue
+		}
+		ag, is, err := a.IssueCredentials(id, "")
+		if err == nil && len(is.Errors) > 0 {
+			err = errors.New(strings.Join(is.Errors, "; "))
+		}
+		if err == nil {
+			_, err = a.WriteCredentials(ag, is)
+		}
+		if err != nil {
+			fmt.Fprintf(warnOut, "warning: the unbound role's credential files may still be in the credentials folder of %s (%v); run `agentctl creds %s --write`\n", ag.Name, err, ag.Name)
+		}
 	}
-	ag, is, err := a.IssueCredentials(agentID, "")
-	if err != nil || len(is.Errors) > 0 {
-		return
+}
+
+func (a *App) agentRunning(ag *model.Agent) bool {
+	rt, err := runtime.Get(ag.Runtime.Type)
+	if err != nil {
+		return false
 	}
-	_, _ = a.WriteCredentials(ag, is)
+	st, _ := rt.Status(ag)
+	return st == model.StatusRunning
 }
 
 // ExpiredBinding is a binding whose expiry has passed.
@@ -756,6 +812,7 @@ func (a *App) ListExpired() ([]ExpiredBinding, error) {
 // binding that was renewed since it was listed is left alone.
 func (a *App) Expire(items []ExpiredBinding) []ExpiredBinding {
 	defer guardInterrupt()()
+	var affected []string
 	for i := range items {
 		it := &items[i]
 		it.Error = ""
@@ -795,9 +852,10 @@ func (a *App) Expire(items []ExpiredBinding) []ExpiredBinding {
 		if err != nil {
 			it.Error = err.Error()
 		} else if agentID != "" {
-			a.dropStaleCredentials(agentID)
+			affected = append(affected, agentID)
 		}
 	}
+	a.dropStaleCredentials(affected...)
 	return items
 }
 
