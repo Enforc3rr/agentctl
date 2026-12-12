@@ -845,7 +845,10 @@ type Issued struct {
 	Expires  *time.Time
 	Errors   []string
 	Warnings []string
-	Partial  bool // issued for one module only: WriteCredentials must not prune other files
+	// Attempted is the number of non-expired bindings credentials were
+	// requested for; Failed how many of them had an error.
+	Attempted, Failed int
+	Partial           bool // issued for one module only: WriteCredentials must not prune other files
 }
 
 // IssueCredentials mints fresh credentials for every binding of the agent.
@@ -875,18 +878,26 @@ func (a *App) IssueCredentials(agentRef, onlyModule string) (*model.Agent, *Issu
 			is.Warnings = append(is.Warnings, fmt.Sprintf("binding %s/%s expired at %s: no credentials issued (run `agentctl expire` to remove it, or bind again with --for)", r.Module, r.Name, b.ExpiresAt.Format(time.RFC3339)))
 			continue
 		}
+		is.Attempted++
 		m, err := a.Module(r.Module)
 		if err != nil {
 			is.Errors = append(is.Errors, err.Error())
+			is.Failed++
 			continue
 		}
 		c, err := m.Credentials(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State})
 		if err != nil {
 			is.Errors = append(is.Errors, fmt.Sprintf("%s/%s: %v", r.Module, r.Name, err))
+			is.Failed++
 			continue
 		}
+		badKey := false
 		for k, v := range c.Env {
 			if !runtime.ValidEnvKey(k) {
+				if !badKey {
+					is.Failed++
+					badKey = true
+				}
 				is.Errors = append(is.Errors, fmt.Sprintf("%s/%s: invalid environment variable name %q", r.Module, r.Name, k))
 				continue
 			}

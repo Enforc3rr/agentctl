@@ -51,6 +51,9 @@ audit log, encrypted with age to every team member.`,
 				p, _ := workspace.IdentityPath()
 				fmt.Fprintf(w, "Created your identity at %s (keep it secret, back it up).\n", p)
 			}
+			if ws.GitignoreErr != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not add %s/ to .gitignore (%v): add it by hand so credentials are never committed.\n", workspace.LocalDir, ws.GitignoreErr)
+			}
 			fmt.Fprintf(w, "Created workspace %q in %s.\nYour public key: %s\n\nNext:\n  agentctl agent create <name>\n  agentctl config set modules.aws.region us-east-1\n", ws.Config.Name, ws.Dir, ws.PublicKey())
 			return nil
 		},
@@ -417,7 +420,11 @@ access tokens, GitHub App tokens, Kubernetes service-account tokens).
 				return nil
 			}
 			if write {
-				fmt.Fprintf(cmd.OutOrStdout(), "Wrote credentials to %s\n", dir)
+				if len(is.Errors) > 0 {
+					fmt.Fprintf(cmd.OutOrStdout(), "Wrote credentials for %d of %d binding(s) to %s; failed: %s\n", is.Attempted-is.Failed, is.Attempted, dir, strings.Join(is.Errors, "; "))
+				} else {
+					fmt.Fprintf(cmd.OutOrStdout(), "Wrote credentials to %s\n", dir)
+				}
 				return failed()
 			}
 			switch format {
@@ -443,7 +450,7 @@ access tokens, GitHub App tokens, Kubernetes service-account tokens).
 	}
 	c.Flags().StringVarP(&mod, "module", "m", "", "only this module")
 	c.Flags().StringVar(&format, "format", "env", "env | dotenv | json")
-	c.Flags().BoolVar(&write, "write", false, "only write the credential files to the agent's folder")
+	c.Flags().BoolVar(&write, "write", false, "only write the credential files to the agent's folder (files of bindings that succeeded are written, a failed role's previous files are kept, exit is non-zero if any binding failed)")
 	return c
 }
 
@@ -971,7 +978,7 @@ func configCmd() *cobra.Command {
 		},
 	}, &cobra.Command{
 		Use:   "set KEY VALUE",
-		Short: "Set a config key, e.g. modules.aws.region us-east-1 (VALUE parses as YAML)",
+		Short: "Set a config key, e.g. modules.aws.region us-east-1 (VALUE parses as YAML; quote ids with leading zeros inside lists or maps)",
 		Example: `  agentctl config set runtime.default docker
   agentctl config set modules.aws.region us-east-1
   agentctl config set modules.aws.accounts '[{name: prod, id: "111111111111", admin_role_arn: "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"}]'

@@ -9,10 +9,11 @@ import (
 
 // ParseSpecValue parses one --set style value as YAML, so lists and numbers
 // work: "[s3:GetObject]" becomes a list, "5" a number. A YAML error or an
-// empty result keeps the raw string. A bare run of digits that is not a
-// plain integer (leading zeros as in the AWS account id 012345678901, or too
-// long for int64) also stays a string: YAML would turn it into a float or an
-// octal number and silently change the id.
+// empty result keeps the raw string. A bare unsigned run of digits with a
+// leading zero ("012345678901", an AWS account id) or of 19 or more digits
+// stays a string, because YAML would turn it into a float or an octal number
+// and silently change the id. Everything else follows YAML: "0" is an int,
+// "00" a string, "-012", "0x1F" and "1e5" are numbers.
 func ParseSpecValue(v string) any {
 	if d := strings.TrimSpace(v); isDigits(d) && ((len(d) > 1 && d[0] == '0') || len(d) > 18) {
 		return d

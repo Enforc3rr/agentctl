@@ -146,3 +146,43 @@ func TestInitAppendsToExistingGitignore(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalDirIgnoredLastMatchWins(t *testing.T) {
+	for in, want := range map[string]bool{
+		"":                                      false,
+		".agentctl/\n":                          true,
+		"# .agentctl/\n":                        false,
+		".agentctl/\n!.agentctl/\n":             false,
+		".agentctl/\n!.agentctl/\n.agentctl/\n": true,
+		"!.agentctl/\n.agentctl/\n":             true,
+		".agentctl/\r\n":                        true,
+	} {
+		if got := localDirIgnored(in); got != want {
+			t.Errorf("localDirIgnored(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestInitGitignoreNegationCRLFAndErrors(t *testing.T) {
+	t.Setenv("AGENTCTL_IDENTITY", "")
+	t.Setenv("AGENTCTL_IDENTITY_FILE", filepath.Join(t.TempDir(), "id"))
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("a\r\n.agentctl/\r\n!.agentctl/\r\n"), 0o644)
+	ws, err := Init(dir, "t", "me")
+	if err != nil || ws.GitignoreErr != nil {
+		t.Fatalf("%v %v", err, ws.GitignoreErr)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, ".gitignore"))
+	if want := "a\r\n.agentctl/\r\n!.agentctl/\r\n.agentctl/\r\n"; string(got) != want {
+		t.Errorf(".gitignore = %q, want %q", got, want)
+	}
+	// A .gitignore that cannot be read: the workspace is still created, the error is reported.
+	dir2 := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir2, ".gitignore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err = Init(dir2, "t", "me")
+	if err != nil || ws.GitignoreErr == nil {
+		t.Fatalf("want workspace plus GitignoreErr, got %v / %v", err, ws.GitignoreErr)
+	}
+}

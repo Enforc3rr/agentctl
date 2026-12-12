@@ -68,7 +68,10 @@ type Workspace struct {
 	// OnWarn, if set, receives integrity warnings (state rollback, recipient
 	// list changes). Each distinct message is delivered once per Workspace.
 	OnWarn func(string)
-	warned map[string]bool
+	// GitignoreErr is set by Init when .agentctl/ could not be added to
+	// .gitignore (the workspace itself was created).
+	GitignoreErr error
+	warned       map[string]bool
 }
 
 func (w *Workspace) warn(msg string) {
@@ -254,34 +257,65 @@ func Init(dir, name, member string) (*Workspace, error) {
 	if err := ws.Save(model.New()); err != nil {
 		return nil, err
 	}
-	ensureLocalDirIgnored(filepath.Join(abs, ".gitignore"))
+	if err := ensureLocalDirIgnored(filepath.Join(abs, ".gitignore")); err != nil {
+		ws.GitignoreErr = err
+	}
 	return ws, nil
 }
 
-// ensureLocalDirIgnored makes sure .agentctl/ (credentials, logs) is in the
-// .gitignore at path, creating the file or appending to an existing one, so
-// initialising inside an existing repo never leaves credentials committable.
-func ensureLocalDirIgnored(path string) {
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		switch strings.TrimSpace(line) {
-		case LocalDir, LocalDir + "/", "/" + LocalDir, "/" + LocalDir + "/", LocalDir + "/*", "**/" + LocalDir, "**/" + LocalDir + "/":
-			return
+// localDirPatterns are the .gitignore lines that name the local folder.
+var localDirPatterns = []string{LocalDir, LocalDir + "/", "/" + LocalDir, "/" + LocalDir + "/", LocalDir + "/*", "**/" + LocalDir, "**/" + LocalDir + "/"}
+
+// localDirIgnored reports whether .gitignore content ignores .agentctl/. As in
+// git, the last matching line decides, so a later "!.agentctl/" un-ignores it.
+func localDirIgnored(content string) bool {
+	ignored := false
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		neg := strings.HasPrefix(line, "!")
+		pat := strings.TrimPrefix(line, "!")
+		for _, p := range localDirPatterns {
+			if pat == p {
+				ignored = !neg
+				break
+			}
 		}
 	}
-	add := LocalDir + "/\n"
+	return ignored
+}
+
+// ensureLocalDirIgnored makes sure .agentctl/ (credentials, logs) is ignored
+// by the .gitignore at path, creating the file or appending to an existing
+// one (keeping its CRLF or LF line endings), so initialising inside an
+// existing repo never leaves credentials committable.
+func ensureLocalDirIgnored(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if localDirIgnored(string(data)) {
+		return nil
+	}
+	nl := "\n"
+	if strings.Contains(string(data), "\r\n") {
+		nl = "\r\n"
+	}
+	add := LocalDir + "/" + nl
 	if len(data) > 0 && !strings.HasSuffix(string(data), "\n") {
-		add = "\n" + add
+		add = nl + add
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
-		return
+		return err
 	}
-	defer f.Close()
-	_, _ = f.WriteString(add)
+	if _, err := f.WriteString(add); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // Open loads the workspace at dir (found with Find) and the user's identity.

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -37,5 +38,28 @@ func TestCredsFailureExitsNonZero(t *testing.T) {
 		if err == nil {
 			t.Errorf("creds %v exited 0 although issuing failed", extra)
 		}
+	}
+}
+
+func TestCredsWritePartialMessage(t *testing.T) {
+	setup(t)
+	for _, args := range [][]string{
+		{"agent", "create", "pw", "--runtime", "none"},
+		{"role", "create", "pr", "-m", "clifake", "--set", "perms=[read]"},
+		{"bind", "pw", "pr"},
+	} {
+		if _, _, err := run(t, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	cliFakeCredErr = errors.New("sts is down")
+	out, _, err := run(t, "creds", "pw", "--write")
+	if err == nil || !strings.Contains(out, "Wrote credentials for 0 of 1 binding(s)") || !strings.Contains(out, "sts is down") {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	cliFakeCredErr = nil
+	out, _, err = run(t, "creds", "pw", "--write")
+	if err != nil || strings.Contains(out, " of ") {
+		t.Fatalf("out=%q err=%v", out, err)
 	}
 }
