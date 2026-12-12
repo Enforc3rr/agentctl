@@ -13,7 +13,6 @@ import (
 	"filippo.io/age"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
-	"gopkg.in/yaml.v3"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
@@ -983,11 +982,7 @@ func configCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var v any
-			if err := yaml.Unmarshal([]byte(args[1]), &v); err != nil || v == nil {
-				v = args[1]
-			}
-			v = app.NormalizeSpec(v)
+			v := app.NormalizeSpec(app.ParseSpecValue(args[1]))
 			parts := strings.Split(args[0], ".")
 			cfg := a.WS.Config
 			switch {
