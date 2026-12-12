@@ -616,6 +616,9 @@ or cron.`,
 				return orAbort(err)
 			}
 			for _, p := range todo {
+				if app.Interrupted() {
+					return fmt.Errorf("interrupted: stopped before %s/%s; run `agentctl sync` again to finish", p.agent, p.role)
+				}
 				if _, err := a.Bind(p.agent, p.role, ""); err != nil {
 					return fmt.Errorf("%s/%s: %w", p.agent, p.role, err)
 				}

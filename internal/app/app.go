@@ -238,6 +238,7 @@ func (a *App) DeleteAgent(ref string, mode DeleteMode) error {
 // DeleteAgentWarn is DeleteAgent that also returns non-fatal warnings (e.g. the
 // runtime could not stop the agent) for the caller to show.
 func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
+	defer guardInterrupt()()
 	var failure error
 	var warnings []string
 	var agentID string
@@ -555,6 +556,7 @@ func (a *App) Bind(agentRef, roleRef, adopt string) ([]module.Change, error) {
 // a zero time makes the binding permanent. Re-binding an expired binding
 // with nil expires is refused: renewing it must be a deliberate choice.
 func (a *App) BindExpiring(agentRef, roleRef, adopt string, expires *time.Time) ([]module.Change, error) {
+	defer guardInterrupt()()
 	var changes []module.Change
 	var failure error
 	err := a.WS.Update(func(st *model.State) error {
@@ -677,6 +679,7 @@ func (a *App) PlanUnbind(agentRef, roleRef string) ([]module.Change, error) {
 
 // Unbind removes one binding, deleting or keeping its resources.
 func (a *App) Unbind(agentRef, roleRef string, mode DeleteMode) error {
+	defer guardInterrupt()()
 	var agentID string
 	err := a.WS.Update(func(st *model.State) error {
 		ag, err := st.Agent(agentRef)
@@ -752,9 +755,14 @@ func (a *App) ListExpired() ([]ExpiredBinding, error) {
 // resources. It keeps going after a failure and records it in Error. A
 // binding that was renewed since it was listed is left alone.
 func (a *App) Expire(items []ExpiredBinding) []ExpiredBinding {
+	defer guardInterrupt()()
 	for i := range items {
 		it := &items[i]
 		it.Error = ""
+		if Interrupted() {
+			it.Error = "interrupted before this one was started"
+			continue
+		}
 		if it.BindingID == "" {
 			it.Error = "no binding id: list expired bindings with ListExpired (agentctl expire) first"
 			continue
@@ -795,6 +803,7 @@ func (a *App) Expire(items []ExpiredBinding) []ExpiredBinding {
 
 // PurgeOrphan deletes an orphan's cloud resources.
 func (a *App) PurgeOrphan(id string) error {
+	defer guardInterrupt()()
 	return a.WS.Update(func(st *model.State) error {
 		o, err := st.Orphan(id)
 		if err != nil {
