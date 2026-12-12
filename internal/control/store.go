@@ -45,6 +45,7 @@ type Heartbeat struct {
 	Task      string    `json:"task,omitempty"`
 	Time      time.Time `json:"time"`
 	FirstSeen time.Time `json:"first_seen"`
+	Audited   bool      `json:"audited,omitempty"` // first clock-in written to the audit log
 }
 
 // Store holds the last heartbeat per agent id in one per-machine file.
@@ -53,6 +54,9 @@ type Store struct {
 	Now  func() time.Time // injectable clock; nil means time.Now
 	// Lock, if set, serialises writers across processes.
 	Lock func() (func(), error)
+	// Keep, if set, returns the ids of agents that still exist; entries of
+	// other agents are dropped when a new agent clocks in.
+	Keep func() map[string]bool
 	mu   sync.Mutex
 }
 
@@ -76,18 +80,19 @@ func (s *Store) All() (map[string]Heartbeat, error) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", s.Path, err)
 	}
+	if m == nil { // the file held `null`
+		m = map[string]Heartbeat{}
+	}
 	return m, nil
 }
 
-// Record stores a heartbeat and reports whether it is the agent's first.
-// The caller has already validated state and cleaned task.
-func (s *Store) Record(agentID, state, task string) (first bool, err error) {
+func (s *Store) update(fn func(map[string]Heartbeat)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.Lock != nil {
 		unlock, err := s.Lock()
 		if err != nil {
-			return false, err
+			return err
 		}
 		defer unlock()
 	}
@@ -95,21 +100,57 @@ func (s *Store) Record(agentID, state, task string) (first bool, err error) {
 	if err != nil {
 		m = map[string]Heartbeat{} // a corrupt file must not stop clock-in
 	}
-	now := s.now()
-	prev, seen := m[agentID]
-	h := Heartbeat{State: state, Task: task, Time: now, FirstSeen: now}
-	if seen {
-		h.FirstSeen = prev.FirstSeen
-	}
-	m[agentID] = h
+	fn(m)
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
-		return false, err
+		return err
 	}
-	if err := atomicWrite(s.Path, data, 0o600); err != nil {
-		return false, err
+	return atomicWrite(s.Path, data, 0o600)
+}
+
+// Record stores a heartbeat. It reports whether the agent's first clock-in
+// still has to be audited (see MarkAudited). The caller has already
+// validated state and cleaned task.
+func (s *Store) Record(agentID, state, task string) (needAudit bool, err error) {
+	err = s.update(func(m map[string]Heartbeat) {
+		now := s.now()
+		prev, seen := m[agentID]
+		h := Heartbeat{State: state, Task: task, Time: now, FirstSeen: now}
+		if seen {
+			h.FirstSeen, h.Audited = prev.FirstSeen, prev.Audited
+		}
+		if !seen && s.Keep != nil {
+			if keep := s.Keep(); keep != nil {
+				for id := range m {
+					if !keep[id] {
+						delete(m, id)
+					}
+				}
+			}
+		}
+		m[agentID] = h
+		needAudit = !h.Audited
+	})
+	return needAudit, err
+}
+
+// MarkAudited records that the agent's first clock-in is in the audit log.
+func (s *Store) MarkAudited(agentID string) error {
+	return s.update(func(m map[string]Heartbeat) {
+		if h, ok := m[agentID]; ok {
+			h.Audited = true
+			m[agentID] = h
+		}
+	})
+}
+
+// Remove forgets an agent's heartbeat, so a new run shows nothing until it
+// clocks in.
+func (s *Store) Remove(agentID string) error {
+	if _, err := os.Stat(s.Path); errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	return !seen, nil
+	return s.update(func(m map[string]Heartbeat) { delete(m, agentID) })
 }
 
 // Activity is a heartbeat as shown to the operator.

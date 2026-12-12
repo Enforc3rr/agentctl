@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -169,5 +170,54 @@ func TestAgentListActivity(t *testing.T) {
 				t.Errorf("%s has activity", r.Name)
 			}
 		}
+	}
+}
+
+func TestHeartbeatEveryKeepsGoingUnlessUnauthorized(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("uses SIGINT")
+	}
+	dir, _ := os.MkdirTemp("", "ac")
+	defer os.RemoveAll(dir)
+	sock := filepath.Join(dir, "c.sock")
+	t.Setenv("AGENTCTL_CREDENTIALS_DIR", "")
+	t.Setenv("AGENTCTL_CONTROL_URL", control.URL(sock))
+	t.Setenv("AGENTCTL_AGENT_TOKEN", "sometoken")
+
+	// serve is not running: the loop logs and keeps going until interrupted
+	type result struct {
+		err    error
+		stderr string
+	}
+	resc := make(chan result, 1)
+	go func() {
+		_, e, err := run(t, "heartbeat", "--every", "50ms")
+		resc <- result{err, e}
+	}()
+	select {
+	case r := <-resc:
+		t.Fatalf("exited with serve down: %v %q", r.err, r.stderr)
+	case <-time.After(400 * time.Millisecond):
+	}
+	p, _ := os.FindProcess(os.Getpid())
+	_ = p.Signal(os.Interrupt)
+	r := <-resc
+	if r.err != nil || !strings.Contains(r.stderr, "heartbeat failed") {
+		t.Fatalf("after interrupt: %v %q", r.err, r.stderr)
+	}
+
+	// a wrong token ends the loop
+	tokens := &control.Tokens{Path: filepath.Join(dir, "t.json")}
+	srv := control.NewServer(sock, tokens, &control.Store{Path: filepath.Join(dir, "hb.json")}, nil)
+	ln, err := srv.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = srv.Serve(ctx, ln); close(done) }()
+	defer func() { cancel(); <-done }()
+	if _, _, err := run(t, "heartbeat", "--every", "50ms"); err == nil || !strings.Contains(err.Error(), "unauthorized") {
+		t.Fatalf("wrong token with --every: %v", err)
 	}
 }

@@ -13,6 +13,9 @@ import (
 // request), as opposed to not reaching the server at all.
 var ErrRejected = errors.New("rejected by agentctl serve")
 
+// ErrUnauthorized is the server's answer to an unknown or revoked token.
+var ErrUnauthorized = errors.New("unauthorized")
+
 // Send sends one request over the socket in rawURL and returns the response.
 // The token is never included in errors.
 func Send(rawURL, token string, req Request, timeout time.Duration) error {
@@ -39,6 +42,9 @@ func Send(rawURL, token string, req Request, timeout time.Duration) error {
 		return fmt.Errorf("bad answer from agentctl serve: %w", err)
 	}
 	if !resp.OK {
+		if resp.Error == ErrUnauthorized.Error() {
+			return fmt.Errorf("%w: %w", ErrRejected, ErrUnauthorized)
+		}
 		return fmt.Errorf("%w: %s", ErrRejected, resp.Error)
 	}
 	return nil

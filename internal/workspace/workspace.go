@@ -348,6 +348,15 @@ func (w *Workspace) LocalLock(name string) (func(), error) {
 	return lockFile(w.LocalPath(name))
 }
 
+// TryLocalLock is LocalLock without waiting: ok is false if another process
+// holds the lock (not supported on Windows, where it always succeeds).
+func (w *Workspace) TryLocalLock(name string) (unlock func(), ok bool, err error) {
+	if err := os.MkdirAll(w.LocalPath(), 0o700); err != nil {
+		return nil, false, err
+	}
+	return tryLockFile(w.LocalPath(name))
+}
+
 // AgentDir returns (and creates) the per-machine folder for an agent.
 func (w *Workspace) AgentDir(agentID string) (string, error) {
 	d := w.LocalPath("agents", agentID)

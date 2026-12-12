@@ -21,10 +21,10 @@ agentctl agents
 
 ## How it works
 
-- `agentctl serve` listens on a Unix socket, `.agentctl/control.sock` in the workspace, mode 0600. It removes a stale socket on start and refuses to start if another `serve` answers on it. Stop it with Ctrl-C or SIGTERM; it closes open connections and removes the socket. Unix sockets also work on Windows 10 and later.
+- `agentctl serve` listens on a Unix socket, `.agentctl/control.sock` in the workspace, mode 0600. A lock file (`serve.lock`) keeps a second `serve` out. A socket file left by a crashed `serve` (connection refused) is removed on start; anything else at that path, such as a regular file or a socket that cannot be probed, is left alone and `serve` refuses to start. (On Windows there is no lock file; the liveness check alone is used.) Stop it with Ctrl-C or SIGTERM; it closes open connections and removes the socket. Unix sockets also work on Windows 10 and later.
 - The socket path must be short: macOS allows about 104 bytes. `serve` prints an error naming the path if it is too long (move the workspace). Starting an agent in such a workspace still works; it just gets no control variables.
 - When `agentctl agent start` starts a local agent it makes a random 32-byte token and gives it to the agent in two ways: the file `control-token` in the agent's credentials folder (mode 0600), and the environment variable `AGENTCTL_AGENT_TOKEN`. It also sets `AGENTCTL_CONTROL_URL=unix:///abs/path/.agentctl/control.sock`.
-- Only the SHA-256 of the token is stored, in `.agentctl/control-tokens.json`. The token never appears in the shared state, the audit log, `credentials.env` or any output. A token identifies exactly one agent, so an agent cannot clock in as another. `agent stop` and `agent delete` revoke it.
+- Only the SHA-256 of the token is stored, in `.agentctl/control-tokens.json`. The token never appears in the shared state, the audit log, `credentials.env` or any output. A token identifies exactly one agent, so the server attributes a heartbeat to the agent whose token it carries. This stops one user's agent or script from clocking in as another, not a process running as the same user as the agent, which can read other agents' token files (see security notes). `agent stop` and `agent delete` revoke it (a failure to do so is printed on stderr). `agent start` issues the token only once the start can go ahead, so starting an agent that is already running leaves its token alone, and a start that fails revokes the new one. A token is not revoked when an agent exits or crashes on its own; it stays valid until the next stop, delete or start.
 - The protocol is newline-delimited JSON, one request and one response per line:
 
 ```
@@ -49,7 +49,7 @@ agentctl agents
 agentctl heartbeat [--state working] [--task TEXT] [--every 30s]
 ```
 
-It needs neither the workspace nor your key, only the two variables above. It reads the token from `$AGENTCTL_CREDENTIALS_DIR/control-token` when that file exists and falls back to `AGENTCTL_AGENT_TOKEN`. Without `--every` it sends one heartbeat. With `--every` it keeps sending until killed; the first heartbeat must succeed, later network failures are reported on stderr and retried, and a rejected token ends it. It exits non-zero when the variables are missing, `serve` is not running, or the server says no.
+It needs neither the workspace nor your key, only the two variables above. It reads the token from `$AGENTCTL_CREDENTIALS_DIR/control-token` when that file exists and falls back to `AGENTCTL_AGENT_TOKEN`. Without `--every` it sends one heartbeat. With `--every` it keeps sending until killed. Failures, including `serve` not running yet (even for the first heartbeat), are reported on stderr and retried; only an `unauthorized` answer (wrong or revoked token) ends it. Without `--every`, or when the variables are missing, it exits non-zero on any failure.
 
 A shell wrapper around any agent:
 
@@ -76,13 +76,15 @@ agentctl config set clock_in.interval 1m
 
 ## Audit
 
-An agent's first heartbeat on a machine writes one `agent.clockin` entry (actor `agent:NAME`). This is safe from the long-running `serve` because it goes through the same locked state update as every other write. Going silent is not audited. Heartbeats themselves never are.
+Each run's first heartbeat writes one `agent.clockin` entry (actor `agent:NAME`, with the host name). The heartbeat is cleared on start, stop and delete, so a restarted agent shows `-` until it clocks in. If the audit write fails, it is retried on the agent's next heartbeat. `serve` re-opens the workspace (re-reads `agentctl.yaml` and checks the recipients tripwire) before each audit write, so team changes made while it runs are respected. Entries of deleted agents are pruned when a new agent first clocks in. Going silent is not audited. Heartbeats themselves never are.
 
 ## Security notes
 
-- The socket is 0600, so only your user (and root) can connect; the token adds per-agent identity on top. A process running as the same user can still read an agent's token file: clock-in is for visibility, not a sandbox boundary.
-- Requests are limited to 64 KiB per line, 10-second read and write deadlines, and 64 concurrent connections. Bad input gets an error or a closed connection and never stops the server.
-- Tokens are compared in constant time. The same `unauthorized` answer is given for an unknown and a wrong token.
+- On Unix the socket is mode 0600 inside the 0700 `.agentctl` folder, so other users cannot connect. On Windows file modes do not restrict a socket; access depends on the folder's ACL.
+- Tokens separate agents from each other only against other users. Every agent's `control-token` file sits under `.agentctl/agents/<id>/credentials/` and the environment of a process is readable by the same user, so any process running as your user can read another agent's token and clock in as it. Clock-in is for visibility, not a sandbox boundary.
+- Requests are limited to 64 KiB per line, a 2-second deadline before the first valid request and 10 seconds after, and 64 concurrent connections; further connections get a `server busy` answer and are closed at once. A failed authentication closes the connection. A panic in one connection is recovered and does not end the server.
+- Tokens are compared in constant time and the same `unauthorized` answer is given for an unknown and a wrong token.
+- A module cannot write a file named `control-token`; the name is reserved.
 
 ## Limits and follow-ups
 

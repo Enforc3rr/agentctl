@@ -60,6 +60,9 @@ func (t *Tokens) load() (map[string]string, error) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", t.Path, err)
 	}
+	if m == nil { // the file held `null`
+		m = map[string]string{}
+	}
 	return m, nil
 }
 
@@ -75,7 +78,7 @@ func (t *Tokens) update(fn func(map[string]string)) error {
 	}
 	m, err := t.load()
 	if err != nil {
-		return err
+		m = map[string]string{} // empty or garbage: start over; every old token stops working
 	}
 	fn(m)
 	data, err := json.MarshalIndent(m, "", "  ")
@@ -97,8 +100,7 @@ func (t *Tokens) Remove(agentID string) error {
 }
 
 // Verify returns the agent a token belongs to. Hashes are compared in
-// constant time, and every entry is compared so timing does not reveal
-// which one matched.
+// constant time.
 func (t *Tokens) Verify(tok string) (string, bool) {
 	if tok == "" {
 		return "", false
@@ -127,6 +129,10 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	}
 	defer os.Remove(tmp.Name())
 	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		return err
 	}

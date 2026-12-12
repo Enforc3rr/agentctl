@@ -35,11 +35,14 @@ Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.`,
 			if err := os.MkdirAll(a.WS.LocalPath(), 0o700); err != nil {
 				return err
 			}
-			srv := control.NewServer(a.ControlSocket(), a.ControlTokens(), a.HeartbeatStore(), func(id string) {
-				if err := a.RecordFirstClockIn(id); err != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not audit first clock-in: %v\n", err)
+			srv := control.NewServer(a.ControlSocket(), a.ControlTokens(), a.HeartbeatStore(), func(id string) error {
+				err := a.RecordFirstClockIn(id)
+				if err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not audit first clock-in (will retry on the next heartbeat): %v\n", err)
 				}
+				return err
 			})
+			srv.Lock = a.ServeLock
 			ln, err := srv.Listen()
 			if err != nil {
 				return err
@@ -80,11 +83,22 @@ sending until killed. It never needs the workspace or the state.`,
 				}
 				return control.Send(url, tok, control.Request{Type: "heartbeat", State: state, Task: task}, 5*time.Second)
 			}
-			if err := send(); err != nil {
-				return err
-			}
 			if every <= 0 {
+				return send()
+			}
+			// With --every, only a wrong token ends the loop: serve may not be
+			// up yet, or may restart, and the heartbeat resumes when it is back.
+			report := func(err error) error {
+				if errors.Is(err, control.ErrUnauthorized) {
+					return err
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s  heartbeat failed: %v\n", time.Now().Format(time.TimeOnly), err)
 				return nil
+			}
+			if err := send(); err != nil {
+				if err := report(err); err != nil {
+					return err
+				}
 			}
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
@@ -96,10 +110,9 @@ sending until killed. It never needs the workspace or the state.`,
 					return nil
 				case <-t.C:
 					if err := send(); err != nil {
-						if errors.Is(err, control.ErrRejected) {
+						if err := report(err); err != nil {
 							return err // the token is wrong or revoked: retrying cannot help
 						}
-						fmt.Fprintf(cmd.ErrOrStderr(), "%s  heartbeat failed: %v\n", time.Now().Format(time.TimeOnly), err)
 					}
 				}
 			}

@@ -23,3 +23,8 @@ func lockFile(path string) (func(), error) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// tryLockFile always succeeds on Windows: the exclusive-create lock file would
+// stay behind after a crash and block every later start. `agentctl serve`
+// relies on its socket liveness check there instead.
+func tryLockFile(string) (func(), bool, error) { return func() {}, true, nil }

@@ -94,9 +94,13 @@ func TestStoreAndSilent(t *testing.T) {
 		t.Fatalf("first = %v %v", first, err)
 	}
 	now = now.Add(time.Minute)
-	first, _ = s.Record("ag_a", "idle", "")
-	if first {
-		t.Fatal("second heartbeat reported as first")
+	if first, _ = s.Record("ag_a", "idle", ""); !first {
+		t.Fatal("audit still pending but not reported")
+	}
+	_ = s.MarkAudited("ag_a")
+	now = now.Add(0)
+	if first, _ = s.Record("ag_a", "idle", ""); first {
+		t.Fatal("audited agent reported as first again")
 	}
 	m, _ := s.All()
 	h := m["ag_a"]
@@ -132,14 +136,15 @@ type fixture struct {
 	tok       string
 	store     *Store
 	first     chan string
+	auditErr  error
 }
 
-func startServer(t *testing.T) *fixture { return startServerT(t, 0) }
+func startServer(t *testing.T) *fixture { return startServerT(t, 0, nil) }
 
-func startServerT(t *testing.T, timeout time.Duration) *fixture {
+func startServerT(t *testing.T, timeout time.Duration, auditErr error) *fixture {
 	t.Helper()
 	dir := shortDir(t)
-	f := &fixture{sock: filepath.Join(dir, "c.sock"), first: make(chan string, 4)}
+	f := &fixture{sock: filepath.Join(dir, "c.sock"), first: make(chan string, 16), auditErr: auditErr}
 	tokens := &Tokens{Path: filepath.Join(dir, "t.json")}
 	f.store = &Store{Path: filepath.Join(dir, "hb.json")}
 	f.tok, _ = NewToken()
@@ -148,7 +153,7 @@ func startServerT(t *testing.T, timeout time.Duration) *fixture {
 	}
 	other, _ := NewToken()
 	_ = tokens.Set("ag_b", other)
-	srv := NewServer(f.sock, tokens, f.store, func(id string) { f.first <- id })
+	srv := NewServer(f.sock, tokens, f.store, func(id string) error { f.first <- id; return f.auditErr })
 	srv.Timeout = timeout
 	ln, err := srv.Listen()
 	if err != nil {
@@ -186,6 +191,7 @@ func TestServerRoundTrip(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("no first clock-in callback")
 	}
+	waitAudited(t, f.store, "ag_a")
 	_ = Send(f.url, f.tok, Request{Type: "heartbeat", State: "idle"}, 2*time.Second)
 	select {
 	case id := <-f.first:
@@ -246,7 +252,7 @@ func TestServerSurvivesBadInput(t *testing.T) {
 }
 
 func TestServerReadDeadline(t *testing.T) {
-	f := startServerT(t, 300*time.Millisecond)
+	f := startServerT(t, 300*time.Millisecond, nil)
 	c, _ := net.Dial("unix", f.sock)
 	defer c.Close()
 	// a partial line then silence: the server must hang up after its read timeout
@@ -265,6 +271,7 @@ func TestServerReadDeadline(t *testing.T) {
 func TestSecondServerRefusedAndStaleSocketReplaced(t *testing.T) {
 	f := startServer(t)
 	other := NewServer(f.sock, &Tokens{Path: f.sock + ".t"}, f.store, nil)
+	other.Lock = func() (func(), error) { return func() {}, nil }
 	if _, err := other.Listen(); err == nil || !strings.Contains(err.Error(), "already") {
 		t.Fatalf("second server: %v", err)
 	}
@@ -309,5 +316,196 @@ func TestClientErrors(t *testing.T) {
 	err := Send(URL(filepath.Join(shortDir(t), "none.sock")), "x", Request{Type: "heartbeat", State: "idle"}, time.Second)
 	if err == nil || !strings.Contains(err.Error(), "agentctl serve") || errors.Is(err, ErrRejected) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func waitAudited(t *testing.T, s *Store, id string) {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		if m, _ := s.All(); m[id].Audited {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("first clock-in never marked audited")
+}
+
+func TestNullAndGarbageFiles(t *testing.T) {
+	dir := shortDir(t)
+	for _, content := range []string{"null", "", "{", "[1,2]", "\x00\x01"} {
+		tp, sp := filepath.Join(dir, "t.json"), filepath.Join(dir, "s.json")
+		_ = os.WriteFile(tp, []byte(content), 0o600)
+		_ = os.WriteFile(sp, []byte(content), 0o600)
+		ts, st := &Tokens{Path: tp}, &Store{Path: sp}
+		if _, ok := ts.Verify("x"); ok {
+			t.Fatalf("%q: verified against garbage", content)
+		}
+		if err := ts.Set("ag_a", "tok"); err != nil {
+			t.Fatalf("%q: set: %v", content, err)
+		}
+		if _, ok := ts.Verify("tok"); !ok {
+			t.Fatalf("%q: token lost", content)
+		}
+		_ = os.WriteFile(tp, []byte(content), 0o600)
+		if err := ts.Remove("ag_a"); err != nil {
+			t.Fatalf("%q: remove: %v", content, err)
+		}
+		if _, err := st.Record("ag_a", "idle", ""); err != nil {
+			t.Fatalf("%q: record: %v", content, err)
+		}
+		_ = os.WriteFile(sp, []byte(content), 0o600)
+		if err := st.Remove("ag_a"); err != nil {
+			t.Fatalf("%q: store remove: %v", content, err)
+		}
+		if m, err := st.All(); err != nil && content == "null" || len(m) > 1 {
+			t.Fatalf("%q: all = %v %v", content, m, err)
+		}
+	}
+}
+
+func TestStoreRemoveAndPrune(t *testing.T) {
+	keep := map[string]bool{"ag_a": true, "ag_b": true}
+	s := &Store{Path: filepath.Join(shortDir(t), "hb.json"), Keep: func() map[string]bool { return keep }}
+	if err := s.Remove("ag_a"); err != nil { // no file yet: nothing to do
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(s.Path); err == nil {
+		t.Fatal("Remove created the file")
+	}
+	_, _ = s.Record("ag_gone", "idle", "")
+	_, _ = s.Record("ag_a", "idle", "") // first sighting of ag_a prunes ag_gone
+	_, _ = s.Record("ag_b", "idle", "")
+	if m, _ := s.All(); len(m) != 2 || m["ag_gone"].State != "" {
+		t.Fatalf("after prune: %v", m)
+	}
+	_ = s.Remove("ag_a")
+	if m, _ := s.All(); len(m) != 1 {
+		t.Fatalf("after remove: %v", m)
+	}
+}
+
+func TestAuditRetriedUntilItSucceeds(t *testing.T) {
+	f := startServerT(t, 0, errors.New("state locked"))
+	for i := 0; i < 2; i++ {
+		if err := Send(f.url, f.tok, Request{Type: "heartbeat", State: "idle"}, 2*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-f.first:
+		case <-time.After(time.Second):
+			t.Fatalf("heartbeat %d did not retry the audit", i+1)
+		}
+		time.Sleep(50 * time.Millisecond) // let the failed attempt finish
+	}
+	if m, _ := f.store.All(); m["ag_a"].Audited {
+		t.Fatal("marked audited although the audit failed")
+	}
+}
+
+func TestListenSafety(t *testing.T) {
+	dir := shortDir(t)
+	tokens := &Tokens{Path: filepath.Join(dir, "t.json")}
+	store := &Store{Path: filepath.Join(dir, "hb.json")}
+	// a regular file at the socket path is never removed
+	sock := filepath.Join(dir, "c.sock")
+	_ = os.WriteFile(sock, []byte("precious"), 0o600)
+	if _, err := NewServer(sock, tokens, store, nil).Listen(); err == nil || !strings.Contains(err.Error(), "not a socket") {
+		t.Fatalf("regular file: %v", err)
+	}
+	if b, _ := os.ReadFile(sock); string(b) != "precious" {
+		t.Fatal("file removed")
+	}
+	_ = os.Remove(sock)
+	// the lock keeps a second server out, and is released on shutdown
+	var held bool
+	lock := func() (func(), error) {
+		if held {
+			return nil, errors.New("another serve running")
+		}
+		held = true
+		return func() { held = false }, nil
+	}
+	s1 := NewServer(sock, tokens, store, nil)
+	s1.Lock = lock
+	ln, err := s1.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2 := NewServer(sock, tokens, store, nil)
+	s2.Lock = lock
+	if _, err := s2.Listen(); err == nil {
+		t.Fatal("second server started")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = s1.Serve(ctx, ln); close(done) }()
+	cancel()
+	<-done
+	if held {
+		t.Fatal("lock not released")
+	}
+	// shutdown must not delete a socket that is no longer ours
+	s3 := NewServer(sock, tokens, store, nil)
+	ln3, err := s3.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(sock)
+	other, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.(*net.UnixListener).SetUnlinkOnClose(false)
+	defer other.Close()
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	done3 := make(chan struct{})
+	go func() { _ = s3.Serve(ctx3, ln3); close(done3) }()
+	cancel3()
+	<-done3
+	if _, err := os.Lstat(sock); err != nil {
+		t.Fatal("shutdown removed another server's socket")
+	}
+}
+
+func TestPreAuthDeadlineAndBusy(t *testing.T) {
+	f := startServer(t)
+	// no request at all: dropped after the short pre-auth deadline (2s), not 10s
+	c, _ := net.Dial("unix", f.sock)
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(6 * time.Second))
+	start := time.Now()
+	if _, err := c.Read(make([]byte, 1)); err == nil || time.Since(start) > 4*time.Second {
+		t.Fatalf("pre-auth connection kept for %v (%v)", time.Since(start), err)
+	}
+	// fill every slot with silent connections: the next one is refused at once
+	var hold []net.Conn
+	defer func() {
+		for _, h := range hold {
+			h.Close()
+		}
+	}()
+	for i := 0; i < maxConns; i++ {
+		h, err := net.Dial("unix", f.sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hold = append(hold, h)
+	}
+	time.Sleep(200 * time.Millisecond)
+	start = time.Now()
+	err := Send(f.url, f.tok, Request{Type: "heartbeat", State: "idle"}, 5*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "busy") || time.Since(start) > time.Second {
+		t.Fatalf("at the cap: %v after %v", err, time.Since(start))
+	}
+}
+
+func TestUnauthorizedHangsUp(t *testing.T) {
+	f := startServer(t)
+	err := Send(f.url, "nope", Request{Type: "heartbeat", State: "idle"}, 2*time.Second)
+	if !errors.Is(err, ErrUnauthorized) || !errors.Is(err, ErrRejected) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := Send(f.url, f.tok, Request{Type: "heartbeat", State: "bogus"}, 2*time.Second); errors.Is(err, ErrUnauthorized) {
+		t.Fatal("bad state reported as unauthorized")
 	}
 }
