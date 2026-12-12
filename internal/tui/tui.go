@@ -21,6 +21,7 @@ const (
 	scrRoles
 	scrCatalog
 	scrAudit
+	scrWho
 )
 
 // Model is the TUI state. It is exported so tests can drive it.
@@ -54,6 +55,7 @@ type Model struct {
 	roles  rolesState
 	cat    catalogState
 	audit  auditState
+	who    whoState
 }
 
 // Run starts the TUI on the terminal.
@@ -171,6 +173,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onRoleCheck(msg)
 	case roleCreatedMsg:
 		return m.onRoleCreated(msg)
+	case whoMsg:
+		return m.onWho(msg)
 	case tea.KeyMsg:
 		return m.onKey(msg)
 	}
@@ -229,6 +233,8 @@ func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.catalogKey(k)
 	case scrAudit:
 		return m.auditKey(k)
+	case scrWho:
+		return m.whoKey(k)
 	}
 	return m.agentsKey(k)
 }
@@ -249,8 +255,9 @@ func (m *Model) View() string {
 	if m.app != nil && m.app.WS != nil {
 		name, actor = m.app.WS.Config.Name, m.app.Actor()
 	}
-	crumb := map[screen]string{scrAgents: "agents", scrDetail: "agent", scrRoles: "roles", scrCatalog: "catalogue", scrAudit: "audit log"}[m.screen]
-	b.WriteString(trunc(titleStyle.Render("agentctl")+dimStyle.Render("  "+name+" · ")+m.crumbStyle().Render(crumb)+dimStyle.Render(" · "+actor), m.width) + "\n")
+	crumb := map[screen]string{scrAgents: "agents", scrDetail: "agent", scrRoles: "roles", scrCatalog: "catalogue", scrAudit: "audit log", scrWho: "who has"}[m.screen]
+	b.WriteString(trunc(titleStyle.Render("agentctl")+dimStyle.Render("  "+name+" · ")+m.crumbStyle().Render(crumb)+dimStyle.Render(" · "+actor), m.width) + "
+")
 	switch {
 	case m.busy != "":
 		b.WriteString(m.spin.View() + " " + m.busy + "\n")
@@ -275,6 +282,8 @@ func (m *Model) View() string {
 		body, foot = m.catalogView()
 	case m.screen == scrAudit:
 		body, foot = m.auditView()
+	case m.screen == scrWho:
+		body, foot = m.whoView()
 	default:
 		body, foot = m.agentsView()
 	}
@@ -307,7 +316,7 @@ func helpView() string {
 		{"d", "delete agent (asks what to do with its cloud resources)"},
 		{"/", "filter"}, {"r", "refresh"}, {"R", "roles"}, {"c", "permission catalogue"}, {"a", "audit log"},
 		{"Roles", ""},
-		{"n", "new role: pick a module, fill the form (permissions are checked against the catalogue)"}, {"enter", "show the spec"},
+		{"n", "new role: pick a module, fill the form (permissions are checked against the catalogue)"}, {"enter", "show the spec and bound agents"}, {"w", "who has a permission: roles and agents that hold it"},
 		{"Catalogue", ""},
 		{"enter", "add the permission to a role of that module"},
 		{"Agent", ""},

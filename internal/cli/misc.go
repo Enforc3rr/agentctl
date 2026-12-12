@@ -243,6 +243,62 @@ func permsCmd() *cobra.Command {
 	}, &mod)
 }
 
+func whoCmd() *cobra.Command {
+	var mod string
+	return withModuleFlag(&cobra.Command{
+		Use:   "who PERMISSION",
+		Short: "Show which roles grant a permission, and which agents hold those roles",
+		Long: `Reverse of perms: find the roles that grant PERMISSION and the agents bound to them.
+Reads the workspace only, no cloud calls. Matching ignores case; "*" matches any run
+of characters on either side, so a role granting s3:* matches s3:GetObject and the
+query s3:Get* matches a role granting s3:GetObject. There is no substring match.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			holders, err := a.WhoHas(args[0], mod)
+			if err != nil {
+				return err
+			}
+			if g.json {
+				if holders == nil {
+					holders = []app.PermHolder{}
+				}
+				return printJSON(cmd.OutOrStdout(), holders)
+			}
+			w := cmd.OutOrStdout()
+			var skipped []string
+			found := false
+			for _, h := range holders {
+				if h.Error != "" {
+					skipped = append(skipped, fmt.Sprintf("%s (%s)", h.Role, h.Error))
+					continue
+				}
+				if !found {
+					fmt.Fprintln(w, args[0])
+					found = true
+				}
+				fmt.Fprintf(w, "  [%s] role %s (grants %s)\n", strings.ToUpper(h.Module), h.Role, strings.Join(h.Matched, ", "))
+				if len(h.Agents) == 0 {
+					fmt.Fprintln(w, "    - no agents bound")
+				}
+				for _, ag := range h.Agents {
+					fmt.Fprintf(w, "    - agent %s%s\n", ag.Name, expirySuffix(ag.Expiry))
+				}
+			}
+			if !found {
+				fmt.Fprintf(w, "No role grants %s.\n", args[0])
+			}
+			if len(skipped) > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Note: skipped %d role(s): %s\n", len(skipped), strings.Join(skipped, "; "))
+			}
+			return nil
+		},
+	}, &mod)
+}
+
 func catalogCmd() *cobra.Command {
 	var limit int
 	var kind string

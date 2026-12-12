@@ -47,6 +47,7 @@ Without a terminal, commands that would ask a question fail with a message namin
 | `agentctl sync` | re-apply bindings after `role update` (`--role`, `--agent` to limit) |
 | `agentctl sync --check` | report drift without changing anything; exit 2 on drift (see [Drift detection](#drift-detection)) |
 | `agentctl perms AGENT` | effective permissions per module (`-m` to limit) |
+| `agentctl who PERMISSION` | reverse of `perms`: the roles that grant a permission and the agents bound to them (`-m` to limit). Reads the workspace only, no cloud calls. Case-insensitive; `*` on either side matches any run of characters (a role granting `s3:*` matches `s3:GetObject`; `s3:Get*` matches a role granting `s3:GetObject`); no substring match. Roles whose module cannot list permissions offline are skipped with a note. Exit 0 when nothing matches |
 | `agentctl unused AGENT` | permissions the agent has not used recently, AWS and plugins that declare `usage` (`--since 90d`; see [Unused permissions](#unused-permissions)) |
 | `agentctl orphan list` / `purge ID` | resources kept from deleted agents |
 
