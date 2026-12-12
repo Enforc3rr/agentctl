@@ -712,3 +712,72 @@ func TestLateCreateResultDoesNotSwitchScreen(t *testing.T) {
 		t.Fatal("stale module list opened a picker on the agents screen")
 	}
 }
+
+func TestWhoHas(t *testing.T) {
+	a := setup(t)
+	mustAgent(t, a, "bot-1", "none")
+	mustAgent(t, a, "bot-2", "none")
+	for _, r := range []struct{ name, perm string }{{"reader", "read"}, {"admin", "*"}} {
+		if _, err := a.CreateRole(r.name, "tuiedit", "", map[string]any{"perms": []any{r.perm}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.Bind("bot-1", "reader", ""); err != nil {
+		t.Fatal(err)
+	}
+	soon := time.Now().Add(3 * time.Hour)
+	if _, err := a.BindExpiring("bot-2", "reader", "", &soon); err != nil {
+		t.Fatal(err)
+	}
+	m := start(t, a)
+	press(t, m, "R")
+	wantIn(t, m.View(), "who has…")
+	// Enter on a role lists its bound agents with expiry above the spec.
+	for i, r := range m.st.Roles {
+		if r.Name == "reader" {
+			m.roles.cursor = i
+		}
+	}
+	press(t, m, "enter")
+	wantIn(t, m.View(), "spec of reader", "bound agents of reader", "bot-1", "bot-2  (expires in ")
+	press(t, m, "enter")
+
+	press(t, m, "w")
+	wantIn(t, m.View(), "Who has a permission?", "permission")
+	press(t, m, "ctrl+s")
+	wantIn(t, m.View(), "permission is required")
+	typeText(t, m, "READ")
+	press(t, m, "enter")
+	v := m.View()
+	wantIn(t, v, "Who has READ", "[TUIEDIT] role admin", "grants *", "no agents bound", "[TUIEDIT] role reader", "grants read", "agent bot-1", "agent bot-2")
+	press(t, m, "esc")
+	wantIn(t, m.View(), "NAME", "MODULE")
+
+	press(t, m, "w")
+	typeText(t, m, "nothing")
+	press(t, m, "enter")
+	wantIn(t, m.View(), "[TUIEDIT] role admin") // "*" in a role matches anything
+	press(t, m, "esc")
+
+	// A result that arrives after the form was closed is ignored.
+	press(t, m, "w")
+	f := m.form
+	press(t, m, "esc")
+	m.Update(whoMsg{f: f, query: "x"})
+	if m.screen != scrRoles || m.form != nil {
+		t.Fatalf("stale result changed the screen: %v", m.screen)
+	}
+
+	// An older search's result must not clear a newer search's spinner.
+	m.who.seq, m.busy = 5, "searching…"
+	m.Update(whoMsg{f: f, seq: 4, query: "x"})
+	if m.busy == "" {
+		t.Fatal("stale result cleared the spinner")
+	}
+	// w does nothing while something else is busy.
+	m.busy = "loading modules…"
+	press(t, m, "w")
+	if m.form != nil {
+		t.Fatal("w opened a form while busy")
+	}
+}

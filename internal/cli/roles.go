@@ -371,14 +371,35 @@ func roleShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var agents []string
+			agents, shown := []string{}, []string{}
+			type binding struct {
+				Agent      string     `json:"agent"`
+				ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+				Expired    bool       `json:"expired"`
+				Incomplete bool       `json:"incomplete,omitempty"`
+			}
+			bindings := []binding{}
+			now := time.Now()
 			for _, b := range st.BindingsForRole(r.ID) {
 				if ag := st.AgentByID(b.AgentID); ag != nil {
+					var notes []string
+					if exp := b.ExpiryText(now); exp != "" {
+						notes = append(notes, exp)
+					}
+					if b.Incomplete {
+						notes = append(notes, "incomplete: run `agentctl bind "+ag.Name+" "+r.Name+"` again")
+					}
 					agents = append(agents, ag.Name)
+					if len(notes) > 0 {
+						shown = append(shown, ag.Name+" ("+strings.Join(notes, "; ")+")")
+					} else {
+						shown = append(shown, ag.Name)
+					}
+					bindings = append(bindings, binding{ag.Name, b.ExpiresAt, b.Expired(now), b.Incomplete})
 				}
 			}
 			if g.json {
-				return printJSON(cmd.OutOrStdout(), map[string]any{"role": r, "agents": agents})
+				return printJSON(cmd.OutOrStdout(), map[string]any{"role": r, "agents": agents, "bindings": bindings})
 			}
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "Role     %s (%s)\nModule   %s\nCreated  %s by %s\n", r.Name, r.ID, r.Module, r.CreatedAt.Format("2006-01-02 15:04"), r.CreatedBy)
@@ -388,7 +409,7 @@ func roleShowCmd() *cobra.Command {
 			if len(agents) == 0 {
 				fmt.Fprintln(w, "Agents   -")
 			} else {
-				fmt.Fprintf(w, "Agents   %s\n", strings.Join(agents, ", "))
+				fmt.Fprintf(w, "Agents   %s\n", strings.Join(shown, ", "))
 			}
 			out := marshalYAML(r.Spec)
 			fmt.Fprintf(w, "Spec:\n%s", indent(string(out), "  "))

@@ -50,6 +50,26 @@ func AsPermissionRefs(m Module) (PermissionRefs, bool) {
 	return r, ok
 }
 
+// PermissionIDs lists the permission ids in a role spec like
+// PermissionRefs.RolePermissions, but reports a plugin's failure instead of
+// returning nothing. ok is false when m cannot list permissions at all.
+func PermissionIDs(m Module, spec map[string]any) (ids []string, ok bool, err error) {
+	if e, isExt := m.(*External); isExt {
+		if !e.HasCapability(CapPermissions) {
+			return nil, false, nil
+		}
+		resp, err := e.call(nil, Request{Method: "permissions", Spec: spec})
+		if err != nil {
+			return nil, true, err
+		}
+		return resp.IDs, true, nil
+	}
+	if r, isRefs := m.(PermissionRefs); isRefs {
+		return r.RolePermissions(spec), true, nil
+	}
+	return nil, false, nil
+}
+
 // AsPermissionEditor returns m's PermissionEditor, or false.
 func AsPermissionEditor(m Module) (PermissionEditor, bool) {
 	if e, ok := m.(*External); ok {
