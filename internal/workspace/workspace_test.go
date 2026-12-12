@@ -119,3 +119,70 @@ func TestStateVersion(t *testing.T) {
 		t.Fatalf("newer state: %v", err)
 	}
 }
+
+// Initialising inside a repo that already has a .gitignore must still ignore
+// .agentctl/ (it holds issued credentials); init used to skip existing files.
+func TestInitAppendsToExistingGitignore(t *testing.T) {
+	t.Setenv("AGENTCTL_IDENTITY", "")
+	t.Setenv("AGENTCTL_IDENTITY_FILE", filepath.Join(t.TempDir(), "id"))
+	for name, tc := range map[string]struct{ before, want string }{
+		"no trailing newline": {"node_modules", "node_modules\n.agentctl/\n"},
+		"trailing newline":    {"node_modules\n", "node_modules\n.agentctl/\n"},
+		"already ignored":     {"/.agentctl\n", "/.agentctl\n"},
+		"none":                {"", ".agentctl/\n"},
+	} {
+		dir := t.TempDir()
+		if tc.before != "" {
+			if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(tc.before), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := Init(dir, "t", "me"); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := os.ReadFile(filepath.Join(dir, ".gitignore"))
+		if string(got) != tc.want {
+			t.Errorf("%s: .gitignore = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+func TestLocalDirIgnoredLastMatchWins(t *testing.T) {
+	for in, want := range map[string]bool{
+		"":                                      false,
+		".agentctl/\n":                          true,
+		"# .agentctl/\n":                        false,
+		".agentctl/\n!.agentctl/\n":             false,
+		".agentctl/\n!.agentctl/\n.agentctl/\n": true,
+		"!.agentctl/\n.agentctl/\n":             true,
+		".agentctl/\r\n":                        true,
+	} {
+		if got := localDirIgnored(in); got != want {
+			t.Errorf("localDirIgnored(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestInitGitignoreNegationCRLFAndErrors(t *testing.T) {
+	t.Setenv("AGENTCTL_IDENTITY", "")
+	t.Setenv("AGENTCTL_IDENTITY_FILE", filepath.Join(t.TempDir(), "id"))
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("a\r\n.agentctl/\r\n!.agentctl/\r\n"), 0o644)
+	ws, err := Init(dir, "t", "me")
+	if err != nil || ws.GitignoreErr != nil {
+		t.Fatalf("%v %v", err, ws.GitignoreErr)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, ".gitignore"))
+	if want := "a\r\n.agentctl/\r\n!.agentctl/\r\n.agentctl/\r\n"; string(got) != want {
+		t.Errorf(".gitignore = %q, want %q", got, want)
+	}
+	// A .gitignore that cannot be read: the workspace is still created, the error is reported.
+	dir2 := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir2, ".gitignore"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err = Init(dir2, "t", "me")
+	if err != nil || ws.GitignoreErr == nil {
+		t.Fatalf("want workspace plus GitignoreErr, got %v / %v", err, ws.GitignoreErr)
+	}
+}
