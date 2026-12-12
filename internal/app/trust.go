@@ -64,7 +64,7 @@ func (a *App) externals() []module.Module {
 	var out []module.Module
 	for _, e := range module.Discover(a.moduleDir()) {
 		if a.trusted(e, trust) {
-			out = append(out, e)
+			out = append(out, a.cachedPlugin(e))
 		} else {
 			out = append(out, untrusted{name: e.Name(), path: e.Path()})
 		}

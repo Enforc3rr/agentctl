@@ -38,6 +38,11 @@ type Info struct {
 	RoleSpec    []Field `json:"role_spec"`
 	External    bool    `json:"external,omitempty"`
 	Path        string  `json:"path,omitempty"`
+	// Capabilities is what a plugin opts in to beyond the core methods:
+	// check, permissions, edit, usage (see the Cap* constants). Unknown
+	// values are ignored. Built-in modules leave it empty: they implement the
+	// optional interfaces directly.
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 // Permission is one grantable item in a module's catalogue.
@@ -93,7 +98,8 @@ type Module interface {
 
 // PermissionRefs is an optional interface: a module that implements it lists
 // the permission ids in a role spec that should exist in its Catalog, so
-// typos can be caught before the role is saved. Plugins do not implement it.
+// typos can be caught before the role is saved. A plugin takes part by
+// declaring the "permissions" capability (use AsPermissionRefs).
 type PermissionRefs interface {
 	RolePermissions(spec map[string]any) []string
 }
@@ -103,7 +109,8 @@ type PermissionRefs interface {
 // `role remove`) without the caller rewriting the whole spec. Both methods
 // return a new spec and leave the input untouched. Adding an id that is
 // already there is a no-op; removing one that is absent is an error naming
-// it. The ids are the ones RolePermissions reports. Plugins do not implement it.
+// it. The ids are the ones RolePermissions reports. A plugin takes part by
+// declaring the "edit" capability (use AsPermissionEditor).
 type PermissionEditor interface {
 	AddPermissions(spec map[string]any, ids []string) (map[string]any, error)
 	RemovePermissions(spec map[string]any, ids []string) (map[string]any, error)
@@ -124,8 +131,8 @@ type Usage struct {
 }
 
 // UsageReporter is an optional interface for `agentctl unused`: Usage reports
-// when the permissions of one binding were last used. Plugins do not
-// implement it.
+// when the permissions of one binding were last used. A plugin takes part by
+// declaring the "usage" capability (use AsUsageReporter).
 type UsageReporter interface {
 	Usage(env *Env, t Target) (*Usage, error)
 }
@@ -133,8 +140,8 @@ type UsageReporter interface {
 // Checker is an optional interface for `agentctl doctor`: Check makes the
 // cheapest authenticated read the module can, to prove its config and
 // credentials work. It returns a short detail for the report (never a
-// secret). Modules without it are only checked for loading. Plugins do not
-// implement it.
+// secret). Modules without it are only checked for loading. A plugin takes
+// part by declaring the "check" capability (use AsChecker).
 type Checker interface {
 	Check(env *Env) (detail string, err error)
 }

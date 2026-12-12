@@ -11,6 +11,7 @@ import (
 	goruntime "runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,7 +26,7 @@ const ProtocolVersion = 1
 // The method is also passed as the first argument.
 type Request struct {
 	Protocol int               `json:"protocol"`
-	Method   string            `json:"method"` // info | validate | catalog | bind | unbind | credentials | effective
+	Method   string            `json:"method"` // info | validate | catalog | bind | unbind | credentials | effective | check | permissions | add_permissions | remove_permissions | usage
 	Config   map[string]any    `json:"config"`
 	Spec     map[string]any    `json:"spec,omitempty"`
 	Query    string            `json:"query,omitempty"`
@@ -33,6 +34,7 @@ type Request struct {
 	DryRun   bool              `json:"dry_run,omitempty"`
 	Secrets  map[string]string `json:"secrets,omitempty"`
 	CacheDir string            `json:"cache_dir,omitempty"`
+	IDs      []string          `json:"ids,omitempty"`
 }
 
 // Response is read from an external module's stdout as JSON.
@@ -44,13 +46,19 @@ type Response struct {
 	State       map[string]string `json:"state,omitempty"`
 	Credentials *Credentials      `json:"credentials,omitempty"`
 	Effective   []string          `json:"effective,omitempty"`
+	Detail      string            `json:"detail,omitempty"`
+	IDs         []string          `json:"ids,omitempty"`
+	Spec        map[string]any    `json:"spec,omitempty"`
+	Usage       *Usage            `json:"usage,omitempty"`
 }
 
 // External runs a plugin executable.
 type External struct {
-	name string
-	path string
-	info *Info
+	name    string
+	path    string
+	mu      sync.Mutex
+	info    *Info
+	infoErr error
 }
 
 // Discover finds agentctl-module-* executables in dirs and on PATH.
@@ -159,21 +167,38 @@ func (e *External) call(env *Env, req Request) (*Response, error) {
 	return &resp, nil
 }
 
-// Info asks the plugin to describe itself (cached).
+// Info asks the plugin to describe itself. A successful answer is cached; a
+// failed one is retried on the next call (InfoErr has the last failure).
 func (e *External) Info() Info {
-	if e.info == nil {
-		info := Info{Name: e.name, Description: "external module"}
-		if resp, err := e.call(nil, Request{Method: "info"}); err == nil && resp.Info != nil {
-			info = *resp.Info
-		} else if err != nil {
-			info.Description = "external module (info failed: " + err.Error() + ")"
-		}
-		info.Name = e.name
-		info.External = true
-		info.Path = e.path
-		e.info = &info
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.info != nil {
+		return *e.info
 	}
-	return *e.info
+	info := Info{Name: e.name, Description: "external module"}
+	resp, err := e.call(nil, Request{Method: "info"})
+	if err == nil && resp.Info != nil {
+		info = *resp.Info
+	} else if err == nil {
+		err = fmt.Errorf("module %s: info returned no info", e.name)
+	}
+	info.Name = e.name
+	info.External = true
+	info.Path = e.path
+	e.infoErr = err
+	if err != nil {
+		info.Description = "external module (info failed: " + err.Error() + ")"
+		return info
+	}
+	e.info = &info
+	return info
+}
+
+// InfoErr returns the error of the last failed `info` call, or nil.
+func (e *External) InfoErr() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.infoErr
 }
 
 func (e *External) ValidateRole(env *Env, spec map[string]any) error {

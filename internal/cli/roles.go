@@ -286,7 +286,7 @@ func checkAddedPermissions(cmd *cobra.Command, a *app.App, roleName string, ids 
 	if err != nil {
 		return err
 	}
-	ed, ok := m.(module.PermissionEditor)
+	ed, ok := module.AsPermissionEditor(m)
 	if !ok {
 		return nil
 	}

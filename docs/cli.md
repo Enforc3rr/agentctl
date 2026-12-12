@@ -47,7 +47,7 @@ Without a terminal, commands that would ask a question fail with a message namin
 | `agentctl sync` | re-apply bindings after `role update` (`--role`, `--agent` to limit) |
 | `agentctl sync --check` | report drift without changing anything; exit 2 on drift (see [Drift detection](#drift-detection)) |
 | `agentctl perms AGENT` | effective permissions per module (`-m` to limit) |
-| `agentctl unused AGENT` | permissions the agent has not used recently, AWS only for now (`--since 90d`; see [Unused permissions](#unused-permissions)) |
+| `agentctl unused AGENT` | permissions the agent has not used recently, AWS and plugins that declare `usage` (`--since 90d`; see [Unused permissions](#unused-permissions)) |
 | `agentctl orphan list` / `purge ID` | resources kept from deleted agents |
 
 ### Drift detection
@@ -99,7 +99,7 @@ unknown permission "s3:GetObjekt" (did you mean s3:GetObject?)
 use --no-check to save anyway
 ```
 
-AWS wildcards such as `s3:Get*` pass if they match at least one real action, and AWS names are compared without regard to case. If the catalogue cannot be loaded (offline, no kubeconfig), you get a warning and the role is saved. Plugin modules are not checked.
+AWS wildcards such as `s3:Get*` pass if they match at least one real action, and AWS names are compared without regard to case. If the catalogue cannot be loaded (offline, no kubeconfig), you get a warning and the role is saved. Plugins are checked too if they declare the `permissions` capability.
 
 ### Editing a role's permissions
 
@@ -121,7 +121,7 @@ Each id goes to the spec key the module reads it from:
 | github | `name:level` (`remove` also takes `name`) | `permissions`; a new level replaces the old one |
 | kubernetes | ClusterRole name | `cluster_role`. A role binds exactly one, so `add` replaces it and `remove` of the only one is refused (delete the role instead). Roles with inline `rules` are edited with `role update` |
 
-Adding something that is already there changes nothing, new ids are appended at the end, and removing something the role does not have is an error naming it. The result is validated like any spec, the change is logged as `role.update` with detail like `+s3:GetObject,-s3:ListBucket`, and, as with `role update`, bound agents get it on the next `agentctl sync`. `--json` prints the new spec. Plugin modules do not support these commands: use `role update`.
+Adding something that is already there changes nothing, new ids are appended at the end, and removing something the role does not have is an error naming it. The result is validated like any spec, the change is logged as `role.update` with detail like `+s3:GetObject,-s3:ListBucket`, and, as with `role update`, bound agents get it on the next `agentctl sync`. `--json` prints the new spec. Plugins support these commands if they declare the `edit` capability; otherwise use `role update`.
 
 ### Unused permissions
 
@@ -130,7 +130,7 @@ agentctl unused reviewer
 agentctl unused reviewer --since 30d --json
 ```
 
-For each role bound to the agent, lists the permissions that were not used within `--since` (default `90d`; `d`, `h`, `m` suffixes work like `bind --for`): never used first, then last used before the cut-off. Used permissions follow on one dimmed line. When the role's spec names the unused permissions explicitly, the last line suggests `agentctl role remove ROLE PERM...`. agentctl never invents ids: for AWS, an unused service such as `ec2` is only linked to `ec2:*` or `ec2:Action` entries in the role's `actions`, and a managed policy is never suggested. Suggestions are held back when they would mislead: a binding younger than `--since` hasn't had time to use everything, so it gets no suggestions; when nothing in a role was used, you are pointed to `agentctl unbind` instead of emptying a role other agents may share; and unused permissions that come from managed policies are named in a note, since they can't be removed one by one. Remember that `role remove` changes the role for every agent bound to it. AWS keeps 400 days of access data, so a longer `--since` prints a warning. It is a report, so the exit code is 0 even when permissions are unused. A binding whose module cannot report (everything except AWS) prints `not supported for <module>`, and a failing binding prints its error without stopping the others. See [the AWS module](modules/aws.md#unused-permissions) for where the data comes from.
+For each role bound to the agent, lists the permissions that were not used within `--since` (default `90d`; `d`, `h`, `m` suffixes work like `bind --for`): never used first, then last used before the cut-off. Used permissions follow on one dimmed line. When the role's spec names the unused permissions explicitly, the last line suggests `agentctl role remove ROLE PERM...`. agentctl never invents ids: for AWS, an unused service such as `ec2` is only linked to `ec2:*` or `ec2:Action` entries in the role's `actions`, and a managed policy is never suggested. Suggestions are held back when they would mislead: a binding younger than `--since` hasn't had time to use everything, so it gets no suggestions; when nothing in a role was used, you are pointed to `agentctl unbind` instead of emptying a role other agents may share; and unused permissions that come from managed policies are named in a note, since they can't be removed one by one. Remember that `role remove` changes the role for every agent bound to it. AWS keeps 400 days of access data, so a longer `--since` prints a warning. It is a report, so the exit code is 0 even when permissions are unused. A binding whose module cannot report (all but AWS and plugins declaring `usage`) prints `not supported for <module>`, and a failing binding prints its error without stopping the others. See [the AWS module](modules/aws.md#unused-permissions) for where the data comes from.
 
 ### Time-boxed bindings
 
@@ -185,7 +185,7 @@ info  version            agentctl v0.4.0, state format 2
 |---|---|
 | identity | the identity file (`AGENTCTL_IDENTITY_FILE`) or `AGENTCTL_IDENTITY` loads; on Unix the file is not readable by group or others (`chmod 600`) |
 | workspace | the workspace is found, the state decrypts with your key, validates, and your key is in the recipient list; shows the counts; warns when `.agentctl/` is not git-ignored in a git repo, and about expired bindings (`agentctl expire`), incomplete bindings (bind again) and orphans (`agentctl orphan list`) |
-| module NAME | one cheap authenticated read per built-in module that has a `modules.NAME` entry in `agentctl.yaml` or is used by a role, plus every discovered plugin; 10 seconds each, all at once. AWS: STS GetCallerIdentity (prints account and ARN); GCP: read the project's IAM policy; GitHub: `GET /app` with the App key (PAT roles are checked when bound); Kubernetes: `GET /version` for the server version, then a SelfSubjectAccessReview, which proves the credentials work (`/version` alone answers without them) and warns if they can't create service accounts. Plugins are only checked for answering `info`. Untrusted workspace plugins are reported and never run |
+| module NAME | one cheap authenticated read per built-in module that has a `modules.NAME` entry in `agentctl.yaml` or is used by a role, plus every discovered plugin; 10 seconds each, all at once. AWS: STS GetCallerIdentity (prints account and ARN); GCP: read the project's IAM policy; GitHub: `GET /app` with the App key (PAT roles are checked when bound); Kubernetes: `GET /version` for the server version, then a SelfSubjectAccessReview, which proves the credentials work (`/version` alone answers without them) and warns if they can't create service accounts. Plugins that declare the `check` capability run it; others are only checked for answering `info`. Untrusted workspace plugins are reported and never run |
 | runtime | with Docker agents: the `docker` CLI exists and the daemon answers; for local agents: the command binary is on `PATH` (warn) |
 | version | agentctl version and state format |
 

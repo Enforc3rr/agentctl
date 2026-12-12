@@ -238,7 +238,7 @@ s2_config() {
 	has "$out" "ok    module gcp" "doctor: gcp probe ok"
 	has "$out" "ok    module github" "doctor: github probe ok"
 	has "$out" "ok    module kubernetes" "doctor: kubernetes probe ok"
-	has "$out" "ok    module echo" "doctor: plugin loads"
+	has "$out" "ok    module echo        echo endpoint" "doctor: plugin check runs"
 	hasnt "$out" "PRIVATE KEY" "doctor prints no secrets"
 	if [ "$AWS" = 1 ]; then has "$out" "ok    module aws" "doctor: aws probe ok"; fi
 	out=$(ac doctor --json)
@@ -398,8 +398,14 @@ s4_roles() {
 	must_fail "kubernetes role remove of the only cluster_role" role remove kube-view edit
 	has "$LAST_OUT" "only permission" "k8s remove explains the role needs a permission"
 	ac role add kube-view view >/dev/null || fail "restore k8s cluster_role"
-	must_fail "echo plugin does not support role add" role add echo-read echo:write
-	has "$LAST_OUT" "does not support role add/remove: use role update" "plugin roles are refused"
+	# The echo plugin declares the edit and permissions capabilities.
+	ac role add echo-read echo:write >/dev/null || fail "plugin role add"
+	ac role show echo-read | grep -q -- "- echo:write" || fail "plugin role add saved echo:write"
+	must_fail "plugin role add with a typo" role add echo-read echo:wrte
+	has "$LAST_OUT" "did you mean echo:write" "plugin catalogue check suggests the closest id"
+	ac role remove echo-read echo:write >/dev/null || fail "plugin role remove"
+	must_fail "plugin role remove of an absent id" role remove echo-read echo:write
+	ok "plugin role add/remove round trip"
 	out=$(ac sync --check 2>&1) || fail "sync --check after role add/remove round trip: $out"
 	if [ "$AWS" = 1 ]; then
 		ac role add s3-read s3:ListBucket >/dev/null || fail "role add aws action"
@@ -415,6 +421,7 @@ s4_roles() {
 	out=$(ac unused agent-a 2>&1) || fail "unused exited non-zero: $out"
 	has "$out" "gcp / gcp-bq" "unused lists the gcp binding"
 	has "$out" "not supported for gcp" "unused: gcp is not supported"
+	has "$out" "fictional usage data" "unused: the echo plugin reports usage"
 	if [ "$AWS" = 1 ]; then
 		has "$out" "aws / s3-read" "unused lists the aws binding"
 		has "$out" "generate service last accessed details" "unused reports the unsupported emulator call per binding"
