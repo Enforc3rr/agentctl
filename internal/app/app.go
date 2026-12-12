@@ -676,6 +676,7 @@ func (a *App) Unbind(agentRef, roleRef string, mode DeleteMode) error {
 
 // ExpiredBinding is a binding whose expiry has passed.
 type ExpiredBinding struct {
+	BindingID string    `json:"binding_id"`
 	Agent     string    `json:"agent"`
 	Role      string    `json:"role"`
 	Module    string    `json:"module"`
@@ -699,7 +700,7 @@ func (a *App) ListExpired() ([]ExpiredBinding, error) {
 		if ag == nil || r == nil {
 			continue
 		}
-		out = append(out, ExpiredBinding{Agent: ag.Name, Role: r.Name, Module: r.Module, ExpiresAt: *b.ExpiresAt})
+		out = append(out, ExpiredBinding{BindingID: b.ID, Agent: ag.Name, Role: r.Name, Module: r.Module, ExpiresAt: *b.ExpiresAt})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ExpiresAt.Before(out[j].ExpiresAt) })
 	return out, nil
@@ -713,17 +714,20 @@ func (a *App) Expire(items []ExpiredBinding) []ExpiredBinding {
 		it := &items[i]
 		it.Error = ""
 		err := a.WS.Update(func(st *model.State) error {
-			ag, err := st.Agent(it.Agent)
-			if err != nil {
-				return err
+			// By binding id, so an agent or role deleted and re-created
+			// under the same name since the listing is never touched.
+			var b *model.Binding
+			for i := range st.Bindings {
+				if st.Bindings[i].ID == it.BindingID {
+					b = st.Bindings[i]
+				}
 			}
-			r, err := st.Role(it.Role)
-			if err != nil {
-				return err
-			}
-			b := st.Binding(ag.ID, r.ID)
 			if b == nil || !b.Expired(time.Now()) {
-				return nil
+				return nil // already removed, or renewed since it was listed
+			}
+			ag, r := st.AgentByID(b.AgentID), st.RoleByID(b.RoleID)
+			if ag == nil || r == nil {
+				return fmt.Errorf("binding %s refers to a missing agent or role", b.ID)
 			}
 			exp := b.ExpiresAt.Format(time.RFC3339)
 			if err := a.releaseBinding(st, ag, r, b, ModeDelete); err != nil {

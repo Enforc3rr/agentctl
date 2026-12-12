@@ -19,6 +19,9 @@ import (
 // A plugin named "slack" is an executable called agentctl-module-slack.
 const ExternalPrefix = "agentctl-module-"
 
+// infoTimeout caps the `info` call: it should answer at once.
+var infoTimeout = 30 * time.Second
+
 // ProtocolVersion is the plugin protocol version sent in every request.
 const ProtocolVersion = 1
 
@@ -144,9 +147,18 @@ func (e *External) call(env *Env, req Request) (*Response, error) {
 	if env != nil && env.Ctx != nil {
 		ctx = env.Ctx
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	timeout := 5 * time.Minute
+	if req.Method == "info" {
+		// info only describes the plugin; it runs outside any caller's
+		// timeout (doctor, role checks), so keep a hung plugin short-lived.
+		timeout = infoTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, e.path, req.Method)
+	// If the plugin is killed but a child it started keeps stdout open, stop
+	// waiting for the pipes soon after instead of hanging.
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdin = bytes.NewReader(body)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

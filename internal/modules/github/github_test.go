@@ -126,6 +126,9 @@ func TestValidateAndCatalog(t *testing.T) {
 		{"owner": "acme", "repositories": []any{"acme/api"}, "permissions": map[string]any{"contents": "read"}},
 		{"auth": "pat"},
 		{"auth": "ssh"},
+		// A PAT's own permissions apply: these would be silently ignored.
+		{"auth": "pat", "pat_secret": "p", "permissions": map[string]any{"contents": "read"}},
+		{"auth": "pat", "pat_secret": "p", "installation_id": "12"},
 	}
 	for _, s := range bad {
 		if err := g.ValidateRole(env, s); err == nil {
@@ -221,5 +224,16 @@ func TestCheck(t *testing.T) {
 	delete(env.Config, "app_id")
 	if detail, err := (&GitHub{}).Check(env); err != nil || !strings.Contains(detail, "no App") {
 		t.Fatalf("no app: %q, %v", detail, err)
+	}
+}
+
+func TestPATRoleRefusesAddPermissions(t *testing.T) {
+	g := &GitHub{}
+	_, err := g.AddPermissions(map[string]any{"auth": "pat", "pat_secret": "p"}, []string{"contents:read"})
+	if err == nil || !strings.Contains(err.Error(), "PAT role") {
+		t.Fatalf("err = %v", err)
+	}
+	if err := g.ValidateRole(&module.Env{Config: map[string]any{}}, map[string]any{"auth": "pat", "pat_secret": "p", "owner": "acme"}); err != nil {
+		t.Fatalf("plain PAT role: %v", err)
 	}
 }

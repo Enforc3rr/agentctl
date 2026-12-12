@@ -132,3 +132,30 @@ func TestRebindRenewsExpiry(t *testing.T) {
 		t.Fatalf("expiry = %v", b.ExpiresAt)
 	}
 }
+
+func TestExpireMatchesBindingID(t *testing.T) {
+	a := expiryFixture(t)
+	items, err := a.ListExpired()
+	if err != nil || len(items) != 1 || items[0].BindingID == "" {
+		t.Fatalf("expired = %+v, %v", items, err)
+	}
+	// Simulate the agent being deleted and re-created with the same name and
+	// an (also expired) binding to the same role since the listing.
+	err = a.WS.Update(func(st *model.State) error {
+		ag, _ := st.Agent("xa")
+		r, _ := st.Role("xr-old")
+		st.Binding(ag.ID, r.ID).ID = model.NewID("bi")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range a.Expire(items) {
+		if it.Error != "" {
+			t.Fatal(it.Error)
+		}
+	}
+	if !fake.exists("res-xa-xr-old") {
+		t.Fatal("expire removed a binding it did not list")
+	}
+}

@@ -134,8 +134,21 @@ func contains(l []string, s string) bool {
 }
 
 func (g *GitHub) ValidateRole(env *module.Env, s map[string]any) error {
-	_, err := parseSpec(env.Config, s)
-	return err
+	sp, err := parseSpec(env.Config, s)
+	if err != nil {
+		return err
+	}
+	// A PAT carries its own permissions, so these keys would be silently
+	// ignored. Only checked here (create, update, add): roles saved before
+	// this check still bind.
+	if sp.auth == "pat" {
+		for _, k := range []string{"permissions", "installation_id"} {
+			if _, ok := s[k]; ok {
+				return fmt.Errorf("%s has no effect on a PAT role: the token's own permissions apply. Remove it (agentctl role update ROLE --unset %s), or use auth app", k, k)
+			}
+		}
+	}
+	return nil
 }
 
 // ---------- HTTP ----------
