@@ -110,10 +110,10 @@ func (m *Model) onAgentCreated(msg agentCreatedMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.form == msg.f {
+		// Still on the form (opened from the agents screen): select the new agent.
 		m.form = nil
+		m.selectAgent = msg.name
 	}
-	m.selectAgent = msg.name
-	m.screen = scrAgents
 	m.setFlash(true, "Created agent %s. Press enter, then b to bind a role.", msg.name)
 	return m, loadCmd(m.app)
 }
@@ -135,7 +135,10 @@ func roleModulesCmd(a *app.App) tea.Cmd {
 }
 
 func (m *Model) onRoleModules(msg roleModulesMsg) (tea.Model, tea.Cmd) {
-	m.busy = ""
+	m.clearBusy("loading modules…")
+	if m.screen != scrRoles || m.modal != nil || m.form != nil {
+		return m, nil // left the roles screen or opened something else meanwhile
+	}
 	if len(msg.infos) == 0 {
 		m.setFlash(false, "no modules available")
 		return m, nil
@@ -231,7 +234,7 @@ func (m *Model) createRoleCmd(f *form, mod string, spec map[string]any, warn str
 
 func (m *Model) onRoleCheck(msg roleCheckMsg) (tea.Model, tea.Cmd) {
 	if m.form != msg.f {
-		m.busy = "" // closed while checking: nothing to do
+		m.clearBusy("checking permissions…") // closed while checking: nothing to do
 		return m, nil
 	}
 	f := msg.f
@@ -267,12 +270,20 @@ func (m *Model) onRoleCreated(msg roleCreatedMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.form == msg.f {
 		m.form = nil
+		m.selectRole = msg.name
 	}
-	m.selectRole = msg.name
 	text := fmt.Sprintf("Created %s role %s. Bind it from an agent's detail screen with b.", msg.module, msg.name)
 	if msg.warn != "" {
 		text = fmt.Sprintf("Created %s role %s (warning: %s). Bind it from an agent's detail screen with b.", msg.module, msg.name, msg.warn)
 	}
 	m.setFlash(true, "%s", text)
 	return m, loadCmd(m.app)
+}
+
+// clearBusy stops the spinner only if it is still showing text, so a late
+// result doesn't hide the spinner of another operation.
+func (m *Model) clearBusy(text string) {
+	if m.busy == text {
+		m.busy = ""
+	}
 }

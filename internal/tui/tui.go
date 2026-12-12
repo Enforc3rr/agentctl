@@ -268,7 +268,7 @@ func (m *Model) View() string {
 		body, foot = m.agentsView()
 	}
 	if m.form != nil {
-		body, foot = m.form.view(m.width), formHints
+		body, foot = m.form.view(m.width, m.bodyHeight()+1), formHints
 	}
 	if m.modal != nil {
 		body = m.modal.view(m.width, m.bodyHeight()+1)

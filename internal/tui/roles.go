@@ -37,6 +37,9 @@ func (m *Model) rolesKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		m.roles.showSpec = !m.roles.showSpec
 	case "n":
+		if m.busy != "" {
+			return m, nil
+		}
 		return m, m.startBusy("loading modules…", roleModulesCmd(m.app))
 	case "r":
 		return m, loadCmd(m.app)

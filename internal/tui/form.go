@@ -140,7 +140,7 @@ func (f *form) trySubmit() tea.Cmd {
 	return f.submit()
 }
 
-func (f *form) view(width int) string {
+func (f *form) view(width, height int) string {
 	w := width - 4
 	if w > 90 {
 		w = 90
@@ -159,8 +159,31 @@ func (f *form) view(width int) string {
 	for _, l := range f.intro {
 		b.WriteString(dimStyle.Render(l) + "\n")
 	}
+	if f.err != "" {
+		// Above the fields, so a short terminal never hides why saving stopped.
+		b.WriteString(errStyle.Render(f.err) + "\n")
+	}
 	b.WriteString("\n")
-	for i, fl := range f.fields {
+	hint := f.fields[f.focus].hint
+	// Chrome: border (2), title, intro, error, blank, hint and its blank.
+	fixed := 4 + len(f.intro)
+	if f.err != "" {
+		fixed += strings.Count(f.err, "\n") + 1
+	}
+	if hint != "" {
+		fixed += 2
+	}
+	first, last := 0, len(f.fields)
+	if room := height - fixed; room < len(f.fields) {
+		win := max(1, room-2)
+		first = max(0, min(f.focus-win/2, len(f.fields)-win))
+		last = min(len(f.fields), first+win)
+	}
+	if first > 0 {
+		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↑ %d more", first)) + "\n")
+	}
+	for i := first; i < last; i++ {
+		fl := f.fields[i]
 		label := pad(fl.label, lw)
 		if fl.required {
 			label += "*"
@@ -183,11 +206,11 @@ func (f *form) view(width int) string {
 			b.WriteString(dimStyle.Render("  "+label) + " " + val + "\n")
 		}
 	}
-	if h := f.fields[f.focus].hint; h != "" {
-		b.WriteString("\n" + dimStyle.Render(h) + "\n")
+	if rest := len(f.fields) - last; rest > 0 {
+		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↓ %d more", rest)) + "\n")
 	}
-	if f.err != "" {
-		b.WriteString("\n" + errStyle.Render(f.err) + "\n")
+	if hint != "" {
+		b.WriteString("\n" + dimStyle.Render(hint) + "\n")
 	}
 	return modalStyle.Width(w).Render(strings.TrimRight(b.String(), "\n"))
 }

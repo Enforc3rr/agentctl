@@ -670,3 +670,45 @@ func TestListModalTruncatesLongOptions(t *testing.T) {
 		t.Fatalf("no ellipsis:\n%s", out)
 	}
 }
+
+func TestFormShortTerminalKeepsErrorVisible(t *testing.T) {
+	f := newForm("New role")
+	for i := 0; i < 12; i++ {
+		f.add(fmt.Sprintf("field%02d", i), "", "hint text", false)
+	}
+	f.err = "unknown permission \"x\" (did you mean y?)"
+	f.focus = 11
+	v := f.view(80, 10)
+	wantIn(t, v, "did you mean y?", "field11", "↑ ")
+	if n := strings.Count(v, "\n") + 1; n > 10 {
+		t.Fatalf("form is %d lines on a 10-line body:\n%s", n, v)
+	}
+}
+
+func TestModalTinyHeightAndNoOptions(t *testing.T) {
+	md := &modal{title: "pick", list: true}
+	_ = md.view(80, 3) // no options: must not panic
+	for i := 0; i < 20; i++ {
+		md.opts = append(md.opts, option{"", fmt.Sprintf("choice-%02d", i), nil})
+	}
+	md.cursor = 12
+	v := md.view(80, 4)
+	wantIn(t, v, "choice-12")
+	if strings.Contains(v, "more") {
+		t.Fatalf("markers on a tiny terminal:\n%s", v)
+	}
+}
+
+func TestLateCreateResultDoesNotSwitchScreen(t *testing.T) {
+	m := start(t, setup(t))
+	m.screen = scrRoles
+	m.Update(agentCreatedMsg{f: newForm("closed"), name: "late-agent"})
+	if m.screen != scrRoles {
+		t.Fatalf("screen switched to %v", m.screen)
+	}
+	m.screen = scrAgents
+	m.Update(roleModulesMsg{infos: []module.Info{{Name: "aws"}}})
+	if m.modal != nil {
+		t.Fatal("stale module list opened a picker on the agents screen")
+	}
+}

@@ -122,7 +122,10 @@ func (md *modal) view(width, height int) string {
 			room--
 		}
 		md.page = max(1, room-2)
-		if len(opts) > room {
+		if len(opts) > 0 && room < 3 {
+			// No room for the "more" markers: show only the selected option.
+			opts = opts[md.cursor : md.cursor+1]
+		} else if len(opts) > 0 && len(opts) > room {
 			win := max(1, room-2) // two lines for the "more" markers
 			if md.cursor < md.top {
 				md.top = md.cursor

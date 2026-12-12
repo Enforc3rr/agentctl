@@ -43,7 +43,7 @@ A header with the id, kind, runtime, status and who created it, then one tab per
 
 All roles with their module and the agents bound to them. `enter` shows the role's spec as YAML, `n` creates a role, `esc` goes back.
 
-`n` first asks for a module (a list: `↑` `↓`, `pgup`, `pgdown`, `home`, `end`, `enter` or the number; plugins you have not trusted are left out), then opens a form with the role's name, a description and one field per spec key of that module. The hint under the field shows its type, whether it is required and what it does; the greyed placeholder is an example.
+`n` first asks for a module (a list: `↑` `↓`, `pgup`, `pgdown`, `home`, `end`, `enter` or the number; the numbers 1 to 9 always pick the first nine entries, wherever the list is scrolled; plugins you have not trusted are left out), then opens a form with the role's name, a description and one field per spec key of that module. The hint under the field shows its type, whether it is required and what it does; the greyed placeholder is an example. On a short terminal the form scrolls with the focused field, and an error always shows at the top. `ctrl+c` quits the TUI from a form too, without saving it.
 
 ## Forms
 
