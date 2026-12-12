@@ -411,13 +411,22 @@ access tokens, GitHub App tokens, Kubernetes service-account tokens).
 			if g.json {
 				format = "json"
 			}
+			failed := func() error {
+				if len(is.Errors) > 0 {
+					return fmt.Errorf("%d binding(s) failed", len(is.Errors))
+				}
+				return nil
+			}
 			if write {
 				fmt.Fprintf(cmd.OutOrStdout(), "Wrote credentials to %s\n", dir)
-				return nil
+				return failed()
 			}
 			switch format {
 			case "json":
-				return printJSON(cmd.OutOrStdout(), map[string]any{"env": env, "files": keys(is.Files), "dir": dir, "expires": is.Expires})
+				if err := printJSON(cmd.OutOrStdout(), map[string]any{"env": env, "files": keys(is.Files), "dir": dir, "expires": is.Expires}); err != nil {
+					return err
+				}
+				return failed()
 			case "dotenv":
 				for _, k := range sortedKeys(env) {
 					fmt.Fprintln(cmd.OutOrStdout(), runtime.DotenvLine(k, env[k]))
@@ -430,10 +439,7 @@ access tokens, GitHub App tokens, Kubernetes service-account tokens).
 			if is.Expires != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "# expires %s\n", is.Expires.Format(time.RFC3339))
 			}
-			if len(is.Errors) > 0 {
-				return fmt.Errorf("%d binding(s) failed", len(is.Errors))
-			}
-			return nil
+			return failed()
 		},
 	}
 	c.Flags().StringVarP(&mod, "module", "m", "", "only this module")

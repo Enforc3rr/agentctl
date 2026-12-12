@@ -56,6 +56,13 @@ func (plainModule) Effective(*module.Env, module.Target) ([]string, error) { ret
 
 func TestEditRolePermissions(t *testing.T) {
 	a := newApp(t)
+	// The fake cloud is process-global: don't leak the resource into later
+	// tests (or later -count iterations) that reuse the same names.
+	t.Cleanup(func() {
+		fake.mu.Lock()
+		delete(fake.resources, "res-ea-er")
+		fake.mu.Unlock()
+	})
 	if _, err := a.CreateAgent(CreateAgentOpts{Name: "ea", Runtime: model.Runtime{Type: "none"}}); err != nil {
 		t.Fatal(err)
 	}

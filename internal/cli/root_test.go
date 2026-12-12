@@ -1,6 +1,9 @@
 package cli
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestChoiceKey(t *testing.T) {
 	for in, want := range map[string]string{
@@ -11,6 +14,28 @@ func TestChoiceKey(t *testing.T) {
 	} {
 		if got := choiceKey(in); got != want {
 			t.Errorf("choiceKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// creds must exit non-zero when a binding's credentials could not be issued,
+// in every output mode (--write and --json used to exit 0).
+func TestCredsFailureExitsNonZero(t *testing.T) {
+	setup(t)
+	for _, args := range [][]string{
+		{"agent", "create", "cf", "--runtime", "none"},
+		{"role", "create", "cr", "-m", "clifake", "--set", "perms=[read]"},
+		{"bind", "cf", "cr"},
+	} {
+		if _, _, err := run(t, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	cliFakeCredErr = errors.New("sts is down")
+	for _, extra := range [][]string{{}, {"--write"}, {"--format", "json"}, {"--format", "dotenv"}} {
+		_, _, err := run(t, append([]string{"creds", "cf"}, extra...)...)
+		if err == nil {
+			t.Errorf("creds %v exited 0 although issuing failed", extra)
 		}
 	}
 }
