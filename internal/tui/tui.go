@@ -256,8 +256,7 @@ func (m *Model) View() string {
 		name, actor = m.app.WS.Config.Name, m.app.Actor()
 	}
 	crumb := map[screen]string{scrAgents: "agents", scrDetail: "agent", scrRoles: "roles", scrCatalog: "catalogue", scrAudit: "audit log", scrWho: "who has"}[m.screen]
-	b.WriteString(trunc(titleStyle.Render("agentctl")+dimStyle.Render("  "+name+" · ")+m.crumbStyle().Render(crumb)+dimStyle.Render(" · "+actor), m.width) + "
-")
+	b.WriteString(trunc(titleStyle.Render("agentctl")+dimStyle.Render("  "+name+" · ")+m.crumbStyle().Render(crumb)+dimStyle.Render(" · "+actor), m.width) + "\n")
 	switch {
 	case m.busy != "":
 		b.WriteString(m.spin.View() + " " + m.busy + "\n")
