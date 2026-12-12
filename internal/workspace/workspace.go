@@ -163,6 +163,10 @@ func LoadIdentity() (*age.X25519Identity, error) {
 	return nil, fmt.Errorf("%s holds no AGE-SECRET-KEY line", p)
 }
 
+// beforeIdentityWrite is a test seam for the window between the existence
+// check and the write.
+var beforeIdentityWrite func()
+
 // EnsureIdentity loads the identity, creating one if none exists.
 // It returns the identity and whether it was created.
 func EnsureIdentity() (*age.X25519Identity, bool, error) {
@@ -188,8 +192,25 @@ func EnsureIdentity() (*age.X25519Identity, bool, error) {
 		return nil, false, err
 	}
 	content := fmt.Sprintf("# agentctl identity. Keep this secret.\n# public key: %s\n%s\n", id.Recipient(), id)
-	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+	if beforeIdentityWrite != nil {
+		beforeIdentityWrite()
+	}
+	// O_EXCL: if a concurrent first run created the file, keep theirs.
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			existing, lerr := LoadIdentity()
+			return existing, false, lerr
+		}
 		return nil, false, err
+	}
+	_, werr := f.WriteString(content)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		os.Remove(p)
+		return nil, false, werr
 	}
 	return id, true, nil
 }
@@ -320,6 +341,18 @@ func ensureLocalDirIgnored(path string) error {
 
 // Open loads the workspace at dir (found with Find) and the user's identity.
 func Open(dir string) (*Workspace, error) {
+	cfg, err := readConfig(dir)
+	if err != nil {
+		return nil, err
+	}
+	id, err := LoadIdentity()
+	if err != nil {
+		return nil, err
+	}
+	return &Workspace{Dir: dir, Config: cfg, identity: id}, nil
+}
+
+func readConfig(dir string) (*Config, error) {
 	data, err := os.ReadFile(filepath.Join(dir, ConfigFile))
 	if err != nil {
 		return nil, err
@@ -331,11 +364,66 @@ func Open(dir string) (*Workspace, error) {
 	if cfg.Modules == nil {
 		cfg.Modules = map[string]map[string]any{}
 	}
-	id, err := LoadIdentity()
+	return &cfg, nil
+}
+
+// UpdateConfig edits agentctl.yaml under the workspace lock: it re-reads the
+// file (so a concurrent edit is not lost), runs fn, then saves. On any error
+// the in-memory config is reloaded from disk.
+func (w *Workspace) UpdateConfig(fn func(*Config) error) error {
+	unlock, err := w.lock()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &Workspace{Dir: dir, Config: &cfg, identity: id}, nil
+	defer unlock()
+	return w.updateConfigLocked(func(c *Config) error { return fn(c) }, nil)
+}
+
+// UpdateConfigState edits the config and the state together under the lock.
+// The config is written first and restored if saving the state fails, so the
+// two never end up out of step.
+func (w *Workspace) UpdateConfigState(fn func(*Config, *model.State) error) error {
+	unlock, err := w.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	st, err := w.Load()
+	if err != nil {
+		return err
+	}
+	return w.updateConfigLocked(func(c *Config) error { return fn(c, st) }, st)
+}
+
+func (w *Workspace) updateConfigLocked(fn func(*Config) error, st *model.State) error {
+	path := filepath.Join(w.Dir, ConfigFile)
+	old, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	cfg, err := readConfig(w.Dir)
+	if err != nil {
+		return err
+	}
+	prev := w.Config
+	w.Config = cfg
+	fail := func(err error) error {
+		w.Config = prev
+		return err
+	}
+	if err := fn(cfg); err != nil {
+		return fail(err)
+	}
+	if err := w.SaveConfig(); err != nil {
+		return fail(err)
+	}
+	if st != nil {
+		if err := w.Save(st); err != nil {
+			_ = atomicWrite(path, old, 0o644)
+			return fail(err)
+		}
+	}
+	return nil
 }
 
 // PublicKey is the current user's age public key.

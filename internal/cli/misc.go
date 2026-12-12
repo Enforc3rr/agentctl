@@ -140,16 +140,13 @@ func teamCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			for _, r := range a.WS.Config.Recipients {
-				if r.Name == args[0] || r.Key == args[1] {
-					return fmt.Errorf("%s is already a member", r.Name)
+			return a.WS.UpdateConfigState(func(cfg *workspace.Config, st *model.State) error {
+				for _, r := range cfg.Recipients {
+					if r.Name == args[0] || r.Key == args[1] {
+						return fmt.Errorf("%s is already a member", r.Name)
+					}
 				}
-			}
-			return a.WS.Update(func(st *model.State) error {
-				a.WS.Config.Recipients = append(a.WS.Config.Recipients, workspace.Recipient{Name: args[0], Key: args[1]})
-				if err := a.WS.SaveConfig(); err != nil {
-					return err
-				}
+				cfg.Recipients = append(cfg.Recipients, workspace.Recipient{Name: args[0], Key: args[1]})
 				st.Log(a.Actor(), "team.add", args[0], args[1])
 				fmt.Fprintf(cmd.OutOrStdout(), "Added %s. Commit agentctl.yaml and state.age so they can pull it.\n", args[0])
 				return nil
@@ -166,29 +163,26 @@ from git history, so rotate any secrets they could see (agentctl secret set).`,
 			if err != nil {
 				return err
 			}
-			var keep []workspace.Recipient
-			found := false
-			for _, r := range a.WS.Config.Recipients {
-				if r.Name == args[0] {
-					found = true
-					if r.Key == a.WS.PublicKey() && len(a.WS.Config.Recipients) > 1 {
-						fmt.Fprintln(cmd.ErrOrStderr(), "note: you are removing yourself; you will lose access after this.")
+			return a.WS.UpdateConfigState(func(cfg *workspace.Config, st *model.State) error {
+				var keep []workspace.Recipient
+				found := false
+				for _, r := range cfg.Recipients {
+					if r.Name == args[0] {
+						found = true
+						if r.Key == a.WS.PublicKey() && len(cfg.Recipients) > 1 {
+							fmt.Fprintln(cmd.ErrOrStderr(), "note: you are removing yourself; you will lose access after this.")
+						}
+						continue
 					}
-					continue
+					keep = append(keep, r)
 				}
-				keep = append(keep, r)
-			}
-			if !found {
-				return fmt.Errorf("no member %q", args[0])
-			}
-			if len(keep) == 0 {
-				return fmt.Errorf("cannot remove the last member")
-			}
-			return a.WS.Update(func(st *model.State) error {
-				a.WS.Config.Recipients = keep
-				if err := a.WS.SaveConfig(); err != nil {
-					return err
+				if !found {
+					return fmt.Errorf("no member %q", args[0])
 				}
+				if len(keep) == 0 {
+					return fmt.Errorf("cannot remove the last member")
+				}
+				cfg.Recipients = keep
 				st.Log(a.Actor(), "team.remove", args[0], "")
 				fmt.Fprintf(cmd.OutOrStdout(), "Removed %s. Rotate secrets they could read: %s\n", args[0], strings.Join(st.SecretNames(), ", "))
 				return nil
@@ -991,37 +985,39 @@ func configCmd() *cobra.Command {
 			}
 			v := app.NormalizeSpec(app.ParseSpecValue(args[1]))
 			parts := strings.Split(args[0], ".")
-			cfg := a.WS.Config
-			switch {
-			case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "default":
-				s := fmt.Sprint(v)
-				if _, err := runtime.Get(s); err != nil {
-					return err
+			err = a.WS.UpdateConfig(func(cfg *workspace.Config) error {
+				switch {
+				case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "default":
+					s := fmt.Sprint(v)
+					if _, err := runtime.Get(s); err != nil {
+						return err
+					}
+					cfg.Runtime.Default = s
+				case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "docker_image":
+					cfg.Runtime.DockerImage = fmt.Sprint(v)
+				case parts[0] == "clock_in" && len(parts) == 2 && parts[1] == "interval":
+					d, err := time.ParseDuration(fmt.Sprint(v))
+					if err != nil || d <= 0 {
+						return fmt.Errorf("clock_in.interval must be a duration like 30s or 1m")
+					}
+					cfg.ClockIn.Interval = fmt.Sprint(v)
+				case parts[0] == "name" && len(parts) == 1:
+					cfg.Name = fmt.Sprint(v)
+				case parts[0] == "modules" && len(parts) >= 3:
+					mc := cfg.Modules[parts[1]]
+					if mc == nil {
+						mc = map[string]any{}
+						cfg.Modules[parts[1]] = mc
+					}
+					if err := setPath(mc, parts[2:], v); err != nil {
+						return fmt.Errorf("%s: %w", args[0], err)
+					}
+				default:
+					return fmt.Errorf("unknown key %q (try runtime.default, runtime.docker_image, clock_in.interval, name, modules.<module>.<key>)", args[0])
 				}
-				cfg.Runtime.Default = s
-			case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "docker_image":
-				cfg.Runtime.DockerImage = fmt.Sprint(v)
-			case parts[0] == "clock_in" && len(parts) == 2 && parts[1] == "interval":
-				d, err := time.ParseDuration(fmt.Sprint(v))
-				if err != nil || d <= 0 {
-					return fmt.Errorf("clock_in.interval must be a duration like 30s or 1m")
-				}
-				cfg.ClockIn.Interval = fmt.Sprint(v)
-			case parts[0] == "name" && len(parts) == 1:
-				cfg.Name = fmt.Sprint(v)
-			case parts[0] == "modules" && len(parts) >= 3:
-				mc := cfg.Modules[parts[1]]
-				if mc == nil {
-					mc = map[string]any{}
-					cfg.Modules[parts[1]] = mc
-				}
-				if err := setPath(mc, parts[2:], v); err != nil {
-					return fmt.Errorf("%s: %w", args[0], err)
-				}
-			default:
-				return fmt.Errorf("unknown key %q (try runtime.default, runtime.docker_image, clock_in.interval, name, modules.<module>.<key>)", args[0])
-			}
-			if err := a.WS.SaveConfig(); err != nil {
+				return nil
+			})
+			if err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Set %s.\n", args[0])
@@ -1040,10 +1036,12 @@ func configCmd() *cobra.Command {
 			if parts[0] != "modules" || len(parts) < 2 {
 				return fmt.Errorf("only modules.<module>[.<key>] can be unset")
 			}
-			if len(parts) == 2 {
-				delete(a.WS.Config.Modules, parts[1])
-			} else {
-				m := a.WS.Config.Modules[parts[1]]
+			err = a.WS.UpdateConfig(func(cfg *workspace.Config) error {
+				if len(parts) == 2 {
+					delete(cfg.Modules, parts[1])
+					return nil
+				}
+				m := cfg.Modules[parts[1]]
 				for _, p := range parts[2 : len(parts)-1] {
 					next, ok := m[p].(map[string]any)
 					if !ok {
@@ -1052,8 +1050,9 @@ func configCmd() *cobra.Command {
 					m = next
 				}
 				delete(m, parts[len(parts)-1])
-			}
-			if err := a.WS.SaveConfig(); err != nil {
+				return nil
+			})
+			if err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Unset %s.\n", args[0])
