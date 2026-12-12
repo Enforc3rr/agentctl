@@ -74,6 +74,12 @@ Pick a module with `↑` `↓` and `enter`. The full permission list loads once 
 
 The audit log, newest entry first. `↑` `↓` scroll, `r` reloads, `esc` goes back.
 
+## Animations
+
+The TUI uses a few short, cheap animations: modals and forms reveal top-down in about 180 ms, success messages type in and fade from bright to normal, the header crumb sweeps from the accent colour after a screen switch, and the status of running agents pulses gently. The animation clock only ticks while something is animating (60 ms for the short effects, 300 ms for the pulse alone), so an idle TUI uses no extra CPU.
+
+Set `AGENTCTL_NO_ANIMATION` to `1`, `true`, `yes` or `on` (or set a non-empty `NO_COLOR`) to turn them all off; empty, `0`, `false`, `no` and `off` keep them on. The pulse is also skipped when the terminal has no colour, or when no running agent is visible after filtering; every screen then renders its final frame immediately.
+
 ## Narrow terminals
 
 Columns shrink from the right, with the name column last, and long lines are clipped to the window width. The TUI works down to about 40 by 10 characters.

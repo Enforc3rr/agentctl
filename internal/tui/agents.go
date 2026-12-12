@@ -214,7 +214,7 @@ func (m *Model) agentsView() (string, string) {
 		for c, v := range r {
 			cell := pad(v, w[c])
 			if c == 2 && i != m.cursor {
-				cell = statusStyle(v).Render(cell)
+				cell = m.statusStyle(v).Render(cell)
 			}
 			cells = append(cells, cell)
 		}
