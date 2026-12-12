@@ -54,6 +54,7 @@ type Model struct {
 	anim animState
 
 	detail detailState
+	chat   chatState
 	roles  rolesState
 	cat    catalogState
 	audit  auditState
@@ -97,7 +98,7 @@ func (m *Model) startBusy(text string, cmd tea.Cmd) tea.Cmd {
 
 // typing reports whether a text input has focus (then letter keys are text).
 func (m *Model) typing() bool {
-	return (m.screen == scrAgents && m.filtering) || (m.screen == scrCatalog && m.cat.stage == 1 && m.cat.input.Focused())
+	return (m.screen == scrDetail && m.chat.open) || (m.screen == scrAgents && m.filtering) || (m.screen == scrCatalog && m.cat.stage == 1 && m.cat.input.Focused())
 }
 
 // Update handles messages, then starts the animation clock if needed.
@@ -178,6 +179,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onRoleCreated(msg)
 	case whoMsg:
 		return m.onWho(msg)
+	case chatPollMsg:
+		return m.onChatPoll(msg)
+	case chatSentMsg:
+		return m.onChatSent(msg)
+	case chatRetryMsg:
+		return m.onChatRetry(msg)
 	case tea.KeyMsg:
 		return m.onKey(msg)
 	}
@@ -322,7 +329,7 @@ func helpView() string {
 		{"Catalogue", ""},
 		{"enter", "add the permission to a role of that module"},
 		{"Agent", ""},
-		{"tab ←/→", "switch module tab"}, {"b", "bind a role (shows the plan first)"}, {"u", "unbind the selected role"}, {"esc", "back"},
+		{"tab ←/→", "switch module tab"}, {"c", "chat with the agent (needs agentctl serve)"}, {"b", "bind a role (shows the plan first)"}, {"u", "unbind the selected role"}, {"esc", "back"},
 		{"Everywhere", ""},
 		{"?", "this help"}, {"q", "back / quit"}, {"ctrl+c", "quit"},
 	}
@@ -348,6 +355,7 @@ func (m *Model) clamp() {
 	}
 	if m.screen == scrDetail && m.st != nil && m.st.AgentByID(m.detail.agentID) == nil {
 		m.screen = scrAgents
+		m.closeChat()
 	}
 	if m.roles.cursor >= len(m.st.Roles) {
 		m.roles.cursor = len(m.st.Roles) - 1

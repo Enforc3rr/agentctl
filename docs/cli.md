@@ -164,6 +164,9 @@ After `unbind` (and once per affected agent after `expire`) agentctl cleans the 
 | `agentctl refresh` | re-issue credential files for running agents (`--every 15m`) |
 | `agentctl serve` | run the control server agents clock in to (Unix socket in `.agentctl/`); see [clock-in](clock-in.md) |
 | `agentctl heartbeat` | from inside an agent: send a heartbeat (`--state`, `--task`, `--every`) |
+| `agentctl chat AGENT` | talk to a running agent through `serve`: interactive, or `-m TEXT` for one message and `--wait 60s` to print the first reply; see [chat](chat.md) |
+| `agentctl inbox` | from inside an agent: print new operator messages (`--wait 25s`, `--json`); remembers the last seen id |
+| `agentctl reply TEXT` | from inside an agent: send a message to the operator (`-` reads stdin) |
 
 ## Modules, audit, UI
 

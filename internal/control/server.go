@@ -19,6 +19,12 @@ const (
 	readTimeout = 10 * time.Second // default deadline once a connection has sent a valid request
 	preAuth     = 2 * time.Second  // deadline before the first valid request
 	maxConns    = 64
+	// Held (long-poll) requests: an agent holds at most one (a new one
+	// replaces the old, so a restarted agent is not locked out by its own
+	// dead poll), agents together at most maxAgentPolls, and the operator has
+	// its own slots, so an agent cannot starve chat.history.
+	maxAgentPolls = 12
+	maxOpPolls    = 4
 )
 
 // Request is one request line. Raw holds the whole line for handlers that
@@ -29,29 +35,60 @@ type Request struct {
 	State string `json:"state,omitempty"`
 	Task  string `json:"task,omitempty"`
 
+	// Chat requests. Operator is the operator token (operator requests carry
+	// it instead of Token); Agent names the conversation; Wait is a duration
+	// such as "25s" for long-polling.
+	Operator string `json:"operator,omitempty"`
+	Agent    string `json:"agent,omitempty"`
+	Text     string `json:"text,omitempty"`
+	After    string `json:"after,omitempty"`
+	Wait     string `json:"wait,omitempty"`
+
 	Raw json.RawMessage `json:"-"`
+	// Ctx ends when the server shuts down or the client hangs up; handlers
+	// that wait must watch it.
+	Ctx context.Context `json:"-"`
 }
 
 // Response is one response line.
 type Response struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
+	// ID is the id of the message a send stored; Messages answers recv and
+	// chat.history (an empty list on timeout, so it is a pointer).
+	ID       string     `json:"id,omitempty"`
+	Messages *[]Message `json:"messages,omitempty"`
+	// Reset is set when the caller's cursor is newer than the stored
+	// conversation: Messages then holds everything stored and the caller
+	// should continue from its last id.
+	Reset bool `json:"reset,omitempty"`
 }
 
 // Handler serves one authenticated request for agentID.
 type Handler func(agentID string, req *Request) Response
+
+// OpHandler serves one request from the operator (authenticated by the
+// operator token, not an agent token).
+type OpHandler func(req *Request) Response
 
 // Server is the control server.
 type Server struct {
 	Socket   string
 	Tokens   *Tokens
 	Handlers map[string]Handler
+	// OpHandlers are the operator requests; see EnableChat.
+	OpHandlers map[string]OpHandler
 	// Timeout is the per-request read and write deadline once authenticated
 	// (default 10s). Before the first valid request it is at most 2s.
 	Timeout time.Duration
 	// Lock, if set, is taken in Listen and held until Serve returns, so only
 	// one server runs at a time. It must not wait: return an error if taken.
 	Lock func() (func(), error)
+
+	chat   *Chat
+	opHash string
+	ctx    context.Context
+	polls  pollSlots
 
 	mu     sync.Mutex
 	conns  map[net.Conn]struct{}
@@ -63,7 +100,7 @@ type Server struct {
 // audits an agent's first clock-in; it runs in its own goroutine, and if it
 // fails it is retried on the agent's next heartbeat.
 func NewServer(sock string, tokens *Tokens, store *Store, onFirst func(agentID string) error) *Server {
-	s := &Server{Socket: sock, Tokens: tokens, Handlers: map[string]Handler{}}
+	s := &Server{Socket: sock, Tokens: tokens, Handlers: map[string]Handler{}, OpHandlers: map[string]OpHandler{}}
 	var inflight sync.Map
 	s.Handlers["heartbeat"] = func(id string, r *Request) Response {
 		if !ValidState(r.State) {
@@ -160,6 +197,7 @@ func (s *Server) removeSocket() {
 // open connection and removes the socket.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	s.conns = map[net.Conn]struct{}{}
+	s.ctx = ctx
 	var wg sync.WaitGroup
 	defer func() {
 		s.removeSocket()
@@ -239,6 +277,7 @@ func (s *Server) handle(c net.Conn) {
 	defer func() { _ = recover() }() // one bad connection must not take the daemon down
 	br := bufio.NewReaderSize(c, 4096)
 	enc := json.NewEncoder(c)
+	enc.SetEscapeHTML(false)
 	authed := false
 	for {
 		d := s.timeout()
@@ -255,7 +294,12 @@ func (s *Server) handle(c net.Conn) {
 			return // EOF, timeout or oversized: drop the connection
 		}
 		_ = c.SetWriteDeadline(time.Now().Add(d))
-		resp, ok := s.dispatch(line)
+		p := s.prepare(line)
+		resp, ok := p.resp, p.ok
+		if p.call != nil {
+			resp = s.run(c, p, d)
+			_ = c.SetWriteDeadline(time.Now().Add(d))
+		}
 		if err := enc.Encode(resp); err != nil {
 			return
 		}
@@ -266,22 +310,131 @@ func (s *Server) handle(c net.Conn) {
 	}
 }
 
-// dispatch answers one line; ok is false if the caller did not authenticate.
-func (s *Server) dispatch(line []byte) (resp Response, ok bool) {
+// run calls a handler. A long poll (recv, chat.history) takes a poll slot,
+// which is released when it ends, and has its wait added to the write
+// deadline. It ends at its own timeout, when it is replaced by a newer poll
+// of the same agent (or the oldest of the operator's), or when the server
+// stops. A client that hangs up is noticed only then: a read cannot tell a
+// closed connection from a half-close (a client that sent its request and
+// shut down writing still wants the answer).
+func (s *Server) run(c net.Conn, p prepared, d time.Duration) Response {
+	if !p.long {
+		return p.call(s.baseCtx())
+	}
+	ctx, cancel := context.WithCancel(s.baseCtx())
+	defer cancel()
+	release, ok := s.polls.acquire(p.agent, cancel)
+	if !ok {
+		return Response{Error: "too many waiting requests"}
+	}
+	defer release()
+	if p.wait > 0 {
+		_ = c.SetWriteDeadline(time.Now().Add(p.wait + d))
+	}
+	return p.call(ctx)
+}
+
+// pollSlots tracks held requests.
+type pollSlots struct {
+	mu     sync.Mutex
+	agents map[string]*held
+	ops    []*held
+}
+
+type held struct{ cancel context.CancelFunc }
+
+// acquire takes a slot for agent ("" is the operator). The operator's oldest
+// poll and an agent's own previous poll make room by being cancelled; the
+// agents' shared cap refuses.
+func (ps *pollSlots) acquire(agent string, cancel context.CancelFunc) (func(), bool) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	h := &held{cancel}
+	if agent == "" {
+		if len(ps.ops) >= maxOpPolls {
+			ps.ops[0].cancel()
+			ps.ops = ps.ops[1:]
+		}
+		ps.ops = append(ps.ops, h)
+		return func() {
+			ps.mu.Lock()
+			defer ps.mu.Unlock()
+			for i, x := range ps.ops {
+				if x == h {
+					ps.ops = append(ps.ops[:i], ps.ops[i+1:]...)
+					return
+				}
+			}
+		}, true
+	}
+	if old := ps.agents[agent]; old != nil {
+		old.cancel()
+	} else if len(ps.agents) >= maxAgentPolls {
+		return nil, false
+	}
+	if ps.agents == nil {
+		ps.agents = map[string]*held{}
+	}
+	ps.agents[agent] = h
+	return func() {
+		ps.mu.Lock()
+		defer ps.mu.Unlock()
+		if ps.agents[agent] == h {
+			delete(ps.agents, agent)
+		}
+	}, true
+}
+
+func (s *Server) baseCtx() context.Context {
+	if s.ctx != nil {
+		return s.ctx
+	}
+	return context.Background()
+}
+
+// prepared is an authenticated request ready to run.
+type prepared struct {
+	call func(context.Context) Response
+	// long marks recv and chat.history: only these may wait.
+	long bool
+	wait time.Duration
+	// agent is the agent id of an agent request ("" for the operator).
+	agent string
+	resp  Response // the answer when call is nil
+	ok    bool     // false if the caller did not authenticate
+}
+
+func isLong(typ string) bool { return typ == "recv" || typ == "chat.history" }
+
+// prepare authenticates one line.
+func (s *Server) prepare(line []byte) prepared {
 	var req Request
 	if err := json.Unmarshal(line, &req); err != nil {
-		return Response{Error: "invalid JSON"}, false
+		return prepared{resp: Response{Error: "invalid JSON"}}
 	}
 	req.Raw = append(json.RawMessage(nil), line...)
+	long := isLong(req.Type)
+	var wait time.Duration
+	if long {
+		wait, _ = parseWait(req.Wait)
+	}
+	// Operator requests carry the operator token and agent requests an agent
+	// token; neither is accepted for the other's methods.
+	if oh := s.OpHandlers[req.Type]; oh != nil {
+		if !s.operatorOK(req.Operator) {
+			return prepared{resp: Response{Error: ErrUnauthorized.Error()}}
+		}
+		return prepared{call: func(ctx context.Context) Response { req.Ctx = ctx; return oh(&req) }, long: long, wait: wait, ok: true}
+	}
 	id, ok := s.Tokens.Verify(req.Token)
 	if !ok {
-		return Response{Error: ErrUnauthorized.Error()}, false
+		return prepared{resp: Response{Error: ErrUnauthorized.Error()}}
 	}
 	h := s.Handlers[req.Type]
 	if h == nil {
-		return Response{Error: "unknown request type"}, true
+		return prepared{resp: Response{Error: "unknown request type"}, agent: id, ok: true}
 	}
-	return h(id, &req), true
+	return prepared{call: func(ctx context.Context) Response { req.Ctx = ctx; return h(id, &req) }, long: long, wait: wait, agent: id, ok: true}
 }
 
 var errTooLong = errors.New("line too long")

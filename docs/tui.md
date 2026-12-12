@@ -35,6 +35,7 @@ A header with the id, kind, runtime, status and who created it, plus the last he
 | `↑` `↓` | select a role |
 | `b` | bind a role: pick one of the roles the agent doesn't have, see the plan, then `y` to apply or `n` to cancel |
 | `u` | unbind the selected role: `d` delete the resources, `k` keep as orphan, `c` cancel |
+| `c` | chat with the agent: history, a text input (`enter` sends, `esc` closes), replies appear live; needs `agentctl serve`, see [chat](chat.md) |
 | `s` / `x` | start / stop |
 | `r` | reload permissions |
 | `esc` | back to agents |
