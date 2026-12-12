@@ -173,7 +173,7 @@ permissions with ` + "`agentctl catalog <module> [query]`" + `.`,
 func roleUpdateCmd() *cobra.Command {
 	var desc, specFile string
 	var noCheck bool
-	var sets []string
+	var sets, unsets []string
 	c := &cobra.Command{
 		Use:   "update NAME",
 		Short: "Replace a role's spec (then run `agentctl sync` to apply it to bound agents)",
@@ -191,10 +191,7 @@ func roleUpdateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			old := map[string]any{}
-			for k, v := range r.Spec {
-				old[k] = v
-			}
+			old, _ := deepCopy(r.Spec).(map[string]any) // --unset edits nested maps in place
 			spec := r.Spec
 			if specFile != "" {
 				spec = map[string]any{}
@@ -208,6 +205,11 @@ func roleUpdateCmd() *cobra.Command {
 			}
 			for k, v := range extra {
 				spec[k] = v
+			}
+			for _, k := range unsets {
+				if !unsetPath(spec, strings.Split(k, ".")) {
+					return fmt.Errorf("--unset %s: the role's spec has no such key", k)
+				}
 			}
 			if !noCheck {
 				if err := checkRolePermissions(cmd, a, r.Module, old, spec); err != nil {
@@ -229,8 +231,22 @@ func roleUpdateCmd() *cobra.Command {
 	c.Flags().StringVar(&desc, "description", "", "new description")
 	c.Flags().StringVarP(&specFile, "spec-file", "f", "", "replace the whole spec from this file")
 	c.Flags().StringArrayVar(&sets, "set", nil, "change one key=value (repeatable)")
+	c.Flags().StringArrayVar(&unsets, "unset", nil, "remove a key, e.g. --unset permissions or --unset permissions.issues (repeatable)")
 	c.Flags().BoolVar(&noCheck, "no-check", false, "do not check permission names against the module's catalogue")
 	return c
+}
+
+// unsetPath deletes a dotted key from a spec; false if it isn't there.
+func unsetPath(m map[string]any, path []string) bool {
+	if len(path) == 1 {
+		if _, ok := m[path[0]]; !ok {
+			return false
+		}
+		delete(m, path[0])
+		return true
+	}
+	next, ok := m[path[0]].(map[string]any)
+	return ok && unsetPath(next, path[1:])
 }
 
 func roleAddCmd() *cobra.Command {
@@ -543,4 +559,24 @@ func unbindCmd() *cobra.Command {
 	c.Flags().BoolVar(&keep, "keep-resources", false, "keep cloud resources as an orphan")
 	c.Flags().BoolVar(&del, "delete-resources", false, "delete cloud resources")
 	return c
+}
+
+// deepCopy copies nested maps and lists so edits to one copy don't show in
+// the other.
+func deepCopy(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = deepCopy(e)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = deepCopy(e)
+		}
+		return out
+	}
+	return v
 }

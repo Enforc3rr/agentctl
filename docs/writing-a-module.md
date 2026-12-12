@@ -106,7 +106,7 @@ Fill in only the field for the method you handle.
 
 ### info
 
-Describe the module. Called by `module list` and `module info`.
+Describe the module. Called by `module list`, `module info`, and before any optional method. It should answer at once: agentctl gives it 30 seconds (other methods get 5 minutes).
 
 ```json
 {"info": {
