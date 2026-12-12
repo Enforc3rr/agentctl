@@ -73,7 +73,7 @@ func New(a *app.App) *Model {
 	q := textinput.New()
 	q.Prompt = "search: "
 	q.Placeholder = "type to filter permissions"
-	return &Model{app: a, filter: f, spin: sp, cat: catalogState{input: q}, width: 100, height: 30, anim: animState{off: reducedMotion()}}
+	return &Model{app: a, filter: f, spin: sp, cat: catalogState{input: q}, width: 100, height: 30, anim: animState{off: reducedMotion(), screenAt: -crumbDur}}
 }
 
 // Init loads the state and starts the refresh timer.
@@ -98,8 +98,8 @@ func (m *Model) typing() bool {
 
 // Update handles messages, then starts the animation clock if needed.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if _, ok := msg.(animMsg); ok {
-		return m, m.onAnim()
+	if am, ok := msg.(animMsg); ok {
+		return m, m.onAnim(am)
 	}
 	_, cmd := m.update(msg)
 	return m, tea.Batch(cmd, m.track())

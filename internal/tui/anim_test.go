@@ -6,12 +6,15 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/muesli/termenv"
+
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
 
 // The other tests drive the model directly, so they run without animation.
 func TestMain(m *testing.M) {
 	os.Setenv("AGENTCTL_NO_ANIMATION", "1")
+	colorProfile = func() termenv.Profile { return termenv.TrueColor }
 	os.Exit(m.Run())
 }
 
@@ -29,7 +32,7 @@ func testModal() *modal {
 func tickUntilIdle(t *testing.T, m *Model) int {
 	t.Helper()
 	for i := 1; i < 100; i++ {
-		_, cmd := m.Update(animMsg{})
+		_, cmd := m.Update(animMsg{gen: m.anim.gen})
 		if cmd == nil {
 			return i
 		}
@@ -42,7 +45,7 @@ func TestAnimTickStopsWhenIdle(t *testing.T) {
 	m := animModel()
 	m.anim.clock = 10 * revealDur // everything startup-related is long done
 	m.anim.screenAt = 0
-	if _, cmd := m.Update(animMsg{}); cmd != nil {
+	if _, cmd := m.Update(animMsg{gen: m.anim.gen}); cmd != nil {
 		t.Fatal("idle animMsg must not reschedule")
 	}
 	if m.anim.ticking {
@@ -136,8 +139,8 @@ func TestPulseNeedsSlowTickOnly(t *testing.T) {
 		t.Fatalf("running agent should pulse at slow tick, step=%v", m.anim.step)
 	}
 	m.st = &model.State{}
-	m.Update(animMsg{})
-	if _, c := m.Update(animMsg{}); c != nil {
+	m.Update(animMsg{gen: m.anim.gen})
+	if _, c := m.Update(animMsg{gen: m.anim.gen}); c != nil {
 		t.Fatal("pulse must stop with no running agents")
 	}
 }
@@ -145,5 +148,84 @@ func TestPulseNeedsSlowTickOnly(t *testing.T) {
 func TestMixHex(t *testing.T) {
 	if got := mixHex("#000000", "#FFFFFF", 0.5); got != "#808080" {
 		t.Fatal(got)
+	}
+}
+
+func TestEnvParsing(t *testing.T) {
+	for _, c := range []struct {
+		anim, noColor string
+		want          bool
+	}{
+		{"1", "", true}, {"true", "", true}, {"YES", "", true}, {"on", "", true},
+		{"", "", false}, {"0", "", false}, {"false", "", false}, {"no", "", false}, {"off", "", false},
+		{"", "1", true}, {"0", "x", true},
+	} {
+		t.Setenv("AGENTCTL_NO_ANIMATION", c.anim)
+		t.Setenv("NO_COLOR", c.noColor)
+		if got := reducedMotion(); got != c.want {
+			t.Errorf("anim=%q NO_COLOR=%q: got %v want %v", c.anim, c.noColor, got, c.want)
+		}
+	}
+}
+
+func TestSlowToFastHandover(t *testing.T) {
+	m := animModel()
+	m.anim.clock = 10 * flashFade
+	m.st = &model.State{Agents: []*model.Agent{{Name: "a", Status: model.StatusRunning}}}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	if m.anim.step != slowTick {
+		t.Fatal("expected slow chain")
+	}
+	slowGen := m.anim.gen
+	m.modal = testModal()
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	if cmd == nil || m.anim.step != fastTick || m.anim.gen == slowGen {
+		t.Fatalf("modal must start a fresh fast chain: step=%v gen=%d", m.anim.step, m.anim.gen)
+	}
+	before := m.progress(m.anim.modalAt, revealDur)
+	// the stale slow tick is ignored
+	if _, c := m.Update(animMsg{gen: slowGen}); c != nil || m.anim.clock != 10*flashFade {
+		t.Fatal("stale tick must be ignored")
+	}
+	m.Update(animMsg{gen: m.anim.gen})
+	if m.progress(m.anim.modalAt, revealDur) <= before {
+		t.Fatal("reveal did not advance")
+	}
+}
+
+func TestToggleKeepsSingleChain(t *testing.T) {
+	m := animModel()
+	m.modal = testModal()
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	old := m.anim.gen
+	m.SetAnimations(false)
+	m.SetAnimations(true)
+	if _, c := m.Update(animMsg{gen: old}); c != nil {
+		t.Fatal("old chain must die after toggle")
+	}
+}
+
+func TestNoStartupSweep(t *testing.T) {
+	m := animModel()
+	if _, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30}); cmd != nil {
+		t.Fatal("nothing should animate at startup")
+	}
+}
+
+func TestPulseSkipsFilteredAndAscii(t *testing.T) {
+	m := animModel()
+	m.st = &model.State{Agents: []*model.Agent{{Name: "a", Status: model.StatusRunning}, {Name: "b", Status: model.StatusStopped}}}
+	if !m.pulseActive() {
+		t.Fatal("expected pulse")
+	}
+	m.filter.SetValue("b")
+	if m.pulseActive() {
+		t.Fatal("running agent is filtered out")
+	}
+	m.filter.SetValue("")
+	colorProfile = func() termenv.Profile { return termenv.Ascii }
+	defer func() { colorProfile = func() termenv.Profile { return termenv.TrueColor } }()
+	if m.pulseActive() {
+		t.Fatal("no pulse without colour")
 	}
 }

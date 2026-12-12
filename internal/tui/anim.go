@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
@@ -27,11 +28,12 @@ const (
 )
 
 // animMsg is the animation clock tick. It only runs while something animates.
-type animMsg struct{}
+type animMsg struct{ gen int }
 
 type animState struct {
 	off     bool // reduced motion: always render the settled frame
 	ticking bool // an animMsg is in flight
+	gen     int  // generation of the live tick chain; older ticks are ignored
 	clock   time.Duration
 	step    time.Duration // interval of the tick in flight
 
@@ -45,15 +47,23 @@ type animState struct {
 
 // reducedMotion reports whether the environment asks for no animation.
 func reducedMotion() bool {
-	if v := os.Getenv("AGENTCTL_NO_ANIMATION"); v != "" && v != "0" {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENTCTL_NO_ANIMATION"))) {
+	case "1", "true", "yes", "on":
 		return true
 	}
-	_, nc := os.LookupEnv("NO_COLOR")
-	return nc
+	return os.Getenv("NO_COLOR") != ""
 }
 
+// colorProfile is lipgloss's detected profile (a variable so tests can fake it).
+var colorProfile = lipgloss.ColorProfile
+
 // SetAnimations turns animations on or off (tests, options).
-func (m *Model) SetAnimations(on bool) { m.anim.off = !on }
+func (m *Model) SetAnimations(on bool) {
+	m.anim.off = !on
+	// Orphan any tick in flight so only one chain is ever live.
+	m.anim.gen++
+	m.anim.ticking = false
+}
 
 // progress is how far (0..1) an animation that began at start has run.
 func (m *Model) progress(start, dur time.Duration) float64 {
@@ -94,7 +104,10 @@ func (m *Model) pulseActive() bool {
 	if m.anim.off || m.st == nil || m.screen != scrAgents {
 		return false
 	}
-	for _, a := range m.st.Agents {
+	if colorProfile() == termenv.Ascii {
+		return false
+	}
+	for _, a := range m.visibleAgents() {
 		if a.Status == model.StatusRunning {
 			return true
 		}
@@ -118,23 +131,35 @@ func (m *Model) track() tea.Cmd {
 		a.seenScr = m.screen
 		a.screenAt = a.clock
 	}
-	if a.off || a.ticking {
+	if a.off {
 		return nil
 	}
+	var step time.Duration
 	switch {
 	case m.fastActive():
-		a.step = fastTick
+		step = fastTick
 	case m.pulseActive():
-		a.step = slowTick
+		step = slowTick
 	default:
 		return nil
 	}
-	a.ticking = true
-	return tea.Tick(a.step, func(time.Time) tea.Msg { return animMsg{} })
+	if a.ticking {
+		// A slow pulse tick must not delay a fast animation: replace it.
+		if step >= a.step {
+			return nil
+		}
+		a.gen++
+	}
+	a.step, a.ticking = step, true
+	gen := a.gen
+	return tea.Tick(step, func(time.Time) tea.Msg { return animMsg{gen} })
 }
 
 // onAnim advances the clock; it returns nil when nothing animates any more.
-func (m *Model) onAnim() tea.Cmd {
+func (m *Model) onAnim(msg animMsg) tea.Cmd {
+	if msg.gen != m.anim.gen {
+		return nil // stale chain
+	}
 	m.anim.ticking = false
 	if m.anim.off {
 		return nil
