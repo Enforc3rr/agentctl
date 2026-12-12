@@ -669,7 +669,8 @@ func (a *App) PlanUnbind(agentRef, roleRef string) ([]module.Change, error) {
 
 // Unbind removes one binding, deleting or keeping its resources.
 func (a *App) Unbind(agentRef, roleRef string, mode DeleteMode) error {
-	return a.WS.Update(func(st *model.State) error {
+	var agentID string
+	err := a.WS.Update(func(st *model.State) error {
 		ag, err := st.Agent(agentRef)
 		if err != nil {
 			return err
@@ -682,8 +683,29 @@ func (a *App) Unbind(agentRef, roleRef string, mode DeleteMode) error {
 		if b == nil {
 			return fmt.Errorf("%s is not bound to %s", ag.Name, r.Name)
 		}
+		agentID = ag.ID
 		return a.releaseBinding(st, ag, r, b, mode)
 	})
+	if err == nil {
+		a.dropStaleCredentials(agentID)
+	}
+	return err
+}
+
+// dropStaleCredentials rewrites the agent's local credentials folder from the
+// bindings it still has, so an unbound role's files and env vars do not stay
+// on disk. It does nothing if the agent has no credentials folder yet, and
+// leaves the folder alone if a remaining binding cannot be issued right now
+// (the next `creds --write` or start fixes it). control-token is never touched.
+func (a *App) dropStaleCredentials(agentID string) {
+	if _, err := os.Stat(a.WS.LocalPath("agents", agentID, "credentials")); err != nil {
+		return
+	}
+	ag, is, err := a.IssueCredentials(agentID, "")
+	if err != nil || len(is.Errors) > 0 {
+		return
+	}
+	_, _ = a.WriteCredentials(ag, is)
 }
 
 // ExpiredBinding is a binding whose expiry has passed.
@@ -729,6 +751,7 @@ func (a *App) Expire(items []ExpiredBinding) []ExpiredBinding {
 			it.Error = "no binding id: list expired bindings with ListExpired (agentctl expire) first"
 			continue
 		}
+		var agentID string
 		err := a.WS.Update(func(st *model.State) error {
 			// By binding id, so an agent or role deleted and re-created
 			// under the same name since the listing is never touched.
@@ -745,6 +768,7 @@ func (a *App) Expire(items []ExpiredBinding) []ExpiredBinding {
 			if ag == nil || r == nil {
 				return fmt.Errorf("binding %s refers to a missing agent or role", b.ID)
 			}
+			agentID = ag.ID
 			exp := b.ExpiresAt.Format(time.RFC3339)
 			if err := a.releaseBinding(st, ag, r, b, ModeDelete); err != nil {
 				return err
@@ -754,6 +778,8 @@ func (a *App) Expire(items []ExpiredBinding) []ExpiredBinding {
 		})
 		if err != nil {
 			it.Error = err.Error()
+		} else if agentID != "" {
+			a.dropStaleCredentials(agentID)
 		}
 	}
 	return items

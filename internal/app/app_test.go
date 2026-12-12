@@ -395,3 +395,41 @@ func TestCredentialFileCollisionWarns(t *testing.T) {
 		t.Fatalf("no collision warning: %v", is.Warnings)
 	}
 }
+
+func TestUnbindRemovesRoleCredentialFiles(t *testing.T) {
+	a := newApp(t)
+	if _, err := a.CreateAgent(CreateAgentOpts{Name: "ub", Runtime: model.Runtime{Type: "none"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CreateRole("ubr", "fake", "", map[string]any{"perms": []any{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Bind("ub", "ubr", ""); err != nil {
+		t.Fatal(err)
+	}
+	ag, is, err := a.IssueCredentials("ub", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := a.WriteCredentials(ag, is)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := filepath.Join(dir, "control-token")
+	if err := os.WriteFile(tok, []byte("t"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Unbind("ub", "ubr", ModeDelete); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "fake")); !os.IsNotExist(err) {
+		t.Fatalf("role credential file still on disk: %v", err)
+	}
+	env, _ := os.ReadFile(filepath.Join(dir, "credentials.env"))
+	if strings.Contains(string(env), "FAKE_TOKEN") {
+		t.Fatalf("credentials.env still has the role's env:\n%s", env)
+	}
+	if _, err := os.Stat(tok); err != nil {
+		t.Fatalf("control-token was removed: %v", err)
+	}
+}
