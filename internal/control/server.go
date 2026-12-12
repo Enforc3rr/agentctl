@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"sync"
@@ -205,7 +206,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			// At the cap: say so and hang up at once; never block accepting.
 			_ = c.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
 			_ = json.NewEncoder(c).Encode(Response{Error: "server busy"})
-			c.Close()
+			go drainClose(c)
 			continue
 		}
 		s.mu.Lock()
@@ -301,4 +302,16 @@ func readLine(br *bufio.Reader, max int) ([]byte, error) {
 			return nil, err
 		}
 	}
+}
+
+// drainClose half-closes c and discards what the client already sent before
+// closing it. Closing a socket with unread data makes Windows send a reset,
+// which can destroy the reply before the client reads it.
+func drainClose(c net.Conn) {
+	if uc, ok := c.(*net.UnixConn); ok {
+		_ = uc.CloseWrite()
+	}
+	_ = c.SetReadDeadline(time.Now().Add(time.Second))
+	_, _ = io.Copy(io.Discard, io.LimitReader(c, MaxLine))
+	c.Close()
 }
