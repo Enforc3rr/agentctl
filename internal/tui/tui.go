@@ -48,6 +48,8 @@ type Model struct {
 	filter    textinput.Model
 	filtering bool
 
+	anim animState
+
 	detail detailState
 	roles  rolesState
 	cat    catalogState
@@ -71,7 +73,7 @@ func New(a *app.App) *Model {
 	q := textinput.New()
 	q.Prompt = "search: "
 	q.Placeholder = "type to filter permissions"
-	return &Model{app: a, filter: f, spin: sp, cat: catalogState{input: q}, width: 100, height: 30}
+	return &Model{app: a, filter: f, spin: sp, cat: catalogState{input: q}, width: 100, height: 30, anim: animState{off: reducedMotion()}}
 }
 
 // Init loads the state and starts the refresh timer.
@@ -80,6 +82,7 @@ func (m *Model) Init() tea.Cmd { return tea.Batch(loadCmd(m.app), tickCmd()) }
 func (m *Model) setFlash(ok bool, format string, args ...any) {
 	m.flash = fmt.Sprintf(format, args...)
 	m.flashOK = ok
+	m.anim.flashAt = m.anim.clock
 }
 
 func (m *Model) startBusy(text string, cmd tea.Cmd) tea.Cmd {
@@ -93,8 +96,16 @@ func (m *Model) typing() bool {
 	return (m.screen == scrAgents && m.filtering) || (m.screen == scrCatalog && m.cat.stage == 1 && m.cat.input.Focused())
 }
 
-// Update handles messages.
+// Update handles messages, then starts the animation clock if needed.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if _, ok := msg.(animMsg); ok {
+		return m, m.onAnim()
+	}
+	_, cmd := m.update(msg)
+	return m, tea.Batch(cmd, m.track())
+}
+
+func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -239,14 +250,14 @@ func (m *Model) View() string {
 		name, actor = m.app.WS.Config.Name, m.app.Actor()
 	}
 	crumb := map[screen]string{scrAgents: "agents", scrDetail: "agent", scrRoles: "roles", scrCatalog: "catalogue", scrAudit: "audit log"}[m.screen]
-	b.WriteString(trunc(titleStyle.Render("agentctl")+dimStyle.Render("  "+name+" · "+crumb+" · "+actor), m.width) + "\n")
+	b.WriteString(trunc(titleStyle.Render("agentctl")+dimStyle.Render("  "+name+" · ")+m.crumbStyle().Render(crumb)+dimStyle.Render(" · "+actor), m.width) + "\n")
 	switch {
 	case m.busy != "":
 		b.WriteString(m.spin.View() + " " + m.busy + "\n")
 	case m.flash != "" && m.flashOK:
-		b.WriteString(okStyle.Render(trunc(m.flash, m.width)) + "\n")
+		b.WriteString(m.flashView() + "\n")
 	case m.flash != "":
-		b.WriteString(errStyle.Render(trunc("error: "+m.flash, m.width)) + "\n")
+		b.WriteString(m.flashView() + "\n")
 	case m.loadErr != nil:
 		b.WriteString(errStyle.Render(trunc("error: "+m.loadErr.Error(), m.width)) + "\n")
 	default:
@@ -268,10 +279,10 @@ func (m *Model) View() string {
 		body, foot = m.agentsView()
 	}
 	if m.form != nil {
-		body, foot = m.form.view(m.width, m.bodyHeight()+1), formHints
+		body, foot = revealLines(m.form.view(m.width, m.bodyHeight()+1), m.progress(m.anim.formAt, revealDur)), formHints
 	}
 	if m.modal != nil {
-		body = m.modal.view(m.width, m.bodyHeight()+1)
+		body = revealLines(m.modal.view(m.width, m.bodyHeight()+1), m.progress(m.anim.modalAt, revealDur))
 	}
 	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
 	h := m.bodyHeight() + 1
