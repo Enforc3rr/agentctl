@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
 
@@ -31,6 +32,7 @@ type Model struct {
 	screen        screen
 
 	st      *model.State
+	act     map[string]control.Activity // clock-in activity of running agents
 	loadErr error
 	flash   string
 	flashOK bool
@@ -125,6 +127,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loadErr = msg.err
 		if msg.err == nil {
 			m.st = msg.st
+			m.act = msg.act
 			m.clamp()
 			m.selectCreated()
 		}

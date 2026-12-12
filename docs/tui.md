@@ -6,7 +6,7 @@ Press `?` anywhere for the key list, `q` to go back, and `ctrl+c` to quit.
 
 ## Agents
 
-The first screen lists every agent with its kind, status, runtime, modules and number of roles. Statuses refresh every 3 seconds: running is green, stopped and exited are grey or red.
+The first screen lists every agent with its kind, status, activity, runtime, modules and number of roles. The activity column (`working 2m ago`, `silent 15m`, `-`) comes from [clock-in](clock-in.md) heartbeats. Statuses and activity refresh every 3 seconds: running is green, stopped and exited are grey or red.
 
 | Key | Action |
 |---|---|
@@ -27,7 +27,7 @@ Deleting asks every time. If the agent has cloud resources, the dialog shows the
 
 ## Agent detail
 
-A header with the id, kind, runtime, status and who created it, then one tab per module the agent has roles in, plus an "All" tab. Each tab lists the roles and the effective permissions, loaded live from the providers (a spinner shows while they load; errors appear inline).
+A header with the id, kind, runtime, status and who created it, plus the last heartbeat (state and task) when the agent has clocked in, then one tab per module the agent has roles in, plus an "All" tab. Each tab lists the roles and the effective permissions, loaded live from the providers (a spinner shows while they load; errors appear inline).
 
 | Key | Action |
 |---|---|

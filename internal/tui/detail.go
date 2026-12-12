@@ -270,6 +270,13 @@ func (m *Model) detailView() (string, string) {
 	if ag.Description != "" {
 		b.WriteString(dimStyle.Render(trunc(ag.Description, m.width)) + "\n")
 	}
+	if x, ok := m.act[ag.ID]; ok {
+		line := "activity " + x.Short(time.Now())
+		if x.Task != "" {
+			line += " · " + x.Task
+		}
+		b.WriteString(dimStyle.Render(trunc(line, m.width)) + "\n")
+	}
 	b.WriteString("\n")
 	var tabs []string
 	for i, t := range m.tabs() {

@@ -114,6 +114,7 @@ More in [docs/concepts.md](docs/concepts.md).
 - [Runtimes and credentials](docs/runtimes.md)
 - [Teams and security](docs/team-and-security.md)
 - [TUI](docs/tui.md)
+- [Clock-in (heartbeats)](docs/clock-in.md)
 - [Testing](docs/testing.md)
 - [Roadmap](docs/roadmap.md)
 

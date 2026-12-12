@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"filippo.io/age"
 	"filippo.io/age/armor"
@@ -41,12 +42,21 @@ type RuntimeConfig struct {
 	DockerImage string `yaml:"docker_image,omitempty" json:"docker_image,omitempty"` // default image for docker agents
 }
 
+// ClockInConfig holds clock-in (heartbeat) settings.
+type ClockInConfig struct {
+	Interval string `yaml:"interval,omitempty" json:"interval,omitempty"` // expected heartbeat interval, e.g. 30s
+}
+
+// DefaultHeartbeatInterval is used when clock_in.interval is not set.
+const DefaultHeartbeatInterval = 30 * time.Second
+
 // Config is agentctl.yaml.
 type Config struct {
 	Version    int                       `yaml:"version" json:"version"`
 	Name       string                    `yaml:"name" json:"name"`
 	Recipients []Recipient               `yaml:"recipients" json:"recipients"`
 	Runtime    RuntimeConfig             `yaml:"runtime,omitempty" json:"runtime"`
+	ClockIn    ClockInConfig             `yaml:"clock_in,omitempty" json:"clock_in"`
 	Modules    map[string]map[string]any `yaml:"modules,omitempty" json:"modules"`
 }
 
@@ -319,6 +329,32 @@ func (w *Workspace) ModuleConfig(name string) map[string]any {
 // LocalPath returns a path under the per-machine .agentctl folder.
 func (w *Workspace) LocalPath(parts ...string) string {
 	return filepath.Join(append([]string{w.Dir, LocalDir}, parts...)...)
+}
+
+// HeartbeatInterval is the expected time between an agent's heartbeats.
+func (w *Workspace) HeartbeatInterval() time.Duration {
+	if d, err := time.ParseDuration(w.Config.ClockIn.Interval); err == nil && d > 0 {
+		return d
+	}
+	return DefaultHeartbeatInterval
+}
+
+// LocalLock takes an exclusive cross-process lock on a file under .agentctl,
+// for per-machine files written by more than one process.
+func (w *Workspace) LocalLock(name string) (func(), error) {
+	if err := os.MkdirAll(w.LocalPath(), 0o700); err != nil {
+		return nil, err
+	}
+	return lockFile(w.LocalPath(name))
+}
+
+// TryLocalLock is LocalLock without waiting: ok is false if another process
+// holds the lock (not supported on Windows, where it always succeeds).
+func (w *Workspace) TryLocalLock(name string) (unlock func(), ok bool, err error) {
+	if err := os.MkdirAll(w.LocalPath(), 0o700); err != nil {
+		return nil, false, err
+	}
+	return tryLockFile(w.LocalPath(name))
 }
 
 // AgentDir returns (and creates) the per-machine folder for an agent.

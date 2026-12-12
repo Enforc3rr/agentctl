@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
 	"github.com/Enforc3rr/agentctl/internal/runtime"
@@ -264,6 +265,7 @@ func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
 		st.RemoveAgent(ag.ID)
 		st.Log(a.Actor(), "agent.delete", ag.Name, "resources="+string(mode))
 		_ = os.RemoveAll(a.WS.LocalPath("agents", ag.ID))
+		a.revokeControl(ag.ID)
 		return nil
 	})
 	if err != nil {
@@ -937,7 +939,7 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 		return "", err
 	}
 	for name, content := range is.Files {
-		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." || name == "credentials.env" {
+		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." || name == "credentials.env" || name == control.TokenFile {
 			return "", fmt.Errorf("module returned unsafe file name %q", name)
 		}
 		if err := writeAtomic(filepath.Join(credDir, name), []byte(content), fileMode); err != nil {
@@ -952,7 +954,7 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 			return "", err
 		}
 		for _, e := range ents {
-			if _, keep := is.Files[e.Name()]; keep || e.Name() == "credentials.env" {
+			if _, keep := is.Files[e.Name()]; keep || e.Name() == "credentials.env" || e.Name() == control.TokenFile {
 				continue
 			}
 			if err := os.RemoveAll(filepath.Join(credDir, e.Name())); err != nil {
@@ -1013,8 +1015,27 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 		return nil, err
 	}
 	agentDir, _ := a.WS.AgentDir(ag.ID)
-	handle, err := rt.Start(runtime.Spec{Agent: ag, AgentDir: agentDir, Env: is.Env})
+	// Issue the token only once the start can go ahead: a running agent keeps
+	// the token it has, and a failed start leaves no valid token behind.
+	if st, _ := rt.Status(ag); st == model.StatusRunning {
+		return nil, fmt.Errorf("agent %s is already running", ag.Name)
+	}
+	env := map[string]string{}
+	for k, v := range is.Env {
+		env[k] = v
+	}
+	a.clearHeartbeat(ag.ID) // a fresh run shows nothing until it clocks in
+	cenv, err := a.issueControlToken(ag, filepath.Join(agentDir, "credentials"))
 	if err != nil {
+		return nil, err
+	}
+	for k, v := range cenv {
+		env[k] = v
+	}
+	handle, err := rt.Start(runtime.Spec{Agent: ag, AgentDir: agentDir, Env: env})
+	if err != nil {
+		a.revokeControl(ag.ID)
+		_ = os.Remove(filepath.Join(agentDir, "credentials", control.TokenFile))
 		return nil, err
 	}
 	err = a.WS.Update(func(st *model.State) error {
@@ -1047,6 +1068,7 @@ func (a *App) StopAgent(ref string) error {
 		}
 		ag.Status = model.StatusStopped
 		_ = os.RemoveAll(a.WS.LocalPath("agents", ag.ID, "credentials"))
+		a.revokeControl(ag.ID) // the token file is gone with the credentials folder
 		st.Log(a.Actor(), "agent.stop", ag.Name, "")
 		return nil
 	})
