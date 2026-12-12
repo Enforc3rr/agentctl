@@ -94,6 +94,8 @@ func (m *Model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if a := m.selectedAgent(); a != nil {
 			return m, m.openDetail(a.ID)
 		}
+	case "n":
+		m.newAgentForm()
 	case "s":
 		if a := m.selectedAgent(); a != nil {
 			name := a.Name
@@ -158,7 +160,7 @@ func (m *Model) onDeletePlan(msg deletePlanMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) agentsView() (string, string) {
-	foot := hints("enter", "open", "s/x", "start/stop", "d", "delete", "/", "filter", "R", "roles", "c", "catalogue", "a", "audit", "?", "help", "q", "quit")
+	foot := hints("enter", "open", "n", "new", "s/x", "start/stop", "d", "delete", "/", "filter", "R", "roles", "c", "catalogue", "a", "audit", "?", "help", "q", "quit")
 	var b strings.Builder
 	if m.filtering || m.filter.Value() != "" {
 		b.WriteString(m.filter.View() + "\n")
@@ -171,7 +173,7 @@ func (m *Model) agentsView() (string, string) {
 	}
 	agents := m.visibleAgents()
 	if len(m.st.Agents) == 0 {
-		b.WriteString("\nNo agents yet.\n\n" + dimStyle.Render("Create one with: agentctl agent create <name>") + "\n")
+		b.WriteString("\nNo agents yet.\n\n" + dimStyle.Render("Press n to create one, or run: agentctl agent create <name>") + "\n")
 		return b.String(), foot
 	}
 	if len(agents) == 0 {

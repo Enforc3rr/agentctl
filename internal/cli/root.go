@@ -229,13 +229,9 @@ func readSpec(file string, sets []string) (map[string]any, error) {
 			return nil, fmt.Errorf("--set wants key=value, got %q", s)
 		}
 		// Values parse as YAML so lists and numbers work: --set 'actions=[s3:GetObject]'
-		var parsed any
-		if err := yaml.Unmarshal([]byte(v), &parsed); err != nil || parsed == nil {
-			parsed = v
-		}
-		setPath(spec, strings.Split(k, "."), parsed)
+		setPath(spec, strings.Split(k, "."), app.ParseSpecValue(v))
 	}
-	return normalize(spec).(map[string]any), nil
+	return app.NormalizeSpec(spec).(map[string]any), nil
 }
 
 func setPath(m map[string]any, path []string, v any) {
@@ -249,29 +245,6 @@ func setPath(m map[string]any, path []string, v any) {
 		m[path[0]] = next
 	}
 	setPath(next, path[1:], v)
-}
-
-// normalize converts yaml's map[any]any and friends into JSON-safe types.
-func normalize(v any) any {
-	switch t := v.(type) {
-	case map[string]any:
-		for k, x := range t {
-			t[k] = normalize(x)
-		}
-		return t
-	case map[any]any:
-		out := map[string]any{}
-		for k, x := range t {
-			out[fmt.Sprint(k)] = normalize(x)
-		}
-		return out
-	case []any:
-		for i, x := range t {
-			t[i] = normalize(x)
-		}
-		return t
-	}
-	return v
 }
 
 // marshalYAML renders v as YAML with 2-space indentation.

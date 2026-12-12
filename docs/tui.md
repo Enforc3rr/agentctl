@@ -1,6 +1,6 @@
 # TUI
 
-Run `agentctl` with no arguments in a terminal, or `agentctl tui`, to open the interactive view. Anything you can do here you can also do with commands, and creating agents and roles is command-line only for now.
+Run `agentctl` with no arguments in a terminal, or `agentctl tui`, to open the interactive view. Anything you can do here you can also do with commands.
 
 Press `?` anywhere for the key list, `q` to go back, and `ctrl+c` to quit.
 
@@ -13,6 +13,7 @@ The first screen lists every agent with its kind, status, runtime, modules and n
 | `↑` `↓` or `j` `k` | move |
 | `g` / `G` or `home` / `end` | first / last agent |
 | `enter` | open the agent |
+| `n` | new agent (opens a form) |
 | `s` / `x` | start / stop the agent |
 | `d` | delete the agent |
 | `/` | filter by name (`esc` clears) |
@@ -40,13 +41,34 @@ A header with the id, kind, runtime, status and who created it, then one tab per
 
 ## Roles
 
-All roles with their module and the agents bound to them. `enter` shows the role's spec as YAML, `esc` goes back.
+All roles with their module and the agents bound to them. `enter` shows the role's spec as YAML, `n` creates a role, `esc` goes back.
+
+`n` first asks for a module (a list: `↑` `↓`, `pgup`, `pgdown`, `home`, `end`, `enter` or the number; the numbers 1 to 9 always pick the first nine entries, wherever the list is scrolled; plugins you have not trusted are left out), then opens a form with the role's name, a description and one field per spec key of that module. The hint under the field shows its type, whether it is required and what it does; the greyed placeholder is an example. On a short terminal the form scrolls with the focused field, and an error always shows at the top. `ctrl+c` quits the TUI from a form too, without saving it.
+
+## Forms
+
+`n` on the agents and roles screens opens a form. While it is open every key goes to the form, so `q` and `?` are typed into the field.
+
+| Key | Action |
+|---|---|
+| `tab` / `↓` | next field |
+| `shift+tab` / `↑` | previous field |
+| `←` / `→` | change the value of a choice field such as `< local >` |
+| `enter` | next field; on the last field it saves |
+| `ctrl+s` | save |
+| `esc` | cancel and close the form |
+
+Fields marked `*` are required. If saving fails, the error shows in red under the fields and the form stays open with everything you typed, so you can fix it and save again.
+
+New agent: name, runtime (`default` uses the runtime from `agentctl.yaml`, or `local`, `docker`, `none`), command, image (docker only), workdir, kind (default `custom`) and description. The command is split on spaces; single and double quotes keep words together. For anything fancier, such as environment variables or labels, use `agentctl agent create`. After saving, the new agent is selected; press `enter`, then `b` to bind a role.
+
+New role: spec values are read as YAML, like `--set` on the command line, so `[s3:GetObject, s3:ListBucket]` is a list and `60` a number. Empty fields are left out. Before saving, the permissions in the spec are checked against the module's catalogue (for up to 20 seconds). If some are unknown, the form lists them with suggestions, such as `unknown permission "s3:GetObjct" (did you mean s3:GetObject?)`. Fix them, or press `ctrl+s` again without changing anything to save anyway. If the catalogue can't be loaded, the role is saved and the message shows a warning. Bind the role from an agent's detail screen with `b`.
 
 ## Catalogue
 
 Pick a module with `↑` `↓` and `enter`. The full permission list loads once (from the cache if there is one), and then you type to filter it live. Every word you type must appear in the permission's id, kind, title or description. The header shows how many entries match. `↑` `↓`, `pgup` and `pgdown` scroll; `esc` clears the search, and pressing it again goes back to the module list.
 
-`enter` on a permission opens a list of the existing roles of that module (`↑` `↓`, `enter` or the number, `esc` cancels). Choosing one adds the permission to the role, like `agentctl role add`, and shows `Added s3:GetObject to s3-reader: run sync to apply to 2 bound agent(s)`. If the module has no roles yet it says so; creating roles stays command-line only.
+`enter` on a permission opens a list of the existing roles of that module (`↑` `↓`, `enter` or the number, `esc` cancels). Choosing one adds the permission to the role, like `agentctl role add`, and shows `Added s3:GetObject to s3-reader: run sync to apply to 2 bound agent(s)`. If the module has no roles yet it says so; press `n` on the roles screen to create one.
 
 ## Audit
 
