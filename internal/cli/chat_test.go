@@ -119,8 +119,11 @@ func TestChatMessageWait(t *testing.T) {
 	if _, _, err := run(t, "chat", "ghost", "-m", "x"); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("unknown agent: %v", err)
 	}
-	if _, _, err := run(t, "chat", "alpha", "--wait", "1s"); err == nil {
-		t.Fatal("--wait without -m accepted")
+	if _, _, err := run(t, "chat", "alpha", "-m", ""); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Fatalf("-m \"\": %v", err)
+	}
+	if _, _, err := run(t, "chat", "alpha", "-m", strings.Repeat("x", control.MaxText+1)); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("too long: %v", err)
 	}
 	// serve not running
 	r.stop()
@@ -184,12 +187,18 @@ func TestInboxAndReply(t *testing.T) {
 	if err != nil || out != "one\n\ntwo\nlines\n" {
 		t.Fatalf("inbox = %q %v", out, err)
 	}
-	cur, _ := os.ReadFile(filepath.Join(r.credit, "chat-cursor"))
-	if strings.TrimSpace(string(cur)) != "3" {
-		t.Fatalf("cursor = %q", cur)
-	}
 	if out, _, _ := run(t, "inbox"); out != "" {
 		t.Fatalf("messages repeated: %q", out)
+	}
+	// A refresh, stop or unbind wipes the credentials folder: nothing old
+	// may come back, because no cursor lives there.
+	_ = os.RemoveAll(r.credit)
+	_ = os.MkdirAll(r.credit, 0o700)
+	if out, _, _ := run(t, "inbox"); out != "" {
+		t.Fatalf("replayed after the credentials folder was wiped: %q", out)
+	}
+	if left, _ := filepath.Glob(filepath.Join(r.credit, "*")); len(left) != 0 {
+		t.Fatalf("inbox wrote into the credentials folder: %v", left)
 	}
 	// --wait wakes on a new message; --json prints objects
 	go func() {
@@ -216,6 +225,15 @@ func TestInboxAndReply(t *testing.T) {
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
 	}
+	// too long on stdin: a clear error, nothing sent
+	root = NewRoot()
+	root.SetOut(&o)
+	root.SetErr(&o)
+	root.SetIn(strings.NewReader(strings.Repeat("y", control.MaxText+10)))
+	root.SetArgs([]string{"reply", "-"})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("long stdin: %v", err)
+	}
 	msgs, _ := cs.After(r.id, "4", control.FromAgent)
 	if len(msgs) != 2 || msgs[0].Text != "done" || msgs[1].Text != "from stdin\nline 2" {
 		t.Fatalf("replies = %+v", msgs)
@@ -229,5 +247,40 @@ func TestInboxAndReply(t *testing.T) {
 	t.Setenv("AGENTCTL_AGENT_TOKEN", "wrong")
 	if _, _, err := run(t, "inbox"); err == nil || strings.Contains(err.Error(), "wrong") {
 		t.Fatalf("wrong token: %v", err)
+	}
+}
+
+func TestChatPipedWaitsForReply(t *testing.T) {
+	r := chatSetup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { // answers after a moment
+		resp, err := control.Do(ctx, r.url, control.Request{Type: "recv", Token: r.agTok, Wait: "5s"}, 10*time.Second)
+		if err == nil && resp.Messages != nil && len(*resp.Messages) > 0 {
+			time.Sleep(300 * time.Millisecond)
+			_ = control.Send(r.url, r.agTok, control.Request{Type: "send", Text: "pong"}, 5*time.Second)
+		}
+	}()
+	var out bytes.Buffer
+	root := NewRoot()
+	root.SetOut(&out)
+	root.SetErr(&bytes.Buffer{})
+	root.SetIn(strings.NewReader("ping\n")) // EOF right after the line
+	root.SetArgs([]string{"chat", "alpha", "--wait", "10s"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "alpha: pong") {
+		t.Fatalf("reply lost: %q", out.String())
+	}
+	// no answer: leaves after --wait
+	start := time.Now()
+	root = NewRoot()
+	root.SetOut(&out)
+	root.SetErr(&bytes.Buffer{})
+	root.SetIn(strings.NewReader("anyone\n"))
+	root.SetArgs([]string{"chat", "alpha", "--wait", "400ms"})
+	if err := root.Execute(); err != nil || time.Since(start) < 350*time.Millisecond || time.Since(start) > 5*time.Second {
+		t.Fatalf("bounded wait: %v after %v", err, time.Since(start))
 	}
 }

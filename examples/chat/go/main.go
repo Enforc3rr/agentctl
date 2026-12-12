@@ -43,7 +43,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	after := ""
+	after := "" // empty: resume from what the server already delivered
 	for ctx.Err() == nil {
 		resp, err := control.Do(ctx, url, control.Request{Type: "recv", Token: token(), After: after, Wait: "25s"}, 35*time.Second)
 		if err != nil {
@@ -61,10 +61,10 @@ func main() {
 			continue
 		}
 		for _, m := range *resp.Messages {
-			after = m.ID
 			if err := control.Send(url, token(), control.Request{Type: "send", Text: answer(m.Text)}, 10*time.Second); err != nil {
 				fmt.Fprintln(os.Stderr, "chat: reply failed:", err)
 			}
+			after = m.ID // advance once the message has been handled
 		}
 	}
 }

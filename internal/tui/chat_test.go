@@ -195,3 +195,37 @@ func TestChatPaneServeDown(t *testing.T) {
 	}
 	m.Update(key("esc"))
 }
+
+func TestChatPaneReset(t *testing.T) {
+	m, chat, _ := chatRig(t)
+	id := m.detail.agentID
+	_, _ = chat.Append(id, control.FromOperator, "a")
+	_, _ = chat.Append(id, control.FromAgent, "b")
+	_, cmd := m.Update(key("c"))
+	_, next := m.Update(recvMsg(t, result(cmd)))
+	if m.chat.after != "2" || next == nil {
+		t.Fatalf("after = %q", m.chat.after)
+	}
+	// The conversation is replaced while the pane is open and the server
+	// answers the stale cursor with a reset: the pane starts over from the
+	// answer and its next poll waits instead of asking again at once.
+	_ = chat.Remove(id)
+	_, _ = chat.Append(id, control.FromAgent, "fresh")
+	stale := chatPollCmd(m.app, m.chat.ctx, m.chat.gen, id, "2", 0)
+	_, next = m.Update(recvMsg(t, result(stale)))
+	if len(m.chat.msgs) != 1 || m.chat.msgs[0].Text != "fresh" || m.chat.after != "1" || next == nil {
+		t.Fatalf("after reset: msgs=%+v after=%q", m.chat.msgs, m.chat.after)
+	}
+	start := time.Now()
+	poll := result(next)
+	select {
+	case msg := <-poll:
+		t.Fatalf("poll after reset answered at once (busy loop): %+v", msg)
+	case <-time.After(300 * time.Millisecond):
+	}
+	_ = start
+	m.Update(key("esc")) // cancels the held poll
+	if _, c := m.Update(recvMsg(t, poll)); c != nil {
+		t.Fatal("cancelled poll should end the loop")
+	}
+}

@@ -4,7 +4,9 @@ Talk to a running agent (needs agentctl serve running)
 
 Opens a conversation with an agent through 'agentctl serve'. It prints the
 history, then every line you type is sent to the agent and its replies are
-printed as they arrive. Press Ctrl-D or Ctrl-C to leave.
+printed as they arrive. Press Ctrl-D or Ctrl-C to leave. When input ends (Ctrl-D,
+or piped input) while a reply is still outstanding, it waits for it, up to
+--wait (default 60s).
 
 With -m it sends one message and exits. Add --wait to wait for the agent's
 first reply and print it (exit status 1 if none comes in time).
@@ -28,7 +30,7 @@ agentctl chat AGENT [flags]
 
 ```
   -m, --message string   send this message and exit
-      --wait duration    with -m: wait up to this long for the agent's first reply and print it
+      --wait duration    with -m: wait up to this long for the agent's first reply and print it; interactive (default 60s): how long to wait for an outstanding reply after input ends
 ```
 
 ## Global flags

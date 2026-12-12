@@ -1,7 +1,7 @@
 package control
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -23,10 +23,6 @@ const (
 	MaxText = 16 << 10
 	// MaxWait is the longest a long-poll request may be held.
 	MaxWait = 30 * time.Second
-	// maxPolls caps requests held open at once (they also count against maxConns).
-	maxPolls = 16
-	// maxChatLine bounds one stored line when reading a conversation back.
-	maxChatLine = 256 << 10
 )
 
 // Message senders.
@@ -64,7 +60,7 @@ func CleanText(s string) string {
 		if r == '\n' || r == '\t' {
 			return r
 		}
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || spoofing(r) {
 			return -1
 		}
 		return r
@@ -72,15 +68,46 @@ func CleanText(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// spoofing reports invisible characters that can reorder or hide text in a
+// terminal: bidi overrides and isolates, zero-width spaces and the BOM. (The
+// zero-width joiners stay: emoji sequences need them.)
+func spoofing(r rune) bool {
+	return r == 0x200B || r == 0x200E || r == 0x200F || (r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2060 && r <= 0x2064) || (r >= 0x2066 && r <= 0x2069) || r == 0xFEFF
+}
+
+// Conversation file limits. A file past maxFile is rotated: the old one is
+// kept as <id>.1.jsonl and the new one starts with the last messages, so a
+// conversation stays readable and no file grows without bound.
+const (
+	maxFile      = 1 << 20
+	keepMessages = 200
+	keepBytes    = 256 << 10
+)
+
 // Chat stores conversations, one append-only JSON-lines file per agent, and
-// wakes waiting readers when a message arrives. Only the server writes.
+// wakes waiting readers when a message arrives. Only `agentctl serve` writes;
+// it keeps the parsed messages of each file in memory, so a poll never reads
+// the disk.
 type Chat struct {
 	Dir string
 	Now func() time.Time // nil means time.Now
+	// Lock, if set, is a cross-process lock taken around changes to the
+	// files, so `agentctl agent delete` (which removes a conversation from
+	// another process) does not race with serve.
+	Lock func() (func(), error)
 
 	mu      sync.Mutex
-	last    map[string]int           // agent id -> last message number
+	convs   map[string]*conv
 	waiters map[string]chan struct{} // closed (and replaced) on every append
+}
+
+// conv is the in-memory state of one conversation.
+type conv struct {
+	msgs []Message // the messages in the current file
+	last int       // highest id assigned
+	mark int       // highest id delivered to the agent by recv
+	size int64     // bytes in the current file
 }
 
 func (c *Chat) path(agent string) (string, error) {
@@ -90,11 +117,77 @@ func (c *Chat) path(agent string) (string, error) {
 	return filepath.Join(c.Dir, agent+".jsonl"), nil
 }
 
+func markPath(p string) string { return strings.TrimSuffix(p, ".jsonl") + ".mark" }
+
 func (c *Chat) now() time.Time {
 	if c.Now != nil {
 		return c.Now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+func (c *Chat) lock() (func(), error) {
+	if c.Lock == nil {
+		return func() {}, nil
+	}
+	return c.Lock()
+}
+
+func (c *Chat) prepareDir() error {
+	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
+		return err
+	}
+	return os.Chmod(c.Dir, 0o700) // MkdirAll leaves an existing folder as it was
+}
+
+// load returns the conversation, reading its file the first time. A last line
+// without a newline is a torn write from a crash: the file is cut back to the
+// last newline so the next message does not glue onto it. The ids come from
+// valid lines only. c.mu must be held.
+func (c *Chat) load(agent, p string) (*conv, error) {
+	if cv := c.convs[agent]; cv != nil {
+		return cv, nil
+	}
+	cv := &conv{}
+	data, err := os.ReadFile(p)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if n := len(data); n > 0 && data[n-1] != '\n' {
+		end := bytesLastIndex(data, '\n') + 1
+		if err := os.Truncate(p, int64(end)); err != nil {
+			return nil, err
+		}
+		data = data[:end]
+	}
+	cv.size = int64(len(data))
+	for _, line := range strings.Split(string(data), "\n") {
+		var m Message
+		if json.Unmarshal([]byte(line), &m) != nil {
+			continue
+		}
+		if n, err := strconv.Atoi(m.ID); err == nil && n > cv.last {
+			cv.msgs = append(cv.msgs, m)
+			cv.last = n
+		}
+	}
+	if b, err := os.ReadFile(markPath(p)); err == nil {
+		cv.mark, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+	}
+	if c.convs == nil {
+		c.convs = map[string]*conv{}
+	}
+	c.convs[agent] = cv
+	return cv, nil
+}
+
+func bytesLastIndex(b []byte, x byte) int {
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] == x {
+			return i
+		}
+	}
+	return -1
 }
 
 // Append stores a message and wakes anyone waiting on the conversation. The
@@ -119,21 +212,25 @@ func (c *Chat) Append(agent, from, text string) (Message, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
+	unlock, err := c.lock()
+	if err != nil {
 		return Message{}, err
 	}
-	n, ok := c.last[agent]
-	if !ok {
-		msgs, err := readMessages(p)
-		if err != nil {
+	defer unlock()
+	if err := c.prepareDir(); err != nil {
+		return Message{}, err
+	}
+	cv, err := c.load(agent, p)
+	if err != nil {
+		return Message{}, err
+	}
+	if cv.size > maxFile {
+		if err := c.rotate(p, cv); err != nil {
 			return Message{}, err
 		}
-		if len(msgs) > 0 {
-			n, _ = strconv.Atoi(msgs[len(msgs)-1].ID)
-		}
 	}
-	m := Message{ID: strconv.Itoa(n + 1), Time: c.now(), From: from, Text: text}
-	line, err := json.Marshal(m)
+	m := Message{ID: strconv.Itoa(cv.last + 1), Time: c.now(), From: from, Text: text}
+	line, err := marshalLine(m)
 	if err != nil {
 		return Message{}, err
 	}
@@ -141,17 +238,16 @@ func (c *Chat) Append(agent, from, text string) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	_, werr := f.Write(append(line, '\n'))
+	_, werr := f.Write(line)
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}
 	if werr != nil {
 		return Message{}, werr
 	}
-	if c.last == nil {
-		c.last = map[string]int{}
-	}
-	c.last[agent] = n + 1
+	cv.last++
+	cv.size += int64(len(line))
+	cv.msgs = append(cv.msgs, m)
 	if ch := c.waiters[agent]; ch != nil {
 		close(ch)
 		delete(c.waiters, agent)
@@ -159,67 +255,62 @@ func (c *Chat) Append(agent, from, text string) (Message, error) {
 	return m, nil
 }
 
-// readMessages reads a conversation file; a missing file is empty and a
-// damaged line (a torn write) is skipped.
-func readMessages(path string) ([]Message, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
+func marshalLine(m Message) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(m); err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	var out []Message
-	br := bufio.NewReaderSize(f, 64<<10)
-	for {
-		line, err := readLine(br, maxChatLine)
-		if err != nil {
-			if errors.Is(err, errTooLong) {
-				return out, fmt.Errorf("%s: line too long", path)
-			}
-			return out, nil // EOF: a last line without newline is a torn write
-		}
-		var m Message
-		if json.Unmarshal(line, &m) == nil && m.ID != "" {
-			out = append(out, m)
-		}
-	}
+	return b.Bytes(), nil // Encode ends the line with a newline
 }
 
-// After returns the messages with an id greater than after, optionally only
-// those from one sender (from == "" means both). An after id that is newer
-// than anything stored (the file was replaced) is treated as empty.
-func (c *Chat) After(agent, after, from string) ([]Message, error) {
+// rotate moves the full file to <id>.1.jsonl and starts a new one with the
+// last messages, so ids continue and recent history stays readable.
+func (c *Chat) rotate(p string, cv *conv) error {
+	keep, size := cv.msgs, 0
+	var lines [][]byte
+	for i := len(cv.msgs) - 1; i >= 0 && len(lines) < keepMessages; i-- {
+		l, err := marshalLine(cv.msgs[i])
+		if err != nil {
+			return err
+		}
+		if size+len(l) > keepBytes {
+			break
+		}
+		size += len(l)
+		lines = append(lines, l)
+		keep = cv.msgs[i:]
+	}
+	var out []byte
+	for i := len(lines) - 1; i >= 0; i-- {
+		out = append(out, lines[i]...)
+	}
+	if err := os.Rename(p, strings.TrimSuffix(p, ".jsonl")+".1.jsonl"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := atomicWrite(p, out, 0o600); err != nil {
+		return err
+	}
+	cv.msgs, cv.size = append([]Message(nil), keep...), int64(len(out))
+	return nil
+}
+
+// Poll reads messages with an id greater than after, optionally only from one
+// sender (from == "" means both). If there are none and wait > 0 it holds up
+// to wait for a new one, and returns an empty list on timeout (ctx.Err() if
+// ctx ends). If after is newer than anything stored (the conversation was
+// replaced) it returns everything stored with reset true, so the caller can
+// restart its cursor instead of asking again.
+//
+// With recv set the caller is the agent: an empty after resumes from the
+// delivery mark, and what is returned (or acknowledged by after) moves the
+// mark up, so the agent needs no cursor of its own.
+func (c *Chat) Poll(ctx context.Context, agent, after, from string, wait time.Duration, recv bool) (msgs []Message, reset bool, err error) {
 	p, err := c.path(agent)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	msgs, err := readMessages(p)
-	if err != nil {
-		return nil, err
-	}
-	cut := 0
-	if after != "" {
-		cut, _ = strconv.Atoi(after)
-		if len(msgs) > 0 {
-			if last, _ := strconv.Atoi(msgs[len(msgs)-1].ID); cut > last {
-				cut = 0
-			}
-		}
-	}
-	out := []Message{}
-	for _, m := range msgs {
-		if n, _ := strconv.Atoi(m.ID); n > cut && (from == "" || m.From == from) {
-			out = append(out, m)
-		}
-	}
-	return out, nil
-}
-
-// Wait is After, but when nothing is new it holds for up to wait for a new
-// message. It returns an empty list on timeout and ctx.Err() if ctx ends.
-func (c *Chat) Wait(ctx context.Context, agent, after, from string, wait time.Duration) ([]Message, error) {
 	var timer <-chan time.Time
 	if wait > 0 {
 		t := time.NewTimer(wait)
@@ -227,9 +318,48 @@ func (c *Chat) Wait(ctx context.Context, agent, after, from string, wait time.Du
 		timer = t.C
 	}
 	for {
-		// Take the wake-up channel before reading, so a message that lands
-		// in between is not missed.
 		c.mu.Lock()
+		cv, err := c.load(agent, p)
+		if err != nil {
+			c.mu.Unlock()
+			return nil, false, err
+		}
+		cut := 0
+		if after != "" {
+			cut, _ = strconv.Atoi(after)
+		} else if recv {
+			cut = cv.mark
+		}
+		if cut > cv.last {
+			cut, reset = 0, true
+		}
+		out := []Message{}
+		for _, m := range cv.msgs {
+			if n, _ := strconv.Atoi(m.ID); n > cut && (from == "" || m.From == from) {
+				out = append(out, m)
+			}
+		}
+		if len(out) > 0 || reset || timer == nil {
+			if recv {
+				to := cv.mark
+				if reset {
+					to = min(to, cv.last)
+				} else if after != "" {
+					to = max(to, cut)
+				}
+				if len(out) > 0 {
+					to, _ = strconv.Atoi(out[len(out)-1].ID)
+				}
+				if err := c.setMark(p, cv, to); err != nil {
+					c.mu.Unlock()
+					return nil, false, errors.New("could not record delivery")
+				}
+			}
+			c.mu.Unlock()
+			return out, reset, nil
+		}
+		// Take the wake-up channel under the same lock as the read, so a
+		// message that lands in between is not missed.
 		if c.waiters == nil {
 			c.waiters = map[string]chan struct{}{}
 		}
@@ -239,31 +369,55 @@ func (c *Chat) Wait(ctx context.Context, agent, after, from string, wait time.Du
 			c.waiters[agent] = ch
 		}
 		c.mu.Unlock()
-		msgs, err := c.After(agent, after, from)
-		if err != nil || len(msgs) > 0 || timer == nil {
-			return msgs, err
-		}
 		select {
 		case <-ch:
 		case <-timer:
-			return []Message{}, nil
+			return []Message{}, false, nil
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
 		}
 	}
 }
 
-// Remove deletes an agent's conversation.
+// setMark records how far the agent has been served. c.mu is held.
+func (c *Chat) setMark(p string, cv *conv, to int) error {
+	if to == cv.mark {
+		return nil
+	}
+	if err := c.prepareDir(); err != nil {
+		return err
+	}
+	if err := atomicWrite(markPath(p), []byte(strconv.Itoa(to)+"\n"), 0o600); err != nil {
+		return err
+	}
+	cv.mark = to
+	return nil
+}
+
+// After is Poll without waiting, for readers that only want the messages.
+func (c *Chat) After(agent, after, from string) ([]Message, error) {
+	m, _, err := c.Poll(context.Background(), agent, after, from, 0, false)
+	return m, err
+}
+
+// Remove deletes an agent's conversation files.
 func (c *Chat) Remove(agent string) error {
 	p, err := c.path(agent)
 	if err != nil {
 		return err
 	}
 	c.mu.Lock()
-	delete(c.last, agent)
-	c.mu.Unlock()
-	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+	defer c.mu.Unlock()
+	unlock, err := c.lock()
+	if err != nil {
 		return err
+	}
+	defer unlock()
+	delete(c.convs, agent)
+	for _, f := range []string{p, markPath(p), strings.TrimSuffix(p, ".jsonl") + ".1.jsonl"} {
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	return nil
 }
@@ -311,7 +465,7 @@ func (s *Server) EnableChat(c *Chat, operatorHash string, resolve func(ref strin
 		return Response{OK: true, ID: m.ID}
 	}
 	s.Handlers["recv"] = func(id string, r *Request) Response {
-		return pollResponse(r, c, id, FromOperator)
+		return pollResponse(r, c, id, FromOperator, true)
 	}
 	res := func(r *Request) (string, error) {
 		if r.Agent == "" {
@@ -338,11 +492,11 @@ func (s *Server) EnableChat(c *Chat, operatorHash string, resolve func(ref strin
 		if err != nil {
 			return Response{Error: err.Error()}
 		}
-		return pollResponse(r, c, id, "")
+		return pollResponse(r, c, id, "", false)
 	}
 }
 
-func pollResponse(r *Request, c *Chat, agent, from string) Response {
+func pollResponse(r *Request, c *Chat, agent, from string, recv bool) Response {
 	wait, err := parseWait(r.Wait)
 	if err != nil {
 		return Response{Error: err.Error()}
@@ -351,11 +505,14 @@ func pollResponse(r *Request, c *Chat, agent, from string) Response {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	msgs, err := c.Wait(ctx, agent, r.After, from, wait)
+	msgs, reset, err := c.Poll(ctx, agent, r.After, from, wait, recv)
 	if err != nil {
-		return Response{Error: "cancelled"}
+		if ctx.Err() != nil {
+			return Response{Error: "cancelled"}
+		}
+		return Response{Error: err.Error()}
 	}
-	return Response{OK: true, Messages: &msgs}
+	return Response{OK: true, Messages: &msgs, Reset: reset}
 }
 
 // operatorOK compares a presented operator token with the stored hash.

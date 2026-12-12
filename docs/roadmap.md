@@ -45,7 +45,7 @@ Follow-ups:
 - TCP with TLS, so Docker and remote agents can chat (shared with clock-in).
 - Unread-reply marker in the agents list and the TUI.
 - A better Claude Code bridge: streaming replies, a per-conversation session id instead of `--continue`, and tool approvals from the chat.
-- Retention and size limits for conversation files; optional encryption at rest.
+- Time-based retention for conversation files (size is bounded by rotation); optional encryption at rest.
 - Operator token rotation without restarting `serve`.
 
 ### Also planned

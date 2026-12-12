@@ -11,9 +11,14 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/control"
 )
 
-// ChatStore is the per-machine store of conversations.
+// ChatStore is the per-machine store of conversations. serve keeps one for
+// its life (its message cache lives in it); other processes use a fresh one
+// only to delete files, under the same lock file.
 func (a *App) ChatStore() *control.Chat {
-	return &control.Chat{Dir: a.WS.LocalPath("chat")}
+	return &control.Chat{
+		Dir:  a.WS.LocalPath("chat"),
+		Lock: func() (func(), error) { return a.WS.LocalLock("chat.lock") },
+	}
 }
 
 // OperatorTokenPath is where `agentctl serve` writes the operator token.

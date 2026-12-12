@@ -2,6 +2,9 @@
 """Reference chat agent for agentctl (standard library only).
 
 Loops: wait for an operator message (recv), compute an answer, send it back.
+The server remembers which messages it already delivered to this agent, so a
+restart does not replay old ones (a message is delivered at most once: if the
+agent dies while answering, that message is not offered again).
 Run it as the agent's command:
 
     agentctl agent create echo-bot -- python3 examples/chat/python/agent.py
@@ -58,8 +61,14 @@ def call(req, timeout):
         s.close()
 
 
+def reply(text):
+    """Send text to the operator; returns the error text, or None."""
+    r = call({"type": "send", "text": text}, 10)
+    return None if r.get("ok") else r.get("error", "error")
+
+
 def main():
-    after = ""
+    after = ""  # empty: resume from what the server already delivered
     while True:
         try:
             r = call({"type": "recv", "after": after, "wait": "25s"}, 35)
@@ -68,10 +77,16 @@ def main():
                     sys.exit("unauthorized: the token is wrong or was revoked")
                 raise RuntimeError(r.get("error", "error"))
             for m in r.get("messages", []):
-                after = m["id"]
-                reply = answer(m["text"])
-                if reply:
-                    call({"type": "send", "text": reply}, 10)
+                try:
+                    text = answer(m["text"])
+                    err = reply(text) if text else None
+                except (OSError, ValueError) as e:  # serve restarting: log and go on
+                    err = str(e)
+                except Exception as e:  # a bug in answer() must not end the agent
+                    err = "answer() failed: %s" % e
+                if err:
+                    print("chat: could not reply to message %s: %s" % (m["id"], err), file=sys.stderr)
+                after = m["id"]  # advance only once the message has been handled
         except (OSError, RuntimeError, ValueError) as e:
             # serve not running yet, or restarting: try again shortly
             print("chat: %s" % e, file=sys.stderr)

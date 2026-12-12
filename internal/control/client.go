@@ -44,7 +44,9 @@ func Do(ctx context.Context, rawURL string, req Request, timeout time.Duration) 
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	_ = c.SetDeadline(time.Now().Add(timeout))
-	if err := json.NewEncoder(c).Encode(req); err != nil {
+	enc := json.NewEncoder(c)
+	enc.SetEscapeHTML(false) // < > & stay one byte, not six
+	if err := enc.Encode(req); err != nil {
 		return resp, ctxErr(ctx, err)
 	}
 	line, err := bufio.NewReaderSize(c, 4096).ReadBytes('\n')

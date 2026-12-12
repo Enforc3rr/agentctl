@@ -667,41 +667,135 @@ func TestChatAuthSeparation(t *testing.T) {
 	}
 }
 
-func TestChatLongPollLimitsAndShutdown(t *testing.T) {
+func TestChatRecvResumesAndReset(t *testing.T) {
 	e := newChatEnv(t)
-	// A client that hangs up frees its slot: the waiter must not linger.
-	for i := 0; i < maxPolls+4; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		_, _ = Do(ctx, e.url, Request{Type: "recv", Token: e.tokA, Wait: "30s"}, time.Minute)
-		cancel()
+	_, _ = e.operator(Request{Type: "chat.send", Agent: "alpha", Text: "one"})
+	_, _ = e.operator(Request{Type: "chat.send", Agent: "alpha", Text: "two"})
+	r, err := e.agent(e.tokA, Request{Type: "recv"})
+	if err != nil || len(*r.Messages) != 2 {
+		t.Fatalf("recv = %+v %v", r, err)
 	}
-	if r, err := e.agent(e.tokA, Request{Type: "recv", Wait: "10ms"}); err != nil || r.Messages == nil {
-		t.Fatalf("slots leaked by disconnected clients: %+v %v", r, err)
+	// a new process of the same agent (no cursor) gets nothing old
+	if r, _ = e.agent(e.tokA, Request{Type: "recv"}); len(*r.Messages) != 0 || r.Reset {
+		t.Fatalf("replay: %+v", r)
 	}
-	// Fill every slot, then one more is refused.
-	ctx, cancel := context.WithCancel(context.Background())
-	for i := 0; i < maxPolls; i++ {
-		go func() { _, _ = Do(ctx, e.url, Request{Type: "recv", Token: e.tokA, Wait: "30s"}, time.Minute) }()
+	// a stale cursor: everything once with reset, then quiet (no busy loop)
+	r, _ = e.operator(Request{Type: "chat.history", Agent: "alpha", After: "50"})
+	if !r.Reset || len(*r.Messages) != 2 {
+		t.Fatalf("stale history = %+v", r)
+	}
+	start := time.Now()
+	r, _ = e.operator(Request{Type: "chat.history", Agent: "alpha", After: "2", Wait: "300ms"})
+	if r.Reset || len(*r.Messages) != 0 || time.Since(start) < 250*time.Millisecond {
+		t.Fatalf("after reset it must wait, got %+v in %v", r, time.Since(start))
+	}
+}
+
+func TestChatPollSlots(t *testing.T) {
+	e := newChatEnv(t)
+	// Only recv and chat.history may wait: others with "wait" answer at once
+	// and do not take a slot.
+	start := time.Now()
+	if _, err := e.agent(e.tokA, Request{Type: "send", Text: "x", Wait: "30s"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.operator(Request{Type: "chat.send", Agent: "alpha", Text: "y", Wait: "30s"}); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("a send waited")
+	}
+	// A new recv replaces the agent's older one (a restarted agent).
+	type res struct {
+		r   Response
+		err error
+	}
+	first := make(chan res, 1)
+	go func() {
+		r, err := e.agent(e.tokA, Request{Type: "recv", After: "2", Wait: "30s"})
+		first <- res{r, err}
+	}()
+	for i := 0; i < 500 && !e.chat.hasWaiter("ag_a"); i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	second := make(chan res, 1)
+	go func() {
+		r, err := e.agent(e.tokA, Request{Type: "recv", After: "2", Wait: "30s"})
+		second <- res{r, err}
+	}()
+	select {
+	case x := <-first:
+		if x.err == nil || !strings.Contains(x.err.Error(), "cancelled") {
+			t.Fatalf("first poll = %+v %v", x.r, x.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("old poll not replaced")
+	}
+	// Agents together are capped, and the operator keeps working regardless.
+	tokens := &Tokens{Path: filepath.Join(filepath.Dir(e.chat.Dir), "t.json")}
+	var cancels []context.CancelFunc
+	for i := 0; i < maxAgentPolls+1; i++ {
+		id := "ag_x" + string(rune('a'+i))
+		tok, _ := NewToken()
+		_ = tokens.Set(id, tok)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancels = append(cancels, cancel)
+		go func() {
+			_, _ = Do(ctx, e.url, Request{Type: "recv", Token: tok, After: "0", Wait: "30s"}, time.Minute)
+		}()
 	}
 	var refused bool
-	for i := 0; i < 200 && !refused; i++ {
+	tok, _ := NewToken()
+	_ = tokens.Set("ag_over", tok)
+	for i := 0; i < 300 && !refused; i++ {
 		time.Sleep(10 * time.Millisecond)
-		_, err := e.agent(e.tokA, Request{Type: "recv", Wait: "30s"})
+		_, err := e.agent(tok, Request{Type: "recv", After: "0", Wait: "30s"})
 		refused = err != nil && strings.Contains(err.Error(), "too many waiting")
 	}
 	if !refused {
-		t.Fatal("poll cap not enforced")
+		t.Fatal("agent poll cap not enforced")
 	}
-	cancel()
-	// Shutdown ends waiting handlers promptly.
-	go func() {
-		_, _ = Do(context.Background(), e.url, Request{Type: "recv", Token: e.tokB, Wait: "30s"}, time.Minute)
-	}()
-	time.Sleep(50 * time.Millisecond)
+	r, err := e.operator(Request{Type: "chat.history", Agent: "alpha", Wait: "10ms"})
+	if err != nil || r.Messages == nil {
+		t.Fatalf("operator locked out: %+v %v", r, err)
+	}
+	// The operator's oldest poll gives way to a newer one beyond its slots.
+	for i := 0; i < maxOpPolls+2; i++ {
+		go func() { _, _ = e.operator(Request{Type: "chat.history", Agent: "beta", After: "0", Wait: "30s"}) }()
+	}
+	time.Sleep(200 * time.Millisecond)
+	if _, err := e.operator(Request{Type: "chat.history", Agent: "alpha", Wait: "10ms"}); err != nil {
+		t.Fatalf("operator after many polls: %v", err)
+	}
+	for _, c := range cancels {
+		c()
+	}
+	// Shutdown ends everything held.
 	e.cancel()
 	select {
 	case <-e.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return with waiting requests")
+	}
+}
+
+func TestChatHalfClose(t *testing.T) {
+	e := newChatEnv(t)
+	_, _ = e.operator(Request{Type: "chat.send", Agent: "alpha", Text: "hi"})
+	sock, _ := SocketFromURL(e.url)
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	// A client that sends its request and shuts down writing (nc -U style)
+	// must still get its answer, also for a request that has to wait.
+	req, _ := json.Marshal(Request{Type: "recv", Token: e.tokA, After: "1", Wait: "200ms"})
+	_, _ = c.Write(append(req, '\n'))
+	_ = c.(*net.UnixConn).CloseWrite()
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	line, err := bufio.NewReader(c).ReadBytes('\n')
+	if err != nil || !strings.Contains(string(line), `"ok":true`) {
+		t.Fatalf("half-closed client got %q %v", line, err)
 	}
 }

@@ -25,9 +25,10 @@ type (
 	// chatPollMsg is the answer to one poll. gen says which pane opening
 	// asked: answers for a pane that was closed (or reopened) are ignored.
 	chatPollMsg struct {
-		gen  int
-		msgs []control.Message
-		err  error
+		gen   int
+		msgs  []control.Message
+		reset bool // the stored conversation is older than our cursor: msgs is all of it
+		err   error
 	}
 	chatSentMsg struct {
 		gen int
@@ -80,7 +81,7 @@ func chatPollCmd(a *app.App, ctx context.Context, gen int, agent, after string, 
 		if r.Messages != nil {
 			msgs = *r.Messages
 		}
-		return chatPollMsg{gen: gen, msgs: msgs}
+		return chatPollMsg{gen: gen, msgs: msgs, reset: r.Reset}
 	}
 }
 
@@ -111,6 +112,12 @@ func (m *Model) onChatPoll(msg chatPollMsg) (tea.Model, tea.Cmd) {
 	}
 	m.chat.err = ""
 	m.chat.loaded = true
+	if msg.reset {
+		// The conversation was replaced while the pane was open. Start over
+		// from what the server sent; asking again with the old cursor would
+		// get the same answer at once.
+		m.chat.msgs, m.chat.after = nil, ""
+	}
 	last, _ := strconv.Atoi(m.chat.after)
 	for _, x := range msg.msgs {
 		if n, _ := strconv.Atoi(x.ID); n > last {
