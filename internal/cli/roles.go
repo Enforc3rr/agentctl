@@ -217,7 +217,10 @@ func roleUpdateCmd() *cobra.Command {
 					return err
 				}
 			}
-			if err := a.UpdateRole(args[0], desc, spec); err != nil {
+			if err := a.UpdateRole(args[0], desc, spec); errors.Is(err, app.ErrNoChange) {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s already has that: nothing changed.\n", r.Name)
+				return nil
+			} else if err != nil {
 				return err
 			}
 			n := len(st.BindingsForRole(r.ID))

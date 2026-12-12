@@ -238,22 +238,29 @@ func applySets(spec map[string]any, sets []string) error {
 			return fmt.Errorf("--set wants key=value, got %q", s)
 		}
 		// Values parse as YAML so lists and numbers work: --set 'actions=[s3:GetObject]'
-		setPath(spec, strings.Split(k, "."), app.ParseSpecValue(v))
+		if err := setPath(spec, strings.Split(k, "."), app.ParseSpecValue(v)); err != nil {
+			return fmt.Errorf("--set %s: %w", k, err)
+		}
 	}
 	return nil
 }
 
-func setPath(m map[string]any, path []string, v any) {
+func setPath(m map[string]any, path []string, v any) error {
 	if len(path) == 1 {
 		m[path[0]] = v
-		return
+		return nil
 	}
-	next, ok := m[path[0]].(map[string]any)
+	cur, exists := m[path[0]]
+	next, ok := cur.(map[string]any)
 	if !ok {
+		if exists && cur != nil {
+			// Turning a scalar or list into a map would silently drop it.
+			return fmt.Errorf("%s is %v, not a map: set it as a whole (--set %s=...)", path[0], cur, path[0])
+		}
 		next = map[string]any{}
 		m[path[0]] = next
 	}
-	setPath(next, path[1:], v)
+	return setPath(next, path[1:], v)
 }
 
 // marshalYAML renders v as YAML with 2-space indentation.

@@ -372,7 +372,7 @@ func (a *App) UpdateRole(name, desc string, spec map[string]any) error {
 			return fmt.Errorf("invalid %s role spec: %w", r.Module, err)
 		}
 	}
-	return a.WS.Update(func(st *model.State) error {
+	err = a.WS.Update(func(st *model.State) error {
 		r, err := st.Role(name)
 		if err != nil {
 			return err
@@ -383,9 +383,13 @@ func (a *App) UpdateRole(name, desc string, spec map[string]any) error {
 			r.Description = desc
 			detail = strings.TrimSpace(detail + " description")
 		}
+		if detail == "" {
+			return ErrNoChange // nothing changed: don't save or audit
+		}
 		st.Log(a.Actor(), "role.update", name, detail)
 		return nil
 	})
+	return err
 }
 
 // EditRolePermissions adds and removes single permission ids in a role's

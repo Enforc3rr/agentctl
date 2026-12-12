@@ -225,3 +225,21 @@ func TestRoleUpdateDottedSetKeepsSiblings(t *testing.T) {
 		t.Fatalf("audit has no spec diff:\n%s", audit)
 	}
 }
+
+func TestRoleUpdateDottedSetThroughScalarAndNoOp(t *testing.T) {
+	setup(t)
+	mustRun(t, "role", "create", "sc", "-m", "clifake", "--set", "perms=read", "--set", "owner=acme")
+	_, _, err := run(t, "role", "update", "sc", "--set", "owner.x=1")
+	if err == nil || !strings.Contains(err.Error(), "not a map") {
+		t.Fatalf("dotted set through scalar err = %v", err)
+	}
+	before, _, _ := run(t, "audit")
+	out, _, err := run(t, "role", "update", "sc", "--set", "owner=acme")
+	if err != nil || !strings.Contains(out, "nothing changed") {
+		t.Fatalf("no-op update: %q, %v", out, err)
+	}
+	after, _, _ := run(t, "audit")
+	if strings.Count(after, "role.update") != strings.Count(before, "role.update") {
+		t.Fatalf("no-op update was audited:\n%s", after)
+	}
+}
