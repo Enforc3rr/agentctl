@@ -273,3 +273,18 @@ func TestCheck(t *testing.T) {
 		t.Fatalf("bad token: %v", err)
 	}
 }
+
+func TestCredentialsRejectsEmptyToken(t *testing.T) {
+	f, env := setup(t)
+	k := &Kube{}
+	tg := tgt("agent-a", "pod-reader", rulesSpec())
+	_, st, err := k.Bind(env, tg, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg.State = st
+	f.EmptyToken = true
+	if cr, err := k.Credentials(env, tg); err == nil {
+		t.Fatalf("want error, got kubeconfig %v", cr.Files)
+	}
+}

@@ -351,9 +351,7 @@ func catalogCmd() *cobra.Command {
 				if d == "" {
 					d = p.Description
 				}
-				if len(d) > 80 {
-					d = d[:77] + "..."
-				}
+				d = truncRunes(d, 80)
 				rows = append(rows, []string{p.ID, p.Kind, d})
 			}
 			table(cmd.OutOrStdout(), "PERMISSION\tKIND\tDESCRIPTION", rows)
@@ -1060,4 +1058,14 @@ func configCmd() *cobra.Command {
 		},
 	})
 	return c
+}
+
+// truncRunes shortens s to at most n characters (not bytes), ending in "..."
+// when it cuts.
+func truncRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-3]) + "..."
 }

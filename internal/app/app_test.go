@@ -23,6 +23,7 @@ type fakeModule struct {
 	resources map[string]bool // resource name -> exists
 	failApply bool            // create the resource, then fail
 	failEarly bool            // fail before creating anything
+	onUnbind  func()          // called on a real (non-dry) unbind
 }
 
 var fake = &fakeModule{resources: map[string]bool{}}
@@ -73,6 +74,9 @@ func (f *fakeModule) Unbind(_ *module.Env, t module.Target, dry bool) ([]module.
 	n := f.name(t)
 	if !dry {
 		delete(f.resources, n)
+		if f.onUnbind != nil {
+			f.onUnbind()
+		}
 	}
 	return []module.Change{{Op: "delete", Resource: n}}, nil
 }
@@ -431,5 +435,38 @@ func TestUnbindRemovesRoleCredentialFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(tok); err != nil {
 		t.Fatalf("control-token was removed: %v", err)
+	}
+}
+
+func TestDeleteAgentKeepsCredentialsWhenSaveFails(t *testing.T) {
+	a := newApp(t)
+	if _, err := a.CreateAgent(CreateAgentOpts{Name: "da", Runtime: model.Runtime{Type: "none"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CreateRole("dar", "fake", "", map[string]any{"perms": []any{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Bind("da", "dar", ""); err != nil {
+		t.Fatal(err)
+	}
+	ag, is, _ := a.IssueCredentials("da", "")
+	dir, err := a.WriteCredentials(ag, is)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := a.WS.Config.Recipients
+	// Make the state save fail after the agent was removed in memory.
+	fake.onUnbind = func() { a.WS.Config.Recipients = []workspace.Recipient{{Name: "bad", Key: "nope"}} }
+	t.Cleanup(func() { fake.onUnbind = nil })
+	if _, err := a.DeleteAgentWarn("da", ModeDelete); err == nil {
+		t.Fatal("want save error")
+	}
+	a.WS.Config.Recipients = good
+	if _, err := os.Stat(filepath.Join(dir, "fake")); err != nil {
+		t.Fatalf("credentials removed although the agent still exists: %v", err)
+	}
+	st, _ := a.Load()
+	if _, err := st.Agent("da"); err != nil {
+		t.Fatalf("agent gone from state: %v", err)
 	}
 }

@@ -773,6 +773,9 @@ func (k *Kube) Credentials(env *module.Env, t module.Target) (*module.Credential
 	if err := c.do("POST", n.saPath()+"/token", body, &tr); err != nil {
 		return nil, fmt.Errorf("TokenRequest for %s/%s: %w", n.ns, n.sa, err)
 	}
+	if tr.Status.Token == "" {
+		return nil, fmt.Errorf("TokenRequest for %s/%s returned no token", n.ns, n.sa)
+	}
 	cluster := map[string]any{"server": c.server}
 	if len(c.caData) > 0 {
 		cluster["certificate-authority-data"] = base64.StdEncoding.EncodeToString(c.caData)

@@ -240,11 +240,14 @@ func (a *App) DeleteAgent(ref string, mode DeleteMode) error {
 func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
 	var failure error
 	var warnings []string
+	var agentID string
+	removed := false
 	err := a.WS.Update(func(st *model.State) error {
 		ag, err := st.Agent(ref)
 		if err != nil {
 			return err
 		}
+		agentID = ag.ID
 		if rt, err := runtime.Get(ag.Runtime.Type); err == nil {
 			if err := rt.Stop(ag); err != nil {
 				warnings = append(warnings, fmt.Sprintf("could not stop agent %s (continuing; check for a leftover process or container): %v", ag.Name, err))
@@ -264,12 +267,17 @@ func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
 		}
 		st.RemoveAgent(ag.ID)
 		st.Log(a.Actor(), "agent.delete", ag.Name, "resources="+string(mode))
-		_ = os.RemoveAll(a.WS.LocalPath("agents", ag.ID))
-		a.revokeControl(ag.ID)
+		removed = true
 		return nil
 	})
 	if err != nil {
 		return warnings, err
+	}
+	// Only after the state is saved: a failed save keeps the agent, and it
+	// must keep its credentials folder too.
+	if removed {
+		_ = os.RemoveAll(a.WS.LocalPath("agents", agentID))
+		a.revokeControl(agentID)
 	}
 	return warnings, failure
 }
