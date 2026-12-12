@@ -40,12 +40,14 @@ Without a terminal, commands that would ask a question fail with a message namin
 | `agentctl catalog MODULE [QUERY...]` | search grantable permissions (`--kind`, `--limit`, 0 for all) |
 | `agentctl role create NAME -m MODULE` | from `--set key=value` (YAML values) or `--spec-file` (`-` for stdin); permission names are checked against the catalogue (`--no-check` to skip) |
 | `agentctl role list` / `show NAME` / `update NAME` / `delete NAME` | manage roles; delete only works when nothing is bound; update checks names like create (`--no-check`) |
+| `agentctl role add ROLE PERMISSION...` / `remove ROLE PERMISSION...` | add or remove single permissions without rewriting the spec (see [Editing a role's permissions](#editing-a-roles-permissions)); `add` checks new names like create (`--no-check`) |
 | `agentctl bind AGENT ROLE` | plan, confirm, apply (`--dry-run`, `--adopt ORPHAN`, `--for 4h`, `--until TIME`) |
 | `agentctl expire` | remove expired bindings and delete their resources (`--dry-run`) |
 | `agentctl unbind AGENT ROLE` | asks about resources (`--delete-resources`, `--keep-resources`) |
 | `agentctl sync` | re-apply bindings after `role update` (`--role`, `--agent` to limit) |
 | `agentctl sync --check` | report drift without changing anything; exit 2 on drift (see [Drift detection](#drift-detection)) |
 | `agentctl perms AGENT` | effective permissions per module (`-m` to limit) |
+| `agentctl unused AGENT` | permissions the agent has not used recently, AWS only for now (`--since 90d`; see [Unused permissions](#unused-permissions)) |
 | `agentctl orphan list` / `purge ID` | resources kept from deleted agents |
 
 ### Drift detection
@@ -98,6 +100,37 @@ use --no-check to save anyway
 ```
 
 AWS wildcards such as `s3:Get*` pass if they match at least one real action, and AWS names are compared without regard to case. If the catalogue cannot be loaded (offline, no kubeconfig), you get a warning and the role is saved. Plugin modules are not checked.
+
+### Editing a role's permissions
+
+`role update --set` replaces a whole key, so adding one action means retyping the list. `role add` and `role remove` change single permissions instead:
+
+```sh
+agentctl role add s3-reader s3:GetObject s3:ListBucket
+agentctl role remove s3-reader s3:ListBucket
+agentctl role add repo-ci contents:write      # replaces contents:read
+```
+
+Each id goes to the spec key the module reads it from:
+
+| Module | Id | Spec key |
+|---|---|---|
+| aws | `service:Action` (wildcards allowed) | `actions` |
+| aws | managed policy ARN | `managed_policies` |
+| gcp | `roles/...` | `roles` |
+| github | `name:level` (`remove` also takes `name`) | `permissions`; a new level replaces the old one |
+| kubernetes | ClusterRole name | `cluster_role`. A role binds exactly one, so `add` replaces it and `remove` of the only one is refused (delete the role instead). Roles with inline `rules` are edited with `role update` |
+
+Adding something that is already there changes nothing, new ids are appended at the end, and removing something the role does not have is an error naming it. The result is validated like any spec, the change is logged as `role.update` with detail like `+s3:GetObject,-s3:ListBucket`, and, as with `role update`, bound agents get it on the next `agentctl sync`. `--json` prints the new spec. Plugin modules do not support these commands: use `role update`.
+
+### Unused permissions
+
+```sh
+agentctl unused reviewer
+agentctl unused reviewer --since 30d --json
+```
+
+For each role bound to the agent, lists the permissions that were not used within `--since` (default `90d`; `d`, `h`, `m` suffixes work like `bind --for`): never used first, then last used before the cut-off. Used permissions follow on one dimmed line. When the role's spec names the unused permissions explicitly, the last line suggests `agentctl role remove ROLE PERM...`. agentctl never invents ids: for AWS, an unused service such as `ec2` is only linked to `ec2:*` or `ec2:Action` entries in the role's `actions`, and a managed policy is never suggested. Suggestions are held back when they would mislead: a binding younger than `--since` hasn't had time to use everything, so it gets no suggestions; when nothing in a role was used, you are pointed to `agentctl unbind` instead of emptying a role other agents may share; and unused permissions that come from managed policies are named in a note, since they can't be removed one by one. Remember that `role remove` changes the role for every agent bound to it. AWS keeps 400 days of access data, so a longer `--since` prints a warning. It is a report, so the exit code is 0 even when permissions are unused. A binding whose module cannot report (everything except AWS) prints `not supported for <module>`, and a failing binding prints its error without stopping the others. See [the AWS module](modules/aws.md#unused-permissions) for where the data comes from.
 
 ### Time-boxed bindings
 

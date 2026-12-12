@@ -7,6 +7,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/module"
 )
 
@@ -62,6 +63,8 @@ func (m *Model) catalogKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	switch k.String() {
+	case "enter":
+		return m.pickRole()
 	case "esc":
 		if c.input.Focused() && c.input.Value() != "" {
 			c.input.SetValue("")
@@ -166,5 +169,49 @@ func (m *Model) catalogView() (string, string) {
 			b.WriteString("  " + line + dimStyle.Render(trunc(d, rest)) + "\n")
 		}
 	}
-	return b.String(), hints("type", "search", "↑/↓", "move", "esc", "clear / back")
+	return b.String(), hints("type", "search", "↑/↓", "move", "enter", "add to role", "esc", "clear / back")
+}
+
+// pickRole opens a list of the roles of the catalogue's module; choosing one
+// adds the highlighted permission to it.
+func (m *Model) pickRole() (tea.Model, tea.Cmd) {
+	c := &m.cat
+	if c.loading || c.cursor >= len(c.shown) || m.st == nil {
+		return m, nil
+	}
+	perm := c.shown[c.cursor].ID
+	md := &modal{title: "Add " + perm + " to which role?", list: true}
+	for _, r := range m.st.Roles {
+		if r.Module != c.module {
+			continue
+		}
+		name := r.Name
+		key := ""
+		if n := len(md.opts) + 1; n <= 9 {
+			key = fmt.Sprint(n)
+		}
+		md.opts = append(md.opts, option{key, name, func() tea.Cmd {
+			return m.startBusy("adding…", addPermCmd(m.app, name, perm))
+		}})
+	}
+	if len(md.opts) == 0 {
+		m.setFlash(true, "no %s roles yet: create one with agentctl role create", c.module)
+		return m, nil
+	}
+	m.modal = md
+	return m, nil
+}
+
+func addPermCmd(a *app.App, role, perm string) tea.Cmd {
+	return func() tea.Msg {
+		_, bound, err := a.EditRolePermissions(role, []string{perm}, nil)
+		if err != nil {
+			return opMsg{err: err}
+		}
+		text := fmt.Sprintf("Added %s to %s", perm, role)
+		if bound > 0 {
+			text += fmt.Sprintf(": run sync to apply to %d bound agent(s)", bound)
+		}
+		return opMsg{text: text}
+	}
 }

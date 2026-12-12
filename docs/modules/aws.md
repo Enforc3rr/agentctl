@@ -128,6 +128,12 @@ Because credentials come from a file, `agentctl refresh` can rotate them under a
 
 If an agent holds several AWS roles, the file has one profile per role and `AWS_PROFILE` points at one of them. The agent can pick another with `AWS_PROFILE=<role name>`.
 
+## Unused permissions
+
+`agentctl unused AGENT` asks IAM for the "last accessed" report of each agent role: it calls `GenerateServiceLastAccessedDetails` for the role with action-level granularity, polls `GetServiceLastAccessedDetails` once a second until the job completes (60 seconds at most), and lists every service the role may call with the time it last authenticated, or `never`. For the services where AWS tracks single actions (management actions of S3, IAM, EC2 and Lambda), each action is listed as `service:Action` too. AWS keeps 400 days of history and the data can lag by about 4 hours, so a permission used a minute ago can still show as unused. The report is printed with that note.
+
+The operator needs `iam:GenerateServiceLastAccessedDetails` and `iam:GetServiceLastAccessedDetails` (see below). The emulators used by the tests do not implement these two calls (moto returns an error), so against them the command reports the error for the binding and exits 0.
+
 ## Permissions agentctl needs
 
 The credentials you run agentctl with (or the `admin_role_arn` in each account) need:
@@ -159,6 +165,8 @@ The credentials you run agentctl with (or the `admin_role_arn` in each account) 
   ]
 }
 ```
+
+For `agentctl unused` (optional), also allow `iam:GenerateServiceLastAccessedDetails` and `iam:GetServiceLastAccessedDetails`.
 
 To limit the blast radius, scope the IAM actions to `arn:aws:iam::*:role/agentctl-*` and set a `permission_boundary_arn`, then add a condition that `iam:CreateRole` requires that boundary (`iam:PermissionsBoundary`). With that in place, even a mistaken role spec cannot grant more than the boundary allows.
 

@@ -9,11 +9,12 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/module"
 )
 
 func roleCmd() *cobra.Command {
 	c := &cobra.Command{Use: "role", Aliases: []string{"roles"}, Short: "Reusable permission bundles that can be bound to any agent"}
-	c.AddCommand(roleListCmd(), roleCreateCmd(), roleShowCmd(), roleUpdateCmd(), roleDeleteCmd())
+	c.AddCommand(roleListCmd(), roleCreateCmd(), roleShowCmd(), roleUpdateCmd(), roleAddCmd(), roleRemoveCmd(), roleDeleteCmd())
 	return c
 }
 
@@ -230,6 +231,106 @@ func roleUpdateCmd() *cobra.Command {
 	c.Flags().StringArrayVar(&sets, "set", nil, "change one key=value (repeatable)")
 	c.Flags().BoolVar(&noCheck, "no-check", false, "do not check permission names against the module's catalogue")
 	return c
+}
+
+func roleAddCmd() *cobra.Command {
+	var noCheck bool
+	c := &cobra.Command{
+		Use:   "add ROLE PERMISSION...",
+		Short: "Add permissions to a role without rewriting its spec",
+		Long: `Add single permissions to a role: AWS actions (s3:GetObject) and managed policy
+ARNs, GCP roles, GitHub permissions as name:level (contents:write replaces
+contents:read), or a Kubernetes cluster_role. New names are checked against the
+module's catalogue like role create. Then run ` + "`agentctl sync`" + ` to apply the change
+to bound agents. Plugin modules do not support this: use role update.`,
+		Example: `  agentctl role add s3-reader s3:GetObject s3:ListBucket
+  agentctl role add ci contents:write`,
+		Args: cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			if !noCheck {
+				if err := checkAddedPermissions(cmd, a, args[0], args[1:]); err != nil {
+					return err
+				}
+			}
+			spec, n, err := a.EditRolePermissions(args[0], args[1:], nil)
+			if errors.Is(err, app.ErrNoChange) {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s already has that: nothing changed.\n", args[0])
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			return printRoleEdit(cmd, "Added %d permission(s) to %s.", len(args)-1, args[0], spec, n)
+		},
+	}
+	c.Flags().BoolVar(&noCheck, "no-check", false, "do not check permission names against the module's catalogue")
+	return c
+}
+
+// checkAddedPermissions runs the catalogue check on the ids a role add would
+// add. Modules that cannot be edited are left to EditRolePermissions to refuse.
+func checkAddedPermissions(cmd *cobra.Command, a *app.App, roleName string, ids []string) error {
+	st, err := a.Load()
+	if err != nil {
+		return err
+	}
+	r, err := st.Role(roleName)
+	if err != nil {
+		return err
+	}
+	m, err := a.Module(r.Module)
+	if err != nil {
+		return err
+	}
+	ed, ok := m.(module.PermissionEditor)
+	if !ok {
+		return nil
+	}
+	next, err := ed.AddPermissions(r.Spec, ids)
+	if err != nil {
+		return err
+	}
+	return checkRolePermissions(cmd, a, r.Module, r.Spec, next)
+}
+
+func roleRemoveCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "remove ROLE PERMISSION...",
+		Aliases: []string{"rm"},
+		Short:   "Remove permissions from a role (then run `agentctl sync`)",
+		Long: `Remove single permissions from a role. A permission the role does not have is an
+error. GitHub permissions can be given as name or name:level.`,
+		Example: `  agentctl role remove s3-reader s3:ListBucket`,
+		Args:    cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			spec, n, err := a.EditRolePermissions(args[0], nil, args[1:])
+			if err != nil {
+				return err
+			}
+			return printRoleEdit(cmd, "Removed %d permission(s) from %s.", len(args)-1, args[0], spec, n)
+		},
+	}
+}
+
+func printRoleEdit(cmd *cobra.Command, format string, count int, role string, spec map[string]any, bound int) error {
+	if g.json {
+		return printJSON(cmd.OutOrStdout(), spec)
+	}
+	w := cmd.OutOrStdout()
+	fmt.Fprintf(w, format, count, role)
+	if bound > 0 {
+		fmt.Fprintf(w, " %d agent(s) are bound: run `agentctl sync` to apply.", bound)
+	}
+	fmt.Fprintln(w)
+	return nil
 }
 
 func roleShowCmd() *cobra.Command {
