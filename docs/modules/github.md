@@ -53,7 +53,7 @@ echo -n "$PAT" | agentctl secret set gh-pat-bot
 agentctl role create bot-pat -m github --set auth=pat --set pat_secret=gh-pat-bot
 ```
 
-A PAT role grants exactly what the token itself can do, so it takes no `permissions` or `installation_id`: `role create` and `role update` refuse them, and `role add` refuses to add permissions. Narrow the token on GitHub instead. PAT roles saved before this check still bind.
+A PAT role grants exactly what the token itself can do, so it takes no `permissions` or `installation_id`: `role create` and `role update` refuse them, and `role add` refuses to add permissions. Narrow the token on GitHub instead. PAT roles saved before this check still bind, and description-only updates work; to change anything else in one, first remove the ignored keys: `agentctl role update ROLE --unset permissions --unset installation_id`.
 
 ## What binding does
 

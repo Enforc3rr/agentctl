@@ -156,8 +156,9 @@ func (e *External) call(env *Env, req Request) (*Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, e.path, req.Method)
-	// If the plugin is killed but a child it started keeps stdout open, stop
-	// waiting for the pipes soon after instead of hanging.
+	// If a child the plugin started keeps stdout open after the plugin exits
+	// or is killed, stop waiting for the pipes 2 s later instead of hanging.
+	// Plugins must not leave daemons attached to stdout.
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdin = bytes.NewReader(body)
 	var stdout, stderr bytes.Buffer

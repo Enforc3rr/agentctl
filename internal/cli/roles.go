@@ -191,10 +191,7 @@ func roleUpdateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			old := map[string]any{}
-			for k, v := range r.Spec {
-				old[k] = v
-			}
+			old, _ := deepCopy(r.Spec).(map[string]any) // --unset edits nested maps in place
 			spec := r.Spec
 			if specFile != "" {
 				spec = map[string]any{}
@@ -562,4 +559,24 @@ func unbindCmd() *cobra.Command {
 	c.Flags().BoolVar(&keep, "keep-resources", false, "keep cloud resources as an orphan")
 	c.Flags().BoolVar(&del, "delete-resources", false, "delete cloud resources")
 	return c
+}
+
+// deepCopy copies nested maps and lists so edits to one copy don't show in
+// the other.
+func deepCopy(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = deepCopy(e)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = deepCopy(e)
+		}
+		return out
+	}
+	return v
 }

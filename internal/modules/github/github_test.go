@@ -237,3 +237,16 @@ func TestPATRoleRefusesAddPermissions(t *testing.T) {
 		t.Fatalf("plain PAT role: %v", err)
 	}
 }
+
+func TestPATErrorNamesAllKeysAndIgnoresEmpty(t *testing.T) {
+	g := &GitHub{}
+	env := &module.Env{Config: map[string]any{}}
+	err := g.ValidateRole(env, map[string]any{"auth": "pat", "pat_secret": "p", "permissions": map[string]any{"contents": "read"}, "installation_id": "12"})
+	if err == nil || !strings.Contains(err.Error(), "--unset permissions --unset installation_id") {
+		t.Fatalf("err = %v", err)
+	}
+	// What `role remove` leaves behind on a legacy role: an empty map.
+	if err := g.ValidateRole(env, map[string]any{"auth": "pat", "pat_secret": "p", "permissions": map[string]any{}}); err != nil {
+		t.Fatalf("empty permissions: %v", err)
+	}
+}

@@ -365,8 +365,12 @@ func (a *App) UpdateRole(name, desc string, spec map[string]any) error {
 	if err != nil {
 		return err
 	}
-	if err := m.ValidateRole(a.Env(r.Module, nil), spec); err != nil {
-		return fmt.Errorf("invalid %s role spec: %w", r.Module, err)
+	// An unchanged spec was valid when it was saved; re-validating it would
+	// lock roles saved before a newer check out of description-only updates.
+	if !sameSpec(spec, r.Spec) {
+		if err := m.ValidateRole(a.Env(r.Module, nil), spec); err != nil {
+			return fmt.Errorf("invalid %s role spec: %w", r.Module, err)
+		}
 	}
 	return a.WS.Update(func(st *model.State) error {
 		r, err := st.Role(name)
@@ -713,6 +717,10 @@ func (a *App) Expire(items []ExpiredBinding) []ExpiredBinding {
 	for i := range items {
 		it := &items[i]
 		it.Error = ""
+		if it.BindingID == "" {
+			it.Error = "no binding id: list expired bindings with ListExpired (agentctl expire) first"
+			continue
+		}
 		err := a.WS.Update(func(st *model.State) error {
 			// By binding id, so an agent or role deleted and re-created
 			// under the same name since the listing is never touched.
