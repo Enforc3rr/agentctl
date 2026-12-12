@@ -121,6 +121,24 @@ type apiError struct {
 
 func (e *apiError) Error() string { return fmt.Sprintf("gcp API %d: %s", e.Status, e.Msg) }
 
+// sleep is time.Sleep; tests replace it.
+var sleep = time.Sleep
+
+// saLagRetries bounds retries (1s+2s+3s+4s = 10s) while a new service
+// account propagates.
+const saLagRetries = 4
+
+// saNotVisible reports GCP's "service account does not exist" answer to an
+// IAM policy write that references a service account that was just created.
+func saNotVisible(err error) bool {
+	var ae *apiError
+	if !errors.As(err, &ae) || (ae.Status != 400 && ae.Status != 404) {
+		return false
+	}
+	m := strings.ToLower(ae.Msg)
+	return strings.Contains(m, "service account") && strings.Contains(m, "does not exist")
+}
+
 func isStatus(err error, code int) bool {
 	var ae *apiError
 	return errors.As(err, &ae) && ae.Status == code
@@ -296,9 +314,12 @@ func without(list []string, m string) []string {
 	return out
 }
 
-// updatePolicy runs edit on a fresh policy and writes it, retrying on etag conflicts.
-func (c *client) updatePolicy(project string, edit func(*policy) bool) error {
-	for attempt := 0; ; attempt++ {
+// updatePolicy runs edit on a fresh policy and writes it, retrying on etag
+// conflicts. With waitForSA (right after createSA) it also retries, on its own
+// budget, while the new service account is not yet visible.
+func (c *client) updatePolicy(project string, waitForSA bool, edit func(*policy) bool) error {
+	lagTries, etagTries := 0, 0
+	for {
 		p, err := c.getPolicy(project)
 		if err != nil {
 			return err
@@ -310,8 +331,16 @@ func (c *client) updatePolicy(project string, edit func(*policy) bool) error {
 		if err == nil {
 			return nil
 		}
-		if (isStatus(err, 409) || isStatus(err, 412)) && attempt < 4 {
-			time.Sleep(time.Duration(attempt+1) * 300 * time.Millisecond)
+		if (isStatus(err, 409) || isStatus(err, 412)) && etagTries < 4 {
+			etagTries++
+			sleep(time.Duration(etagTries) * 300 * time.Millisecond)
+			continue
+		}
+		// A service account created moments ago may not be visible to the
+		// resource manager yet (eventual consistency): wait and retry.
+		if waitForSA && saNotVisible(err) && lagTries < saLagRetries {
+			lagTries++
+			sleep(time.Duration(lagTries) * time.Second)
 			continue
 		}
 		return err
@@ -510,7 +539,7 @@ func (g *GCP) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Chan
 		member = "serviceAccount:" + email
 		state["sa_email"] = email
 	}
-	err = c.updatePolicy(project, func(p *policy) bool {
+	err = c.updatePolicy(project, true, func(p *policy) bool {
 		a, r := reconcile(p, member, sp.roles)
 		return len(a)+len(r) > 0
 	})
@@ -559,7 +588,7 @@ func (g *GCP) Unbind(env *module.Env, t module.Target, dryRun bool) ([]module.Ch
 	if dryRun {
 		return changes, nil
 	}
-	if err := c.updatePolicy(project, func(p *policy) bool { return len(removeAll(p, member)) > 0 }); err != nil {
+	if err := c.updatePolicy(project, false, func(p *policy) bool { return len(removeAll(p, member)) > 0 }); err != nil {
 		return nil, err
 	}
 	if exists {

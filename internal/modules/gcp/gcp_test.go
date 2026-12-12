@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/fakes"
 	"github.com/Enforc3rr/agentctl/internal/model"
@@ -258,5 +259,62 @@ func TestCheck(t *testing.T) {
 	t.Setenv("AGENTCTL_FAKE_GCP_TOKEN", "admin-tok")
 	if _, err := (&GCP{}).Check(env); err == nil || !strings.Contains(err.Error(), "project") {
 		t.Fatalf("no project: %v", err)
+	}
+}
+
+func TestBindRetriesWhenServiceAccountNotYetVisible(t *testing.T) {
+	f, env := setup(t)
+	f.SetLag = 2
+	var slept []time.Duration
+	old := sleep
+	sleep = func(d time.Duration) { slept = append(slept, d) }
+	t.Cleanup(func() { sleep = old })
+	g := &GCP{}
+	_, state, err := g.Bind(env, tgtRoles("roles/viewer"), false)
+	if err != nil {
+		t.Fatalf("bind should survive propagation lag: %v", err)
+	}
+	if len(slept) != 2 || f.SetLag != 0 || state["sa_email"] == "" {
+		t.Fatalf("slept=%v lag=%d state=%v", slept, f.SetLag, state)
+	}
+}
+
+func TestBindGivesUpWhenServiceAccountNeverAppears(t *testing.T) {
+	f, env := setup(t)
+	f.SetLag = 100
+	var n int
+	old := sleep
+	sleep = func(time.Duration) { n++ }
+	t.Cleanup(func() { sleep = old })
+	if _, _, err := (&GCP{}).Bind(env, tgtRoles("roles/viewer"), false); err == nil {
+		t.Fatal("want error")
+	}
+	if n != saLagRetries {
+		t.Fatalf("retried %d times, want %d", n, saLagRetries)
+	}
+}
+
+func TestPolicyLagRetryOnlyAfterCreate(t *testing.T) {
+	f, env := setup(t)
+	g := &GCP{}
+	_, state, err := g.Bind(env, tgtRoles("roles/viewer"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := g.client(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	old := sleep
+	sleep = func(time.Duration) { n++ }
+	t.Cleanup(func() { sleep = old })
+	f.SetLag = 1
+	add := func(p *policy) bool {
+		p.Bindings = append(p.Bindings, binding{Role: "roles/editor", Members: []string{"serviceAccount:" + state["sa_email"]}})
+		return true
+	}
+	if err := c.updatePolicy("proj-1", false, add); err == nil || n != 0 {
+		t.Fatalf("removal path must not wait: err=%v sleeps=%d", err, n)
 	}
 }

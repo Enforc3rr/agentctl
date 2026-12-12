@@ -24,6 +24,8 @@ type Kube struct {
 	tokSeq  int
 	// SATokens maps issued ServiceAccount tokens to "ns/name".
 	SATokens map[string]string
+	// EmptyToken makes TokenRequest answer success with no token.
+	EmptyToken bool
 }
 
 // NewKube returns a fake cluster with namespace default and ClusterRoles view, edit, admin.
@@ -195,6 +197,9 @@ func (k *Kube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		k.tokSeq++
 		tok := fmt.Sprintf("fake-sa-token-%s-%s-%d", seg[3], seg[5], k.tokSeq)
 		k.SATokens[tok] = seg[3] + "/" + seg[5]
+		if k.EmptyToken {
+			tok = ""
+		}
 		w.WriteHeader(201)
 		writeJSON(w, map[string]any{"kind": "TokenRequest", "apiVersion": "authentication.k8s.io/v1", "status": map[string]any{
 			"token": tok, "expirationTimestamp": time.Now().Add(time.Duration(req.Spec.ExpirationSeconds) * time.Second).UTC().Format(time.RFC3339)}})
