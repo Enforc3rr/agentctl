@@ -280,6 +280,7 @@ func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
 	if removed {
 		_ = os.RemoveAll(a.WS.LocalPath("agents", agentID))
 		a.revokeControl(agentID)
+		_ = a.ChatStore().Remove(agentID)
 	}
 	return warnings, failure
 }

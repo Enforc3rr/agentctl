@@ -21,7 +21,8 @@ func serveCmd() *cobra.Command {
 		Use:   "serve",
 		Short: "Run the control server that agents clock in to",
 		Long: `Listens on a Unix socket in the workspace's .agentctl folder (control.sock,
-mode 0600) and records the heartbeats that agents send with 'agentctl heartbeat'.
+mode 0600), records the heartbeats that agents send with 'agentctl heartbeat' and
+carries chat messages between you and your agents ('agentctl chat').
 Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -47,6 +48,16 @@ Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.`,
 			if err != nil {
 				return err
 			}
+			// The operator token lets `agentctl chat` and the TUI talk to
+			// agents; only its hash stays in memory and the file goes away
+			// with the server.
+			opTok, err := control.NewOperatorToken(a.OperatorTokenPath())
+			if err != nil {
+				ln.Close()
+				return err
+			}
+			defer os.Remove(a.OperatorTokenPath())
+			srv.EnableChat(a.ChatStore(), control.HashToken(opTok), a.ResolveAgentID)
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			fmt.Fprintf(cmd.ErrOrStderr(), "agentctl serve: listening on %s\n", srv.Socket)

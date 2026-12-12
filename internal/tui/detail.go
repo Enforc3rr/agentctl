@@ -87,6 +87,9 @@ func (m *Model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.screen = scrAgents
 		return m, nil
 	}
+	if m.chat.open {
+		return m.chatKey(k)
+	}
 	if p := m.detail.picker; p != nil {
 		switch k.String() {
 		case "esc", "q":
@@ -129,6 +132,8 @@ func (m *Model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.detail.cursor < len(roles)-1 {
 			m.detail.cursor++
 		}
+	case "c":
+		return m, m.openChat(ag.Name, ag.ID)
 	case "r":
 		m.detail.loading = true
 		return m, tea.Batch(loadCmd(m.app), effCmd(m.app, ag.ID), m.spin.Tick)
@@ -227,6 +232,9 @@ func (m *Model) detailView() (string, string) {
 	ag := m.detailAgent()
 	if ag == nil {
 		return "agent not found", hints("esc", "back")
+	}
+	if m.chat.open {
+		return m.chatView()
 	}
 	if p := m.detail.picker; p != nil {
 		var b strings.Builder
@@ -350,5 +358,5 @@ func (m *Model) detailView() (string, string) {
 	for _, l := range lines[m.detail.offset:end] {
 		b.WriteString(l + "\n")
 	}
-	return b.String(), hints("tab", "module", "↑/↓", "role", "b", "bind", "u", "unbind", "s/x", "start/stop", "r", "refresh", "esc", "back")
+	return b.String(), hints("tab", "module", "↑/↓", "role", "b", "bind", "u", "unbind", "c", "chat", "s/x", "start/stop", "r", "refresh", "esc", "back")
 }

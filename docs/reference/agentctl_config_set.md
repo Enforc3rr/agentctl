@@ -1,6 +1,6 @@
 # agentctl config set
 
-Set a config key, e.g. modules.aws.region us-east-1 (VALUE parses as YAML)
+Set a config key, e.g. modules.aws.region us-east-1 (VALUE parses as YAML; quote ids with leading zeros inside lists or maps)
 
 ```
 agentctl config set KEY VALUE

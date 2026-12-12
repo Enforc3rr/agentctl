@@ -33,7 +33,7 @@ agentctl agents
 <- {"ok":false,"error":"unauthorized"}
 ```
 
-  `state` is `idle`, `working` or `blocked`. `task` is optional, control characters are removed and it is cut to 200 characters. The server looks requests up in a handler map keyed by `type`, so other message types (chat, in Phase 2 part 2) can be added.
+  `state` is `idle`, `working` or `blocked`. `task` is optional, control characters are removed and it is cut to 200 characters. The server looks requests up in a handler map keyed by `type`, so other message types can be added; [chat](chat.md) uses the same server and the same per-agent token.
 
 ## Environment variables
 
@@ -91,3 +91,4 @@ Each run's first heartbeat writes one `agent.clockin` entry (actor `agent:NAME`,
 - Docker agents get no control variables yet. A container cannot reach a host Unix socket without a bind mount that breaks when `serve` restarts (and does not work on Docker Desktop), and a TCP listener needs TLS. Planned: TCP with TLS for Docker and remote agents.
 - `agentctl refresh` keeps the token file but does not rotate the token: a running process cannot get a new `AGENTCTL_AGENT_TOKEN`, so rotating would break agents that read the variable. A new token is made on every `agent start`. Planned: rotation once agents are expected to read the file.
 - The "went silent" audit entry is not written.
+- Chat shares this server and its limits; see [chat](chat.md).

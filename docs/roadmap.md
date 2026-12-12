@@ -14,11 +14,11 @@
 - Reverse lookup: which roles and agents hold a permission (`agentctl who`)
 - Drift detection (`agentctl sync --check`) and a setup check (`agentctl doctor`)
 
-## Phase 2: clock-in and chat
+## Phase 2: clock-in and chat (done for local agents)
 
 Phase 2 makes agents report to agentctl and lets you talk to them.
 
-### Clock-in (heartbeats): first part done
+### Clock-in (heartbeats): done for local agents
 
 Shipped: `agentctl serve` (Unix socket), per-agent tokens, `agentctl heartbeat`, the per-machine heartbeat store, the ACTIVITY column and TUI display, and the first clock-in audit entry. See [clock-in](clock-in.md). Still to do: TCP with TLS for Docker and remote agents, token rotation on `refresh`, and a "went silent" audit event.
 
@@ -36,11 +36,17 @@ The pieces Phase 1 already puts in place for this:
 - Every agent has a private credentials folder (`AGENTCTL_CREDENTIALS_DIR`, mounted read-only at `/run/agentctl` in Docker) where the control token will go.
 - `agentctl refresh` already rewrites credentials under running agents, so rotating the control token follows the same path.
 
-### Chat
+### Chat: done for local agents
 
-- The same control channel carries messages both ways. From the TUI, open an agent and press a key to get a conversation pane; from the command line, `agentctl chat <agent>`.
-- For Claude Code agents, a wrapper passes messages to the session and streams replies back. Other agents implement a small message protocol (newline-delimited JSON over the control connection), with a reference client in Go and Python.
-- Conversations are stored per machine, not in the shared state.
+Shipped: `agentctl chat AGENT` (interactive, or `-m` with `--wait` for scripts), `agentctl inbox` and `agentctl reply` for agents, the `c` conversation pane in the TUI, per-machine conversation files under `.agentctl/chat/`, an operator token for the operator side, and reference clients in Python, Go and a Claude Code wrapper in `examples/chat/`. See [chat](chat.md).
+
+Follow-ups:
+
+- TCP with TLS, so Docker and remote agents can chat (shared with clock-in).
+- Unread-reply marker in the agents list and the TUI.
+- A better Claude Code bridge: streaming replies, a per-conversation session id instead of `--continue`, and tool approvals from the chat.
+- Retention and size limits for conversation files; optional encryption at rest.
+- Operator token rotation without restarting `serve`.
 
 ### Also planned
 
