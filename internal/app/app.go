@@ -375,6 +375,61 @@ func (a *App) UpdateRole(name, desc string, spec map[string]any) error {
 	})
 }
 
+// EditRolePermissions adds and removes single permission ids in a role's
+// spec, validates the result and saves it. It returns the new spec and the
+// number of agents bound to the role (they need `agentctl sync`). Modules
+// without module.PermissionEditor (plugins) are refused.
+func (a *App) EditRolePermissions(roleName string, add, remove []string) (map[string]any, int, error) {
+	if len(add) == 0 && len(remove) == 0 {
+		return nil, 0, errors.New("no permissions given")
+	}
+	var spec map[string]any
+	bound := 0
+	err := a.WS.Update(func(st *model.State) error {
+		r, err := st.Role(roleName)
+		if err != nil {
+			return err
+		}
+		m, err := a.Module(r.Module)
+		if err != nil {
+			return err
+		}
+		ed, ok := m.(module.PermissionEditor)
+		if !ok {
+			return fmt.Errorf("module %s does not support role add/remove: use role update", r.Module)
+		}
+		next := r.Spec
+		if len(add) > 0 {
+			if next, err = ed.AddPermissions(next, add); err != nil {
+				return err
+			}
+		}
+		if len(remove) > 0 {
+			if next, err = ed.RemovePermissions(next, remove); err != nil {
+				return err
+			}
+		}
+		if err := m.ValidateRole(a.Env(r.Module, st), next); err != nil {
+			return fmt.Errorf("invalid %s role spec: %w", r.Module, err)
+		}
+		r.Spec = next
+		spec, bound = next, len(st.BindingsForRole(r.ID))
+		var parts []string
+		for _, id := range add {
+			parts = append(parts, "+"+id)
+		}
+		for _, id := range remove {
+			parts = append(parts, "-"+id)
+		}
+		st.Log(a.Actor(), "role.update", roleName, strings.Join(parts, ","))
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return spec, bound, nil
+}
+
 // DeleteRole removes a role that has no bindings.
 func (a *App) DeleteRole(name string) error {
 	return a.WS.Update(func(st *model.State) error {

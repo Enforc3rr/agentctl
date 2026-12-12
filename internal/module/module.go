@@ -98,6 +98,38 @@ type PermissionRefs interface {
 	RolePermissions(spec map[string]any) []string
 }
 
+// PermissionEditor is an optional interface: a module that implements it can
+// add or remove single permission ids in a role spec (`agentctl role add` and
+// `role remove`) without the caller rewriting the whole spec. Both methods
+// return a new spec and leave the input untouched. Adding an id that is
+// already there is a no-op; removing one that is absent is an error naming
+// it. The ids are the ones RolePermissions reports. Plugins do not implement it.
+type PermissionEditor interface {
+	AddPermissions(spec map[string]any, ids []string) (map[string]any, error)
+	RemovePermissions(spec map[string]any, ids []string) (map[string]any, error)
+}
+
+// UsageItem is one granted permission and when it was last used.
+type UsageItem struct {
+	Permission string     `json:"permission"`
+	LastUsed   *time.Time `json:"last_used,omitempty"`
+	Used       bool       `json:"used"`
+	Detail     string     `json:"detail,omitempty"`
+}
+
+// Usage is a module's report of which granted permissions were used.
+type Usage struct {
+	Items []UsageItem `json:"items"`
+	Note  string      `json:"note,omitempty"` // tracking limits, data lag
+}
+
+// UsageReporter is an optional interface for `agentctl unused`: Usage reports
+// when the permissions of one binding were last used. Plugins do not
+// implement it.
+type UsageReporter interface {
+	Usage(env *Env, t Target) (*Usage, error)
+}
+
 // Checker is an optional interface for `agentctl doctor`: Check makes the
 // cheapest authenticated read the module can, to prove its config and
 // credentials work. It returns a short detail for the report (never a
@@ -282,4 +314,74 @@ func fnv32(s string) uint32 {
 		h *= 16777619
 	}
 	return h
+}
+
+// --- helpers for PermissionEditor implementations ---
+
+// CopySpec returns a shallow copy of a spec.
+func CopySpec(spec map[string]any) map[string]any {
+	out := make(map[string]any, len(spec)+1)
+	for k, v := range spec {
+		out[k] = v
+	}
+	return out
+}
+
+// AddToList appends the ids that are not in list yet, keeping the order and
+// dropping duplicates.
+func AddToList(list, ids []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range append(append([]string{}, list...), ids...) {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// RemoveFromList drops the ids from list. It also returns the ids that were
+// not in list.
+func RemoveFromList(list, ids []string) (out, missing []string) {
+	drop := map[string]bool{}
+	for _, id := range ids {
+		drop[id] = true
+	}
+	found := map[string]bool{}
+	for _, x := range list {
+		if drop[x] {
+			found[x] = true
+			continue
+		}
+		out = append(out, x)
+	}
+	for _, id := range ids {
+		if !found[id] {
+			missing = append(missing, id)
+		}
+	}
+	return out, missing
+}
+
+// NotInRole is the error for removing ids the role does not have.
+func NotInRole(missing []string) error {
+	if len(missing) == 1 {
+		return fmt.Errorf("%s is not in this role", missing[0])
+	}
+	return fmt.Errorf("%s are not in this role", strings.Join(missing, ", "))
+}
+
+// SetList stores list under key as []any (the shape specs have after YAML
+// decoding), or deletes the key when list is empty.
+func SetList(spec map[string]any, key string, list []string) {
+	if len(list) == 0 {
+		delete(spec, key)
+		return
+	}
+	v := make([]any, len(list))
+	for i, x := range list {
+		v[i] = x
+	}
+	spec[key] = v
 }

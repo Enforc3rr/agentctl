@@ -1,0 +1,162 @@
+package cli
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Enforc3rr/agentctl/internal/module"
+)
+
+func (cliFake) AddPermissions(spec map[string]any, ids []string) (map[string]any, error) {
+	out := module.CopySpec(spec)
+	module.SetList(out, "perms", module.AddToList(module.StrList(spec, "perms"), ids))
+	return out, nil
+}
+
+func (cliFake) RemovePermissions(spec map[string]any, ids []string) (map[string]any, error) {
+	left, missing := module.RemoveFromList(module.StrList(spec, "perms"), ids)
+	if len(missing) > 0 {
+		return nil, module.NotInRole(missing)
+	}
+	out := module.CopySpec(spec)
+	module.SetList(out, "perms", left)
+	return out, nil
+}
+
+var cliFakeUsage *module.Usage
+
+func (cliFake) Usage(*module.Env, module.Target) (*module.Usage, error) { return cliFakeUsage, nil }
+
+// cliPlain has none of the optional interfaces, like a plugin.
+type cliPlain struct{}
+
+func init() { module.Register(cliPlain{}) }
+
+func (cliPlain) Info() module.Info                                        { return module.Info{Name: "cliplain"} }
+func (cliPlain) ValidateRole(*module.Env, map[string]any) error           { return nil }
+func (cliPlain) Catalog(*module.Env, string) ([]module.Permission, error) { return nil, nil }
+func (cliPlain) Bind(e *module.Env, t module.Target, dry bool) ([]module.Change, map[string]string, error) {
+	return cliFake{}.Bind(e, t, dry)
+}
+func (cliPlain) Unbind(e *module.Env, t module.Target, dry bool) ([]module.Change, error) {
+	return cliFake{}.Unbind(e, t, dry)
+}
+func (cliPlain) Credentials(e *module.Env, t module.Target) (*module.Credentials, error) {
+	return cliFake{}.Credentials(e, t)
+}
+func (cliPlain) Effective(*module.Env, module.Target) ([]string, error) { return nil, nil }
+
+func TestRoleAddRemove(t *testing.T) {
+	setup(t)
+	for _, args := range [][]string{
+		{"agent", "create", "bot", "--runtime", "none"},
+		{"role", "create", "r1", "-m", "clifake", "--set", "perms=[read]"},
+		{"bind", "bot", "r1"},
+	} {
+		if _, _, err := run(t, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	out, _, err := run(t, "role", "add", "r1", "write")
+	if err != nil || !strings.Contains(out, "Added 1 permission(s) to r1. 1 agent(s) are bound: run `agentctl sync` to apply.") {
+		t.Fatalf("add: %q, %v", out, err)
+	}
+	out, _, _ = run(t, "role", "show", "r1")
+	if !strings.Contains(out, "- read") || !strings.Contains(out, "- write") {
+		t.Fatalf("show: %s", out)
+	}
+	// Adding again is a no-op.
+	if _, _, err := run(t, "role", "add", "r1", "write"); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = run(t, "--json", "role", "remove", "r1", "write")
+	var spec map[string]any
+	if err != nil || json.Unmarshal([]byte(out), &spec) != nil || strings.Join(module.StrList(spec, "perms"), ",") != "read" {
+		t.Fatalf("remove --json: %q, %v", out, err)
+	}
+	_, _, err = run(t, "role", "remove", "r1", "write")
+	if err == nil || !strings.Contains(err.Error(), "write is not in this role") {
+		t.Fatalf("remove absent: %v", err)
+	}
+}
+
+func TestRoleAddChecksNewIDsOnly(t *testing.T) {
+	setup(t)
+	if _, _, err := run(t, "role", "create", "r1", "-m", "clifake", "--set", "perms=[oldtypo]", "--no-check"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := run(t, "role", "add", "r1", "wirte")
+	if err == nil || !strings.Contains(err.Error(), `unknown permission "wirte" (did you mean write?)`) || !strings.Contains(err.Error(), "--no-check") {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(err.Error(), "oldtypo") {
+		t.Fatalf("checked an old id: %v", err)
+	}
+	if _, _, err := run(t, "role", "add", "r1", "wirte", "--no-check"); err != nil {
+		t.Fatalf("--no-check: %v", err)
+	}
+	if _, _, err := run(t, "role", "add", "r1", "read"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRoleAddUnsupportedModule(t *testing.T) {
+	setup(t)
+	if _, _, err := run(t, "role", "create", "p1", "-m", "cliplain", "--set", "perms=[read]"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := run(t, "role", "add", "p1", "read")
+	if err == nil || err.Error() != "module cliplain does not support role add/remove: use role update" {
+		t.Fatalf("add: %v", err)
+	}
+	_, _, err = run(t, "role", "remove", "p1", "read")
+	if err == nil || !strings.Contains(err.Error(), "does not support role add/remove") {
+		t.Fatalf("remove: %v", err)
+	}
+}
+
+func TestUnusedCommand(t *testing.T) {
+	setup(t)
+	for _, args := range [][]string{
+		{"agent", "create", "bot", "--runtime", "none"},
+		{"role", "create", "r1", "-m", "clifake", "--set", "perms=[read, write]"},
+		{"role", "create", "p1", "-m", "cliplain", "--set", "perms=[read]"},
+		{"bind", "bot", "r1"},
+		{"bind", "bot", "p1"},
+	} {
+		if _, _, err := run(t, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	recent := time.Now().Add(-time.Hour)
+	cliFakeUsage = &module.Usage{Note: "tracking note", Items: []module.UsageItem{
+		{Permission: "read", Used: true, LastUsed: &recent},
+		{Permission: "write"},
+	}}
+	defer func() { cliFakeUsage = nil }()
+	out, _, err := run(t, "unused", "bot", "--since", "30d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"clifake / r1", "Unused (not used in the last 30d):", "never        write", "Used: read (", "Consider: agentctl role remove r1 write", "Note: tracking note"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in:\n%s", want, out)
+		}
+	}
+	if i, j := strings.Index(out, "never"), strings.Index(out, "Used:"); i > j {
+		t.Fatalf("unused should come first:\n%s", out)
+	}
+	if !strings.Contains(out, "cliplain / p1\n  not supported for cliplain") {
+		t.Fatalf("plain row:\n%s", out)
+	}
+	out, _, err = run(t, "--json", "unused", "bot")
+	var reps []map[string]any
+	if err != nil || json.Unmarshal([]byte(out), &reps) != nil || len(reps) != 2 {
+		t.Fatalf("json: %q, %v", out, err)
+	}
+	if _, _, err := run(t, "unused", "bot", "--since", "soon"); err == nil {
+		t.Fatal("bad --since accepted")
+	}
+}

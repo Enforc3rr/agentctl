@@ -17,6 +17,7 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/module"
 	"github.com/Enforc3rr/agentctl/internal/workspace"
 )
 
@@ -358,4 +359,66 @@ func TestSmallWindowAndErrors(t *testing.T) {
 	// Starting a none-runtime agent fails and shows the error inline.
 	press(t, m, "s")
 	wantIn(t, m.View(), "error:")
+}
+
+// editFake is a built-in module that supports role add/remove.
+type editFake struct{}
+
+func init() { module.Register(editFake{}) }
+
+func (editFake) Info() module.Info {
+	return module.Info{Name: "tuiedit", Description: "editable test module"}
+}
+func (editFake) ValidateRole(*module.Env, map[string]any) error { return nil }
+func (editFake) Catalog(_ *module.Env, q string) ([]module.Permission, error) {
+	return module.Filter([]module.Permission{{ID: "read", Kind: "scope"}, {ID: "write", Kind: "scope"}}, q), nil
+}
+func (editFake) Bind(*module.Env, module.Target, bool) ([]module.Change, map[string]string, error) {
+	return []module.Change{{Op: "create", Resource: "res"}}, map[string]string{"r": "1"}, nil
+}
+func (editFake) Unbind(*module.Env, module.Target, bool) ([]module.Change, error) { return nil, nil }
+func (editFake) Credentials(*module.Env, module.Target) (*module.Credentials, error) {
+	return &module.Credentials{}, nil
+}
+func (editFake) Effective(*module.Env, module.Target) ([]string, error) { return nil, nil }
+func (editFake) AddPermissions(spec map[string]any, ids []string) (map[string]any, error) {
+	out := module.CopySpec(spec)
+	module.SetList(out, "perms", module.AddToList(module.StrList(spec, "perms"), ids))
+	return out, nil
+}
+func (editFake) RemovePermissions(spec map[string]any, ids []string) (map[string]any, error) {
+	return spec, nil
+}
+
+func TestCatalogAddToRole(t *testing.T) {
+	a := setup(t)
+	mustAgent(t, a, "alpha-agent", "none")
+	if _, err := a.CreateRole("te-role", "tuiedit", "", map[string]any{"perms": []any{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Bind("alpha-agent", "te-role", ""); err != nil {
+		t.Fatal(err)
+	}
+	m := start(t, a)
+	press(t, m, "c", "down", "enter") // module tuiedit
+	wantIn(t, m.View(), "Catalogue: tuiedit", "enter", "add to role")
+	press(t, m, "down", "enter") // permission "write"
+	wantIn(t, m.View(), "Add write to which role?", "te-role")
+	press(t, m, "esc") // cancel
+	wantNotIn(t, m.View(), "Add write to which role?")
+	if got := module.StrList(mustLoad(t, a).Roles[0].Spec, "perms"); len(got) != 1 {
+		t.Fatalf("esc changed the role: %v", got)
+	}
+	press(t, m, "enter", "enter")
+	wantIn(t, m.View(), "Added write to te-role: run sync to apply to 1 bound agent(s)")
+	if got := module.StrList(mustLoad(t, a).Roles[0].Spec, "perms"); strings.Join(got, ",") != "read,write" {
+		t.Fatalf("perms = %v", got)
+	}
+}
+
+func TestCatalogAddWithoutRoles(t *testing.T) {
+	a := setup(t)
+	m := start(t, a)
+	press(t, m, "c", "enter", "enter")
+	wantIn(t, m.View(), "no echo roles yet: create one with agentctl role create")
 }

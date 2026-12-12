@@ -371,6 +371,54 @@ s4_roles() {
 	out=$(ac sync -y 2>&1)
 	has "$out" "in sync" "second sync is a no-op"
 
+	# role add / remove edit single permissions without rewriting the spec.
+	out=$(ac role add gcp-bq roles/bigquery.dataEditor)
+	has "$out" "Added 1 permission(s) to gcp-bq. 2 agent(s) are bound: run \`agentctl sync\` to apply." "role add reports the bound agents"
+	out=$(ac role show gcp-bq)
+	has "$out" "roles/bigquery.dataEditor" "role show lists the added role"
+	has "$out" "roles/bigquery.dataViewer" "role add kept the existing role"
+	must_fail "role add with a typo'd permission" role add gcp-bq roles/bigquery.dataEditr
+	has "$LAST_OUT" "did you mean roles/bigquery.dataEditor" "role add suggests the right role"
+	ac role add gcp-bq roles/not.checked --no-check >/dev/null || fail "role add --no-check"
+	ac role remove gcp-bq roles/not.checked roles/bigquery.dataEditor >/dev/null || fail "role remove"
+	out=$(ac role show gcp-bq)
+	hasnt "$out" "roles/bigquery.dataEditor" "role remove dropped the role"
+	has "$out" "roles/bigquery.dataViewer" "role remove kept the other role"
+	must_fail "role remove of an absent permission" role remove gcp-bq roles/bigquery.dataEditor
+	has "$LAST_OUT" "roles/bigquery.dataEditor is not in this role" "role remove names the absent permission"
+	ac role add gh-ci contents:write issues:read >/dev/null || fail "role add github"
+	out=$(ac role show gh-ci --json)
+	jcheck "$out" 'd["role"]["spec"]["permissions"]=={"contents":"write","pull_requests":"write","issues":"read"}' "github role add replaces the level"
+	ac role remove gh-ci issues >/dev/null || fail "role remove github by name"
+	ac role add gh-ci contents:read >/dev/null || fail "restore github level"
+	must_fail "kubernetes role add of a second cluster_role" role add kube-view edit
+	has "$LAST_OUT" "remove it first" "k8s conflict tells the user to remove first"
+	must_fail "echo plugin does not support role add" role add echo-read echo:write
+	has "$LAST_OUT" "does not support role add/remove: use role update" "plugin roles are refused"
+	out=$(ac sync --check 2>&1) || fail "sync --check after role add/remove round trip: $out"
+	if [ "$AWS" = 1 ]; then
+		ac role add s3-read s3:ListBucket >/dev/null || fail "role add aws action"
+		out=$(ac role show s3-read --json)
+		jcheck "$out" '"s3:ListBucket" in d["role"]["spec"]["actions"] and "s3:GetObject" in d["role"]["spec"]["actions"]' "aws action added next to the existing one"
+		ac role remove s3-read s3:ListBucket >/dev/null || fail "role remove aws action"
+		out=$(ac role show s3-read --json)
+		jcheck "$out" 'd["role"]["spec"]["actions"]==["s3:GetObject"]' "aws action removed"
+	fi
+
+	# unused: a report, always exit 0. moto does not implement the IAM
+	# access report calls, so for AWS a clean per-binding error is expected.
+	out=$(ac unused agent-a 2>&1) || fail "unused exited non-zero: $out"
+	has "$out" "gcp / gcp-bq" "unused lists the gcp binding"
+	has "$out" "not supported for gcp" "unused: gcp is not supported"
+	if [ "$AWS" = 1 ]; then
+		has "$out" "aws / s3-read" "unused lists the aws binding"
+		has "$out" "generate service last accessed details" "unused reports the unsupported emulator call per binding"
+	fi
+	out=$(ac unused agent-a --json --since 30d) || fail "unused --json exited non-zero"
+	jcheck "$out" 'len(d)>=5 and all("module" in r and "role" in r for r in d)' "unused --json rows"
+	must_fail "unused with a bad --since" unused agent-a --since soon
+	must_fail "unused for an unknown agent" unused nobody
+
 	# Drift detection: sync --check is read-only and exits 2 on drift.
 	rc=0; out=$(ac sync --check 2>&1) || rc=$?
 	[ "$rc" = 0 ] || fail "sync --check exit $rc after sync (want 0): $out"

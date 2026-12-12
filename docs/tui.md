@@ -18,7 +18,7 @@ The first screen lists every agent with its kind, status, runtime, modules and n
 | `/` | filter by name (`esc` clears) |
 | `r` | refresh now |
 | `R` | roles screen |
-| `c` | permission catalogue |
+| `c` | permission catalogue (`enter` there adds the highlighted permission to a role) |
 | `a` | audit log |
 | `q` | quit |
 
@@ -45,6 +45,8 @@ All roles with their module and the agents bound to them. `enter` shows the role
 ## Catalogue
 
 Pick a module with `↑` `↓` and `enter`. The full permission list loads once (from the cache if there is one), and then you type to filter it live. Every word you type must appear in the permission's id, kind, title or description. The header shows how many entries match. `↑` `↓`, `pgup` and `pgdown` scroll; `esc` clears the search, and pressing it again goes back to the module list.
+
+`enter` on a permission opens a list of the existing roles of that module (`↑` `↓`, `enter` or the number, `esc` cancels). Choosing one adds the permission to the role, like `agentctl role add`, and shows `Added s3:GetObject to s3-reader: run sync to apply to 2 bound agent(s)`. If the module has no roles yet it says so; creating roles stays command-line only.
 
 ## Audit
 
