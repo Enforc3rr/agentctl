@@ -1,0 +1,269 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/cursor"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+)
+
+// field is one row of a form: a text input, or a fixed list of choices
+// cycled with ←/→.
+type field struct {
+	label, hint string
+	required    bool
+	choices     []string
+	choice      int
+	in          textinput.Model
+}
+
+// form is a vertical list of fields shown like a modal. While it is open it
+// gets every key, so letters are typed into the focused field.
+type form struct {
+	title string
+	intro []string
+	// fields are in tab order.
+	fields []*field
+	focus  int
+	// err is shown in red under the fields; values are kept after a failed submit.
+	err string
+	// busy is set while a submit runs in the background (keys are ignored but esc).
+	busy bool
+	// confirmed is the signature of the values the user was warned about
+	// (see Model.submitRole): submitting them unchanged again goes through.
+	confirmed string
+	// submit is called with valid values (required fields filled in).
+	submit func() tea.Cmd
+}
+
+func newForm(title string) *form { return &form{title: title} }
+
+// add appends a free-text field and returns it for further tweaks.
+func (f *form) add(label, placeholder, hint string, required bool) *field {
+	in := textinput.New()
+	in.Prompt = ""
+	in.Placeholder = placeholder
+	in.Cursor.SetMode(cursor.CursorStatic)
+	fl := &field{label: label, hint: hint, required: required, in: in}
+	f.fields = append(f.fields, fl)
+	if len(f.fields) == 1 {
+		fl.in.Focus()
+	}
+	return fl
+}
+
+// addChoice appends a field with fixed choices; the first is selected.
+func (f *form) addChoice(label, hint string, choices ...string) *field {
+	fl := f.add(label, "", hint, false)
+	fl.choices = choices
+	return fl
+}
+
+// value is the trimmed text of field i, or the selected choice.
+func (f *form) value(i int) string {
+	fl := f.fields[i]
+	if len(fl.choices) > 0 {
+		return fl.choices[fl.choice]
+	}
+	return strings.TrimSpace(fl.in.Value())
+}
+
+// signature identifies the current values, to tell whether they changed.
+func (f *form) signature() string {
+	var parts []string
+	for i := range f.fields {
+		parts = append(parts, f.value(i))
+	}
+	return strings.Join(parts, "\x00")
+}
+
+func (f *form) setFocus(i int) tea.Cmd {
+	if i < 0 || i >= len(f.fields) {
+		return nil
+	}
+	f.fields[f.focus].in.Blur()
+	f.focus = i
+	return f.fields[i].in.Focus()
+}
+
+// update handles a key; it returns whether the form closes and a command.
+func (f *form) update(k tea.KeyMsg) (bool, tea.Cmd) {
+	if k.String() == "esc" {
+		return true, nil
+	}
+	if f.busy {
+		return false, nil
+	}
+	fl := f.fields[f.focus]
+	switch k.String() {
+	case "tab", "down":
+		return false, f.setFocus((f.focus + 1) % len(f.fields))
+	case "shift+tab", "up":
+		return false, f.setFocus((f.focus + len(f.fields) - 1) % len(f.fields))
+	case "ctrl+s":
+		return false, f.trySubmit()
+	case "enter":
+		if f.focus == len(f.fields)-1 {
+			return false, f.trySubmit()
+		}
+		return false, f.setFocus(f.focus + 1)
+	case "left", "right":
+		if n := len(fl.choices); n > 0 {
+			if k.String() == "right" {
+				fl.choice = (fl.choice + 1) % n
+			} else {
+				fl.choice = (fl.choice + n - 1) % n
+			}
+			return false, nil
+		}
+	}
+	if len(fl.choices) > 0 {
+		return false, nil
+	}
+	var cmd tea.Cmd
+	fl.in, cmd = fl.in.Update(k)
+	return false, cmd
+}
+
+// trySubmit checks the required fields, then runs the submit callback.
+func (f *form) trySubmit() tea.Cmd {
+	for i, fl := range f.fields {
+		if fl.required && f.value(i) == "" {
+			f.err = fl.label + " is required"
+			return f.setFocus(i)
+		}
+	}
+	f.err = ""
+	return f.submit()
+}
+
+func (f *form) view(width, height int) string {
+	w := width - 4
+	if w > 90 {
+		w = 90
+	}
+	if w < 30 {
+		w = 30
+	}
+	lw := 0
+	for _, fl := range f.fields {
+		if n := lipgloss.Width(fl.label); n > lw {
+			lw = n
+		}
+	}
+	var b strings.Builder
+	b.WriteString(titleStyle.Render(f.title) + "\n")
+	for _, l := range f.intro {
+		b.WriteString(dimStyle.Render(l) + "\n")
+	}
+	if f.err != "" {
+		// Above the fields, so a short terminal never hides why saving stopped.
+		b.WriteString(errStyle.Render(f.err) + "\n")
+	}
+	b.WriteString("\n")
+	hint := f.fields[f.focus].hint
+	// Chrome: border (2), title, intro, error, blank, hint and its blank.
+	fixed := 4 + len(f.intro)
+	if f.err != "" {
+		fixed += strings.Count(f.err, "\n") + 1
+	}
+	if hint != "" {
+		fixed += 2
+	}
+	first, last := 0, len(f.fields)
+	if room := height - fixed; room < len(f.fields) {
+		win := max(1, room-2)
+		first = max(0, min(f.focus-win/2, len(f.fields)-win))
+		last = min(len(f.fields), first+win)
+	}
+	if first > 0 {
+		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↑ %d more", first)) + "\n")
+	}
+	for i := first; i < last; i++ {
+		fl := f.fields[i]
+		label := pad(fl.label, lw)
+		if fl.required {
+			label += "*"
+		} else {
+			label += " "
+		}
+		var val string
+		if len(fl.choices) > 0 {
+			val = "< " + fl.choices[fl.choice] + " >"
+		} else {
+			fl.in.Width = w - lw - 10
+			if fl.in.Width < 8 {
+				fl.in.Width = 8
+			}
+			val = fl.in.View()
+		}
+		if i == f.focus {
+			b.WriteString(selStyle.Render("> "+label) + " " + val + "\n")
+		} else {
+			b.WriteString(dimStyle.Render("  "+label) + " " + val + "\n")
+		}
+	}
+	if rest := len(f.fields) - last; rest > 0 {
+		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↓ %d more", rest)) + "\n")
+	}
+	if hint != "" {
+		b.WriteString("\n" + dimStyle.Render(hint) + "\n")
+	}
+	return modalStyle.Width(w).Render(strings.TrimRight(b.String(), "\n"))
+}
+
+var formHints = hints("tab", "next", "shift+tab", "prev", "←/→", "choose", "enter", "next / save", "ctrl+s", "save", "esc", "cancel")
+
+// splitCommand splits a command line into arguments like a minimal shell:
+// whitespace separates words; single quotes keep everything literally;
+// double quotes keep whitespace and allow \" and \\. Backslashes elsewhere
+// are literal, so Windows paths work.
+func splitCommand(s string) ([]string, error) {
+	var args []string
+	var cur strings.Builder
+	inWord := false
+	var quote rune
+	rs := []rune(s)
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		switch {
+		case quote == '\'':
+			if r == '\'' {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case quote == '"':
+			switch {
+			case r == '"':
+				quote = 0
+			case r == '\\' && i+1 < len(rs) && (rs[i+1] == '"' || rs[i+1] == '\\'):
+				i++
+				cur.WriteRune(rs[i])
+			default:
+				cur.WriteRune(r)
+			}
+		case r == '\'' || r == '"':
+			quote, inWord = r, true
+		case r == ' ' || r == '\t' || r == '\n':
+			if inWord {
+				args = append(args, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		default:
+			cur.WriteRune(r)
+			inWord = true
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("unterminated %c in command", quote)
+	}
+	if inWord {
+		args = append(args, cur.String())
+	}
+	return args, nil
+}
