@@ -934,7 +934,9 @@ func configCmd() *cobra.Command {
 					mc = map[string]any{}
 					cfg.Modules[parts[1]] = mc
 				}
-				setPath(mc, parts[2:], v)
+				if err := setPath(mc, parts[2:], v); err != nil {
+					return fmt.Errorf("%s: %w", args[0], err)
+				}
 			default:
 				return fmt.Errorf("unknown key %q (try runtime.default, runtime.docker_image, name, modules.<module>.<key>)", args[0])
 			}

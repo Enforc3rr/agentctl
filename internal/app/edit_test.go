@@ -191,3 +191,14 @@ func TestCoversService(t *testing.T) {
 		}
 	}
 }
+
+func TestSpecDiff(t *testing.T) {
+	old := map[string]any{"a": 1, "b": []any{"x"}, "c": "same"}
+	next := map[string]any{"b": []any{"x", "y"}, "c": "same", "d": true}
+	if got := specDiff(old, next); got != "~b +d -a" {
+		t.Fatalf("diff = %q", got)
+	}
+	if got := specDiff(old, old); got != "" {
+		t.Fatalf("unchanged diff = %q", got)
+	}
+}
