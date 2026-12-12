@@ -27,6 +27,7 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
   - [`agentctl creds`](agentctl_creds.md) Issue short-lived credentials for an agent
   - [`agentctl doctor`](agentctl_doctor.md) Check your identity, workspace, modules and runtimes
   - [`agentctl expire`](agentctl_expire.md) Remove bindings whose time is up and delete their cloud resources
+  - [`agentctl heartbeat`](agentctl_heartbeat.md) Clock in from inside an agent (needs agentctl serve running)
   - [`agentctl init`](agentctl_init.md) Create a workspace (agentctl.yaml + encrypted state.age)
   - [`agentctl keygen`](agentctl_keygen.md) Create your identity if missing and print your public key
   - [`agentctl module`](agentctl_module.md) List modules and see their config and role spec
@@ -51,6 +52,7 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
     - [`agentctl secret list`](agentctl_secret_list.md) List secret names (never values)
     - [`agentctl secret remove`](agentctl_secret_remove.md) Delete a secret
     - [`agentctl secret set`](agentctl_secret_set.md) Store a secret read from stdin (or typed at a hidden prompt)
+  - [`agentctl serve`](agentctl_serve.md) Run the control server that agents clock in to
   - [`agentctl sync`](agentctl_sync.md) Re-apply bindings so the cloud matches each role's current spec
   - [`agentctl team`](agentctl_team.md) Manage who can decrypt the workspace state
     - [`agentctl team add`](agentctl_team_add.md) Add a member and re-encrypt the state to them

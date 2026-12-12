@@ -6,6 +6,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
 )
@@ -14,6 +15,7 @@ import (
 type (
 	stateMsg struct {
 		st  *model.State
+		act map[string]control.Activity
 		err error
 	}
 	tickMsg time.Time
@@ -58,10 +60,12 @@ func tickCmd() tea.Cmd {
 func loadCmd(a *app.App) tea.Cmd {
 	return func() tea.Msg {
 		st, err := a.Load()
+		var act map[string]control.Activity
 		if err == nil {
 			a.RefreshStatus(st)
+			act = a.Activity(st)
 		}
-		return stateMsg{st, err}
+		return stateMsg{st, act, err}
 	}
 }
 

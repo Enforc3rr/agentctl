@@ -993,6 +993,12 @@ func configCmd() *cobra.Command {
 				cfg.Runtime.Default = s
 			case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "docker_image":
 				cfg.Runtime.DockerImage = fmt.Sprint(v)
+			case parts[0] == "clock_in" && len(parts) == 2 && parts[1] == "interval":
+				d, err := time.ParseDuration(fmt.Sprint(v))
+				if err != nil || d <= 0 {
+					return fmt.Errorf("clock_in.interval must be a duration like 30s or 1m")
+				}
+				cfg.ClockIn.Interval = fmt.Sprint(v)
 			case parts[0] == "name" && len(parts) == 1:
 				cfg.Name = fmt.Sprint(v)
 			case parts[0] == "modules" && len(parts) >= 3:
@@ -1005,7 +1011,7 @@ func configCmd() *cobra.Command {
 					return fmt.Errorf("%s: %w", args[0], err)
 				}
 			default:
-				return fmt.Errorf("unknown key %q (try runtime.default, runtime.docker_image, name, modules.<module>.<key>)", args[0])
+				return fmt.Errorf("unknown key %q (try runtime.default, runtime.docker_image, clock_in.interval, name, modules.<module>.<key>)", args[0])
 			}
 			if err := a.WS.SaveConfig(); err != nil {
 				return err

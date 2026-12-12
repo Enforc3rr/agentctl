@@ -70,7 +70,7 @@ Run with no arguments in a terminal to open the interactive TUI.`,
 		initCmd(), keygenCmd(), whoamiCmd(), teamCmd(),
 		agentCmd(), agentsAlias(), roleCmd(), bindCmd(), unbindCmd(), expireCmd(), permsCmd(), whoCmd(), unusedCmd(),
 		catalogCmd(), credsCmd(), runCmd(), refreshCmd(), moduleCmd(), orphanCmd(),
-		secretCmd(), auditCmd(), configCmd(), syncCmd(), doctorCmd(), tuiCmd(), versionCmd(),
+		secretCmd(), auditCmd(), configCmd(), syncCmd(), doctorCmd(), tuiCmd(), serveCmd(), heartbeatCmd(), versionCmd(),
 	)
 	return root
 }
