@@ -36,6 +36,8 @@ func (m *Model) rolesKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		m.roles.showSpec = !m.roles.showSpec
+	case "n":
+		return m, m.startBusy("loading modules…", roleModulesCmd(m.app))
 	case "r":
 		return m, loadCmd(m.app)
 	}
@@ -43,12 +45,12 @@ func (m *Model) rolesKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) rolesView() (string, string) {
-	foot := hints("↑/↓", "move", "enter", "spec", "esc", "back")
+	foot := hints("↑/↓", "move", "enter", "spec", "n", "new role", "esc", "back")
 	if m.st == nil {
 		return "loading…", foot
 	}
 	if len(m.st.Roles) == 0 {
-		return "No roles yet.\n\n" + dimStyle.Render("Create one with: agentctl role create <name> -m aws|gcp|github|kubernetes ..."), foot
+		return "No roles yet.\n\n" + dimStyle.Render("Press n to create one, or run: agentctl role create <name> -m aws|gcp|github|kubernetes ..."), foot
 	}
 	header := []string{"NAME", "MODULE", "AGENTS", "DESCRIPTION"}
 	var rows [][]string

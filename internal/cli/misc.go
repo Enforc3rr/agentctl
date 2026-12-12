@@ -914,7 +914,7 @@ func configCmd() *cobra.Command {
 			if err := yaml.Unmarshal([]byte(args[1]), &v); err != nil || v == nil {
 				v = args[1]
 			}
-			v = normalize(v)
+			v = app.NormalizeSpec(v)
 			parts := strings.Split(args[0], ".")
 			cfg := a.WS.Config
 			switch {

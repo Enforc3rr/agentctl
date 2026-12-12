@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -22,6 +23,9 @@ type modal struct {
 	cursor int
 	// list shows the options one per line (for pickers with many entries).
 	list bool
+	// top is the first visible option of a list; page is the window size of
+	// the last render (for pgup/pgdown).
+	top, page int
 }
 
 // update handles a key; it returns whether the modal closes and the command to run.
@@ -43,6 +47,26 @@ func (md *modal) update(k tea.KeyMsg) (bool, tea.Cmd) {
 			md.cursor++
 		}
 		return false, nil
+	case "pgup", "pgdown":
+		if md.list {
+			step := md.page
+			if step < 1 {
+				step = 10
+			}
+			if k.String() == "pgup" {
+				step = -step
+			}
+			md.cursor = max(0, min(len(md.opts)-1, md.cursor+step))
+		}
+		return false, nil
+	case "home", "end":
+		if md.list {
+			md.cursor = 0
+			if k.String() == "end" {
+				md.cursor = max(0, len(md.opts)-1)
+			}
+		}
+		return false, nil
 	case "esc", "ctrl+c":
 		return true, nil
 	case "enter":
@@ -58,7 +82,8 @@ func (md *modal) pick(i int) tea.Cmd {
 	return md.opts[i].run()
 }
 
-func (md *modal) view(width int) string {
+// view renders the modal; height is the room available, used to window a list.
+func (md *modal) view(width, height int) string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render(md.title) + "\n\n")
 	for _, l := range md.body {
@@ -67,30 +92,58 @@ func (md *modal) view(width int) string {
 	if len(md.body) > 0 {
 		b.WriteString("\n")
 	}
+	w := min(max(width-4, 30), 90)
 	var opts []string
 	for i, o := range md.opts {
 		s := "[" + o.key + "] " + o.label
 		if o.key == "" {
 			s = "    " + o.label
 		}
+		prefix := "  "
 		if i == md.cursor {
-			s = selStyle.Render("> " + s)
+			prefix = "> "
+		}
+		s = prefix + s
+		if md.list {
+			// One line per option, so the scroll window counts lines right.
+			s = trunc(s, w-2) // padding is inside the width
+		}
+		if i == md.cursor {
+			s = selStyle.Render(s)
 		} else {
-			s = dimStyle.Render("  " + s)
+			s = dimStyle.Render(s)
 		}
 		opts = append(opts, s)
 	}
 	if md.list {
+		// Chrome: border (2), title and blank (2), body and its blank.
+		room := height - 4 - len(md.body)
+		if len(md.body) > 0 {
+			room--
+		}
+		md.page = max(1, room-2)
+		if len(opts) > room {
+			win := max(1, room-2) // two lines for the "more" markers
+			if md.cursor < md.top {
+				md.top = md.cursor
+			}
+			if md.cursor >= md.top+win {
+				md.top = md.cursor - win + 1
+			}
+			md.top = max(0, min(md.top, len(opts)-win))
+			var lines []string
+			if md.top > 0 {
+				lines = append(lines, dimStyle.Render(fmt.Sprintf("  ↑ %d more", md.top)))
+			}
+			lines = append(lines, opts[md.top:md.top+win]...)
+			if rest := len(opts) - md.top - win; rest > 0 {
+				lines = append(lines, dimStyle.Render(fmt.Sprintf("  ↓ %d more", rest)))
+			}
+			opts = lines
+		}
 		b.WriteString(strings.Join(opts, "\n"))
 	} else {
 		b.WriteString(strings.Join(opts, "   "))
-	}
-	w := width - 4
-	if w > 90 {
-		w = 90
-	}
-	if w < 30 {
-		w = 30
 	}
 	return modalStyle.Width(w).Render(b.String())
 }

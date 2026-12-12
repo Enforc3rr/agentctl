@@ -234,13 +234,26 @@ func (m *Model) detailView() (string, string) {
 		if len(p.roles) == 0 {
 			b.WriteString(dimStyle.Render("No unbound roles. Create one with: agentctl role create <name> -m <module> ...") + "\n")
 		}
-		for i, r := range p.roles {
+		// Keep the cursor visible when there are more roles than lines.
+		first, last := 0, len(p.roles)
+		if room := m.bodyHeight() - 1; last > room {
+			first = max(0, p.cursor-room+2)
+			last = min(len(p.roles), first+room-1)
+			if first > 0 {
+				b.WriteString(dimStyle.Render(fmt.Sprintf("  ↑ %d more", first)) + "\n")
+			}
+		}
+		for i := first; i < last; i++ {
+			r := p.roles[i]
 			line := pad(r.Name, 28) + "  " + pad(r.Module, 12) + "  " + dimStyle.Render(r.Description)
 			if i == p.cursor {
 				b.WriteString(selStyle.Render("> "+pad(r.Name, 28)+"  "+pad(r.Module, 12)) + "  " + dimStyle.Render(r.Description) + "\n")
 			} else {
 				b.WriteString("  " + line + "\n")
 			}
+		}
+		if last < len(p.roles) {
+			b.WriteString(dimStyle.Render(fmt.Sprintf("  ↓ %d more", len(p.roles)-last)) + "\n")
 		}
 		return b.String(), hints("enter", "plan", "esc", "cancel")
 	}

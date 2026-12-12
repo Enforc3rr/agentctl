@@ -37,6 +37,10 @@ type Model struct {
 	spin    spinner.Model
 	help    bool
 	modal   *modal
+	form    *form
+	// selectAgent / selectRole name an item to put the cursor on once the
+	// reloaded state contains it (after creating one).
+	selectAgent, selectRole string
 
 	// agents screen
 	cursor    int
@@ -109,6 +113,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			m.st = msg.st
 			m.clamp()
+			m.selectCreated()
 		}
 		return m, nil
 	case opMsg:
@@ -147,6 +152,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onUnbindPlan(msg)
 	case deletePlanMsg:
 		return m.onDeletePlan(msg)
+	case roleModulesMsg:
+		return m.onRoleModules(msg)
+	case agentCreatedMsg:
+		return m.onAgentCreated(msg)
+	case roleCheckMsg:
+		return m.onRoleCheck(msg)
+	case roleCreatedMsg:
+		return m.onRoleCreated(msg)
 	case tea.KeyMsg:
 		return m.onKey(msg)
 	}
@@ -169,6 +182,13 @@ func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		closed, cmd := m.modal.update(k)
 		if closed {
 			m.modal = nil
+		}
+		return m, cmd
+	}
+	if m.form != nil {
+		closed, cmd := m.form.update(k)
+		if closed {
+			m.form = nil
 		}
 		return m, cmd
 	}
@@ -247,8 +267,11 @@ func (m *Model) View() string {
 	default:
 		body, foot = m.agentsView()
 	}
+	if m.form != nil {
+		body, foot = m.form.view(m.width), formHints
+	}
 	if m.modal != nil {
-		body = m.modal.view(m.width)
+		body = m.modal.view(m.width, m.bodyHeight()+1)
 	}
 	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
 	h := m.bodyHeight() + 1
@@ -269,9 +292,11 @@ func (m *Model) View() string {
 func helpView() string {
 	rows := [][2]string{
 		{"Agents", ""},
-		{"↑/↓ j/k", "move"}, {"enter", "open agent"}, {"s / x", "start / stop agent"},
+		{"↑/↓ j/k", "move"}, {"enter", "open agent"}, {"s / x", "start / stop agent"}, {"n", "new agent (form: tab next, ctrl+s save, esc cancel)"},
 		{"d", "delete agent (asks what to do with its cloud resources)"},
 		{"/", "filter"}, {"r", "refresh"}, {"R", "roles"}, {"c", "permission catalogue"}, {"a", "audit log"},
+		{"Roles", ""},
+		{"n", "new role: pick a module, fill the form (permissions are checked against the catalogue)"}, {"enter", "show the spec"},
 		{"Catalogue", ""},
 		{"enter", "add the permission to a role of that module"},
 		{"Agent", ""},

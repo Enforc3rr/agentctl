@@ -122,6 +122,18 @@ func key(s string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyDown}
 	case "ctrl+c":
 		return tea.KeyMsg{Type: tea.KeyCtrlC}
+	case "ctrl+s":
+		return tea.KeyMsg{Type: tea.KeyCtrlS}
+	case "shift+tab":
+		return tea.KeyMsg{Type: tea.KeyShiftTab}
+	case "left":
+		return tea.KeyMsg{Type: tea.KeyLeft}
+	case "right":
+		return tea.KeyMsg{Type: tea.KeyRight}
+	case "pgdown":
+		return tea.KeyMsg{Type: tea.KeyPgDown}
+	case "end":
+		return tea.KeyMsg{Type: tea.KeyEnd}
 	}
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 }
@@ -367,8 +379,14 @@ type editFake struct{}
 func init() { module.Register(editFake{}) }
 
 func (editFake) Info() module.Info {
-	return module.Info{Name: "tuiedit", Description: "editable test module"}
+	return module.Info{Name: "tuiedit", Description: "editable test module", RoleSpec: []module.Field{
+		{Name: "perms", Type: "[]string", Required: true, Description: "what to grant", Example: "[read, write]"},
+		{Name: "ttl", Type: "int", Description: "minutes", Example: "60"},
+	}}
 }
+
+// RolePermissions makes the module take part in the new-role permission check.
+func (editFake) RolePermissions(spec map[string]any) []string   { return module.StrList(spec, "perms") }
 func (editFake) ValidateRole(*module.Env, map[string]any) error { return nil }
 func (editFake) Catalog(_ *module.Env, q string) ([]module.Permission, error) {
 	return module.Filter([]module.Permission{{ID: "read", Kind: "scope"}, {ID: "write", Kind: "scope"}}, q), nil
@@ -421,4 +439,234 @@ func TestCatalogAddWithoutRoles(t *testing.T) {
 	m := start(t, a)
 	press(t, m, "c", "enter", "enter")
 	wantIn(t, m.View(), "no echo roles yet: create one with agentctl role create")
+}
+
+func TestSplitCommand(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want []string
+		bad  bool
+	}{
+		{"", nil, false},
+		{"  sleep   30 ", []string{"sleep", "30"}, false},
+		{`python3 -c "print('a b')"`, []string{"python3", "-c", "print('a b')"}, false},
+		{`echo 'it is' "say \"hi\"" a\b`, []string{"echo", "it is", `say "hi"`, `a\b`}, false},
+		{`x "" ''`, []string{"x", "", ""}, false},
+		{`a"b c"d`, []string{"ab cd"}, false},
+		{`echo "open`, nil, true},
+		{`echo 'open`, nil, true},
+	} {
+		got, err := splitCommand(c.in)
+		if (err != nil) != c.bad {
+			t.Fatalf("%q: err = %v", c.in, err)
+		}
+		if strings.Join(got, "|") != strings.Join(c.want, "|") || len(got) != len(c.want) {
+			t.Fatalf("%q: got %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestNewAgentForm(t *testing.T) {
+	a := setup(t)
+	mustAgent(t, a, "aaa", "none")
+	m := start(t, a)
+	press(t, m, "n")
+	wantIn(t, m.View(), "New agent", "name", "runtime", "command", "image", "workdir", "kind", "description", "< default >", "ctrl+s")
+	typeText(t, m, "bot")
+	press(t, m, "tab", "right", "tab")
+	wantIn(t, m.View(), "< local >")
+	typeText(t, m, `python3 -c "print('a b')"`)
+	press(t, m, "ctrl+s")
+	wantNotIn(t, m.View(), "New agent")
+	wantIn(t, m.View(), "Created agent bot. Press enter, then b to bind a role.")
+	ag, err := mustLoad(t, a).Agent("bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ag.Runtime.Type != "local" || strings.Join(ag.Runtime.Command, "|") != "python3|-c|print('a b')" || ag.Kind != model.KindCustom {
+		t.Fatalf("agent = %+v", ag)
+	}
+	if sel := m.selectedAgent(); sel == nil || sel.Name != "bot" {
+		t.Fatalf("selected %v, want bot", sel)
+	}
+}
+
+func TestFormSwallowsGlobalKeys(t *testing.T) {
+	a := setup(t)
+	m := start(t, a)
+	press(t, m, "n")
+	typeText(t, m, "q?R")
+	if m.form == nil || m.help || m.screen != scrAgents {
+		t.Fatalf("form closed or global key fired: form=%v help=%v", m.form, m.help)
+	}
+	if got := m.form.fields[0].in.Value(); got != "q?R" {
+		t.Fatalf("typed %q", got)
+	}
+}
+
+func TestFormValidationAndCancel(t *testing.T) {
+	a := setup(t)
+	m := start(t, a)
+	press(t, m, "n", "ctrl+s")
+	wantIn(t, m.View(), "New agent", "name is required")
+	// Entered values survive a failed submit.
+	press(t, m, "tab", "tab")
+	typeText(t, m, "sleep 5")
+	press(t, m, "ctrl+s")
+	wantIn(t, m.View(), "name is required", "sleep 5")
+	press(t, m, "esc")
+	wantNotIn(t, m.View(), "New agent")
+	if n := len(mustLoad(t, a).Agents); n != 0 {
+		t.Fatalf("%d agents created", n)
+	}
+}
+
+func TestFormDuplicateAgent(t *testing.T) {
+	a := setup(t)
+	mustAgent(t, a, "dup", "none")
+	m := start(t, a)
+	press(t, m, "n")
+	typeText(t, m, "dup")
+	press(t, m, "ctrl+s")
+	wantIn(t, m.View(), "New agent", `agent "dup" already exists`)
+	if m.form == nil || m.form.fields[0].in.Value() != "dup" {
+		t.Fatal("form closed or lost its values")
+	}
+	// Enter on the last field submits too; an unterminated quote is reported.
+	press(t, m, "tab", "tab")
+	typeText(t, m, `"oops`)
+	press(t, m, "ctrl+s")
+	wantIn(t, m.View(), "unterminated")
+}
+
+// pickModule opens the new-role picker on the roles screen and chooses a module.
+func pickModule(t *testing.T, m *Model, name string) {
+	t.Helper()
+	press(t, m, "R", "n")
+	if m.modal == nil {
+		t.Fatalf("no module picker:\n%s", m.View())
+	}
+	for _, o := range m.modal.opts {
+		if strings.Contains(o.label, name+" ") || strings.HasSuffix(o.label, name) {
+			press(t, m, o.key)
+			return
+		}
+	}
+	t.Fatalf("no module %q in picker", name)
+}
+
+func TestNewRoleForm(t *testing.T) {
+	a := setup(t)
+	m := start(t, a)
+	press(t, m, "R")
+	wantIn(t, m.View(), "Press n to create one")
+	pickModule(t, m, "tuiedit")
+	wantIn(t, m.View(), "New tuiedit role", "name", "description", "perms", "ttl", "[read, write]")
+	typeText(t, m, "reader")
+	press(t, m, "tab")
+	typeText(t, m, "reads things")
+	press(t, m, "tab")
+	wantIn(t, m.View(), "[]string (required): what to grant")
+	typeText(t, m, "[read, write]")
+	press(t, m, "tab")
+	typeText(t, m, "60")
+	press(t, m, "enter") // enter on the last field submits
+	wantIn(t, m.View(), "Created tuiedit role reader. Bind it from an agent's detail screen with b.")
+	r, err := mustLoad(t, a).Role("reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Module != "tuiedit" || r.Description != "reads things" {
+		t.Fatalf("role = %+v", r)
+	}
+	if got := module.StrList(r.Spec, "perms"); strings.Join(got, ",") != "read,write" {
+		t.Fatalf("perms = %#v", r.Spec["perms"])
+	}
+	if ttl, ok := r.Spec["ttl"].(int); !ok || ttl != 60 {
+		t.Fatalf("ttl = %#v", r.Spec["ttl"])
+	}
+	if m.st.Roles[m.roles.cursor].Name != "reader" {
+		t.Fatal("new role not selected")
+	}
+	// Required spec fields are enforced by the form.
+	pickModule(t, m, "tuiedit")
+	typeText(t, m, "other")
+	press(t, m, "ctrl+s")
+	wantIn(t, m.View(), "perms is required")
+}
+
+func TestNewRoleUnknownPermission(t *testing.T) {
+	a := setup(t)
+	m := start(t, a)
+	// tuiedit has no ids that its catalogue lacks except typos.
+	pickModule(t, m, "tuiedit")
+	typeText(t, m, "typo")
+	press(t, m, "tab", "tab")
+	typeText(t, m, "[raed]")
+	press(t, m, "ctrl+s")
+	wantIn(t, m.View(), `unknown permission "raed" (did you mean read?)`, "ctrl+s again to save anyway", "New tuiedit role")
+	if n := len(mustLoad(t, a).Roles); n != 0 {
+		t.Fatalf("%d roles saved", n)
+	}
+	// Unchanged values save on the second ctrl+s.
+	press(t, m, "ctrl+s")
+	wantIn(t, m.View(), "Created tuiedit role typo.")
+	r, err := mustLoad(t, a).Role("typo")
+	if err != nil || module.StrList(r.Spec, "perms")[0] != "raed" {
+		t.Fatalf("role = %+v, %v", r, err)
+	}
+}
+
+func TestListModalScrolls(t *testing.T) {
+	md := &modal{title: "Pick", list: true}
+	for i := 1; i <= 30; i++ {
+		key := ""
+		if i <= 9 {
+			key = fmt.Sprint(i)
+		}
+		md.opts = append(md.opts, option{key, fmt.Sprintf("choice-%02d", i), nil})
+	}
+	v := md.view(80, 12)
+	wantIn(t, v, "choice-01", "↓ ")
+	wantNotIn(t, v, "choice-30", "↑ ")
+	if n := strings.Count(v, "\n") + 1; n > 12 {
+		t.Fatalf("modal has %d lines for 12", n)
+	}
+	for i := 0; i < 14; i++ {
+		md.update(key("down"))
+	}
+	v = md.view(80, 12)
+	wantIn(t, v, "choice-15", "↑ ", "↓ ", "more")
+	if n := strings.Count(v, "\n") + 1; n > 12 {
+		t.Fatalf("modal has %d lines for 12", n)
+	}
+	md.update(tea.KeyMsg{Type: tea.KeyEnd})
+	wantIn(t, md.view(80, 12), "choice-30", "↑ ")
+	md.update(tea.KeyMsg{Type: tea.KeyPgUp})
+	if md.cursor >= 29 {
+		t.Fatalf("pgup did not move: %d", md.cursor)
+	}
+	md.update(tea.KeyMsg{Type: tea.KeyHome})
+	wantIn(t, md.view(80, 12), "choice-01")
+	// Digit shortcuts still pick.
+	md.opts[2].run = func() tea.Cmd { return tea.Quit }
+	if closed, cmd := md.update(key("3")); !closed || cmd == nil {
+		t.Fatal("digit shortcut did not pick")
+	}
+}
+
+func TestListModalTruncatesLongOptions(t *testing.T) {
+	md := &modal{title: "pick", list: true}
+	for i := 0; i < 3; i++ {
+		md.opts = append(md.opts, option{fmt.Sprint(i + 1), strings.Repeat("long description ", 20), nil})
+	}
+	out := md.view(60, 40)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	// border, title, blank, 3 options, border
+	if len(lines) != 7 {
+		t.Fatalf("got %d lines, options wrapped:\n%s", len(lines), out)
+	}
+	if !strings.Contains(out, "…") {
+		t.Fatalf("no ellipsis:\n%s", out)
+	}
 }

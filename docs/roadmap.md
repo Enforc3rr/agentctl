@@ -9,6 +9,7 @@
 - Short-lived credentials, refreshed in place for running agents
 - Searchable permission catalogue per module
 - TUI and scriptable commands with `--json`
+- Create agents and roles from the TUI
 - Audit log
 - Drift detection (`agentctl sync --check`) and a setup check (`agentctl doctor`)
 
@@ -40,7 +41,6 @@ The pieces Phase 1 already puts in place for this:
 
 ### Also planned
 
-- Create agents and roles from the TUI.
 - A database backend for teams that outgrow a single encrypted file.
 - More modules as plugins: Slack, Vault, Postgres roles, Azure.
 
