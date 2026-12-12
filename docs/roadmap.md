@@ -11,6 +11,7 @@
 - TUI and scriptable commands with `--json`
 - Create agents and roles from the TUI
 - Audit log
+- Reverse lookup: which roles and agents hold a permission (`agentctl who`)
 - Drift detection (`agentctl sync --check`) and a setup check (`agentctl doctor`)
 
 ## Phase 2: clock-in and chat

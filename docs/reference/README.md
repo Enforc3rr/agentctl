@@ -60,4 +60,5 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
   - [`agentctl unbind`](agentctl_unbind.md) Take a role away from an agent
   - [`agentctl unused`](agentctl_unused.md) Show which granted permissions an agent has not used recently
   - [`agentctl version`](agentctl_version.md) Print the version
+  - [`agentctl who`](agentctl_who.md) Show which roles grant a permission, and which agents hold those roles
   - [`agentctl whoami`](agentctl_whoami.md) Show your name, key and workspace

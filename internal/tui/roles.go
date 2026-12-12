@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"gopkg.in/yaml.v3"
@@ -41,6 +42,11 @@ func (m *Model) rolesKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.startBusy("loading modules…", roleModulesCmd(m.app))
+	case "w":
+		if m.busy != "" {
+			return m, nil
+		}
+		m.newWhoForm()
 	case "r":
 		return m, loadCmd(m.app)
 	}
@@ -48,7 +54,7 @@ func (m *Model) rolesKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) rolesView() (string, string) {
-	foot := hints("↑/↓", "move", "enter", "spec", "n", "new role", "esc", "back")
+	foot := hints("↑/↓", "move", "enter", "spec", "w", "who has…", "n", "new role", "esc", "back")
 	if m.st == nil {
 		return "loading…", foot
 	}
@@ -85,6 +91,27 @@ func (m *Model) rolesView() (string, string) {
 		spec = append(spec, "", headStyle.Render(fmt.Sprintf("spec of %s (%s)", r.Name, r.Module)))
 		for _, l := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
 			spec = append(spec, "  "+l)
+		}
+		spec = append(spec, "", headStyle.Render(fmt.Sprintf("bound agents of %s", r.Name)))
+		bound := m.st.BindingsForRole(r.ID)
+		for _, b := range bound {
+			if a := m.st.AgentByID(b.AgentID); a != nil {
+				l := "  " + a.Name
+				var notes []string
+				if exp := b.ExpiryText(time.Now()); exp != "" {
+					notes = append(notes, exp)
+				}
+				if b.Incomplete {
+					notes = append(notes, "incomplete: run `agentctl bind "+a.Name+" "+r.Name+"` again")
+				}
+				if len(notes) > 0 {
+					l += dimStyle.Render("  (" + strings.Join(notes, "; ") + ")")
+				}
+				spec = append(spec, l)
+			}
+		}
+		if len(bound) == 0 {
+			spec = append(spec, "  "+dimStyle.Render("none"))
 		}
 		visible -= len(spec)
 		if visible < 3 {
