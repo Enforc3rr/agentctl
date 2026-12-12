@@ -163,3 +163,156 @@ func TestExternalBadJSON(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// capPlugin writes a shell plugin that appends every method it is called with
+// to <dir>/calls and answers from the case body.
+func capPlugin(t *testing.T, caps string, cases string) (*External, string) {
+	t.Helper()
+	noShellOnWindows(t)
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	script := "#!/bin/sh\ncat > /dev/null\necho \"$1\" >> " + calls + "\ncase \"$1\" in\n" +
+		"info) echo '{\"info\":{\"name\":\"cap\",\"capabilities\":" + caps + "}}';;\n" + cases + "\n*) echo '{}';;\nesac\n"
+	p := filepath.Join(dir, "agentctl-module-cap")
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return NewExternal("cap", p), calls
+}
+
+func TestAsHelpersWithoutCapabilities(t *testing.T) {
+	e, calls := capPlugin(t, `[]`, "")
+	var m Module = e
+	if _, ok := AsChecker(m); ok {
+		t.Error("AsChecker true")
+	}
+	if _, ok := AsPermissionRefs(m); ok {
+		t.Error("AsPermissionRefs true")
+	}
+	if _, ok := AsPermissionEditor(m); ok {
+		t.Error("AsPermissionEditor true")
+	}
+	if _, ok := AsUsageReporter(m); ok {
+		t.Error("AsUsageReporter true")
+	}
+	if _, ok := m.(Checker); ok {
+		t.Error("*External must not implement Checker itself")
+	}
+	data, _ := os.ReadFile(calls)
+	if strings.TrimSpace(string(data)) != "info" {
+		t.Fatalf("methods called = %q, want only info", data)
+	}
+}
+
+func TestUnknownCapabilitiesIgnored(t *testing.T) {
+	e, _ := capPlugin(t, `["telepathy"]`, "")
+	if _, ok := AsChecker(e); ok || !e.HasCapability("telepathy") || e.HasCapability("check") {
+		t.Fatal("capability lookup wrong")
+	}
+}
+
+func TestAdaptersRoundTrip(t *testing.T) {
+	cases := `check) echo '{"detail":"all good"}';;
+permissions) echo '{"ids":["a","b"]}';;
+add_permissions|remove_permissions) echo '{"spec":{"perms":["x"]}}';;
+usage) echo '{"usage":{"items":[{"permission":"a","used":true},{"permission":"b","used":false}],"note":"n"}}';;`
+	e, _ := capPlugin(t, `["check","permissions","edit","usage"]`, cases)
+	env := &Env{Config: map[string]any{}}
+
+	c, ok := AsChecker(e)
+	if !ok {
+		t.Fatal("no checker")
+	}
+	if d, err := c.Check(env); err != nil || d != "all good" {
+		t.Fatalf("check = %q, %v", d, err)
+	}
+	refs, ok := AsPermissionRefs(e)
+	if !ok {
+		t.Fatal("no refs")
+	}
+	if ids := refs.RolePermissions(map[string]any{}); strings.Join(ids, ",") != "a,b" {
+		t.Fatalf("ids = %v", ids)
+	}
+	ed, ok := AsPermissionEditor(e)
+	if !ok {
+		t.Fatal("no editor")
+	}
+	in := map[string]any{"perms": []any{"y"}}
+	for _, f := range []func(map[string]any, []string) (map[string]any, error){ed.AddPermissions, ed.RemovePermissions} {
+		out, err := f(in, []string{"x"})
+		if err != nil || len(StrList(out, "perms")) != 1 || StrList(out, "perms")[0] != "x" {
+			t.Fatalf("edit = %v, %v", out, err)
+		}
+	}
+	if StrList(in, "perms")[0] != "y" {
+		t.Fatal("input spec was changed")
+	}
+	ur, ok := AsUsageReporter(e)
+	if !ok {
+		t.Fatal("no usage reporter")
+	}
+	u, err := ur.Usage(env, Target{Agent: &model.Agent{}, Role: &model.Role{}})
+	if err != nil || u.Note != "n" || len(u.Items) != 2 || !u.Items[0].Used || u.Items[1].Used {
+		t.Fatalf("usage = %+v, %v", u, err)
+	}
+}
+
+func TestAdapterErrors(t *testing.T) {
+	cases := `check|permissions|usage) echo '{"error":"boom"}';;
+add_permissions) echo '{"error":"x is not in this role"}';;
+remove_permissions) echo '{}';;`
+	e, _ := capPlugin(t, `["check","permissions","edit","usage"]`, cases)
+	c, _ := AsChecker(e)
+	if _, err := c.Check(&Env{}); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("check err = %v", err)
+	}
+	refs, _ := AsPermissionRefs(e)
+	if ids := refs.RolePermissions(nil); ids != nil {
+		t.Fatalf("ids on error = %v", ids)
+	}
+	ed, _ := AsPermissionEditor(e)
+	if _, err := ed.AddPermissions(map[string]any{}, []string{"x"}); err == nil || !strings.Contains(err.Error(), "not in this role") {
+		t.Fatalf("add err = %v", err)
+	}
+	if _, err := ed.RemovePermissions(map[string]any{}, []string{"x"}); err == nil || !strings.Contains(err.Error(), "returned no spec") {
+		t.Fatalf("remove err = %v", err)
+	}
+	ur, _ := AsUsageReporter(e)
+	if _, err := ur.Usage(&Env{}, Target{}); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("usage err = %v", err)
+	}
+}
+
+func TestUsageNilIsError(t *testing.T) {
+	e, _ := capPlugin(t, `["usage"]`, "")
+	ur, _ := AsUsageReporter(e)
+	if _, err := ur.Usage(&Env{}, Target{}); err == nil || !strings.Contains(err.Error(), "no usage") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEchoExampleCapabilities(t *testing.T) {
+	dir := echoPlugin(t)
+	e := NewExternal("echo", filepath.Join(dir, "agentctl-module-echo"))
+	c, ok := AsChecker(e)
+	if !ok {
+		t.Fatal("echo declares check")
+	}
+	if d, err := c.Check(&Env{Config: map[string]any{"endpoint": "http://e"}}); err != nil || d != "echo endpoint http://e" {
+		t.Fatalf("check = %q, %v", d, err)
+	}
+	ed, _ := AsPermissionEditor(e)
+	spec := map[string]any{"scopes": []any{"echo:read"}}
+	out, err := ed.AddPermissions(spec, []string{"echo:read", "echo:write"})
+	if err != nil || strings.Join(StrList(out, "scopes"), ",") != "echo:read,echo:write" {
+		t.Fatalf("add = %v, %v", out, err)
+	}
+	if _, err := ed.RemovePermissions(spec, []string{"echo:admin"}); err == nil || !strings.Contains(err.Error(), "echo:admin") {
+		t.Fatalf("remove absent: %v", err)
+	}
+	ur, _ := AsUsageReporter(e)
+	u, err := ur.Usage(&Env{}, Target{Agent: &model.Agent{}, Role: &model.Role{Spec: map[string]any{"scopes": []any{"echo:read", "channels:list"}}}})
+	if err != nil || len(u.Items) != 2 || !u.Items[0].Used || u.Items[0].LastUsed == nil || u.Items[1].Used {
+		t.Fatalf("usage = %+v, %v", u, err)
+	}
+}

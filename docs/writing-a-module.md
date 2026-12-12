@@ -73,9 +73,10 @@ Every request has the same shape. Fields that don't apply to a method are left o
 | `protocol` | always `1` for now. Refuse versions you don't know |
 | `method` | same as the first argument |
 | `config` | `modules.<name>` from `agentctl.yaml` |
-| `spec` | the role spec, for `validate` only |
+| `spec` | the role spec, for `validate`, `permissions`, `add_permissions` and `remove_permissions` |
+| `ids` | the permission ids to add or remove, for `add_permissions` and `remove_permissions` |
 | `query` | the search text, for `catalog` only |
-| `target` | the agent, the role and the binding state, for `bind`, `unbind`, `credentials` and `effective` |
+| `target` | the agent, the role and the binding state, for `bind`, `unbind`, `credentials`, `effective` and `usage` |
 | `target.state` | what your `bind` returned earlier. Empty on a first bind. On `--adopt` it is the orphan's state from a different agent |
 | `dry_run` | for `bind` and `unbind`: plan only, change nothing |
 | `secrets` | the agentctl secrets named in `config.secrets`, decrypted. Store keys with `agentctl secret set <name>` and list the names in your config |
@@ -91,7 +92,11 @@ Every request has the same shape. Fields that don't apply to a method are left o
   "changes": [ ],
   "state": { },
   "credentials": { },
-  "effective": [ ]
+  "effective": [ ],
+  "detail": "",
+  "ids": [ ],
+  "spec": { },
+  "usage": { }
 }
 ```
 
@@ -117,6 +122,12 @@ Describe the module. Called by `module list` and `module info`.
 ```
 
 The name agentctl uses always comes from the file name, whatever `info.name` says.
+
+`capabilities` is optional. It lists the extra methods the plugin implements: `check`, `permissions`, `edit` (both `add_permissions` and `remove_permissions`) and `usage`, each described under [Optional methods](#optional-methods). agentctl calls an optional method only if the plugin declares it, and ignores values it doesn't know, so a plugin without the field keeps working as before. `agentctl module info NAME` ends with a `Supports:` line naming what the module's capabilities turn on, for built-in modules and plugins alike. In `module info --json`, `capabilities` is what agentctl will actually use: the declared values it knows, or for built-in modules the interfaces they implement.
+
+```json
+{"info": {"name": "echo", "capabilities": ["check", "permissions", "edit", "usage"]}}
+```
 
 ### validate
 
@@ -189,11 +200,53 @@ Return human-readable lines describing what the agent can do through this bindin
 {"effective": ["echo:read (token tok-1a2b3c)"]}
 ```
 
+## Optional methods
+
+These are the plugin side of the optional interfaces built-in modules implement (`Checker`, `PermissionRefs`, `PermissionEditor`, `UsageReporter` in `internal/module/module.go`). Declare the capability in `info` to turn each on. They are an additive part of protocol version 1.
+
+### check
+
+Capability `check`. Make the cheapest authenticated read the provider offers to prove `config` and `secrets` work, and return a short detail for `agentctl doctor` (never a secret), or an error. `doctor` gives it 10 seconds.
+
+```json
+{"detail": "echo endpoint https://echo.example.com"}
+```
+
+### permissions
+
+Capability `permissions`. The request has `spec`; return the permission ids in it, the ones that should exist in your `catalog`. agentctl checks them when a role is created or updated and suggests the closest name for a typo. The request has no `config` or secrets, and if the call fails the check is skipped.
+
+```json
+{"ids": ["echo:read", "channels:list"]}
+```
+
+### add_permissions and remove_permissions
+
+Capability `edit`. For `agentctl role add` / `remove`. The request has `spec` and `ids`; return the new spec with those ids added or removed, built the same way `permissions` reads it. Return the whole spec, not a diff, and never an empty one (agentctl treats a missing or empty `spec` as an error). Adding an id that is already there is a no-op. Removing an id that is absent must be an error naming it. `permissions`, `add_permissions` and `remove_permissions` must be pure functions of the request: agentctl may call them more than once for one command (for example to find which ids are new before checking them against the catalogue), and sends them no config or secrets. Roles of plugins without this capability get `module X does not support role add/remove: use role update`.
+
+```json
+{"spec": {"scopes": ["echo:read", "echo:write"]}}
+```
+
+### usage
+
+Capability `usage`. For `agentctl unused`. The request has `target`; return what the provider records about when each granted permission was last used. Only report what it really records, and use `note` for tracking limits or data lag. A missing `usage` is an error.
+
+```json
+{"usage": {
+  "items": [
+    {"permission": "echo:read", "used": true, "last_used": "2026-12-11T09:00:00Z"},
+    {"permission": "echo:admin", "used": false}
+  ],
+  "note": "usage data lags by a day"
+}}
+```
+
 ## Examples
 
 Two working plugins ship with agentctl:
 
-- [`examples/modules/agentctl-module-echo`](../examples/modules/agentctl-module-echo): Python 3, standard library only, about 120 lines. Copy it to start a new module.
+- [`examples/modules/agentctl-module-echo`](../examples/modules/agentctl-module-echo): Python 3, standard library only. It implements every optional method. Copy it to start a new module.
 - [`examples/modules/go-plugin`](../examples/modules/go-plugin/main.go): a Go plugin with its own copies of the protocol types, so it doesn't import agentctl. Build it with `go build -o modules/agentctl-module-hello ./examples/modules/go-plugin`.
 
 Trying the echo plugin. Run this from your workspace folder, and replace `/path/to/agentctl` with your clone of this repository:
@@ -219,17 +272,15 @@ Plugins written in Go can import `github.com/Enforc3rr/agentctl/internal/module`
 
 ## Health check (`agentctl doctor`)
 
-Built-in modules can implement the optional `module.Checker` interface (`Check(env *Env) (detail string, err error)`): make the cheapest authenticated read the provider offers, return a short detail such as the account or project (never a secret), or the error. `agentctl doctor` calls it with a 10 second timeout. Modules without it are only checked for loading.
-
-Plugins do not take part in the check yet: the JSON protocol has no `check` method, so `doctor` only confirms that a trusted plugin answers `info`. Untrusted workspace plugins are reported and not run.
+Modules can implement the optional `module.Checker` interface (`Check(env *Env) (detail string, err error)`): make the cheapest authenticated read the provider offers, return a short detail such as the account or project (never a secret), or the error. `agentctl doctor` calls it with a 10 second timeout. A plugin takes part by declaring the `check` capability and handling the [`check`](#check) method. Without it, `doctor` only confirms that a trusted plugin answers `info`. Untrusted workspace plugins are reported and not run.
 
 ## Optional built-in interfaces
 
-Besides `module.Checker`, built-in modules (Go, in `internal/module/module.go`) can implement these. The plugin protocol has no matching methods, so plugins cannot take part in them yet.
+Besides `module.Checker`, built-in modules (Go, in `internal/module/module.go`) can implement these. Plugins take part in each through a capability and a protocol method (see [Optional methods](#optional-methods)); host code reaches them through `module.AsChecker`, `AsPermissionRefs`, `AsPermissionEditor` and `AsUsageReporter`, which only return plugins that declared the capability.
 
-- `PermissionRefs`: `RolePermissions(spec) []string` lists the permission ids in a spec, so `role create`, `update` and `add` can check them against the catalogue and suggest the closest name.
-- `PermissionEditor`: `AddPermissions(spec, ids)` and `RemovePermissions(spec, ids)` return a new spec (never change the input) for `agentctl role add` / `remove` and the TUI's "add to role". Use the same ids `RolePermissions` reports. Adding an id that is already there is a no-op; removing one that is absent must be an error naming it. Roles of modules without it get `module X does not support role add/remove: use role update`.
-- `UsageReporter`: `Usage(env, target) (*Usage, error)` returns `UsageItem`s (permission, last used time, used flag) plus a `Note` about tracking limits, for `agentctl unused`. Only report what the provider really records. Modules without it print `not supported for <module>`. The AWS module does it with IAM service last accessed data; GCP's IAM Recommender could do the same later.
+- `PermissionRefs` (capability `permissions`): `RolePermissions(spec) []string` lists the permission ids in a spec, so `role create`, `update` and `add` can check them against the catalogue and suggest the closest name.
+- `PermissionEditor` (capability `edit`): `AddPermissions(spec, ids)` and `RemovePermissions(spec, ids)` return a new spec (never change the input) for `agentctl role add` / `remove` and the TUI's "add to role". Use the same ids `RolePermissions` reports. Adding an id that is already there is a no-op; removing one that is absent must be an error naming it. Roles of modules without it get `module X does not support role add/remove: use role update`.
+- `UsageReporter` (capability `usage`): `Usage(env, target) (*Usage, error)` returns `UsageItem`s (permission, last used time, used flag) plus a `Note` about tracking limits, for `agentctl unused`. Only report what the provider really records. Modules without it print `not supported for <module>`. The AWS module does it with IAM service last accessed data; GCP's IAM Recommender could do the same later.
 
 ## Trusting workspace plugins
 

@@ -292,19 +292,17 @@ func probeModule(ctx context.Context, a *app.App, st *model.State, name string, 
 	defer cancel()
 	env := a.Env(name, st)
 	env.Ctx = ctx
-	var detail string
-	var err error
-	if c, ok := m.(module.Checker); ok {
-		detail, err = withTimeout(ctx, func() (string, error) { return c.Check(env) })
-	} else {
-		detail, err = withTimeout(ctx, func() (string, error) {
-			info := m.Info()
-			if strings.Contains(info.Description, "info failed:") {
-				return "", fmt.Errorf("plugin did not answer `info`: %s", info.Description)
-			}
-			return "loads (plugin: only loading is checked)", nil
-		})
-	}
+	// AsChecker runs a plugin's info, so it goes inside the timeout too.
+	detail, err := withTimeout(ctx, func() (string, error) {
+		if c, ok := module.AsChecker(m); ok {
+			return c.Check(env)
+		}
+		info := m.Info()
+		if strings.Contains(info.Description, "info failed:") {
+			return "", fmt.Errorf("plugin did not answer `info`: %s", info.Description)
+		}
+		return "loads (plugin declares no `check`: only loading is checked)", nil
+	})
 	if err != nil {
 		r.Status, r.Message = docFail, err.Error()
 		r.Hint = "check modules." + name + " in agentctl.yaml and your credentials (docs: agentctl module info " + name + ")"

@@ -12,6 +12,7 @@ module: replace the bodies of the handlers below.
 Install: put it on PATH or in <workspace>/modules/, and make it executable.
 """
 import hashlib
+import datetime
 import json
 import sys
 
@@ -39,6 +40,9 @@ def info(req):
         "config": [{"name": "endpoint", "type": "string", "description": "Echo service URL", "example": "https://echo.example.com"}],
         "role_spec": [{"name": "scopes", "type": "[]string", "required": True,
                        "description": "Scopes to grant", "example": "[echo:read, channels:list]"}],
+        # Optional methods this plugin implements. Without a capability,
+        # agentctl never calls the matching method.
+        "capabilities": ["check", "permissions", "edit", "usage"],
     }}
 
 
@@ -99,8 +103,53 @@ def effective(req):
     return {"effective": [s + " (token " + state.get("token_id", "?") + ")" for s in scopes_of(role.get("spec") or {})]}
 
 
+def check(req):
+    # A real module would make the cheapest authenticated read here.
+    endpoint = (req.get("config") or {}).get("endpoint") or "not set"
+    return {"detail": "echo endpoint " + endpoint}
+
+
+def permissions(req):
+    return {"ids": scopes_of(req.get("spec") or {})}
+
+
+def add_permissions(req):
+    spec = dict(req.get("spec") or {})
+    scopes = scopes_of(spec)
+    for i in req.get("ids") or []:
+        if i not in scopes:  # adding what is already there is a no-op
+            scopes.append(i)
+    spec["scopes"] = scopes
+    return {"spec": spec}
+
+
+def remove_permissions(req):
+    spec = dict(req.get("spec") or {})
+    scopes = scopes_of(spec)
+    ids = req.get("ids") or []
+    missing = [i for i in ids if i not in scopes]
+    if missing:
+        raise ValueError(", ".join(missing) + (" is" if len(missing) == 1 else " are") + " not in this role")
+    spec["scopes"] = [s for s in scopes if s not in ids]
+    return {"spec": spec}
+
+
+def usage(req):
+    _, role, _ = target(req)
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    items = []
+    for s in scopes_of(role.get("spec") or {}):
+        if s.startswith("echo:"):
+            items.append({"permission": s, "used": True, "last_used": now})
+        else:
+            items.append({"permission": s, "used": False})
+    return {"usage": {"items": items, "note": "fictional usage data"}}
+
+
 HANDLERS = {"info": info, "validate": validate, "catalog": catalog, "bind": bind,
-            "unbind": unbind, "credentials": credentials, "effective": effective}
+            "unbind": unbind, "credentials": credentials, "effective": effective,
+            "check": check, "permissions": permissions, "add_permissions": add_permissions,
+            "remove_permissions": remove_permissions, "usage": usage}
 
 
 def main():

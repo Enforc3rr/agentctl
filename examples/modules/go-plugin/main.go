@@ -54,6 +54,8 @@ type response struct {
 	State       map[string]string `json:"state,omitempty"`
 	Credentials map[string]any    `json:"credentials,omitempty"`
 	Effective   []string          `json:"effective,omitempty"`
+	Detail      string            `json:"detail,omitempty"`
+	IDs         []string          `json:"ids,omitempty"`
 }
 
 var catalog = []permission{
@@ -65,7 +67,8 @@ func handle(req request) (response, error) {
 	switch req.Method {
 	case "info":
 		return response{Info: map[string]any{"name": "hello", "description": "Minimal Go example plugin",
-			"role_spec": []map[string]any{{"name": "scope", "type": "string", "required": true, "description": "one of hello:greet, hello:wave"}}}}, nil
+			"capabilities": []string{"check", "permissions"},
+			"role_spec":    []map[string]any{{"name": "scope", "type": "string", "required": true, "description": "one of hello:greet, hello:wave"}}}}, nil
 	case "validate":
 		if s, _ := req.Spec["scope"].(string); !strings.HasPrefix(s, "hello:") {
 			return response{}, fmt.Errorf("spec.scope must be hello:greet or hello:wave")
@@ -73,6 +76,15 @@ func handle(req request) (response, error) {
 		return response{}, nil
 	case "catalog":
 		return response{Permissions: catalog}, nil // agentctl filters by query too
+	case "check":
+		// A real plugin would make a cheap authenticated read here.
+		return response{Detail: "hello service reachable"}, nil
+	case "permissions":
+		// The permission ids in a spec, so agentctl can check them against the catalogue.
+		if s, _ := req.Spec["scope"].(string); s != "" {
+			return response{IDs: []string{s}}, nil
+		}
+		return response{}, nil
 	}
 	if req.Target == nil {
 		return response{}, fmt.Errorf("method %q needs a target", req.Method)
