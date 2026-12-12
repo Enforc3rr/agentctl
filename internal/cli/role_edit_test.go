@@ -189,3 +189,17 @@ func TestRoleAddNoOp(t *testing.T) {
 		t.Fatalf("no-op add was audited:\n%s", audit)
 	}
 }
+
+func TestRoleUpdateUnset(t *testing.T) {
+	setup(t)
+	mustRun(t, "role", "create", "un", "-m", "clifake", "--set", "perms=read", "--set", "extra.a=1", "--set", "extra.b=2")
+	mustRun(t, "role", "update", "un", "--unset", "extra.a")
+	out, _, _ := run(t, "role", "show", "un")
+	if strings.Contains(out, "a: 1") || !strings.Contains(out, "b: 2") {
+		t.Fatalf("after unset extra.a: %s", out)
+	}
+	_, _, err := run(t, "role", "update", "un", "--unset", "nope")
+	if err == nil || !strings.Contains(err.Error(), "no such key") {
+		t.Fatalf("unset missing key err = %v", err)
+	}
+}

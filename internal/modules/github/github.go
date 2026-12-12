@@ -134,8 +134,26 @@ func contains(l []string, s string) bool {
 }
 
 func (g *GitHub) ValidateRole(env *module.Env, s map[string]any) error {
-	_, err := parseSpec(env.Config, s)
-	return err
+	sp, err := parseSpec(env.Config, s)
+	if err != nil {
+		return err
+	}
+	// A PAT carries its own permissions, so these keys would be silently
+	// ignored. Only checked here (create, update, add): roles saved before
+	// this check still bind.
+	if sp.auth == "pat" {
+		var bad, fix []string
+		for _, k := range []string{"permissions", "installation_id"} {
+			if !emptyValue(s[k]) {
+				bad = append(bad, k)
+				fix = append(fix, "--unset "+k)
+			}
+		}
+		if len(bad) > 0 {
+			return fmt.Errorf("%s: no effect on a PAT role, the token's own permissions apply. Remove (agentctl role update <role> %s) or use auth app", strings.Join(bad, " and "), strings.Join(fix, " "))
+		}
+	}
+	return nil
 }
 
 // ---------- HTTP ----------
@@ -538,4 +556,19 @@ func (g *GitHub) Check(env *module.Env) (string, error) {
 		return "", err
 	}
 	return "App " + app.Slug, nil
+}
+
+// emptyValue reports whether a spec value is absent or empty ("", {}, []).
+func emptyValue(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case string:
+		return x == ""
+	case map[string]any:
+		return len(x) == 0
+	case []any:
+		return len(x) == 0
+	}
+	return false
 }

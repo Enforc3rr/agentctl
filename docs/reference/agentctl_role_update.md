@@ -13,6 +13,7 @@ agentctl role update NAME [flags]
       --no-check             do not check permission names against the module's catalogue
       --set stringArray      change one key=value (repeatable)
   -f, --spec-file string     replace the whole spec from this file
+      --unset stringArray    remove a key, e.g. --unset permissions or --unset permissions.issues (repeatable)
 ```
 
 ## Global flags

@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
@@ -314,5 +315,25 @@ func TestEchoExampleCapabilities(t *testing.T) {
 	u, err := ur.Usage(&Env{}, Target{Agent: &model.Agent{}, Role: &model.Role{Spec: map[string]any{"scopes": []any{"echo:read", "channels:list"}}}})
 	if err != nil || len(u.Items) != 2 || !u.Items[0].Used || u.Items[0].LastUsed == nil || u.Items[1].Used {
 		t.Fatalf("usage = %+v, %v", u, err)
+	}
+}
+
+func TestInfoTimesOut(t *testing.T) {
+	noShellOnWindows(t)
+	old := infoTimeout
+	infoTimeout = 300 * time.Millisecond
+	defer func() { infoTimeout = old }()
+	p := filepath.Join(t.TempDir(), "agentctl-module-hang")
+	if err := os.WriteFile(p, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e := NewExternal("hang", p)
+	start := time.Now()
+	info := e.Info()
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("info took %s", d)
+	}
+	if e.InfoErr() == nil || !strings.Contains(info.Description, "info failed") {
+		t.Fatalf("info = %+v, err = %v", info, e.InfoErr())
 	}
 }

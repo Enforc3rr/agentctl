@@ -1,6 +1,7 @@
 package github
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -11,6 +12,9 @@ import (
 // permission already in the spec replaces the old one
 // (module.PermissionEditor).
 func (g *GitHub) AddPermissions(spec map[string]any, ids []string) (map[string]any, error) {
+	if strings.ToLower(module.Str(spec, "auth")) == "pat" {
+		return nil, errors.New("a PAT role has no permissions to add: the token's own permissions apply. Give the token more access on GitHub, or use auth app")
+	}
 	perms := module.StrMap(spec, "permissions")
 	for _, id := range ids {
 		name, level, ok := strings.Cut(id, ":")

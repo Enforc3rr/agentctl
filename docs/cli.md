@@ -39,10 +39,10 @@ Without a terminal, commands that would ask a question fail with a message namin
 |---|---|
 | `agentctl catalog MODULE [QUERY...]` | search grantable permissions (`--kind`, `--limit`, 0 for all) |
 | `agentctl role create NAME -m MODULE` | from `--set key=value` (YAML values) or `--spec-file` (`-` for stdin); permission names are checked against the catalogue (`--no-check` to skip) |
-| `agentctl role list` / `show NAME` / `update NAME` / `delete NAME` | manage roles; delete only works when nothing is bound; update checks names like create (`--no-check`) |
+| `agentctl role list` / `show NAME` / `update NAME` / `delete NAME` | manage roles; delete only works when nothing is bound; update checks names like create (`--no-check`) and `--unset KEY` (dotted paths work) removes a key |
 | `agentctl role add ROLE PERMISSION...` / `remove ROLE PERMISSION...` | add or remove single permissions without rewriting the spec (see [Editing a role's permissions](#editing-a-roles-permissions)); `add` checks new names like create (`--no-check`) |
 | `agentctl bind AGENT ROLE` | plan, confirm, apply (`--dry-run`, `--adopt ORPHAN`, `--for 4h`, `--until TIME`) |
-| `agentctl expire` | remove expired bindings and delete their resources (`--dry-run`) |
+| `agentctl expire` | remove expired bindings and delete their resources (`--dry-run`); it removes exactly the bindings it listed (by binding id, also in `--json`), so one renewed or re-created in between is left alone |
 | `agentctl unbind AGENT ROLE` | asks about resources (`--delete-resources`, `--keep-resources`) |
 | `agentctl sync` | re-apply bindings after `role update` (`--role`, `--agent` to limit) |
 | `agentctl sync --check` | report drift without changing anything; exit 2 on drift (see [Drift detection](#drift-detection)) |

@@ -132,3 +132,64 @@ func TestRebindRenewsExpiry(t *testing.T) {
 		t.Fatalf("expiry = %v", b.ExpiresAt)
 	}
 }
+
+func TestExpireMatchesBindingID(t *testing.T) {
+	a := expiryFixture(t)
+	items, err := a.ListExpired()
+	if err != nil || len(items) != 1 || items[0].BindingID == "" {
+		t.Fatalf("expired = %+v, %v", items, err)
+	}
+	// Simulate the agent being deleted and re-created with the same name and
+	// an (also expired) binding to the same role since the listing.
+	err = a.WS.Update(func(st *model.State) error {
+		ag, _ := st.Agent("xa")
+		r, _ := st.Role("xr-old")
+		st.Binding(ag.ID, r.ID).ID = model.NewID("bi")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range a.Expire(items) {
+		if it.Error != "" {
+			t.Fatal(it.Error)
+		}
+	}
+	if !fake.exists("res-xa-xr-old") {
+		t.Fatal("expire removed a binding it did not list")
+	}
+}
+
+func TestExpireWithoutBindingIDFails(t *testing.T) {
+	a := expiryFixture(t)
+	out := a.Expire([]ExpiredBinding{{Agent: "xa", Role: "xr-old"}})
+	if out[0].Error == "" {
+		t.Fatal("expire without a binding id reported success")
+	}
+	if !fake.exists("res-xa-xr-old") {
+		t.Fatal("removed without a binding id")
+	}
+}
+
+func TestUpdateRoleUnchangedSpecSkipsValidation(t *testing.T) {
+	a := newApp(t)
+	if _, err := a.CreateRole("ur", "fake", "", map[string]any{"perms": "read"}); err != nil {
+		t.Fatal(err)
+	}
+	// Make the stored spec one the module would now reject (as a newer
+	// check would), then change only the description.
+	err := a.WS.Update(func(st *model.State) error {
+		r, _ := st.Role("ur")
+		r.Spec = map[string]any{}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UpdateRole("ur", "new description", map[string]any{}); err != nil {
+		t.Fatalf("description-only update: %v", err)
+	}
+	if err := a.UpdateRole("ur", "", map[string]any{"other": 1}); err == nil {
+		t.Fatal("a changed invalid spec was accepted")
+	}
+}
