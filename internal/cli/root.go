@@ -223,15 +223,24 @@ func readSpec(file string, sets []string) (map[string]any, error) {
 			spec = map[string]any{}
 		}
 	}
+	if err := applySets(spec, sets); err != nil {
+		return nil, err
+	}
+	return app.NormalizeSpec(spec).(map[string]any), nil
+}
+
+// applySets applies --set key=value pairs to spec in place. Values parse as
+// YAML; dotted keys change one entry of a nested map.
+func applySets(spec map[string]any, sets []string) error {
 	for _, s := range sets {
 		k, v, ok := strings.Cut(s, "=")
 		if !ok || k == "" {
-			return nil, fmt.Errorf("--set wants key=value, got %q", s)
+			return fmt.Errorf("--set wants key=value, got %q", s)
 		}
 		// Values parse as YAML so lists and numbers work: --set 'actions=[s3:GetObject]'
 		setPath(spec, strings.Split(k, "."), app.ParseSpecValue(v))
 	}
-	return app.NormalizeSpec(spec).(map[string]any), nil
+	return nil
 }
 
 func setPath(m map[string]any, path []string, v any) {

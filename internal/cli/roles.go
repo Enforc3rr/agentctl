@@ -194,18 +194,19 @@ func roleUpdateCmd() *cobra.Command {
 			old, _ := deepCopy(r.Spec).(map[string]any) // --unset edits nested maps in place
 			spec := r.Spec
 			if specFile != "" {
-				spec = map[string]any{}
-			}
-			extra, err := readSpec(specFile, sets)
-			if err != nil {
-				return err
+				if spec, err = readSpec(specFile, nil); err != nil {
+					return err
+				}
 			}
 			if spec == nil {
 				spec = map[string]any{}
 			}
-			for k, v := range extra {
-				spec[k] = v
+			// Each --set changes one key in place, so --set permissions.x=y
+			// keeps the other permissions.
+			if err := applySets(spec, sets); err != nil {
+				return err
 			}
+			spec = app.NormalizeSpec(spec).(map[string]any)
 			for _, k := range unsets {
 				if !unsetPath(spec, strings.Split(k, ".")) {
 					return fmt.Errorf("--unset %s: the role's spec has no such key", k)

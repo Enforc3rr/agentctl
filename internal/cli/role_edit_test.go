@@ -203,3 +203,25 @@ func TestRoleUpdateUnset(t *testing.T) {
 		t.Fatalf("unset missing key err = %v", err)
 	}
 }
+
+func TestRoleUpdateDottedSetKeepsSiblings(t *testing.T) {
+	setup(t)
+	mustRun(t, "role", "create", "ds", "-m", "clifake", "--set", "perms=read", "--set", "extra.a=1", "--set", "extra.b=2")
+	mustRun(t, "role", "update", "ds", "--set", "extra.c=3")
+	out, _, _ := run(t, "role", "show", "ds")
+	for _, want := range []string{"a: 1", "b: 2", "c: 3"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q after dotted --set:\n%s", want, out)
+		}
+	}
+	// --set and --unset on siblings in one command.
+	mustRun(t, "role", "update", "ds", "--set", "extra.d=4", "--unset", "extra.a")
+	out, _, _ = run(t, "role", "show", "ds")
+	if strings.Contains(out, "a: 1") || !strings.Contains(out, "d: 4") || !strings.Contains(out, "b: 2") {
+		t.Fatalf("after set+unset:\n%s", out)
+	}
+	audit, _, _ := run(t, "audit")
+	if !strings.Contains(audit, "~extra") {
+		t.Fatalf("audit has no spec diff:\n%s", audit)
+	}
+}
