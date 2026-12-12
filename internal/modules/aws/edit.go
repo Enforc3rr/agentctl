@@ -19,6 +19,15 @@ func editKey(id string) (string, error) {
 	return "", fmt.Errorf("%q is neither an IAM action (service:Action) nor a managed policy ARN", id)
 }
 
+// listKey compares entries of a spec list: IAM actions are case-insensitive
+// (S3:GetObject is s3:GetObject); policy ARNs are compared exactly.
+func listKey(k string) func(string) string {
+	if k == "actions" {
+		return strings.ToLower
+	}
+	return nil
+}
+
 // split groups ids by the spec key they belong to.
 func splitIDs(ids []string) (map[string][]string, error) {
 	out := map[string][]string{}
@@ -42,7 +51,7 @@ func (m *Module) AddPermissions(spec map[string]any, ids []string) (map[string]a
 	out := module.CopySpec(spec)
 	for _, k := range []string{"managed_policies", "actions"} {
 		if len(groups[k]) > 0 {
-			module.SetList(out, k, module.AddToList(module.StrList(spec, k), groups[k]))
+			module.SetList(out, k, module.AddToListBy(module.StrList(spec, k), groups[k], listKey(k)))
 		}
 	}
 	return out, nil
@@ -61,7 +70,7 @@ func (m *Module) RemovePermissions(spec map[string]any, ids []string) (map[strin
 		if len(groups[k]) == 0 {
 			continue
 		}
-		left, miss := module.RemoveFromList(module.StrList(spec, k), groups[k])
+		left, miss := module.RemoveFromListBy(module.StrList(spec, k), groups[k], listKey(k))
 		missing = append(missing, miss...)
 		module.SetList(out, k, left)
 	}

@@ -75,6 +75,7 @@ func (a *App) UnusedPermissions(agentRef string, since time.Duration) ([]UsageRe
 		}
 		sort.SliceStable(rep.Rows, func(i, j int) bool { return rep.Rows[i].Unused && !rep.Rows[j].Unused })
 		rep.Suggest = suggestRemovals(m, r.Spec, rep.Rows)
+		rep.Note = joinNotes(rep.Note, a.reviewSuggestion(&rep, m, r.Spec, ag.Name, b.CreatedAt, cutoff))
 		out = append(out, rep)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -84,6 +85,61 @@ func (a *App) UnusedPermissions(agentRef string, since time.Duration) ([]UsageRe
 		return out[i].Role < out[j].Role
 	})
 	return out, nil
+}
+
+// reviewSuggestion withdraws suggestions that would mislead and says why:
+// a binding younger than --since hasn't had the chance to use everything; a
+// suggestion covering the whole role means the agent doesn't need the role
+// (and the role may be shared, so unbind rather than empty it); and unused
+// permissions that no id in the spec covers come from grants that can't be
+// trimmed one by one, such as managed policies.
+func (a *App) reviewSuggestion(rep *UsageReport, m module.Module, spec map[string]any, agent string, bound, cutoff time.Time) string {
+	var notes []string
+	unused := 0
+	for _, row := range rep.Rows {
+		if row.Unused {
+			unused++
+		}
+	}
+	if unused == 0 {
+		return ""
+	}
+	if bound.After(cutoff) {
+		rep.Suggest = nil
+		return "bound " + bound.UTC().Format("2006-01-02") + ", within the --since window: unused permissions may just not have been needed yet, so no removals are suggested"
+	}
+	if refs, ok := m.(module.PermissionRefs); ok && len(rep.Suggest) > 0 && len(rep.Suggest) == len(refs.RolePermissions(spec)) {
+		rep.Suggest = nil
+		notes = append(notes, "nothing in this role was used: consider `agentctl unbind "+agent+" "+rep.Role+"` instead of emptying a role other agents may share")
+	}
+	covered := 0
+	for _, row := range rep.Rows {
+		if !row.Unused {
+			continue
+		}
+		for _, id := range rep.Suggest {
+			if covers(row.Permission, id) || covers(id, row.Permission) {
+				covered++
+				break
+			}
+		}
+	}
+	if len(rep.Suggest) > 0 && covered < unused {
+		notes = append(notes, "some unused permissions come from grants that can't be trimmed one by one (e.g. managed policies): replace those with explicit actions to narrow them")
+	} else if _, canEdit := m.(module.PermissionEditor); canEdit && len(rep.Suggest) == 0 && len(notes) == 0 {
+		notes = append(notes, "the unused permissions come from grants that can't be trimmed one by one (e.g. managed policies): replace those with explicit actions to narrow them")
+	}
+	return strings.Join(notes, "; ")
+}
+
+func joinNotes(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	}
+	return a + "; " + b
 }
 
 // suggestRemovals lists the permission ids explicitly in the role's spec that

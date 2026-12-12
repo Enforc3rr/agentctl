@@ -391,8 +391,13 @@ s4_roles() {
 	jcheck "$out" 'd["role"]["spec"]["permissions"]=={"contents":"write","pull_requests":"write","issues":"read"}' "github role add replaces the level"
 	ac role remove gh-ci issues >/dev/null || fail "role remove github by name"
 	ac role add gh-ci contents:read >/dev/null || fail "restore github level"
-	must_fail "kubernetes role add of a second cluster_role" role add kube-view edit
-	has "$LAST_OUT" "remove it first" "k8s conflict tells the user to remove first"
+	# A kubernetes role binds one ClusterRole: adding one replaces it, removing the only one is refused.
+	ac role add kube-view edit >/dev/null || fail "kubernetes role add replaces the cluster_role"
+	out=$(ac --json role show kube-view)
+	jcheck "$out" 'd["role"]["spec"]["cluster_role"]=="edit"' "k8s cluster_role replaced"
+	must_fail "kubernetes role remove of the only cluster_role" role remove kube-view edit
+	has "$LAST_OUT" "only permission" "k8s remove explains the role needs a permission"
+	ac role add kube-view view >/dev/null || fail "restore k8s cluster_role"
 	must_fail "echo plugin does not support role add" role add echo-read echo:write
 	has "$LAST_OUT" "does not support role add/remove: use role update" "plugin roles are refused"
 	out=$(ac sync --check 2>&1) || fail "sync --check after role add/remove round trip: $out"

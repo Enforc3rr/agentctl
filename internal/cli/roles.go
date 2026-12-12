@@ -257,6 +257,10 @@ to bound agents. Plugin modules do not support this: use role update.`,
 				}
 			}
 			spec, n, err := a.EditRolePermissions(args[0], args[1:], nil)
+			if errors.Is(err, app.ErrNoChange) {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s already has that: nothing changed.\n", args[0])
+				return nil
+			}
 			if err != nil {
 				return err
 			}

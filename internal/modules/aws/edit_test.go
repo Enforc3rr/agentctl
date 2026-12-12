@@ -150,3 +150,22 @@ func TestUsageNeedsRoleARN(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestEditActionsCaseInsensitive(t *testing.T) {
+	m := &Module{}
+	spec := map[string]any{"account": "123456789012", "actions": []any{"s3:GetObject"}}
+	got, err := m.AddPermissions(spec, []string{"S3:GetObject", "s3:PutObject"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acts := module.StrList(got, "actions"); len(acts) != 2 || acts[0] != "s3:GetObject" {
+		t.Fatalf("duplicate by case or spelling changed: %v", acts)
+	}
+	got, err = m.RemovePermissions(got, []string{"S3:GETOBJECT"})
+	if err != nil {
+		t.Fatalf("remove with other case: %v", err)
+	}
+	if acts := module.StrList(got, "actions"); len(acts) != 1 || acts[0] != "s3:PutObject" {
+		t.Fatalf("after remove: %v", acts)
+	}
+}

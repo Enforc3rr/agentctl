@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
 )
 
@@ -136,7 +137,14 @@ func TestUnusedCommand(t *testing.T) {
 		{Permission: "write"},
 	}}
 	defer func() { cliFakeUsage = nil }()
+	// Just bound: too young to judge, so nothing is suggested.
 	out, _, err := run(t, "unused", "bot", "--since", "30d")
+	if err != nil || strings.Contains(out, "Consider:") || !strings.Contains(out, "within the --since window") {
+		t.Fatalf("young binding: %v\n%s", err, out)
+	}
+	old := time.Now().Add(-60 * 24 * time.Hour)
+	updateBindings(t, func(_ *model.State, b *model.Binding) { b.CreatedAt = old })
+	out, _, err = run(t, "unused", "bot", "--since", "30d")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,5 +166,26 @@ func TestUnusedCommand(t *testing.T) {
 	}
 	if _, _, err := run(t, "unused", "bot", "--since", "soon"); err == nil {
 		t.Fatal("bad --since accepted")
+	}
+	// Every permission unused: suggest unbinding, not emptying a shared role.
+	cliFakeUsage = &module.Usage{Items: []module.UsageItem{{Permission: "read"}, {Permission: "write"}}}
+	out, _, _ = run(t, "unused", "bot", "--since", "30d")
+	if strings.Contains(out, "Consider:") || !strings.Contains(out, "agentctl unbind bot r1") {
+		t.Fatalf("all unused:\n%s", out)
+	}
+}
+
+func TestRoleAddNoOp(t *testing.T) {
+	setup(t)
+	if _, _, err := run(t, "role", "create", "r", "-m", "clifake", "--set", "perms=[read]"); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := run(t, "role", "add", "r", "read")
+	if err != nil || !strings.Contains(out, "nothing changed") {
+		t.Fatalf("no-op add: %q, %v", out, err)
+	}
+	audit, _, _ := run(t, "audit")
+	if strings.Count(audit, "role.update") != 0 {
+		t.Fatalf("no-op add was audited:\n%s", audit)
 	}
 }

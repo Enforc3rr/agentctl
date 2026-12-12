@@ -8,8 +8,9 @@ import (
 )
 
 // AddPermissions sets the spec's cluster_role (module.PermissionEditor). A
-// role binds one ClusterRole, so a different one already set is an error.
-// Inline rules are left alone.
+// role binds exactly one ClusterRole or one set of inline rules, so adding a
+// ClusterRole replaces the current one, like a GitHub permission level.
+// Roles with inline rules are edited with `role update`.
 func (k *Kube) AddPermissions(spec map[string]any, ids []string) (map[string]any, error) {
 	if len(ids) != 1 {
 		return nil, fmt.Errorf("a kubernetes role binds exactly one cluster_role: add one at a time")
@@ -18,8 +19,8 @@ func (k *Kube) AddPermissions(spec map[string]any, ids []string) (map[string]any
 	if strings.ContainsAny(id, " :") {
 		return nil, fmt.Errorf("%q is not a ClusterRole name (verbs belong in inline rules)", id)
 	}
-	if cur := module.Str(spec, "cluster_role"); cur != "" && cur != id {
-		return nil, fmt.Errorf("this role already has cluster_role %s: remove it first with `agentctl role remove ROLE %s`", cur, cur)
+	if _, ok := spec["rules"]; ok {
+		return nil, fmt.Errorf("this role uses inline rules, which role add can't edit: use `agentctl role update ROLE --spec-file ...`")
 	}
 	out := module.CopySpec(spec)
 	out["cluster_role"] = id
@@ -38,7 +39,6 @@ func (k *Kube) RemovePermissions(spec map[string]any, ids []string) (map[string]
 	if len(missing) > 0 {
 		return nil, module.NotInRole(missing)
 	}
-	out := module.CopySpec(spec)
-	delete(out, "cluster_role")
-	return out, nil
+	// A role must grant something: its cluster_role is all it has.
+	return nil, fmt.Errorf("%s is this role's only permission: add a different one to replace it (`agentctl role add ROLE CLUSTERROLE`), or delete the role", cur)
 }

@@ -34,6 +34,9 @@ when permissions are unused.`,
 			if d <= 0 {
 				return fmt.Errorf("--since must be positive")
 			}
+			if d > 400*24*time.Hour {
+				fmt.Fprintln(cmd.ErrOrStderr(), "warning: AWS keeps at most 400 days of access data, so older use can't be seen")
+			}
 			a, err := openApp(cmd)
 			if err != nil {
 				return err
@@ -102,6 +105,7 @@ func printUsage(w io.Writer, r app.UsageReport, since string, dim bool) {
 	}
 	if len(r.Suggest) > 0 {
 		fmt.Fprintf(w, "  Consider: agentctl role remove %s %s\n", r.Role, strings.Join(r.Suggest, " "))
+		fmt.Fprintf(w, "  (this changes the role for every agent bound to it)\n")
 	}
 	if r.Note != "" {
 		fmt.Fprintf(w, "  Note: %s\n", r.Note)

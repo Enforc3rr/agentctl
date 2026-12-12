@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -379,6 +380,10 @@ func (a *App) UpdateRole(name, desc string, spec map[string]any) error {
 // spec, validates the result and saves it. It returns the new spec and the
 // number of agents bound to the role (they need `agentctl sync`). Modules
 // without module.PermissionEditor (plugins) are refused.
+// ErrNoChange is returned by EditRolePermissions when the role already has
+// what was asked; nothing is saved or audited.
+var ErrNoChange = errors.New("the role already has that: nothing changed")
+
 func (a *App) EditRolePermissions(roleName string, add, remove []string) (map[string]any, int, error) {
 	if len(add) == 0 && len(remove) == 0 {
 		return nil, 0, errors.New("no permissions given")
@@ -408,6 +413,9 @@ func (a *App) EditRolePermissions(roleName string, add, remove []string) (map[st
 			if next, err = ed.RemovePermissions(next, remove); err != nil {
 				return err
 			}
+		}
+		if reflect.DeepEqual(next, r.Spec) {
+			return ErrNoChange // aborts the update: no save, no audit entry
 		}
 		if err := m.ValidateRole(a.Env(r.Module, st), next); err != nil {
 			return fmt.Errorf("invalid %s role spec: %w", r.Module, err)

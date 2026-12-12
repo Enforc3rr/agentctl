@@ -329,12 +329,20 @@ func CopySpec(spec map[string]any) map[string]any {
 
 // AddToList appends the ids that are not in list yet, keeping the order and
 // dropping duplicates.
-func AddToList(list, ids []string) []string {
+func AddToList(list, ids []string) []string { return AddToListBy(list, ids, nil) }
+
+// AddToListBy is AddToList where two ids are the same when key gives the
+// same result (e.g. strings.ToLower for case-insensitive AWS actions). The
+// spelling already in list is kept. A nil key compares exactly.
+func AddToListBy(list, ids []string, key func(string) string) []string {
+	if key == nil {
+		key = func(s string) string { return s }
+	}
 	seen := map[string]bool{}
 	var out []string
 	for _, x := range append(append([]string{}, list...), ids...) {
-		if !seen[x] {
-			seen[x] = true
+		if !seen[key(x)] {
+			seen[key(x)] = true
 			out = append(out, x)
 		}
 	}
@@ -344,20 +352,28 @@ func AddToList(list, ids []string) []string {
 // RemoveFromList drops the ids from list. It also returns the ids that were
 // not in list.
 func RemoveFromList(list, ids []string) (out, missing []string) {
+	return RemoveFromListBy(list, ids, nil)
+}
+
+// RemoveFromListBy is RemoveFromList comparing by key (nil: exactly).
+func RemoveFromListBy(list, ids []string, key func(string) string) (out, missing []string) {
+	if key == nil {
+		key = func(s string) string { return s }
+	}
 	drop := map[string]bool{}
 	for _, id := range ids {
-		drop[id] = true
+		drop[key(id)] = true
 	}
 	found := map[string]bool{}
 	for _, x := range list {
-		if drop[x] {
-			found[x] = true
+		if drop[key(x)] {
+			found[key(x)] = true
 			continue
 		}
 		out = append(out, x)
 	}
 	for _, id := range ids {
-		if !found[id] {
+		if !found[key(id)] {
 			missing = append(missing, id)
 		}
 	}

@@ -119,7 +119,7 @@ Each id goes to the spec key the module reads it from:
 | aws | managed policy ARN | `managed_policies` |
 | gcp | `roles/...` | `roles` |
 | github | `name:level` (`remove` also takes `name`) | `permissions`; a new level replaces the old one |
-| kubernetes | ClusterRole name | `cluster_role`; only one can be set, so `add` fails if a different one is there (remove it first). Inline `rules` are never touched |
+| kubernetes | ClusterRole name | `cluster_role`. A role binds exactly one, so `add` replaces it and `remove` of the only one is refused (delete the role instead). Roles with inline `rules` are edited with `role update` |
 
 Adding something that is already there changes nothing, new ids are appended at the end, and removing something the role does not have is an error naming it. The result is validated like any spec, the change is logged as `role.update` with detail like `+s3:GetObject,-s3:ListBucket`, and, as with `role update`, bound agents get it on the next `agentctl sync`. `--json` prints the new spec. Plugin modules do not support these commands: use `role update`.
 
@@ -130,7 +130,7 @@ agentctl unused reviewer
 agentctl unused reviewer --since 30d --json
 ```
 
-For each role bound to the agent, lists the permissions that were not used within `--since` (default `90d`; `d`, `h`, `m` suffixes work like `bind --for`): never used first, then last used before the cut-off. Used permissions follow on one dimmed line. When the role's spec names the unused permissions explicitly, the last line suggests `agentctl role remove ROLE PERM...`. agentctl never invents ids: for AWS, an unused service such as `ec2` is only linked to `ec2:*` or `ec2:Action` entries in the role's `actions`, and a managed policy is never suggested. It is a report, so the exit code is 0 even when permissions are unused. A binding whose module cannot report (everything except AWS) prints `not supported for <module>`, and a failing binding prints its error without stopping the others. See [the AWS module](modules/aws.md#unused-permissions) for where the data comes from.
+For each role bound to the agent, lists the permissions that were not used within `--since` (default `90d`; `d`, `h`, `m` suffixes work like `bind --for`): never used first, then last used before the cut-off. Used permissions follow on one dimmed line. When the role's spec names the unused permissions explicitly, the last line suggests `agentctl role remove ROLE PERM...`. agentctl never invents ids: for AWS, an unused service such as `ec2` is only linked to `ec2:*` or `ec2:Action` entries in the role's `actions`, and a managed policy is never suggested. Suggestions are held back when they would mislead: a binding younger than `--since` hasn't had time to use everything, so it gets no suggestions; when nothing in a role was used, you are pointed to `agentctl unbind` instead of emptying a role other agents may share; and unused permissions that come from managed policies are named in a note, since they can't be removed one by one. Remember that `role remove` changes the role for every agent bound to it. AWS keeps 400 days of access data, so a longer `--since` prints a warning. It is a report, so the exit code is 0 even when permissions are unused. A binding whose module cannot report (everything except AWS) prints `not supported for <module>`, and a failing binding prints its error without stopping the others. See [the AWS module](modules/aws.md#unused-permissions) for where the data comes from.
 
 ### Time-boxed bindings
 

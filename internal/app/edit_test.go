@@ -136,6 +136,15 @@ func TestUnusedPermissions(t *testing.T) {
 		{Permission: "other"},
 	}}
 	fakeUsageErr = nil
+	// Backdate the bindings: a binding younger than --since gets no suggestions.
+	if err := a.WS.Update(func(st *model.State) error {
+		for _, b := range st.Bindings {
+			b.CreatedAt = time.Now().Add(-120 * 24 * time.Hour)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	reps, err := a.UnusedPermissions("ua", 90*24*time.Hour)
 	if err != nil || len(reps) != 2 {
 		t.Fatalf("reps = %+v, %v", reps, err)
@@ -155,7 +164,8 @@ func TestUnusedPermissions(t *testing.T) {
 		t.Fatalf("rows = %+v", fk.Rows)
 	}
 	// "other" is not in the spec: only "write" can be suggested.
-	if !reflect.DeepEqual(fk.Suggest, []string{"write"}) || fk.Note != "a note" {
+	// It is also covered by no spec id, so the note says why it isn't suggested.
+	if !reflect.DeepEqual(fk.Suggest, []string{"write"}) || !strings.HasPrefix(fk.Note, "a note; ") || !strings.Contains(fk.Note, "can't be trimmed") {
 		t.Fatalf("suggest = %v, note = %q", fk.Suggest, fk.Note)
 	}
 	// A failing binding is reported, not fatal.
