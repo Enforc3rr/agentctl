@@ -149,6 +149,7 @@ agentctl expire -y                                # remove it (run this from cro
 | Command | |
 |---|---|
 | `agentctl creds AGENT` | print credentials as shell exports (`--format env\|dotenv\|json`, `-m`, `--write`) |
+| | `creds --write` writes the files for the bindings that succeeded and keeps a failed role's previous files; `credentials.env` is rebuilt from the succeeded bindings only. If any binding failed it says so and exits non-zero. |
 | `agentctl run AGENT -- COMMAND...` | run one command with the agent's credentials |
 | `agentctl refresh` | re-issue credential files for running agents (`--every 15m`) |
 | `agentctl serve` | run the control server agents clock in to (Unix socket in `.agentctl/`); see [clock-in](clock-in.md) |

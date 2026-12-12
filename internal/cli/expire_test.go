@@ -49,7 +49,14 @@ func (cliFake) Unbind(_ *module.Env, _ module.Target, dry bool) ([]module.Change
 	}
 	return []module.Change{{Op: "delete", Resource: "res"}}, nil
 }
+
+// cliFakeCredErr makes cliFake fail to issue credentials.
+var cliFakeCredErr error
+
 func (cliFake) Credentials(*module.Env, module.Target) (*module.Credentials, error) {
+	if cliFakeCredErr != nil {
+		return nil, cliFakeCredErr
+	}
 	return &module.Credentials{}, nil
 }
 func (cliFake) Effective(*module.Env, module.Target) ([]string, error) { return nil, nil }
@@ -77,7 +84,7 @@ func setup(t *testing.T) {
 	}
 	t.Setenv("AGENTCTL_WORKSPACE", ws)
 	cliFakeUnbinds = 0
-	cliFakeInSync, cliFakePlanErr = false, nil
+	cliFakeInSync, cliFakePlanErr, cliFakeCredErr = false, nil, nil
 }
 
 func TestParseExpiry(t *testing.T) {

@@ -13,7 +13,6 @@ import (
 	"filippo.io/age"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
-	"gopkg.in/yaml.v3"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
@@ -51,6 +50,9 @@ audit log, encrypted with age to every team member.`,
 			if created {
 				p, _ := workspace.IdentityPath()
 				fmt.Fprintf(w, "Created your identity at %s (keep it secret, back it up).\n", p)
+			}
+			if ws.GitignoreErr != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not add %s/ to .gitignore (%v): add it by hand so credentials are never committed.\n", workspace.LocalDir, ws.GitignoreErr)
 			}
 			fmt.Fprintf(w, "Created workspace %q in %s.\nYour public key: %s\n\nNext:\n  agentctl agent create <name>\n  agentctl config set modules.aws.region us-east-1\n", ws.Config.Name, ws.Dir, ws.PublicKey())
 			return nil
@@ -411,13 +413,26 @@ access tokens, GitHub App tokens, Kubernetes service-account tokens).
 			if g.json {
 				format = "json"
 			}
-			if write {
-				fmt.Fprintf(cmd.OutOrStdout(), "Wrote credentials to %s\n", dir)
+			failed := func() error {
+				if len(is.Errors) > 0 {
+					return fmt.Errorf("%d binding(s) failed", len(is.Errors))
+				}
 				return nil
+			}
+			if write {
+				if len(is.Errors) > 0 {
+					fmt.Fprintf(cmd.OutOrStdout(), "Wrote credentials for %d of %d binding(s) to %s; failed: %s\n", is.Attempted-is.Failed, is.Attempted, dir, strings.Join(is.Errors, "; "))
+				} else {
+					fmt.Fprintf(cmd.OutOrStdout(), "Wrote credentials to %s\n", dir)
+				}
+				return failed()
 			}
 			switch format {
 			case "json":
-				return printJSON(cmd.OutOrStdout(), map[string]any{"env": env, "files": keys(is.Files), "dir": dir, "expires": is.Expires})
+				if err := printJSON(cmd.OutOrStdout(), map[string]any{"env": env, "files": keys(is.Files), "dir": dir, "expires": is.Expires}); err != nil {
+					return err
+				}
+				return failed()
 			case "dotenv":
 				for _, k := range sortedKeys(env) {
 					fmt.Fprintln(cmd.OutOrStdout(), runtime.DotenvLine(k, env[k]))
@@ -430,15 +445,12 @@ access tokens, GitHub App tokens, Kubernetes service-account tokens).
 			if is.Expires != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "# expires %s\n", is.Expires.Format(time.RFC3339))
 			}
-			if len(is.Errors) > 0 {
-				return fmt.Errorf("%d binding(s) failed", len(is.Errors))
-			}
-			return nil
+			return failed()
 		},
 	}
 	c.Flags().StringVarP(&mod, "module", "m", "", "only this module")
 	c.Flags().StringVar(&format, "format", "env", "env | dotenv | json")
-	c.Flags().BoolVar(&write, "write", false, "only write the credential files to the agent's folder")
+	c.Flags().BoolVar(&write, "write", false, "only write the credential files to the agent's folder (files of bindings that succeeded are written, a failed role's previous files are kept, exit is non-zero if any binding failed)")
 	return c
 }
 
@@ -966,7 +978,7 @@ func configCmd() *cobra.Command {
 		},
 	}, &cobra.Command{
 		Use:   "set KEY VALUE",
-		Short: "Set a config key, e.g. modules.aws.region us-east-1 (VALUE parses as YAML)",
+		Short: "Set a config key, e.g. modules.aws.region us-east-1 (VALUE parses as YAML; quote ids with leading zeros inside lists or maps)",
 		Example: `  agentctl config set runtime.default docker
   agentctl config set modules.aws.region us-east-1
   agentctl config set modules.aws.accounts '[{name: prod, id: "111111111111", admin_role_arn: "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"}]'
@@ -977,11 +989,7 @@ func configCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var v any
-			if err := yaml.Unmarshal([]byte(args[1]), &v); err != nil || v == nil {
-				v = args[1]
-			}
-			v = app.NormalizeSpec(v)
+			v := app.NormalizeSpec(app.ParseSpecValue(args[1]))
 			parts := strings.Split(args[0], ".")
 			cfg := a.WS.Config
 			switch {
