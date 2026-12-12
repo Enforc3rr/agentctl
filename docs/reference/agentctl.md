@@ -45,6 +45,7 @@ agentctl
 - [`agentctl team`](agentctl_team.md) Manage who can decrypt the workspace state
 - [`agentctl tui`](agentctl_tui.md) Open the interactive terminal UI
 - [`agentctl unbind`](agentctl_unbind.md) Take a role away from an agent
+- [`agentctl unused`](agentctl_unused.md) Show which granted permissions an agent has not used recently
 - [`agentctl version`](agentctl_version.md) Print the version
 - [`agentctl whoami`](agentctl_whoami.md) Show your name, key and workspace
 

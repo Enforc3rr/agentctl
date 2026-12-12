@@ -39,9 +39,11 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
   - [`agentctl perms`](agentctl_perms.md) Show what an agent can do, per module (AWS, GCP, GitHub, ...)
   - [`agentctl refresh`](agentctl_refresh.md) Re-issue credential files for all running agents
   - [`agentctl role`](agentctl_role.md) Reusable permission bundles that can be bound to any agent
+    - [`agentctl role add`](agentctl_role_add.md) Add permissions to a role without rewriting its spec
     - [`agentctl role create`](agentctl_role_create.md) Create a role from a spec file or --set pairs
     - [`agentctl role delete`](agentctl_role_delete.md) Delete a role that no agent is bound to
     - [`agentctl role list`](agentctl_role_list.md) List roles
+    - [`agentctl role remove`](agentctl_role_remove.md) Remove permissions from a role (then run `agentctl sync`)
     - [`agentctl role show`](agentctl_role_show.md) Show a role's spec and the agents bound to it
     - [`agentctl role update`](agentctl_role_update.md) Replace a role's spec (then run `agentctl sync` to apply it to bound agents)
   - [`agentctl run`](agentctl_run.md) Run a command locally with the agent's credentials
@@ -56,5 +58,6 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
     - [`agentctl team remove`](agentctl_team_remove.md) Remove a member and re-encrypt without them
   - [`agentctl tui`](agentctl_tui.md) Open the interactive terminal UI
   - [`agentctl unbind`](agentctl_unbind.md) Take a role away from an agent
+  - [`agentctl unused`](agentctl_unused.md) Show which granted permissions an agent has not used recently
   - [`agentctl version`](agentctl_version.md) Print the version
   - [`agentctl whoami`](agentctl_whoami.md) Show your name, key and workspace

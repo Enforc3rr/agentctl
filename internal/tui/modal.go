@@ -20,6 +20,8 @@ type modal struct {
 	body   []string
 	opts   []option
 	cursor int
+	// list shows the options one per line (for pickers with many entries).
+	list bool
 }
 
 // update handles a key; it returns whether the modal closes and the command to run.
@@ -68,6 +70,9 @@ func (md *modal) view(width int) string {
 	var opts []string
 	for i, o := range md.opts {
 		s := "[" + o.key + "] " + o.label
+		if o.key == "" {
+			s = "    " + o.label
+		}
 		if i == md.cursor {
 			s = selStyle.Render("> " + s)
 		} else {
@@ -75,7 +80,11 @@ func (md *modal) view(width int) string {
 		}
 		opts = append(opts, s)
 	}
-	b.WriteString(strings.Join(opts, "   "))
+	if md.list {
+		b.WriteString(strings.Join(opts, "\n"))
+	} else {
+		b.WriteString(strings.Join(opts, "   "))
+	}
 	w := width - 4
 	if w > 90 {
 		w = 90

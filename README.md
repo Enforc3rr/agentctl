@@ -73,7 +73,9 @@ agentctl role create s3-reader -m aws \
   --set 'managed_policies=[arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess]'
 agentctl bind reviewer s3-reader                    # shows the plan, asks, applies
 
+agentctl role add s3-reader s3:ListBucket          # tweak one permission, no spec rewrite
 agentctl perms reviewer                             # what can it do?
+agentctl unused reviewer                            # which permissions has it not used in 90 days? (AWS)
 agentctl agent start reviewer                       # fresh STS credentials, then start
 agentctl run reviewer -- aws sts get-caller-identity
 ```

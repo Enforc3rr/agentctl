@@ -272,6 +272,8 @@ func helpView() string {
 		{"↑/↓ j/k", "move"}, {"enter", "open agent"}, {"s / x", "start / stop agent"},
 		{"d", "delete agent (asks what to do with its cloud resources)"},
 		{"/", "filter"}, {"r", "refresh"}, {"R", "roles"}, {"c", "permission catalogue"}, {"a", "audit log"},
+		{"Catalogue", ""},
+		{"enter", "add the permission to a role of that module"},
 		{"Agent", ""},
 		{"tab ←/→", "switch module tab"}, {"b", "bind a role (shows the plan first)"}, {"u", "unbind the selected role"}, {"esc", "back"},
 		{"Everywhere", ""},

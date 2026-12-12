@@ -223,6 +223,14 @@ Built-in modules can implement the optional `module.Checker` interface (`Check(e
 
 Plugins do not take part in the check yet: the JSON protocol has no `check` method, so `doctor` only confirms that a trusted plugin answers `info`. Untrusted workspace plugins are reported and not run.
 
+## Optional built-in interfaces
+
+Besides `module.Checker`, built-in modules (Go, in `internal/module/module.go`) can implement these. The plugin protocol has no matching methods, so plugins cannot take part in them yet.
+
+- `PermissionRefs`: `RolePermissions(spec) []string` lists the permission ids in a spec, so `role create`, `update` and `add` can check them against the catalogue and suggest the closest name.
+- `PermissionEditor`: `AddPermissions(spec, ids)` and `RemovePermissions(spec, ids)` return a new spec (never change the input) for `agentctl role add` / `remove` and the TUI's "add to role". Use the same ids `RolePermissions` reports. Adding an id that is already there is a no-op; removing one that is absent must be an error naming it. Roles of modules without it get `module X does not support role add/remove: use role update`.
+- `UsageReporter`: `Usage(env, target) (*Usage, error)` returns `UsageItem`s (permission, last used time, used flag) plus a `Note` about tracking limits, for `agentctl unused`. Only report what the provider really records. Modules without it print `not supported for <module>`. The AWS module does it with IAM service last accessed data; GCP's IAM Recommender could do the same later.
+
 ## Trusting workspace plugins
 
 Plugins on your `PATH` run as soon as agentctl finds them. Plugins in the workspace `modules/` folder come from the shared repo, so anyone who can push could add one. agentctl lists them as `UNTRUSTED` and refuses to run them until you read the file and run:
