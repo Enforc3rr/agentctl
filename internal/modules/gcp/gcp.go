@@ -121,6 +121,24 @@ type apiError struct {
 
 func (e *apiError) Error() string { return fmt.Sprintf("gcp API %d: %s", e.Status, e.Msg) }
 
+// sleep is time.Sleep; tests replace it.
+var sleep = time.Sleep
+
+// saLagRetries bounds retries (1s+2s+3s+4s = 10s) while a new service
+// account propagates.
+const saLagRetries = 4
+
+// saNotVisible reports GCP's "service account does not exist" answer to an
+// IAM policy write that references a service account that was just created.
+func saNotVisible(err error) bool {
+	var ae *apiError
+	if !errors.As(err, &ae) || (ae.Status != 400 && ae.Status != 404) {
+		return false
+	}
+	m := strings.ToLower(ae.Msg)
+	return strings.Contains(m, "service account") && strings.Contains(m, "does not exist")
+}
+
 func isStatus(err error, code int) bool {
 	var ae *apiError
 	return errors.As(err, &ae) && ae.Status == code
@@ -298,6 +316,7 @@ func without(list []string, m string) []string {
 
 // updatePolicy runs edit on a fresh policy and writes it, retrying on etag conflicts.
 func (c *client) updatePolicy(project string, edit func(*policy) bool) error {
+	lagTries := 0
 	for attempt := 0; ; attempt++ {
 		p, err := c.getPolicy(project)
 		if err != nil {
@@ -311,7 +330,14 @@ func (c *client) updatePolicy(project string, edit func(*policy) bool) error {
 			return nil
 		}
 		if (isStatus(err, 409) || isStatus(err, 412)) && attempt < 4 {
-			time.Sleep(time.Duration(attempt+1) * 300 * time.Millisecond)
+			sleep(time.Duration(attempt+1) * 300 * time.Millisecond)
+			continue
+		}
+		// A service account created moments ago may not be visible to the
+		// resource manager yet (eventual consistency): wait and retry.
+		if saNotVisible(err) && lagTries < saLagRetries {
+			lagTries++
+			sleep(time.Duration(lagTries) * time.Second)
 			continue
 		}
 		return err

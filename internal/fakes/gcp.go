@@ -27,6 +27,9 @@ type GCP struct {
 	Token    string // required bearer token; "" accepts any
 	Requests []string
 	SetCalls int
+	// SetLag makes the next N setIamPolicy calls that name an existing service
+	// account answer "does not exist", like GCP right after creating one.
+	SetLag   int
 	tokenSeq int
 }
 
@@ -203,6 +206,11 @@ func (g *GCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					parts := strings.SplitN(email, "@", 2)
 					if len(parts) == 2 && strings.HasSuffix(parts[1], ".iam.gserviceaccount.com") {
 						proj := strings.TrimSuffix(parts[1], ".iam.gserviceaccount.com")
+						if g.SAs[proj][email] && g.SetLag > 0 {
+							g.SetLag--
+							gerr(w, 400, "Service account "+email+" does not exist.")
+							return
+						}
 						if !g.SAs[proj][email] {
 							gerr(w, 400, "Service account "+email+" does not exist.")
 							return
