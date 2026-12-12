@@ -643,7 +643,11 @@ Plugins installed on your PATH are always trusted.`,
 			for _, f := range in.RoleSpec {
 				printField(w, f.Name, f.Type, f.Required, f.Description, f.Example)
 			}
-			fmt.Fprintf(w, "\nSupports: %s\n", supportsLine(in.Capabilities))
+			if app.IsUntrusted(m) {
+				fmt.Fprintf(w, "\nSupports: unknown until trusted (agentctl module trust %s)\n", in.Name)
+			} else {
+				fmt.Fprintf(w, "\nSupports: %s\n", supportsLine(in.Capabilities))
+			}
 			return nil
 		},
 	})

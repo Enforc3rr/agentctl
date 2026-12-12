@@ -2,7 +2,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
@@ -22,6 +25,9 @@ import (
 type App struct {
 	WS  *workspace.Workspace
 	Ctx context.Context
+
+	mu      sync.Mutex
+	plugins map[string]pluginEntry // trusted plugins by path, so their info is asked once
 }
 
 // Open finds and opens the workspace from the current folder.
@@ -379,7 +385,9 @@ func (a *App) UpdateRole(name, desc string, spec map[string]any) error {
 // EditRolePermissions adds and removes single permission ids in a role's
 // spec, validates the result and saves it. It returns the new spec and the
 // number of agents bound to the role (they need `agentctl sync`). Modules
-// without module.PermissionEditor (plugins) are refused.
+// without module.PermissionEditor (plugins that don't declare `edit`) are
+// refused.
+
 // ErrNoChange is returned by EditRolePermissions when the role already has
 // what was asked; nothing is saved or audited.
 var ErrNoChange = errors.New("the role already has that: nothing changed")
@@ -401,6 +409,9 @@ func (a *App) EditRolePermissions(roleName string, add, remove []string) (map[st
 		}
 		ed, ok := module.AsPermissionEditor(m)
 		if !ok {
+			if err := whyUnavailable(m); err != nil {
+				return err
+			}
 			return fmt.Errorf("module %s does not support role add/remove: use role update", r.Module)
 		}
 		next := r.Spec
@@ -414,7 +425,7 @@ func (a *App) EditRolePermissions(roleName string, add, remove []string) (map[st
 				return err
 			}
 		}
-		if reflect.DeepEqual(next, r.Spec) {
+		if sameSpec(next, r.Spec) {
 			return ErrNoChange // aborts the update: no save, no audit entry
 		}
 		if err := m.ValidateRole(a.Env(r.Module, st), next); err != nil {
@@ -1045,4 +1056,55 @@ func (a *App) RefreshRunning() (map[string]error, error) {
 		out[ag.Name] = err
 	}
 	return out, nil
+}
+
+// sameSpec compares specs as JSON, so a plugin's answer (where numbers come
+// back as float64 and lists as []any) equals an unchanged spec.
+func sameSpec(a, b map[string]any) bool {
+	ja, errA := json.Marshal(a)
+	jb, errB := json.Marshal(b)
+	if errA != nil || errB != nil {
+		return reflect.DeepEqual(a, b)
+	}
+	return bytes.Equal(ja, jb)
+}
+
+// whyUnavailable explains why a module offers no optional capability when the
+// reason is not "it doesn't support it": an untrusted plugin, or a plugin
+// whose `info` failed.
+func whyUnavailable(m module.Module) error {
+	if u, ok := m.(untrusted); ok {
+		return u.err()
+	}
+	if e, ok := m.(*module.External); ok {
+		if err := e.InfoErr(); err != nil {
+			return fmt.Errorf("plugin %s did not describe itself: %w", e.Name(), err)
+		}
+	}
+	return nil
+}
+
+type pluginEntry struct {
+	ext  *module.External
+	mod  time.Time
+	size int64
+}
+
+// cachedPlugin returns the plugin already seen at e's path if the file is
+// unchanged, so one command (or a TUI session) asks it for info once.
+func (a *App) cachedPlugin(e *module.External) *module.External {
+	st, err := os.Stat(e.Path())
+	if err != nil {
+		return e
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if c, ok := a.plugins[e.Path()]; ok && c.mod.Equal(st.ModTime()) && c.size == st.Size() {
+		return c.ext
+	}
+	if a.plugins == nil {
+		a.plugins = map[string]pluginEntry{}
+	}
+	a.plugins[e.Path()] = pluginEntry{ext: e, mod: st.ModTime(), size: st.Size()}
+	return e
 }

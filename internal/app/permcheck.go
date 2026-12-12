@@ -18,7 +18,7 @@ type UnknownPermission struct {
 
 // CheckPermissions compares the permission ids in a role spec with the
 // module's catalogue. Modules that do not implement module.PermissionRefs
-// (plugins) are not checked. An error means the catalogue could not be
+// (plugins that don't declare `permissions`) are not checked. An error means the catalogue could not be
 // loaded: callers should warn and carry on.
 func (a *App) CheckPermissions(moduleName string, spec map[string]any) ([]UnknownPermission, error) {
 	return a.CheckNewPermissions(moduleName, nil, spec)

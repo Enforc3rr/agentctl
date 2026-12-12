@@ -123,7 +123,7 @@ Describe the module. Called by `module list` and `module info`.
 
 The name agentctl uses always comes from the file name, whatever `info.name` says.
 
-`capabilities` is optional. It lists the extra methods the plugin implements: `check`, `permissions`, `edit` (both `add_permissions` and `remove_permissions`) and `usage`, each described under [Optional methods](#optional-methods). agentctl calls an optional method only if the plugin declares it, and ignores values it doesn't know, so a plugin without the field keeps working as before. `agentctl module info NAME` ends with a `Supports:` line naming what the module's capabilities turn on, for built-in modules and plugins alike.
+`capabilities` is optional. It lists the extra methods the plugin implements: `check`, `permissions`, `edit` (both `add_permissions` and `remove_permissions`) and `usage`, each described under [Optional methods](#optional-methods). agentctl calls an optional method only if the plugin declares it, and ignores values it doesn't know, so a plugin without the field keeps working as before. `agentctl module info NAME` ends with a `Supports:` line naming what the module's capabilities turn on, for built-in modules and plugins alike. In `module info --json`, `capabilities` is what agentctl will actually use: the declared values it knows, or for built-in modules the interfaces they implement.
 
 ```json
 {"info": {"name": "echo", "capabilities": ["check", "permissions", "edit", "usage"]}}
@@ -222,7 +222,7 @@ Capability `permissions`. The request has `spec`; return the permission ids in i
 
 ### add_permissions and remove_permissions
 
-Capability `edit`. For `agentctl role add` / `remove`. The request has `spec` and `ids`; return the new spec with those ids added or removed, built the same way `permissions` reads it. Return the whole spec, not a diff, and never an empty one (agentctl treats a missing or empty `spec` as an error). Adding an id that is already there is a no-op. Removing an id that is absent must be an error naming it. Roles of plugins without this capability get `module X does not support role add/remove: use role update`.
+Capability `edit`. For `agentctl role add` / `remove`. The request has `spec` and `ids`; return the new spec with those ids added or removed, built the same way `permissions` reads it. Return the whole spec, not a diff, and never an empty one (agentctl treats a missing or empty `spec` as an error). Adding an id that is already there is a no-op. Removing an id that is absent must be an error naming it. `permissions`, `add_permissions` and `remove_permissions` must be pure functions of the request: agentctl may call them more than once for one command (for example to find which ids are new before checking them against the catalogue), and sends them no config or secrets. Roles of plugins without this capability get `module X does not support role add/remove: use role update`.
 
 ```json
 {"spec": {"scopes": ["echo:read", "echo:write"]}}

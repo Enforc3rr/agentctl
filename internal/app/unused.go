@@ -59,6 +59,9 @@ func (a *App) UnusedPermissions(agentRef string, since time.Duration) ([]UsageRe
 		ur, ok := module.AsUsageReporter(m)
 		if !ok {
 			rep.Message = "not supported for " + r.Module
+			if err := whyUnavailable(m); err != nil {
+				rep.Message = err.Error()
+			}
 			out = append(out, rep)
 			continue
 		}
