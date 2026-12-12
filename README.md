@@ -115,6 +115,7 @@ More in [docs/concepts.md](docs/concepts.md).
 - [Teams and security](docs/team-and-security.md)
 - [TUI](docs/tui.md)
 - [Clock-in (heartbeats)](docs/clock-in.md)
+- [Chat with agents](docs/chat.md)
 - [Testing](docs/testing.md)
 - [Roadmap](docs/roadmap.md)
 
@@ -122,7 +123,7 @@ More in [docs/concepts.md](docs/concepts.md).
 
 Phase 1 is done: the registry, per-agent sandboxes, the four built-in modules, plugins, the TUI and the encrypted team workspace. The built-in modules are tested against fakes of the GCP, GitHub and Kubernetes APIs and against moto for AWS. They have not yet been run against real GCP, GitHub or Kubernetes accounts, so expect rough edges there and please open issues.
 
-Phase 2 adds liveness and conversation: agents clock in to agentctl with heartbeats so you can see which ones are active, and you can chat with a running agent from the TUI. See [docs/roadmap.md](docs/roadmap.md).
+Phase 2 adds liveness and conversation: agents clock in to agentctl with heartbeats so you can see which ones are active, and you can chat with a running agent from the TUI (`c` on the agent screen) or with `agentctl chat`. See [docs/roadmap.md](docs/roadmap.md).
 
 ## Contributing
 

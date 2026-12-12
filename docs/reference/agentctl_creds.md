@@ -15,7 +15,7 @@ agentctl creds AGENT [flags]
 ```
       --format string   env | dotenv | json (default "env")
   -m, --module string   only this module
-      --write           only write the credential files to the agent's folder
+      --write           only write the credential files to the agent's folder (files of bindings that succeeded are written, a failed role's previous files are kept, exit is non-zero if any binding failed)
 ```
 
 ## Global flags
