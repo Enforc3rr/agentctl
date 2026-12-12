@@ -372,18 +372,24 @@ func (a *App) UpdateRole(name, desc string, spec map[string]any) error {
 			return fmt.Errorf("invalid %s role spec: %w", r.Module, err)
 		}
 	}
-	return a.WS.Update(func(st *model.State) error {
+	err = a.WS.Update(func(st *model.State) error {
 		r, err := st.Role(name)
 		if err != nil {
 			return err
 		}
+		detail := specDiff(r.Spec, spec)
 		r.Spec = spec
-		if desc != "" {
+		if desc != "" && desc != r.Description {
 			r.Description = desc
+			detail = strings.TrimSpace(detail + " description")
 		}
-		st.Log(a.Actor(), "role.update", name, "")
+		if detail == "" {
+			return ErrNoChange // nothing changed: don't save or audit
+		}
+		st.Log(a.Actor(), "role.update", name, detail)
 		return nil
 	})
+	return err
 }
 
 // EditRolePermissions adds and removes single permission ids in a role's
@@ -1119,4 +1125,32 @@ func (a *App) cachedPlugin(e *module.External) *module.External {
 	}
 	a.plugins[e.Path()] = pluginEntry{ext: e, mod: st.ModTime(), size: st.Size()}
 	return e
+}
+
+// specDiff names the top-level keys that changed: +added, -removed, ~changed.
+// Values are left out: they can be long, and the audit log is shared.
+func specDiff(old, next map[string]any) string {
+	var out []string
+	for _, k := range sortedKeys(next) {
+		if v, ok := old[k]; !ok {
+			out = append(out, "+"+k)
+		} else if !sameSpec(map[string]any{k: v}, map[string]any{k: next[k]}) {
+			out = append(out, "~"+k)
+		}
+	}
+	for _, k := range sortedKeys(old) {
+		if _, ok := next[k]; !ok {
+			out = append(out, "-"+k)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
