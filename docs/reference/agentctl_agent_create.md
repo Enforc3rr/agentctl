@@ -21,13 +21,14 @@ agentctl agent create NAME [-- COMMAND [ARGS...]] [flags]
 ```
       --access string        the agent's own tool access: read, edit (default) or full
       --arg stringArray      extra argument for the claude/codex command line (repeatable)
+      --base-url string      API address for byok agents (compatible endpoints; https, or http to localhost)
       --cmd strings          command and args, comma-separated
       --description string   what the agent does
       --env stringArray      extra environment KEY=VALUE (repeatable; not secret)
       --image string         container image for the docker runtime
       --kind string          agent kind: claude-code, codex, byok, custom, process, or any label (codex and byok, or any of --provider/--model/--task/--access/--arg, make a managed agent) (default "custom")
       --label stringArray    label key=value (repeatable)
-      --model string         model name (optional for claude-code and codex)
+      --model string         model name (optional for claude-code, codex and byok anthropic; required for byok openai and openrouter)
       --provider string      LLM provider for byok agents: anthropic, openai, openrouter
       --runtime string       sandbox: local, docker or none (default from agentctl.yaml)
       --task string          first instruction, run once when the agent first starts

@@ -1,0 +1,365 @@
+package agentrun
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Enforc3rr/agentctl/internal/model"
+)
+
+// The conversation is kept in a provider-neutral form and converted for each
+// API call, so history.json does not depend on which provider is in use.
+
+type toolDef struct {
+	Name        string
+	Description string
+	Schema      map[string]any
+}
+
+// toolCall is a tool use requested by the model. Args is the JSON text of the
+// arguments exactly as the model sent it (it may be malformed for OpenAI).
+type toolCall struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Args string `json:"args"`
+}
+
+type toolResult struct {
+	CallID  string `json:"call_id"`
+	Content string `json:"content"`
+	IsError bool   `json:"is_error,omitempty"`
+}
+
+// msg is one message: a user text, an assistant answer (text and/or tool
+// calls), or the user-side results of the previous assistant's tool calls.
+type msg struct {
+	Role    string       `json:"role"` // user or assistant
+	Text    string       `json:"text,omitempty"`
+	Calls   []toolCall   `json:"calls,omitempty"`
+	Results []toolResult `json:"results,omitempty"`
+}
+
+// isTurnStart reports whether m is a user prompt (not a tool result).
+func (m msg) isTurnStart() bool { return m.Role == "user" && len(m.Results) == 0 }
+
+type answer struct {
+	Text  string
+	Calls []toolCall
+	Cut   bool // the model hit its output limit
+}
+
+type provider interface {
+	chat(ctx context.Context, system string, msgs []msg, tools []toolDef) (answer, error)
+}
+
+// Provider endpoints and defaults.
+const (
+	anthropicBase    = "https://api.anthropic.com"
+	openaiBase       = "https://api.openai.com/v1"
+	openrouterBase   = "https://openrouter.ai/api/v1"
+	anthropicVersion = "2023-06-01"
+	// DefaultAnthropicModel is used when an anthropic byok agent has no --model.
+	DefaultAnthropicModel = "claude-opus-5-5"
+	anthropicMaxTokens    = 8192
+	maxRetries            = 3
+	maxRetryAfter         = 60 * time.Second
+)
+
+func newProvider(spec model.ManagedSpec, key string, h *httpAPI) (provider, error) {
+	base := strings.TrimRight(spec.BaseURL, "/")
+	switch spec.Provider {
+	case model.ProviderAnthropic:
+		if base == "" {
+			base = anthropicBase
+		}
+		m := spec.Model
+		if m == "" {
+			m = DefaultAnthropicModel
+		}
+		return &anthropicAPI{h: h, base: base, model: m}, nil
+	case model.ProviderOpenAI, model.ProviderOpenRouter:
+		if spec.Model == "" {
+			return nil, fmt.Errorf("%s agents need --model (there is no default)", spec.Provider)
+		}
+		if base == "" {
+			base = openaiBase
+			if spec.Provider == model.ProviderOpenRouter {
+				base = openrouterBase
+			}
+		}
+		return &openaiAPI{h: h, base: base, model: spec.Model, openrouter: spec.Provider == model.ProviderOpenRouter}, nil
+	}
+	return nil, fmt.Errorf("unknown provider %q", spec.Provider)
+}
+
+// httpAPI does the POSTs: retries, error messages and key redaction.
+type httpAPI struct {
+	client *http.Client
+	key    string
+	// sleep waits between retries; tests replace it.
+	sleep func(ctx context.Context, d time.Duration) error
+}
+
+func newHTTPAPI(key string) *httpAPI {
+	return &httpAPI{client: &http.Client{Timeout: 10 * time.Minute}, key: key, sleep: func(ctx context.Context, d time.Duration) error {
+		if !sleep(ctx, d) {
+			return ctx.Err()
+		}
+		return nil
+	}}
+}
+
+func (h *httpAPI) redact(s string) string {
+	if h.key != "" {
+		s = strings.ReplaceAll(s, h.key, "[redacted]")
+	}
+	return s
+}
+
+// post sends body as JSON and returns the response body of a 200. 429 and 5xx
+// (and network errors) are retried up to three times, honouring Retry-After.
+func (h *httpAPI) post(ctx context.Context, url string, headers map[string]string, body any) ([]byte, error) {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	var lastErr error
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+		if err != nil {
+			return nil, errors.New(h.redact(err.Error()))
+		}
+		req.Header.Set("Content-Type", "application/json")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := h.client.Do(req)
+		wait := time.Duration(1<<attempt) * time.Second
+		switch {
+		case err != nil:
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			lastErr = errors.New(h.redact("request failed: " + err.Error()))
+		default:
+			b, rerr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK && rerr == nil {
+				return b, nil
+			}
+			lastErr = fmt.Errorf("provider error (HTTP %d): %s", resp.StatusCode, h.redact(apiErrorMessage(b)))
+			if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500 {
+				return nil, lastErr // a 4xx other than 429 will not get better
+			}
+			if ra := retryAfter(resp.Header.Get("Retry-After")); ra >= 0 {
+				wait = min(ra, maxRetryAfter)
+			}
+		}
+		if attempt >= maxRetries {
+			return nil, lastErr
+		}
+		if err := h.sleep(ctx, wait); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// retryAfter parses a Retry-After header (seconds or an HTTP date); -1 if absent.
+func retryAfter(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return -1
+	}
+	if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+		return time.Duration(n) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		return max(time.Until(t), 0)
+	}
+	return -1
+}
+
+// apiErrorMessage pulls {"error":{"message":...}} out of an error body.
+func apiErrorMessage(b []byte) string {
+	var e struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(b, &e) == nil && len(e.Error) > 0 {
+		var inner struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(e.Error, &inner) == nil && inner.Message != "" {
+			return inner.Message
+		}
+		var s string
+		if json.Unmarshal(e.Error, &s) == nil && s != "" {
+			return s
+		}
+	}
+	return cutRunes(strings.TrimSpace(string(b)), 500)
+}
+
+// ---------- anthropic ----------
+
+type anthropicAPI struct {
+	h     *httpAPI
+	base  string
+	model string
+}
+
+func (a *anthropicAPI) chat(ctx context.Context, system string, msgs []msg, tools []toolDef) (answer, error) {
+	var ms []map[string]any
+	for _, m := range msgs {
+		var blocks []map[string]any
+		switch {
+		case m.Role == "assistant":
+			if m.Text != "" {
+				blocks = append(blocks, map[string]any{"type": "text", "text": m.Text})
+			}
+			for _, c := range m.Calls {
+				in := json.RawMessage(c.Args)
+				if !json.Valid(in) || !strings.HasPrefix(strings.TrimSpace(c.Args), "{") {
+					in = json.RawMessage("{}")
+				}
+				blocks = append(blocks, map[string]any{"type": "tool_use", "id": c.ID, "name": c.Name, "input": in})
+			}
+		case len(m.Results) > 0:
+			for _, r := range m.Results {
+				blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": r.CallID, "content": r.Content, "is_error": r.IsError})
+			}
+		default:
+			blocks = append(blocks, map[string]any{"type": "text", "text": m.Text})
+		}
+		ms = append(ms, map[string]any{"role": m.Role, "content": blocks})
+	}
+	var ts []map[string]any
+	for _, t := range tools {
+		ts = append(ts, map[string]any{"name": t.Name, "description": t.Description, "input_schema": t.Schema})
+	}
+	body := map[string]any{"model": a.model, "max_tokens": anthropicMaxTokens, "system": system, "messages": ms, "tools": ts}
+	raw, err := a.h.post(ctx, a.base+"/v1/messages", map[string]string{
+		"x-api-key": a.h.key, "anthropic-version": anthropicVersion,
+	}, body)
+	if err != nil {
+		return answer{}, err
+	}
+	var r struct {
+		Content []struct {
+			Type  string          `json:"type"`
+			Text  string          `json:"text"`
+			ID    string          `json:"id"`
+			Name  string          `json:"name"`
+			Input json.RawMessage `json:"input"`
+		} `json:"content"`
+		StopReason string `json:"stop_reason"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return answer{}, fmt.Errorf("cannot read the provider's answer: %w", err)
+	}
+	var out answer
+	for _, c := range r.Content {
+		switch c.Type {
+		case "text":
+			out.Text += c.Text
+		case "tool_use":
+			args := string(c.Input)
+			if args == "" || args == "null" {
+				args = "{}"
+			}
+			out.Calls = append(out.Calls, toolCall{ID: c.ID, Name: c.Name, Args: args})
+		}
+	}
+	out.Cut = r.StopReason == "max_tokens"
+	return out, nil
+}
+
+// ---------- openai and openrouter (chat completions) ----------
+
+type openaiAPI struct {
+	h          *httpAPI
+	base       string
+	model      string
+	openrouter bool
+}
+
+func (o *openaiAPI) chat(ctx context.Context, system string, msgs []msg, tools []toolDef) (answer, error) {
+	ms := []map[string]any{{"role": "system", "content": system}}
+	for _, m := range msgs {
+		switch {
+		case m.Role == "assistant":
+			am := map[string]any{"role": "assistant"}
+			if m.Text != "" {
+				am["content"] = m.Text
+			} else {
+				am["content"] = nil
+			}
+			var calls []map[string]any
+			for _, c := range m.Calls {
+				calls = append(calls, map[string]any{"id": c.ID, "type": "function", "function": map[string]any{"name": c.Name, "arguments": c.Args}})
+			}
+			if calls != nil {
+				am["tool_calls"] = calls
+			}
+			ms = append(ms, am)
+		case len(m.Results) > 0:
+			for _, r := range m.Results {
+				ms = append(ms, map[string]any{"role": "tool", "tool_call_id": r.CallID, "content": r.Content})
+			}
+		default:
+			ms = append(ms, map[string]any{"role": "user", "content": m.Text})
+		}
+	}
+	var ts []map[string]any
+	for _, t := range tools {
+		ts = append(ts, map[string]any{"type": "function", "function": map[string]any{"name": t.Name, "description": t.Description, "parameters": t.Schema}})
+	}
+	// No max_tokens: newer OpenAI models reject it.
+	body := map[string]any{"model": o.model, "messages": ms, "tools": ts}
+	hdr := map[string]string{"Authorization": "Bearer " + o.h.key}
+	if o.openrouter {
+		hdr["X-Title"] = "agentctl"
+	}
+	raw, err := o.h.post(ctx, o.base+"/chat/completions", hdr, body)
+	if err != nil {
+		return answer{}, err
+	}
+	var r struct {
+		Choices []struct {
+			Message struct {
+				Content   *string `json:"content"`
+				ToolCalls []struct {
+					ID       string `json:"id"`
+					Function struct {
+						Name      string `json:"name"`
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
+			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return answer{}, fmt.Errorf("cannot read the provider's answer: %w", err)
+	}
+	if len(r.Choices) == 0 {
+		return answer{}, errors.New("the provider's answer has no choices")
+	}
+	c := r.Choices[0]
+	var out answer
+	if c.Message.Content != nil {
+		out.Text = *c.Message.Content
+	}
+	for _, tc := range c.Message.ToolCalls {
+		out.Calls = append(out.Calls, toolCall{ID: tc.ID, Name: tc.Function.Name, Args: tc.Function.Arguments})
+	}
+	out.Cut = c.FinishReason == "length"
+	return out, nil
+}

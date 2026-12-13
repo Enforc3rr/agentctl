@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -177,11 +178,15 @@ func TestStartManagedChecksBeforeLaunch(t *testing.T) {
 		t.Fatalf("no key: %v", err)
 	}
 	_ = a.WS.Update(func(st *model.State) error { st.Secrets["provider/openai"] = "sk-x"; return nil })
-	if _, err := a.StartAgent("bk"); err == nil || !strings.Contains(err.Error(), "byok driver not built yet") {
+	if _, err := a.StartAgent("bk"); err != nil {
 		t.Fatalf("byok start: %v", err)
 	}
-	if _, err := os.Stat(out + ".env"); err == nil {
-		t.Fatal("a supervisor was launched for a driver that does not exist")
+	env := string(waitFile(t, out+".env"))
+	if !strings.Contains(env, "AGENTCTL_LLM_API_KEY=sk-x\n") || strings.Contains(string(waitFile(t, out+".args")), "sk-x") {
+		t.Fatalf("byok env/args:\n%s", env)
+	}
+	if err := a.StopAgent("bk"); err != nil {
+		t.Fatal(err)
 	}
 	// missing binary: a PATH without codex
 	if _, err := a.CreateAgent(CreateAgentOpts{Name: "cx", Kind: model.KindCodex, Managed: &model.ManagedSpec{}}); err != nil {
@@ -222,5 +227,30 @@ func TestManagedWorkdirKeepsCredentialsOut(t *testing.T) {
 		if err := checkManagedWorkdir(ok, def, local); err != nil {
 			t.Errorf("%s refused: %v", ok, err)
 		}
+	}
+}
+
+func TestCreateBYOKBaseURL(t *testing.T) {
+	a := newApp(t)
+	mk := func(name, url string) error {
+		_, err := a.CreateAgent(CreateAgentOpts{Name: name, Kind: model.KindBYOK, Managed: &model.ManagedSpec{Provider: "openai", Model: "m", BaseURL: url}})
+		return err
+	}
+	if err := mk("u1", "https://llm.example.com/v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mk("u2", "http://127.0.0.1:9999/v1"); err != nil {
+		t.Fatal(err)
+	}
+	for i, bad := range []string{"http://llm.example.com/v1", "ftp://x/y", "not a url"} {
+		if err := mk(fmt.Sprintf("bad%d", i), bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if _, err := a.CreateAgent(CreateAgentOpts{Name: "cc", Kind: model.KindClaudeCode, Managed: &model.ManagedSpec{BaseURL: "https://x.example.com"}}); err == nil {
+		t.Fatal("--base-url accepted for claude-code")
+	}
+	if _, err := a.CreateAgent(CreateAgentOpts{Name: "an", Kind: model.KindBYOK, Managed: &model.ManagedSpec{Provider: "anthropic"}}); err != nil {
+		t.Fatalf("anthropic needs no model: %v", err)
 	}
 }

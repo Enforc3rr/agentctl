@@ -48,6 +48,9 @@ type ManagedSpec struct {
 	// unless the matching key is stored).
 	Provider string `yaml:"provider,omitempty" json:"provider,omitempty"`
 	Model    string `yaml:"model,omitempty" json:"model,omitempty"`
+	// BaseURL replaces the provider's API address (byok only), for compatible
+	// endpoints. It must be https, or http to a loopback host.
+	BaseURL string `yaml:"base_url,omitempty" json:"base_url,omitempty"`
 	// Task is an optional first instruction, handled as the first message the
 	// first time the agent starts.
 	Task string `yaml:"task,omitempty" json:"task,omitempty"`
@@ -109,18 +112,24 @@ func ValidateManaged(kind, runtimeType string, hasCommand bool, m *ManagedSpec) 
 	if strings.ContainsAny(m.Model, " \t\n\r\x00") || strings.HasPrefix(m.Model, "-") {
 		return fmt.Errorf("model %q is not a valid model name", m.Model)
 	}
+	if strings.ContainsAny(m.BaseURL, " \t\n\r\x00") {
+		return errors.New("base URL must not contain spaces or control characters")
+	}
 	switch kind {
 	case KindBYOK:
 		if !ValidProvider(m.Provider) {
 			return fmt.Errorf("byok agents need --provider (%s)", strings.Join(Providers, ", "))
 		}
-		if m.Model == "" {
-			return errors.New("byok agents need --model")
+		if m.Model == "" && m.Provider != ProviderAnthropic {
+			return fmt.Errorf("%s agents need --model (there is no default)", m.Provider)
 		}
 		if len(m.ExtraArgs) > 0 {
 			return errors.New("--arg only applies to claude-code and codex agents")
 		}
 	default:
+		if m.BaseURL != "" {
+			return errors.New("--base-url only applies to byok agents")
+		}
 		if m.Provider != "" && m.Provider != ProviderForKind(kind) {
 			return fmt.Errorf("%s agents use the %s provider (or their own login): --provider is only for byok", kind, ProviderForKind(kind))
 		}

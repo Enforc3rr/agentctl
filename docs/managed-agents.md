@@ -18,11 +18,11 @@ agentctl agent stop reviewer
 |---|---|---|
 | `claude-code` | the `claude` CLI, one `claude -p` per message | built |
 | `codex` | the `codex` CLI, one `codex exec` per message | built (flags not verified, see below) |
-| `byok` | a built-in agent loop that calls `--provider` (`anthropic`, `openai`, `openrouter`) with `--model` | not built yet: you can create one, but `agent start` fails with "byok driver not built yet" |
+| `byok` | a built-in agent loop that calls `--provider` (`anthropic`, `openai`, `openrouter`) directly with your stored key | built, see [BYOK agents](#byok-agents) |
 
 Managed agents run with the local runtime only (docker and none are refused: "managed agents run locally for now") and take no `--cmd`. An agent is managed when it has a managed spec: `launch`, or `agent create` with `--kind codex|byok` or any of `--provider --model --task --access --arg`. A plain `agent create x --kind claude-code|codex|byok -- cmd ...` (a command and none of the managed flags) stays an ordinary agent that runs your own command.
 
-Flags (on `launch` and `agent create`): `--model`, `--provider` (byok), `--task TEXT` (a first instruction, handled once the first time the agent starts, like a first chat message), `--access read|edit|full` (default `edit`), `--arg ARG` (repeatable, appended to the claude/codex command line), `--workdir DIR` (default: a private `work` folder in the agent's state).
+Flags (on `launch` and `agent create`): `--model`, `--provider` and `--base-url` (byok), `--task TEXT` (a first instruction, handled once the first time the agent starts, like a first chat message), `--access read|edit|full` (default `edit`), `--arg ARG` (repeatable, appended to the claude/codex command line), `--workdir DIR` (default: a private `work` folder in the agent's state).
 
 ## Access levels
 
@@ -65,7 +65,33 @@ Docker support for managed agents is the planned fix: a container would give the
 
 The CLI child gets the supervisor's environment without any `AGENTCTL_*` variable.
 
-`agentctl agent start` fails at once, before anything is launched, if the CLI is not on PATH or a byok key is missing.
+`agentctl agent start` fails at once, before anything is launched, if the CLI is not on PATH, a byok key is missing, or a byok agent for openai or openrouter has no `--model`.
+
+## BYOK agents
+
+`--kind byok` runs agentctl's own agent loop in the supervisor, with no CLI to install. It needs `--provider` and the matching key (`agentctl provider set PROVIDER`).
+
+| Provider | API | Model |
+|---|---|---|
+| `anthropic` | Messages API, `https://api.anthropic.com/v1/messages` | default `claude-opus-5-5`, change with `--model` |
+| `openai` | Chat Completions, `https://api.openai.com/v1/chat/completions` | `--model` is required: agentctl does not guess model names |
+| `openrouter` | Chat Completions, `https://openrouter.ai/api/v1/chat/completions` (sends `X-Title: agentctl`) | `--model` is required |
+
+`--base-url` replaces the API address (for compatible endpoints). It must be `https`, or `http` to localhost. Only the key, the model and the conversation go to that address.
+
+**Tools by access level.** The agent can use only these:
+
+| Access | Tools |
+|---|---|
+| `read` | `read_file` (optional line range), `list_dir`, `search` (regex over files) |
+| `edit` | the read tools, `write_file`, `edit_file` (exact replace of a string that occurs once) |
+| `full` | the edit tools and `run_command` (`sh -c`, `cmd /C` on Windows) |
+
+The file tools are confined to the working folder: paths are resolved with symlinks followed and anything outside (`..`, absolute paths, a symlink pointing out) is refused. Output is capped (30 KB). `run_command` runs in the working folder with a 120 s timeout (the model may ask for up to 600 s); on timeout or stop its whole process group is killed. Its environment is the agent's environment: **the cloud credentials of the bound roles are there, so with `full` the model can use the agent's cloud permissions through shell commands.** The provider key and all `AGENTCTL_*` variables are not. `run_command` is not confined to the working folder: a shell can read anything your user can (see "What access does not protect").
+
+**The loop.** Each message is one turn: the model is called, its tool calls are run and the results sent back, until it answers, at most 40 model calls per turn (then the reply is what it has so far plus a note). Rate limits (429) and server errors (5xx) are retried up to three times, honouring `Retry-After` (at most 60 s); any other error from the provider fails the turn, with the provider's message and never the key. Each tool call is logged to `agent.log` by name and a short summary, never file contents.
+
+**History.** The conversation is kept in `history.json` (0600) in the agent's folder, so a restart continues it. It contains what the tools returned (file contents, command output). When it passes about 200 KB the oldest whole turns are dropped; a tool call is never separated from its result. A turn that fails is not kept.
 
 ## Provider keys
 
@@ -79,7 +105,7 @@ agentctl provider remove openai
 
 Keys are stored in the encrypted state (`state.age`) in `State.Secrets` as `provider/<name>`, so **everyone who can decrypt the workspace can read them**, and a leaked identity file leaks them. Setting and removing are in the audit log without the value. Modules and plugins cannot read `provider/*` secrets.
 
-At start the key goes only into the supervisor's environment: `ANTHROPIC_API_KEY` for `claude-code` if an anthropic key is stored, `OPENAI_API_KEY` for `codex` if an openai key is stored, `AGENTCTL_LLM_API_KEY` for `byok` (used by the built-in loop, which is not built yet). Without a stored key, `claude` and `codex` use the operator's own login (HOME is kept in the agent's environment; your shell's `ANTHROPIC_API_KEY` is not). Keys are never written to a file or the log and never put on a command line. `provider list` shows only set or not set and when; `secret set provider/NAME` is refused (use `provider set`).
+At start the key goes only into the supervisor's environment: `ANTHROPIC_API_KEY` for `claude-code` if an anthropic key is stored, `OPENAI_API_KEY` for `codex` if an openai key is stored, `AGENTCTL_LLM_API_KEY` for `byok` (read by the built-in loop, which removes it from the environment of the commands it runs). Without a stored key, `claude` and `codex` use the operator's own login (HOME is kept in the agent's environment; your shell's `ANTHROPIC_API_KEY` is not). Keys are never written to a file or the log and never put on a command line. `provider list` shows only set or not set and when; `secret set provider/NAME` is refused (use `provider set`).
 
 **A key passed to claude or codex is visible to the tools the agent runs.** With `edit` or `full` (and codex), `env` or `curl` run by the agent can read it and could print it into a chat reply, which is stored in the chat log. Where you can, store no key and let the CLI use your own login.
 

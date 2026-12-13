@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -30,7 +29,11 @@ type Driver interface {
 // Config is what a driver is built from.
 type Config struct {
 	Kind string
+	Name string // the agent's name
 	Spec model.ManagedSpec
+	// APIKey is the provider key (byok): from AGENTCTL_LLM_API_KEY, never in
+	// Env or on a command line.
+	APIKey string
 	// Dir is the agent's folder; drivers keep their session file there.
 	Dir string
 	// Workdir is where the agent works (the process's directory if empty).
@@ -51,14 +54,10 @@ func (c Config) logf(format string, args ...any) {
 // Factory builds a driver.
 type Factory func(Config) (Driver, error)
 
-// ErrNotBuilt is returned for kinds whose driver does not exist yet.
-var ErrNotBuilt = errors.New("byok driver not built yet")
-
 var factories = map[string]Factory{
 	model.KindClaudeCode: newClaude,
 	model.KindCodex:      newCodex,
-	// The built-in BYOK loop registers itself here.
-	model.KindBYOK: func(Config) (Driver, error) { return nil, ErrNotBuilt },
+	// model.KindBYOK registers itself in byok.go.
 }
 
 // Register adds or replaces the driver for a kind (used by tests and PR B).
@@ -92,12 +91,12 @@ func Preflight(kind string, spec model.ManagedSpec, secrets map[string]string) (
 		if !model.ValidProvider(spec.Provider) {
 			return nil, fmt.Errorf("byok agent has no valid provider (%s)", strings.Join(model.Providers, ", "))
 		}
+		if err := checkBYOK(spec); err != nil {
+			return nil, err
+		}
 		key := secrets[model.ProviderSecret(spec.Provider)]
 		if key == "" {
 			return nil, fmt.Errorf("no %s key stored: run `agentctl provider set %s`", spec.Provider, spec.Provider)
-		}
-		if _, err := New(Config{Kind: kind, Spec: spec}); err != nil {
-			return nil, err
 		}
 		return map[string]string{"AGENTCTL_LLM_API_KEY": key}, nil
 	}

@@ -79,7 +79,7 @@ func (m *Model) newAgentForm() {
 		model.AccessEdit, model.AccessRead, model.AccessFull)
 	f.addChoice("provider", "managed byok only: whose API key to use (set it with `agentctl provider set`)",
 		append([]string{"none"}, model.Providers...)...)
-	f.add("model", "", "managed only: model name (required for byok)", false)
+	f.add("model", "", "managed only: model name (byok: required, except anthropic which defaults to claude-opus-5-5)", false)
 	f.add("task", "", "managed only: first instruction, run once when the agent first starts", false)
 	f.submit = func() tea.Cmd { return m.submitAgent(f) }
 	m.form = f

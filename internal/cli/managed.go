@@ -25,13 +25,14 @@ import (
 // managedFlags are the flags that describe a managed agent, shared by
 // `agent create` and `launch`.
 type managedFlags struct {
-	provider, model, task, access string
-	args                          []string
+	provider, model, task, access, baseURL string
+	args                                   []string
 }
 
 func (f *managedFlags) bind(c *cobra.Command) {
 	c.Flags().StringVar(&f.provider, "provider", "", "LLM provider for byok agents: "+strings.Join(model.Providers, ", "))
-	c.Flags().StringVar(&f.model, "model", "", "model name (optional for claude-code and codex)")
+	c.Flags().StringVar(&f.model, "model", "", "model name (optional for claude-code, codex and byok anthropic; required for byok openai and openrouter)")
+	c.Flags().StringVar(&f.baseURL, "base-url", "", "API address for byok agents (compatible endpoints; https, or http to localhost)")
 	c.Flags().StringVar(&f.task, "task", "", "first instruction, run once when the agent first starts")
 	c.Flags().StringVar(&f.access, "access", "", "the agent's own tool access: read, edit (default) or full")
 	c.Flags().StringArrayVar(&f.args, "arg", nil, "extra argument for the claude/codex command line (repeatable)")
@@ -42,7 +43,7 @@ func (f *managedFlags) bind(c *cobra.Command) {
 // A plain --kind claude-code stays an ordinary agent with its own command.
 func (f *managedFlags) spec(cmd *cobra.Command, kind string, always, hasCmd bool) *model.ManagedSpec {
 	given := false
-	for _, n := range []string{"provider", "model", "task", "access", "arg"} {
+	for _, n := range []string{"provider", "model", "task", "access", "arg", "base-url"} {
 		given = given || cmd.Flags().Changed(n)
 	}
 	// Without a managed flag, codex and byok given a command are plain
@@ -50,7 +51,7 @@ func (f *managedFlags) spec(cmd *cobra.Command, kind string, always, hasCmd bool
 	if !given && !always && (hasCmd || (kind != model.KindCodex && kind != model.KindBYOK)) {
 		return nil
 	}
-	return &model.ManagedSpec{Provider: f.provider, Model: f.model, Task: f.task, Access: f.access, ExtraArgs: f.args}
+	return &model.ManagedSpec{Provider: f.provider, Model: f.model, BaseURL: f.baseURL, Task: f.task, Access: f.access, ExtraArgs: f.args}
 }
 
 // describeManaged is the one-line summary used by `agent show`.
@@ -61,6 +62,9 @@ func describeManaged(m *model.ManagedSpec) string {
 	}
 	if m.Model != "" {
 		parts = append(parts, "model "+m.Model)
+	}
+	if m.BaseURL != "" {
+		parts = append(parts, "base URL "+m.BaseURL)
 	}
 	if len(m.ExtraArgs) > 0 {
 		parts = append(parts, fmt.Sprintf("args %q", strings.Join(m.ExtraArgs, " ")))
@@ -98,8 +102,10 @@ func agentRunCmd() *cobra.Command {
 				return err
 			}
 			wd, _ := os.Getwd()
+			apiKey := os.Getenv("AGENTCTL_LLM_API_KEY")
+			_ = os.Unsetenv("AGENTCTL_LLM_API_KEY")
 			lg := log.New(cmd.ErrOrStderr(), "", log.LstdFlags)
-			drv, err := agentrun.New(agentrun.Config{Kind: l.Kind, Spec: l.Spec, Dir: dir, Workdir: wd, Env: agentrun.ChildEnv(os.Environ()), Log: lg.Printf})
+			drv, err := agentrun.New(agentrun.Config{Kind: l.Kind, Spec: l.Spec, Name: l.Name, APIKey: apiKey, Dir: dir, Workdir: wd, Env: agentrun.ChildEnv(os.Environ()), Log: lg.Printf})
 			if err != nil {
 				return err
 			}

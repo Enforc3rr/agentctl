@@ -24,8 +24,9 @@ agentctl launch NAME --kind claude-code|codex|byok [flags]
 ```
       --access string      the agent's own tool access: read, edit (default) or full
       --arg stringArray    extra argument for the claude/codex command line (repeatable)
+      --base-url string    API address for byok agents (compatible endpoints; https, or http to localhost)
       --kind string        claude-code, codex or byok (required)
-      --model string       model name (optional for claude-code and codex)
+      --model string       model name (optional for claude-code, codex and byok anthropic; required for byok openai and openrouter)
       --provider string    LLM provider for byok agents: anthropic, openai, openrouter
       --role stringArray   role to bind (repeatable)
       --task string        first instruction, run once when the agent first starts
