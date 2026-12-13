@@ -116,6 +116,7 @@ More in [docs/concepts.md](docs/concepts.md).
 - [TUI](docs/tui.md)
 - [Clock-in (heartbeats)](docs/clock-in.md)
 - [Chat with agents](docs/chat.md)
+- [Managed agents](docs/managed-agents.md): launch Claude Code or Codex (and later BYOK agents) as supervised subprocesses
 - [Testing](docs/testing.md)
 - [Roadmap](docs/roadmap.md)
 

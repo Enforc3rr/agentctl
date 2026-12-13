@@ -1,0 +1,31 @@
+# agentctl provider set
+
+Store a provider's API key (read from stdin or a hidden prompt)
+
+```
+agentctl provider set NAME [flags]
+```
+
+## Examples
+
+```
+  agentctl provider set openai            # hidden prompt
+  printf %s "$KEY" | agentctl provider set anthropic
+  agentctl provider set openrouter --from-env OPENROUTER_API_KEY
+```
+
+## Flags
+
+```
+      --from-env string   read the key from this environment variable
+      --key-stdin         read the key from stdin (the default when stdin is not a terminal)
+```
+
+## Global flags
+
+```
+      --json   print machine-readable JSON
+  -y, --yes    answer yes to confirmations (for scripts)
+```
+
+See also: [`agentctl provider`](agentctl_provider.md)

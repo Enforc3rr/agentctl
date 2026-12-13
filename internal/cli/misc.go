@@ -839,6 +839,9 @@ func secretCmd() *cobra.Command {
   agentctl secret set gh-pat-bot`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.HasPrefix(args[0], "provider/") {
+				return fmt.Errorf("%s is an LLM provider key: use `agentctl provider set %s`", args[0], strings.TrimPrefix(args[0], "provider/"))
+			}
 			a, err := openApp(cmd)
 			if err != nil {
 				return err

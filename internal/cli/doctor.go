@@ -100,6 +100,7 @@ func runDoctor(ctx context.Context) []checkResult {
 		res = append(res, checkState(a, st)...)
 		res = append(res, checkModules(ctx, a, st)...)
 		res = append(res, checkRuntimes(ctx, st)...)
+		res = append(res, checkManagedTools(st)...)
 	}
 	res = append(res, checkResult{Check: "version", Status: docInfo, Message: fmt.Sprintf("agentctl %s, state format %d", Version, model.StateVersion)})
 	return res

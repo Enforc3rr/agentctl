@@ -585,7 +585,7 @@ func (w *Workspace) Save(st *model.State) error {
 		recips = append(recips, rc)
 	}
 	st.Revision++
-	st.Version = model.StateVersion
+	st.Version = st.FormatVersion()
 	plain, err := yaml.Marshal(st)
 	if err != nil {
 		st.Revision--

@@ -106,7 +106,14 @@ func (f *fakeModule) exists(n string) bool {
 
 func newApp(t *testing.T) *App {
 	t.Helper()
-	dir := t.TempDir()
+	// A short path: t.TempDir() is long on macOS (/var/folders/...), and the
+	// control socket path inside the workspace is limited to about 104 bytes
+	// (past it, no control token is issued).
+	dir, err := os.MkdirTemp("", "ac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	t.Setenv("AGENTCTL_IDENTITY_FILE", filepath.Join(dir, "id.txt"))
 	t.Setenv("AGENTCTL_CACHE_DIR", filepath.Join(dir, "cache"))
 	t.Setenv("AGENTCTL_WORKSPACE", "")

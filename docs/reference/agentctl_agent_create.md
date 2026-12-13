@@ -12,19 +12,25 @@ agentctl agent create NAME [-- COMMAND [ARGS...]] [flags]
   agentctl agent create reviewer --kind claude-code --runtime docker --image node:22 --cmd "npx,@anthropic-ai/claude-code"
   agentctl agent create indexer --runtime local --cmd "python3,indexer.py"
   agentctl agent create ci-bot --runtime none     # runs elsewhere, only fetches credentials
+  agentctl agent create coder --kind codex --access edit --task "fix the tests"   # managed: agentctl runs it (see launch)
   agentctl agent create summarizer -- python3 -c "print('a, b')"   # command after -- keeps commas and quotes
 ```
 
 ## Flags
 
 ```
+      --access string        the agent's own tool access: read, edit (default) or full
+      --arg stringArray      extra argument for the claude/codex command line (repeatable)
       --cmd strings          command and args, comma-separated
       --description string   what the agent does
       --env stringArray      extra environment KEY=VALUE (repeatable; not secret)
       --image string         container image for the docker runtime
-      --kind string          agent kind: claude-code, custom, process, or any label (default "custom")
+      --kind string          agent kind: claude-code, codex, byok, custom, process, or any label (codex and byok, or any of --provider/--model/--task/--access/--arg, make a managed agent) (default "custom")
       --label stringArray    label key=value (repeatable)
+      --model string         model name (optional for claude-code and codex)
+      --provider string      LLM provider for byok agents: anthropic, openai, openrouter
       --runtime string       sandbox: local, docker or none (default from agentctl.yaml)
+      --task string          first instruction, run once when the agent first starts
       --workdir string       working directory
 ```
 
