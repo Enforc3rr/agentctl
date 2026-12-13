@@ -73,6 +73,14 @@ func (m *Model) newAgentForm() {
 	f.add("workdir", "", "working directory for the command", false)
 	f.add("kind", model.KindCustom, "claude-code, custom, process or any label", false)
 	f.add("description", "", "", false)
+	f.addChoice("managed", "no: you run the agent yourself; or let agentctl launch and supervise Claude Code, Codex or a BYOK agent (needs the local runtime and no command)",
+		"no", model.KindClaudeCode, model.KindCodex, model.KindBYOK)
+	f.addChoice("access", "managed only: the agent's own tools. read: read-only; edit: may change files; full: no restrictions",
+		model.AccessEdit, model.AccessRead, model.AccessFull)
+	f.addChoice("provider", "managed byok only: whose API key to use (set it with `agentctl provider set`)",
+		append([]string{"none"}, model.Providers...)...)
+	f.add("model", "", "managed only: model name (required for byok)", false)
+	f.add("task", "", "managed only: first instruction, run once when the agent first starts", false)
 	f.submit = func() tea.Cmd { return m.submitAgent(f) }
 	m.form = f
 }
@@ -90,6 +98,14 @@ func (m *Model) submitAgent(f *form) tea.Cmd {
 	o := app.CreateAgentOpts{
 		Name: f.value(0), Kind: f.value(5), Description: f.value(6),
 		Runtime: model.Runtime{Type: rt, Image: f.value(3), Command: command, Workdir: f.value(4)},
+	}
+	if mk := f.value(7); mk != "no" {
+		prov := f.value(9)
+		if prov == "none" {
+			prov = ""
+		}
+		o.Kind = mk
+		o.Managed = &model.ManagedSpec{Access: f.value(8), Provider: prov, Model: f.value(10), Task: f.value(11)}
 	}
 	f.busy = true
 	return m.startBusy("creating "+o.Name+"…", func() tea.Msg {

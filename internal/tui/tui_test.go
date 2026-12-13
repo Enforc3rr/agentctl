@@ -491,6 +491,29 @@ func TestNewAgentForm(t *testing.T) {
 	}
 }
 
+func TestNewManagedAgentForm(t *testing.T) {
+	a := setup(t)
+	m := start(t, a)
+	press(t, m, "n")
+	wantIn(t, m.View(), "managed", "access", "provider", "model", "task")
+	typeText(t, m, "helper")
+	press(t, m, "tab", "tab", "tab", "tab", "tab", "tab", "tab") // to "managed"
+	press(t, m, "right", "tab", "right")                         // claude-code, access read
+	press(t, m, "tab", "tab", "tab")                             // task
+	typeText(t, m, "list the TODOs")
+	press(t, m, "ctrl+s")
+	wantNotIn(t, m.View(), "New agent")
+	ag, err := mustLoad(t, a).Agent("helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ag.Kind != model.KindClaudeCode || ag.Managed == nil || ag.Managed.Access != "read" || ag.Managed.Task != "list the TODOs" || ag.Runtime.Type != "local" {
+		t.Fatalf("agent = %+v managed %+v", ag, ag.Managed)
+	}
+	press(t, m, "enter")
+	wantIn(t, m.View(), "managed, access read")
+}
+
 func TestFormSwallowsGlobalKeys(t *testing.T) {
 	a := setup(t)
 	m := start(t, a)

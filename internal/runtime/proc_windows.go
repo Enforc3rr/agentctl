@@ -18,6 +18,11 @@ func alive(pid int) bool {
 func containsNoTasks(s string) bool { return len(s) < 10 || s[:4] == "INFO" }
 
 func terminate(pid int, _ bool) error {
+	// Kill the whole tree: a managed agent's supervisor has no signal handler
+	// on Windows, and its claude/codex child must not outlive it.
+	if exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid)).Run() == nil {
+		return nil
+	}
 	p, err := os.FindProcess(pid)
 	if err != nil {
 		return err

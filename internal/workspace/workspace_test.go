@@ -111,8 +111,18 @@ func TestStateVersion(t *testing.T) {
 	if err := ws.Save(st); err != nil {
 		t.Fatal(err)
 	}
-	if st, err = ws.Load(); err != nil || st.Version != model.StateVersion {
+	// No managed agent: still format 2, so builds that know only 2 can open it.
+	if st, err = ws.Load(); err != nil || st.Version != 2 {
 		t.Fatalf("after save: version %v, %v", st, err)
+	}
+	// A managed agent needs format 3 (older builds would drop its spec); it loads.
+	st.Agents = append(st.Agents, &model.Agent{ID: "ag_0000aaaa", Name: "m", Kind: model.KindCodex,
+		Runtime: model.Runtime{Type: "local"}, Managed: &model.ManagedSpec{Access: model.AccessEdit}})
+	if err := ws.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = ws.Load(); err != nil || st.Version != model.StateVersion || st.Agents[0].Managed == nil {
+		t.Fatalf("with managed agent: %+v, %v", st, err)
 	}
 	// A newer format is refused, so this build can't drop fields it doesn't know.
 	writeRawState(t, ws, "version: 99\n")

@@ -37,9 +37,11 @@ agentctl
 - [`agentctl inbox`](agentctl_inbox.md) From inside an agent: print new messages from the operator
 - [`agentctl init`](agentctl_init.md) Create a workspace (agentctl.yaml + encrypted state.age)
 - [`agentctl keygen`](agentctl_keygen.md) Create your identity if missing and print your public key
+- [`agentctl launch`](agentctl_launch.md) Create, give permissions to and start a managed agent in one step
 - [`agentctl module`](agentctl_module.md) List modules and see their config and role spec
 - [`agentctl orphan`](agentctl_orphan.md) Cloud resources kept from deleted agents
 - [`agentctl perms`](agentctl_perms.md) Show what an agent can do, per module (AWS, GCP, GitHub, ...)
+- [`agentctl provider`](agentctl_provider.md) LLM provider API keys for managed agents (anthropic, openai, openrouter)
 - [`agentctl refresh`](agentctl_refresh.md) Re-issue credential files for all running agents
 - [`agentctl reply`](agentctl_reply.md) From inside an agent: send a message to the operator (- reads stdin)
 - [`agentctl role`](agentctl_role.md) Reusable permission bundles that can be bound to any agent

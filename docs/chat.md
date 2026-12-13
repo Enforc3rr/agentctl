@@ -20,6 +20,8 @@ agentctl chat echo                                 # interactive
 
 In the TUI, open an agent and press `c`.
 
+To have agentctl run the agent for you (Claude Code or Codex, no bridge script needed), see [managed agents](managed-agents.md): `agentctl launch NAME --kind claude-code`. Chat needs `agentctl serve` running for those too.
+
 ## For the operator
 
 ```sh

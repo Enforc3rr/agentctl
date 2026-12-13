@@ -1,0 +1,42 @@
+# agentctl launch
+
+Create, give permissions to and start a managed agent in one step
+
+Creates an agent that agentctl itself runs and supervises (a Claude Code or
+Codex session, or a BYOK agent), binds each --role (with the same plan and
+confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
+'agentctl chat NAME'; that needs 'agentctl serve' running. See docs/managed-agents.md.
+
+```
+agentctl launch NAME --kind claude-code|codex|byok [flags]
+```
+
+## Examples
+
+```
+  agentctl launch reviewer --kind claude-code --role s3-reader --access read --workdir ~/code/app
+  agentctl launch coder --kind codex --task "fix the failing tests" --yes
+  agentctl launch helper --kind byok --provider openai --model gpt-4.1
+```
+
+## Flags
+
+```
+      --access string      the agent's own tool access: read, edit (default) or full
+      --arg stringArray    extra argument for the claude/codex command line (repeatable)
+      --kind string        claude-code, codex or byok (required)
+      --model string       model name (optional for claude-code and codex)
+      --provider string    LLM provider for byok agents: anthropic, openai, openrouter
+      --role stringArray   role to bind (repeatable)
+      --task string        first instruction, run once when the agent first starts
+      --workdir string     folder the agent works in (default: a private folder in the agent's state)
+```
+
+## Global flags
+
+```
+      --json   print machine-readable JSON
+  -y, --yes    answer yes to confirmations (for scripts)
+```
+
+See also: [`agentctl`](agentctl.md)

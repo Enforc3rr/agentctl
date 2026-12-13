@@ -32,6 +32,7 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
   - [`agentctl inbox`](agentctl_inbox.md) From inside an agent: print new messages from the operator
   - [`agentctl init`](agentctl_init.md) Create a workspace (agentctl.yaml + encrypted state.age)
   - [`agentctl keygen`](agentctl_keygen.md) Create your identity if missing and print your public key
+  - [`agentctl launch`](agentctl_launch.md) Create, give permissions to and start a managed agent in one step
   - [`agentctl module`](agentctl_module.md) List modules and see their config and role spec
     - [`agentctl module info`](agentctl_module_info.md) Show a module's config keys and role spec keys
     - [`agentctl module list`](agentctl_module_list.md) List built-in and plugin modules
@@ -40,6 +41,10 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
     - [`agentctl orphan list`](agentctl_orphan_list.md) List kept resources that a new agent can adopt
     - [`agentctl orphan purge`](agentctl_orphan_purge.md) Delete an orphan's cloud resources
   - [`agentctl perms`](agentctl_perms.md) Show what an agent can do, per module (AWS, GCP, GitHub, ...)
+  - [`agentctl provider`](agentctl_provider.md) LLM provider API keys for managed agents (anthropic, openai, openrouter)
+    - [`agentctl provider list`](agentctl_provider_list.md) Show which provider keys are set and when (never any part of the key)
+    - [`agentctl provider remove`](agentctl_provider_remove.md) Delete a provider's API key
+    - [`agentctl provider set`](agentctl_provider_set.md) Store a provider's API key (read from stdin or a hidden prompt)
   - [`agentctl refresh`](agentctl_refresh.md) Re-issue credential files for all running agents
   - [`agentctl reply`](agentctl_reply.md) From inside an agent: send a message to the operator (- reads stdin)
   - [`agentctl role`](agentctl_role.md) Reusable permission bundles that can be bound to any agent

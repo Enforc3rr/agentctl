@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Enforc3rr/agentctl/internal/agentrun"
 	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
@@ -103,6 +104,9 @@ func (a *App) Env(name string, st *model.State) *module.Env {
 					return "", err
 				}
 			}
+			if strings.HasPrefix(n, "provider/") {
+				return "", fmt.Errorf("secret %q is an LLM provider key: modules cannot read it", n)
+			}
 			v, ok := s.Secrets[n]
 			if !ok {
 				return "", fmt.Errorf("secret %q not set: run `agentctl secret set %s`", n, n)
@@ -139,6 +143,8 @@ type CreateAgentOpts struct {
 	Name, Kind, Description string
 	Runtime                 model.Runtime
 	Labels                  map[string]string
+	// Managed makes a launched (supervised) agent; see model.ManagedSpec.
+	Managed *model.ManagedSpec
 }
 
 // CreateAgent adds an agent.
@@ -148,6 +154,20 @@ func (a *App) CreateAgent(o CreateAgentOpts) (*model.Agent, error) {
 	}
 	if o.Kind == "" {
 		o.Kind = model.KindCustom
+	}
+	if o.Managed != nil {
+		m := *o.Managed
+		m.Normalize()
+		o.Managed = &m
+		if o.Runtime.Type == "" {
+			o.Runtime.Type = "local" // not the workspace default: managed agents cannot use docker yet
+		}
+		if err := model.ValidateManaged(o.Kind, o.Runtime.Type, len(o.Runtime.Command) > 0, o.Managed); err != nil {
+			return nil, err
+		}
+		if o.Runtime.Image != "" {
+			return nil, errors.New("managed agents run locally for now: --image does not apply")
+		}
 	}
 	if o.Runtime.Type == "" {
 		o.Runtime.Type = a.WS.Config.Runtime.Default
@@ -168,7 +188,7 @@ func (a *App) CreateAgent(o CreateAgentOpts) (*model.Agent, error) {
 		}
 		ag = &model.Agent{
 			ID: model.NewID("ag"), Name: o.Name, Kind: o.Kind, Description: o.Description,
-			Runtime: o.Runtime, Status: model.StatusCreated, Labels: o.Labels,
+			Runtime: o.Runtime, Status: model.StatusCreated, Labels: o.Labels, Managed: o.Managed,
 			CreatedAt: time.Now().UTC(), CreatedBy: a.Actor(),
 		}
 		st.Agents = append(st.Agents, ag)
@@ -1113,6 +1133,15 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 
 // StartAgent issues credentials, writes them, and starts the agent's sandbox.
 func (a *App) StartAgent(ref string) (*model.Agent, error) {
+	// Managed agents: check what they need before anything is issued.
+	var mgdEnv map[string]string
+	if st0, err := a.Load(); err == nil {
+		if cur, err := st0.Agent(ref); err == nil && cur.Managed != nil {
+			if mgdEnv, err = agentrun.Preflight(cur.Kind, *cur.Managed, st0.Secrets); err != nil {
+				return nil, err
+			}
+		}
+	}
 	ag, is, err := a.IssueCredentials(ref, "")
 	if err != nil {
 		return nil, err
@@ -1145,7 +1174,18 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 	for k, v := range cenv {
 		env[k] = v
 	}
-	handle, err := rt.Start(runtime.Spec{Agent: ag, AgentDir: agentDir, Env: env})
+	startAg := ag
+	if ag.Managed != nil {
+		for k, v := range mgdEnv {
+			env[k] = v
+		}
+		if startAg, err = a.prepareManaged(ag, agentDir, env); err != nil {
+			a.revokeControl(ag.ID)
+			_ = os.Remove(filepath.Join(agentDir, "credentials", control.TokenFile))
+			return nil, err
+		}
+	}
+	handle, err := rt.Start(runtime.Spec{Agent: startAg, AgentDir: agentDir, Env: env})
 	if err != nil {
 		a.revokeControl(ag.ID)
 		_ = os.Remove(filepath.Join(agentDir, "credentials", control.TokenFile))
@@ -1163,6 +1203,64 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 		return nil
 	})
 	return ag, err
+}
+
+// Executable is how the supervisor command finds this binary (a variable for
+// tests). The path is computed at every start and never stored.
+var Executable = os.Executable
+
+// prepareManaged returns a copy of ag whose command is the supervisor, writes
+// the supervisor's non-secret description into the agent folder and adds its
+// environment (env is changed).
+func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]string) (*model.Agent, error) {
+	exe, err := Executable()
+	if err != nil {
+		return nil, fmt.Errorf("cannot find the agentctl binary to supervise the agent: %w", err)
+	}
+	cp := *ag
+	cp.Runtime.Command = []string{exe, "agent-run", ag.ID}
+	def := filepath.Join(agentDir, "work") // holds no credentials or tokens: those are in ../credentials
+	if cp.Runtime.Workdir == "" {
+		cp.Runtime.Workdir = def
+	}
+	if abs, err := filepath.Abs(cp.Runtime.Workdir); err == nil {
+		cp.Runtime.Workdir = abs
+	}
+	if err := checkManagedWorkdir(cp.Runtime.Workdir, def, a.WS.LocalPath()); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(cp.Runtime.Workdir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := agentrun.WriteLaunch(agentDir, agentrun.Launch{Kind: ag.Kind, Name: ag.Name, Spec: *ag.Managed}); err != nil {
+		return nil, err
+	}
+	env["AGENTCTL_AGENT_DIR"] = agentDir
+	env["AGENTCTL_HEARTBEAT_INTERVAL"] = (a.WS.HeartbeatInterval() / 2).String()
+	return &cp, nil
+}
+
+// checkManagedWorkdir refuses a working folder that would give the agent's
+// file tools the workspace's per-machine folder (tokens, credentials), by
+// being inside it or containing it. The default folder is the one exception.
+func checkManagedWorkdir(wd, def, local string) error {
+	if wd == def {
+		return nil
+	}
+	if strings.Contains(wd, ",") {
+		return errors.New("the working folder's path must not contain a comma")
+	}
+	within := func(p, root string) bool {
+		r, err := filepath.Rel(root, p)
+		return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
+	}
+	if abs, err := filepath.Abs(local); err == nil {
+		local = abs
+	}
+	if within(wd, local) || within(local, wd) {
+		return fmt.Errorf("working folder %s must not contain or be inside %s (it holds tokens and credentials)", wd, local)
+	}
+	return nil
 }
 
 // StopAgent stops the agent's sandbox and wipes its credential files.
