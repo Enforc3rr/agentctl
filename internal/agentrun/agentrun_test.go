@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,49 +19,35 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
 
-func has(args []string, want ...string) bool {
-	for i := range args {
-		if i+len(want) <= len(args) && strings.Join(args[i:i+len(want)], "\x00") == strings.Join(want, "\x00") {
-			return true
-		}
+func eq(t *testing.T, got, want []string) {
+	t.Helper()
+	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("argv\n got: %q\nwant: %q", got, want)
 	}
-	return false
 }
 
 func TestClaudeArgs(t *testing.T) {
-	read := claudeArgs(model.ManagedSpec{Access: model.AccessRead, Model: "opus"}, "")
-	if !has(read, "--allowedTools=Read,Grep,Glob") || has(read, "--dangerously-skip-permissions") || has(read, "--permission-mode", "acceptEdits") || !has(read, "--model", "opus") {
-		t.Fatalf("read: %v", read)
-	}
-	if read[0] != "-p" || !has(read, "--output-format", "json") || has(read, "--resume") {
-		t.Fatalf("read: %v", read)
-	}
-	edit := claudeArgs(model.ManagedSpec{Access: model.AccessEdit}, "s1")
-	if !has(edit, "--permission-mode", "acceptEdits") || !has(edit, "--resume", "s1") || has(edit, "--model") {
-		t.Fatalf("edit: %v", edit)
-	}
-	full := claudeArgs(model.ManagedSpec{Access: model.AccessFull, ExtraArgs: []string{"--verbose", "--max-turns", "3"}}, "")
-	if !has(full, "--dangerously-skip-permissions") || !has(full, "--verbose", "--max-turns", "3") {
-		t.Fatalf("full: %v", full)
-	}
-	if full[len(full)-1] != "3" {
-		t.Fatalf("extra args not last: %v", full)
-	}
+	eq(t, claudeArgs(model.ManagedSpec{Access: model.AccessRead, Model: "opus"}, "/w", "", false), []string{
+		"-p", "--output-format", "json", "--setting-sources", "user",
+		"--restricted", "--tools=Read,Grep,Glob", "--permission-mode", "dontAsk",
+		"--allowedTools=Read(//w/**),Grep,Glob", "--model", "opus"})
+	eq(t, claudeArgs(model.ManagedSpec{Access: model.AccessEdit}, "/w", "u1", true), []string{
+		"-p", "--output-format", "json", "--setting-sources", "user",
+		"--restricted", "--permission-mode", "acceptEdits", "--session-id", "u1"})
+	eq(t, claudeArgs(model.ManagedSpec{Access: model.AccessEdit}, "/w", "s1", false), []string{
+		"-p", "--output-format", "json", "--setting-sources", "user",
+		"--restricted", "--permission-mode", "acceptEdits", "--resume", "s1"})
+	eq(t, claudeArgs(model.ManagedSpec{Access: model.AccessFull, ExtraArgs: []string{"--verbose", "--max-turns", "3"}}, "/w", "", false), []string{
+		"-p", "--output-format", "json", "--setting-sources", "user",
+		"--dangerously-skip-permissions", "--verbose", "--max-turns", "3"})
 }
 
 func TestCodexArgs(t *testing.T) {
-	read := codexArgs(model.ManagedSpec{Access: model.AccessRead}, "", "/o")
-	if read[0] != "exec" || !has(read, "--sandbox", "read-only") || !has(read, "--skip-git-repo-check") || !has(read, "--output-last-message", "/o") || read[len(read)-1] != "-" || has(read, "resume") {
-		t.Fatalf("read: %v", read)
-	}
-	edit := codexArgs(model.ManagedSpec{Access: model.AccessEdit, Model: "m", ExtraArgs: []string{"--x"}}, "last", "/o")
-	if !has(edit, "--full-auto") || !has(edit, "resume", "--last") || !has(edit, "--model", "m") || !has(edit, "--x") {
-		t.Fatalf("edit: %v", edit)
-	}
-	full := codexArgs(model.ManagedSpec{Access: model.AccessFull}, "thr_1", "/o")
-	if !has(full, "--dangerously-bypass-approvals-and-sandbox") || !has(full, "resume", "thr_1", "-") {
-		t.Fatalf("full: %v", full)
-	}
+	head := []string{"exec", "--skip-git-repo-check", "--json", "--output-last-message", "/o"}
+	eq(t, codexArgs(model.ManagedSpec{Access: model.AccessRead}, "", "/o"), append(append([]string{}, head...), "--sandbox", "read-only", "-"))
+	eq(t, codexArgs(model.ManagedSpec{Access: model.AccessEdit, Model: "m", ExtraArgs: []string{"--x"}}, "thr", "/o"),
+		append(append([]string{}, head...), "--sandbox", "workspace-write", "--ask-for-approval", "never", "--model", "m", "--x", "resume", "thr", "-"))
+	eq(t, codexArgs(model.ManagedSpec{Access: model.AccessFull}, "", "/o"), append(append([]string{}, head...), "--dangerously-bypass-approvals-and-sandbox", "-"))
 }
 
 func TestTruncateAndFormat(t *testing.T) {
@@ -110,7 +98,7 @@ func TestPreflight(t *testing.T) {
 	if env, _ = Preflight(model.KindClaudeCode, spec, nil); len(env) != 0 {
 		t.Fatalf("no stored key must mean no env: %v", env)
 	}
-	if env, _ = Preflight(model.KindCodex, spec, map[string]string{"provider/openai": "sk-o"}); env["OPENAI_API_KEY"] != "sk-o" || len(env) != 1 {
+	if env, _ = Preflight(model.KindCodex, spec, map[string]string{"provider/openai": "sk-o"}); env["OPENAI_API_KEY"] != "sk-o" || env["CODEX_API_KEY"] != "sk-o" || len(env) != 2 {
 		t.Fatalf("codex env %v", env)
 	}
 	byok := model.ManagedSpec{Access: model.AccessEdit, Provider: "openai", Model: "m"}
@@ -166,7 +154,7 @@ printf '{"type":"result","is_error":false,"result":"re: %s","session_id":"sess-4
 	}
 	b, _ := os.ReadFile(logf)
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if len(lines) != 3 || strings.Contains(lines[0], "--resume") || !strings.Contains(lines[1], "--resume sess-42") || !strings.Contains(lines[2], "--resume sess-42") {
+	if len(lines) != 3 || strings.Contains(lines[0], "--resume") || !strings.Contains(lines[0], "--session-id ") || !strings.Contains(lines[1], "--resume sess-42") || !strings.Contains(lines[2], "--resume sess-42") {
 		t.Fatalf("calls:\n%s", b)
 	}
 	if strings.Contains(string(b), "hello") {
@@ -189,9 +177,6 @@ esac
 			t.Fatalf("%s: no error", in)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, "session-id")); err == nil {
-		t.Fatal("a failed turn must not save a session")
-	}
 }
 
 func TestCodexDriver(t *testing.T) {
@@ -199,7 +184,6 @@ func TestCodexDriver(t *testing.T) {
 	fakeCLI(t, "codex", `
 printf '%s\n' "$*" >> "$FAKE_LOG"
 cat > /dev/null
-# find the --output-last-message file
 while [ $# -gt 0 ]; do [ "$1" = "--output-last-message" ] && out=$2; shift; done
 printf 'codex says hi' > "$out"
 echo '{"type":"thread.started","thread_id":"thr_7"}'
@@ -220,20 +204,82 @@ echo '{"type":"thread.started","thread_id":"thr_7"}'
 	}
 }
 
-func TestDriverKilledOnCancel(t *testing.T) {
-	pidf := filepath.Join(t.TempDir(), "pid")
-	fakeCLI(t, "claude", `echo $$ > "$FAKE_PID"; exec sleep 60`)
+func TestCodexNeverResumesLast(t *testing.T) {
+	logf := filepath.Join(t.TempDir(), "calls")
+	fakeCLI(t, "codex", `
+printf '%s\n' "$*" >> "$FAKE_LOG"
+cat > /dev/null
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"no thread id here"}}'
+`)
 	dir := t.TempDir()
-	d, _ := New(Config{Kind: model.KindClaudeCode, Spec: model.ManagedSpec{Access: model.AccessEdit}, Dir: dir, Workdir: dir, Env: append(os.Environ(), "FAKE_PID="+pidf)})
+	d, _ := New(Config{Kind: model.KindCodex, Spec: model.ManagedSpec{Access: model.AccessEdit}, Dir: dir, Workdir: dir, Env: append(os.Environ(), "FAKE_LOG="+logf)})
+	for i := 0; i < 2; i++ {
+		if got, err := d.Turn(context.Background(), "x"); err != nil || got != "no thread id here" {
+			t.Fatalf("%q %v", got, err)
+		}
+	}
+	if b, _ := os.ReadFile(logf); strings.Contains(string(b), "resume") || strings.Contains(string(b), "--last") {
+		t.Fatalf("resumed without an id:\n%s", b)
+	}
+}
+
+func TestLostSessionRetriedOnce(t *testing.T) {
+	logf := filepath.Join(t.TempDir(), "calls")
+	fakeCLI(t, "claude", `
+printf '%s\n' "$*" >> "$FAKE_LOG"
+cat > /dev/null
+case "$*" in
+  *--resume\ old-id*) echo "No conversation found with session ID: old-id" >&2; exit 1;;
+esac
+echo '{"type":"result","is_error":false,"result":"fresh ok","session_id":"new-id"}'
+`)
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "session-id"), []byte("old-id\n"), 0o600)
+	var notes []string
+	d, _ := New(Config{Kind: model.KindClaudeCode, Spec: model.ManagedSpec{Access: model.AccessEdit}, Dir: dir, Workdir: dir,
+		Env: append(os.Environ(), "FAKE_LOG="+logf), Log: func(f string, a ...any) { notes = append(notes, fmt.Sprintf(f, a...)) }})
+	got, err := d.Turn(context.Background(), "hi")
+	if err != nil || got != "fresh ok" {
+		t.Fatalf("%q %v", got, err)
+	}
+	b, _ := os.ReadFile(logf)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "--resume old-id") || !strings.Contains(lines[1], "--session-id ") || strings.Contains(lines[1], "old-id") {
+		t.Fatalf("calls:\n%s", b)
+	}
+	if id, _ := os.ReadFile(filepath.Join(dir, "session-id")); strings.TrimSpace(string(id)) != "new-id" {
+		t.Fatalf("session id now %q", id)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "old-id") {
+		t.Fatalf("log notes: %v", notes)
+	}
+}
+
+func readPID(t *testing.T, p string) int {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		if b, err := os.ReadFile(p); err == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				return n
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("no pid in %s", p)
+	return 0
+}
+
+func TestDriverKillsChildAndGrandchildOnCancel(t *testing.T) {
+	d0 := t.TempDir()
+	pidf, gpidf := filepath.Join(d0, "pid"), filepath.Join(d0, "gpid")
+	fakeCLI(t, "claude", `echo $$ > "$FAKE_PID"; sleep 300 & echo $! > "$FAKE_GPID"; wait`)
+	dir := t.TempDir()
+	d, _ := New(Config{Kind: model.KindClaudeCode, Spec: model.ManagedSpec{Access: model.AccessEdit}, Dir: dir, Workdir: dir,
+		Env: append(os.Environ(), "FAKE_PID="+pidf, "FAKE_GPID="+gpidf)})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { _, err := d.Turn(ctx, "x"); done <- err }()
-	for i := 0; i < 100; i++ {
-		if _, err := os.Stat(pidf); err == nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	pid, gpid := readPID(t, pidf), readPID(t, gpidf)
 	cancel()
 	select {
 	case err := <-done:
@@ -241,7 +287,13 @@ func TestDriverKilledOnCancel(t *testing.T) {
 			t.Fatal("cancelled turn reported success")
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("the child outlived the cancelled context")
+		t.Fatal("Turn did not return after cancel")
+	}
+	for i := 0; i < 100 && !(gone(pid) && gone(gpid)); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !gone(pid) || !gone(gpid) {
+		t.Fatalf("child %d gone=%v, grandchild %d gone=%v", pid, gone(pid), gpid, gone(gpid))
 	}
 }
 
@@ -525,5 +577,51 @@ func TestSupervisorExitsOnRejectedToken(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("still running with a rejected token")
+	}
+}
+
+func TestSupervisorSpoolsRepliesWhileServeIsDown(t *testing.T) {
+	e := newEnv(t)
+	// A URL that works for recv but not for send is not possible, so start
+	// with the server up, then swap the URL to a dead socket for the reply.
+	var mu sync.Mutex
+	url := e.url
+	dead := control.URL(filepath.Join(e.dir, "dead.sock"))
+	drv := &fakeDriver{fn: func(p string) (string, error) {
+		mu.Lock()
+		url = dead // serve "goes down" while the turn runs
+		mu.Unlock()
+		return "answer to " + p, nil
+	}}
+	lg := &logBuf{}
+	o := Options{Token: func() string { return e.tok }, Dir: e.dir, Driver: drv, Log: log.New(lg, "", 0),
+		Wait: 200 * time.Millisecond, Heartbeat: time.Hour, MaxBackoff: 50 * time.Millisecond}
+	o.URL = e.url
+	// The supervisor reads Options.URL once, so drive it through a proxy type.
+	s := NewSupervisor(o)
+	s.urlFn = func() string { mu.Lock(); defer mu.Unlock(); return url }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	e.say(t, "one")
+	deadline := time.Now().Add(5 * time.Second)
+	for s.spoolLen() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("reply not spooled:\n%s", lg.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if fi, err := os.Stat(s.spoolPath()); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
+		t.Fatalf("spool file: %v %v", fi, err)
+	}
+	mu.Lock()
+	url = e.url // serve is back
+	mu.Unlock()
+	if got := e.agentSays(t, 1); got != "answer to one" {
+		t.Fatalf("spooled reply = %q", got)
+	}
+	if s.spoolLen() != 0 {
+		t.Fatal("spool not emptied")
 	}
 }

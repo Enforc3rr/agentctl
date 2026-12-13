@@ -38,14 +38,16 @@ func (f *managedFlags) bind(c *cobra.Command) {
 }
 
 // spec returns the managed spec, or nil when the agent is not a managed one:
-// a managed flag was given, or the kind can only be managed (codex, byok).
+// a managed flag was given, or the kind is codex or byok and there is no command.
 // A plain --kind claude-code stays an ordinary agent with its own command.
-func (f *managedFlags) spec(cmd *cobra.Command, kind string, always bool) *model.ManagedSpec {
+func (f *managedFlags) spec(cmd *cobra.Command, kind string, always, hasCmd bool) *model.ManagedSpec {
 	given := false
 	for _, n := range []string{"provider", "model", "task", "access", "arg"} {
 		given = given || cmd.Flags().Changed(n)
 	}
-	if !given && !always && kind != model.KindCodex && kind != model.KindBYOK {
+	// Without a managed flag, codex and byok given a command are plain
+	// labels, as claude-code always was.
+	if !given && !always && (hasCmd || (kind != model.KindCodex && kind != model.KindBYOK)) {
 		return nil
 	}
 	return &model.ManagedSpec{Provider: f.provider, Model: f.model, Task: f.task, Access: f.access, ExtraArgs: f.args}
@@ -66,8 +68,8 @@ func describeManaged(m *model.ManagedSpec) string {
 	s := strings.Join(parts, ", ")
 	if m.Task != "" {
 		t := m.Task
-		if len(t) > 80 {
-			t = t[:80] + "..."
+		if r := []rune(t); len(r) > 80 {
+			t = string(r[:80]) + "..."
 		}
 		s += fmt.Sprintf("\nTask       %q", t)
 	}
@@ -96,11 +98,11 @@ func agentRunCmd() *cobra.Command {
 				return err
 			}
 			wd, _ := os.Getwd()
-			drv, err := agentrun.New(agentrun.Config{Kind: l.Kind, Spec: l.Spec, Dir: dir, Workdir: wd, Env: agentrun.ChildEnv(os.Environ())})
+			lg := log.New(cmd.ErrOrStderr(), "", log.LstdFlags)
+			drv, err := agentrun.New(agentrun.Config{Kind: l.Kind, Spec: l.Spec, Dir: dir, Workdir: wd, Env: agentrun.ChildEnv(os.Environ()), Log: lg.Printf})
 			if err != nil {
 				return err
 			}
-			lg := log.New(cmd.ErrOrStderr(), "", log.LstdFlags)
 			hb, _ := time.ParseDuration(os.Getenv("AGENTCTL_HEARTBEAT_INTERVAL"))
 			sup := agentrun.NewSupervisor(agentrun.Options{
 				URL: url, Token: agentToken, Dir: dir, Driver: drv, Task: l.Spec.Task, Log: lg, Heartbeat: hb,
@@ -166,7 +168,7 @@ file, a log or a command line.`,
 	set.Flags().StringVar(&fromEnv, "from-env", "", "read the key from this environment variable")
 	c.AddCommand(set, &cobra.Command{
 		Use:   "list",
-		Short: "Show which provider keys are set (never the key)",
+		Short: "Show which provider keys are set and when (never any part of the key)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			a, err := openApp(cmd)
@@ -178,21 +180,26 @@ file, a log or a command line.`,
 				return err
 			}
 			type row struct {
-				Name string `json:"name"`
-				Set  bool   `json:"set"`
-				Hint string `json:"hint,omitempty"`
+				Name  string     `json:"name"`
+				Set   bool       `json:"set"`
+				SetAt *time.Time `json:"set_at,omitempty"`
 			}
 			var rows []row
 			var cells [][]string
 			for _, p := range model.Providers {
-				k, ok := st.Secrets[model.ProviderSecret(p)]
+				_, ok := st.Secrets[model.ProviderSecret(p)]
 				r := row{Name: p, Set: ok}
 				cell := "not set"
 				if ok {
-					r.Hint = keyHint(k)
 					cell = "set"
-					if r.Hint != "" {
-						cell += " (ends in " + r.Hint + ")"
+					for _, e := range st.Audit { // the last set or rotate
+						if e.Target == p && (e.Action == "provider.set" || e.Action == "provider.rotate") {
+							t := e.Time
+							r.SetAt = &t
+						}
+					}
+					if r.SetAt != nil {
+						cell += " " + r.SetAt.Local().Format("2006-01-02 15:04")
 					}
 				}
 				rows = append(rows, r)
@@ -229,14 +236,6 @@ file, a log or a command line.`,
 		},
 	})
 	return c
-}
-
-// keyHint is the last 4 characters of a long enough key.
-func keyHint(k string) string {
-	if len(k) < 16 {
-		return ""
-	}
-	return k[len(k)-4:]
 }
 
 func readKey(cmd *cobra.Command, keyStdin bool, fromEnv string) (string, error) {
@@ -278,6 +277,19 @@ func readKey(cmd *cobra.Command, keyStdin bool, fromEnv string) (string, error) 
 	return key, nil
 }
 
+// warnArgs says on stderr when --arg values can undo the access level.
+func warnArgs(w io.Writer, args []string) {
+	for _, a := range args {
+		l := strings.ToLower(a)
+		for _, p := range []string{"--dangerously", "--permission-mode", "--sandbox", "--ask-for-approval", "--full-auto", "--yolo", "--allowedtools", "--allowed-tools", "--tools", "--settings", "--setting-sources", "--add-dir", "--restricted", "--config", "-c=", "-a", "-s"} {
+			if l == p || strings.HasPrefix(l, p+"=") {
+				fmt.Fprintf(w, "warning: --arg %s can override the access level chosen with --access\n", a)
+				break
+			}
+		}
+	}
+}
+
 // ---------- launch ----------
 
 func launchCmd() *cobra.Command {
@@ -312,7 +324,7 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 					return fmt.Errorf("--workdir %s is not a folder", workdir)
 				}
 			}
-			spec := mf.spec(cmd, kind, true)
+			spec := mf.spec(cmd, kind, true, false)
 			// Everything that can be checked is checked before anything is created.
 			st, err := a.Load()
 			if err != nil {
@@ -335,6 +347,7 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 				return fmt.Errorf("agent %q already exists", name)
 			}
 			w, ew := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			warnArgs(ew, spec.ExtraArgs)
 			ag, err := a.CreateAgent(app.CreateAgentOpts{Name: name, Kind: kind, Runtime: model.Runtime{Type: "local", Workdir: workdir}, Managed: spec})
 			if err != nil {
 				return err

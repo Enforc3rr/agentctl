@@ -1,6 +1,6 @@
 # agentctl provider list
 
-Show which provider keys are set (never the key)
+Show which provider keys are set and when (never any part of the key)
 
 ```
 agentctl provider list

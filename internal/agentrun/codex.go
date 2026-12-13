@@ -14,9 +14,12 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
 
-// codexDriver runs `codex exec` once per turn. Later turns resume the
-// session. NOTE: these flags follow the Codex CLI docs from memory and were
-// not checked against a real install; they all live in codexArgs.
+// codexDriver runs `codex exec` once per turn. Later turns resume the session
+// by the thread id seen in the first turn's output (never `resume --last`,
+// which could attach to another codex session of the same user); without an
+// id a turn starts fresh. NOTE: these flags follow the Codex CLI docs from
+// memory and were not checked against a real install; they all live in
+// codexArgs.
 type codexDriver struct {
 	cfg  Config
 	sess sessionStore
@@ -28,8 +31,8 @@ func newCodex(c Config) (Driver, error) {
 }
 
 // codexArgs builds the command line. The prompt is read from stdin ("-").
-// outFile is where codex writes its last message. sessionID "last" resumes
-// the most recent session, "" starts a new one.
+// outFile is where codex writes its last message. sessionID "" starts a new
+// session.
 func codexArgs(spec model.ManagedSpec, sessionID, outFile string) []string {
 	args := []string{"exec", "--skip-git-repo-check", "--json", "--output-last-message", outFile}
 	switch spec.Access {
@@ -38,50 +41,76 @@ func codexArgs(spec model.ManagedSpec, sessionID, outFile string) []string {
 	case model.AccessFull:
 		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 	default:
-		args = append(args, "--full-auto")
+		args = append(args, "--sandbox", "workspace-write", "--ask-for-approval", "never")
 	}
 	if spec.Model != "" {
 		args = append(args, "--model", spec.Model)
 	}
 	args = append(args, spec.ExtraArgs...)
-	switch sessionID {
-	case "":
-	case "last":
-		args = append(args, "resume", "--last")
-	default:
+	if sessionID != "" {
 		args = append(args, "resume", sessionID)
 	}
 	return append(args, "-")
 }
 
 func (d *codexDriver) Turn(ctx context.Context, prompt string) (string, error) {
+	id := d.sess.get()
+	reply, diag, err := d.run(ctx, prompt, id)
+	if err != nil && id != "" && ctx.Err() == nil && isUnknownSession(diag) {
+		d.cfg.logf("codex does not know session %s: starting a new session for this turn", id)
+		d.sess.clear()
+		reply, _, err = d.run(ctx, prompt, "")
+	}
+	return reply, err
+}
+
+// threadCatcher saves the thread id the moment its event line goes by.
+type threadCatcher struct {
+	buf  bytes.Buffer
+	line []byte
+	sess sessionStore
+}
+
+func (t *threadCatcher) Write(p []byte) (int, error) {
+	t.buf.Write(p)
+	t.line = append(t.line, p...)
+	for {
+		i := bytes.IndexByte(t.line, '\n')
+		if i < 0 {
+			break
+		}
+		if id, _ := parseCodexEvents(t.line[:i]); id != "" {
+			_ = t.sess.set(id)
+		}
+		t.line = t.line[i+1:]
+	}
+	return len(p), nil
+}
+
+func (d *codexDriver) run(ctx context.Context, prompt, id string) (reply, diag string, err error) {
 	outFile := filepath.Join(d.cfg.Dir, "codex-last-message.txt")
 	_ = os.Remove(outFile)
 	defer os.Remove(outFile)
-	sid := d.sess.get()
-	cmd := exec.CommandContext(ctx, d.bin, codexArgs(d.cfg.Spec, sid, outFile)...)
+	cmd := exec.CommandContext(ctx, d.bin, codexArgs(d.cfg.Spec, id, outFile)...)
 	cmd.Dir = d.cfg.Workdir
 	cmd.Env = d.cfg.Env
 	cmd.Stdin = strings.NewReader(prompt)
 	cmd.WaitDelay = 5 * time.Second
-	var out, errb bytes.Buffer
-	cmd.Stdout = &out
+	ownGroup(cmd)
+	tc := &threadCatcher{sess: d.sess}
+	var errb bytes.Buffer
+	cmd.Stdout = tc
 	cmd.Stderr = &errb
 	runErr := cmd.Run()
-	threadID, lastMsg := parseCodexEvents(out.Bytes())
-	if threadID != "" {
-		_ = d.sess.set(threadID)
-	}
+	_, lastMsg := parseCodexEvents(tc.buf.Bytes())
+	diag = tc.buf.String() + " " + errb.String()
 	if runErr != nil {
-		return "", fmt.Errorf("codex: %v: %s", runErr, firstLines(errb.String()+" "+lastMsg))
-	}
-	if threadID == "" && sid == "" {
-		_ = d.sess.set("last") // no id in the output: fall back to resuming the latest session
+		return "", diag, fmt.Errorf("codex: %v: %s", runErr, firstLines(errb.String()+" "+lastMsg))
 	}
 	if b, err := os.ReadFile(outFile); err == nil {
-		return strings.TrimSpace(string(b)), nil
+		return strings.TrimSpace(string(b)), diag, nil
 	}
-	return lastMsg, nil
+	return lastMsg, diag, nil
 }
 
 // parseCodexEvents reads the JSON-lines events of `codex exec --json`: the

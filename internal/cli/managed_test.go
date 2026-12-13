@@ -46,7 +46,7 @@ func TestProviderKeyStorage(t *testing.T) {
 		}
 	}
 	out, _, _ := runIn(t, "", "provider", "list")
-	if !strings.Contains(out, "openai") || !strings.Contains(out, "1234") || !strings.Contains(out, "not set") {
+	if !strings.Contains(out, "openai") || !strings.Contains(out, "set 20") || !strings.Contains(out, "not set") || strings.Contains(out, "1234") || strings.Contains(out, "ABCD") {
 		t.Fatalf("list:\n%s", out)
 	}
 	var rows []struct {
@@ -81,6 +81,9 @@ func TestProviderKeyStorage(t *testing.T) {
 	}
 	if _, _, err := runIn(t, "", "provider", "remove", "openai"); err == nil {
 		t.Fatal("removing twice succeeded")
+	}
+	if _, _, err := runIn(t, "k\n", "secret", "set", "provider/openai"); err == nil || !strings.Contains(err.Error(), "agentctl provider set openai") {
+		t.Fatalf("secret set provider/...: %v", err)
 	}
 	for _, bad := range [][]string{{"provider", "set", "acme"}, {"provider", "set", "openai", "--from-env", "NOPE_UNSET"}} {
 		if _, _, err := runIn(t, "k\n", bad...); err == nil {
@@ -228,6 +231,25 @@ func TestCreateManagedFlags(t *testing.T) {
 	}
 	if st := mustState(t); st.Agents[1].Managed != nil {
 		t.Fatal("legacy claude-code agent became managed")
+	}
+	// codex and byok with a command and no managed flag are plain agents, like claude-code
+	for _, kind := range []string{"codex", "byok"} {
+		if _, _, err := run(t, "agent", "create", "p-"+kind, "--kind", kind, "--runtime", "local", "--", "sleep", "5"); err != nil {
+			t.Fatalf("%s with a command: %v", kind, err)
+		}
+		if _, _, err := run(t, "agent", "create", "q-"+kind, "--kind", kind, "--cmd", "sleep,5"); err != nil {
+			t.Fatalf("%s with --cmd: %v", kind, err)
+		}
+	}
+	for _, ag := range mustState(t).Agents[2:] {
+		if ag.Managed != nil || len(ag.Runtime.Command) == 0 {
+			t.Fatalf("%s: managed=%v cmd=%v", ag.Name, ag.Managed, ag.Runtime.Command)
+		}
+	}
+	// --arg that can undo the access level is warned about
+	_, errs, err := run(t, "agent", "create", "w1", "--kind", "codex", "--arg", "--sandbox=danger-full-access")
+	if err != nil || !strings.Contains(errs, "can override the access level") {
+		t.Fatalf("no warning: %q %v", errs, err)
 	}
 	for _, args := range [][]string{
 		{"agent", "create", "c3", "--kind", "claude-code", "--task", "x", "--", "claude"},

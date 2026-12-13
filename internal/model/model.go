@@ -151,6 +151,18 @@ type State struct {
 // on its next save and silently turn the agent into one with no command.
 const StateVersion = 3
 
+// FormatVersion is the format version to write: 3 only when some agent has a
+// managed spec (an older build would drop it), else 2, so workspaces that do
+// not use managed agents still open in older builds.
+func (s *State) FormatVersion() int {
+	for _, a := range s.Agents {
+		if a.Managed != nil {
+			return StateVersion
+		}
+	}
+	return StateVersion - 1
+}
+
 // New returns an empty state.
 func New() *State {
 	return &State{Version: StateVersion, Secrets: map[string]string{}}

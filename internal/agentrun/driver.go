@@ -6,6 +6,7 @@ package agentrun
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,9 +35,17 @@ type Config struct {
 	Dir string
 	// Workdir is where the agent works (the process's directory if empty).
 	Workdir string
+	// Log, if set, receives notes for agent.log.
+	Log func(format string, args ...any)
 	// Env is the environment of the child process, already filtered (no
 	// agentctl control token). It holds the provider key, if one is used.
 	Env []string
+}
+
+func (c Config) logf(format string, args ...any) {
+	if c.Log != nil {
+		c.Log(format, args...)
+	}
 }
 
 // Factory builds a driver.
@@ -109,6 +118,7 @@ func Preflight(kind string, spec model.ManagedSpec, secrets map[string]string) (
 	case model.KindCodex:
 		if k := secrets[model.ProviderSecret(model.ProviderOpenAI)]; k != "" {
 			env["OPENAI_API_KEY"] = k
+			env["CODEX_API_KEY"] = k
 		}
 	}
 	return env, nil
@@ -188,11 +198,62 @@ func (s sessionStore) get() string {
 	return strings.TrimSpace(string(b))
 }
 
+func (s sessionStore) clear() { _ = os.Remove(s.path) }
+
 func (s sessionStore) set(id string) error {
 	if id == "" || strings.ContainsAny(id, "\n\r\x00") || len(id) > 200 {
 		return nil
 	}
 	return writeFileAtomic(s.path, []byte(id+"\n"))
+}
+
+// newUUID returns a random version 4 UUID (claude's --session-id wants one).
+func newUUID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// isUnknownSession reports whether a CLI's output says the session or thread
+// it was asked to resume does not exist.
+func isUnknownSession(out string) bool {
+	l := strings.ToLower(out)
+	if strings.Contains(l, "no conversation found") {
+		return true
+	}
+	if !strings.Contains(l, "session") && !strings.Contains(l, "thread") && !strings.Contains(l, "conversation") {
+		return false
+	}
+	for _, w := range []string{"not found", "no such", "unknown", "does not exist", "invalid"} {
+		if strings.Contains(l, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// cutRunes shortens s to at most n characters.
+func cutRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n]) + "..."
+}
+
+// absWorkdir is the folder as claude will see it: absolute, symlinks resolved.
+func absWorkdir(wd string) string {
+	if wd == "" {
+		wd, _ = os.Getwd()
+	}
+	if abs, err := filepath.Abs(wd); err == nil {
+		wd = abs
+	}
+	if r, err := filepath.EvalSymlinks(wd); err == nil {
+		wd = r
+	}
+	return strings.TrimSuffix(filepath.ToSlash(wd), "/")
 }
 
 // Limit is the longest reply sent to the chat, in bytes (the chat itself

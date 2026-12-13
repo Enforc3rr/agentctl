@@ -1,7 +1,9 @@
 package agentrun
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -61,12 +63,20 @@ type Supervisor struct {
 	task   string
 	failed bool // the control server is currently unreachable
 	wake   chan struct{}
+	urlFn  func() string // tests: where the server is right now
 }
 
 // NewSupervisor returns a supervisor.
 func NewSupervisor(o Options) *Supervisor {
 	o.defaults()
 	return &Supervisor{o: o, state: control.StateIdle, task: "waiting for messages", wake: make(chan struct{}, 1)}
+}
+
+func (s *Supervisor) url() string {
+	if s.urlFn != nil {
+		return s.urlFn()
+	}
+	return s.o.URL
 }
 
 // note logs a change of reachability once, not on every failed call.
@@ -97,7 +107,7 @@ func (s *Supervisor) heartbeat(ctx context.Context) error {
 	s.mu.Lock()
 	state, task := s.state, s.task
 	s.mu.Unlock()
-	err := control.Send(s.o.URL, s.o.Token(), control.Request{Type: "heartbeat", State: state, Task: task}, 5*time.Second)
+	err := control.Send(s.url(), s.o.Token(), control.Request{Type: "heartbeat", State: state, Task: task}, 5*time.Second)
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -158,6 +168,22 @@ func (s *Supervisor) Run(ctx context.Context) error {
 
 	backoff := time.Second
 	for ctx.Err() == nil {
+		if s.spoolLen() > 0 {
+			ok, err := s.flushSpool(ctx)
+			if err != nil {
+				s.o.Log.Printf("control token rejected: exiting")
+				return err
+			}
+			if !ok {
+				if !sleep(ctx, backoff) {
+					break
+				}
+				if backoff *= 2; backoff > s.o.MaxBackoff {
+					backoff = s.o.MaxBackoff
+				}
+				continue
+			}
+		}
 		msgs, err := s.recv(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -188,7 +214,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 }
 
 func (s *Supervisor) recv(ctx context.Context) ([]string, error) {
-	resp, err := control.Do(ctx, s.o.URL, control.Request{Type: "recv", Token: s.o.Token(), Wait: s.o.Wait.String()}, s.o.Wait+5*time.Second)
+	resp, err := control.Do(ctx, s.url(), control.Request{Type: "recv", Token: s.o.Token(), Wait: s.o.Wait.String()}, s.o.Wait+5*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +233,7 @@ func (s *Supervisor) recv(ctx context.Context) ([]string, error) {
 func (s *Supervisor) waitReachable(ctx context.Context) bool {
 	backoff := time.Second
 	for ctx.Err() == nil {
-		err := control.Send(s.o.URL, s.o.Token(), control.Request{Type: "heartbeat", State: control.StateIdle, Task: "starting"}, 5*time.Second)
+		err := control.Send(s.url(), s.o.Token(), control.Request{Type: "heartbeat", State: control.StateIdle, Task: "starting"}, 5*time.Second)
 		if err == nil || errors.Is(err, control.ErrRejected) && !errors.Is(err, control.ErrUnauthorized) {
 			s.note(nil)
 			return true
@@ -267,28 +293,97 @@ func FormatReply(r string) string {
 	return Truncate(r, Limit)
 }
 
-// reply sends text, retrying a few times when the server is unreachable.
+// reply sends text. If it cannot be delivered right away (serve is down), it
+// is spooled to a file in the agent's folder and sent, in order, before any new
+// message is taken (see flushSpool). A reply is never dropped for being late.
 func (s *Supervisor) reply(ctx context.Context, text string) {
-	backoff := time.Second
-	for i := 0; i < 6 && ctx.Err() == nil; i++ {
-		err := control.Send(s.o.URL, s.o.Token(), control.Request{Type: "send", Text: text}, 5*time.Second)
-		if err == nil {
+	if s.spoolLen() == 0 {
+		backoff := 500 * time.Millisecond
+		for i := 0; i < 3 && ctx.Err() == nil; i++ {
+			err := control.Send(s.url(), s.o.Token(), control.Request{Type: "send", Text: text}, 5*time.Second)
+			if err == nil {
+				s.note(nil)
+				return
+			}
+			if errors.Is(err, control.ErrRejected) {
+				s.o.Log.Printf("reply rejected: %v", err)
+				return
+			}
+			s.note(err)
+			if !sleep(ctx, backoff) {
+				break
+			}
+			backoff *= 2
+		}
+	}
+	s.spoolAdd(text)
+	s.o.Log.Printf("reply kept to send when the control server is back")
+}
+
+const spoolFile = "reply-spool.jsonl"
+
+func (s *Supervisor) spoolPath() string { return filepath.Join(s.o.Dir, spoolFile) }
+
+func (s *Supervisor) spoolRead() []string {
+	b, err := os.ReadFile(s.spoolPath())
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		var t string
+		if line != "" && json.Unmarshal([]byte(line), &t) == nil {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (s *Supervisor) spoolLen() int { return len(s.spoolRead()) }
+
+func (s *Supervisor) spoolWrite(items []string) {
+	if len(items) == 0 {
+		_ = os.Remove(s.spoolPath())
+		return
+	}
+	var b bytes.Buffer
+	for _, t := range items {
+		l, _ := json.Marshal(t)
+		b.Write(l)
+		b.WriteByte('\n')
+	}
+	if err := writeFileAtomic(s.spoolPath(), b.Bytes()); err != nil {
+		s.o.Log.Printf("cannot keep the reply: %v", err)
+	}
+}
+
+func (s *Supervisor) spoolAdd(text string) { s.spoolWrite(append(s.spoolRead(), text)) }
+
+// flushSpool sends the kept replies in order. It returns false (and keeps the
+// rest) at the first one that cannot be delivered; err is set when the token
+// is rejected.
+func (s *Supervisor) flushSpool(ctx context.Context) (ok bool, err error) {
+	items := s.spoolRead()
+	for len(items) > 0 {
+		e := control.Send(s.url(), s.o.Token(), control.Request{Type: "send", Text: items[0]}, 5*time.Second)
+		switch {
+		case e == nil:
 			s.note(nil)
-			return
+		case errors.Is(e, control.ErrUnauthorized):
+			return false, e
+		case errors.Is(e, control.ErrRejected):
+			s.o.Log.Printf("kept reply rejected, dropping it: %v", e)
+		default:
+			if ctx.Err() == nil {
+				s.note(e)
+			}
+			s.spoolWrite(items)
+			return false, nil
 		}
-		if errors.Is(err, control.ErrRejected) {
-			s.o.Log.Printf("reply rejected: %v", err)
-			return
-		}
-		s.note(err)
-		if !sleep(ctx, backoff) {
-			return
-		}
-		backoff *= 2
+		items = items[1:]
+		s.spoolWrite(items)
 	}
-	if ctx.Err() == nil {
-		s.o.Log.Printf("could not deliver a reply")
-	}
+	return true, nil
 }
 
 const taskMarker = "task-done"

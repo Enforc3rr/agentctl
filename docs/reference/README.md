@@ -42,7 +42,7 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
     - [`agentctl orphan purge`](agentctl_orphan_purge.md) Delete an orphan's cloud resources
   - [`agentctl perms`](agentctl_perms.md) Show what an agent can do, per module (AWS, GCP, GitHub, ...)
   - [`agentctl provider`](agentctl_provider.md) LLM provider API keys for managed agents (anthropic, openai, openrouter)
-    - [`agentctl provider list`](agentctl_provider_list.md) Show which provider keys are set (never the key)
+    - [`agentctl provider list`](agentctl_provider_list.md) Show which provider keys are set and when (never any part of the key)
     - [`agentctl provider remove`](agentctl_provider_remove.md) Delete a provider's API key
     - [`agentctl provider set`](agentctl_provider_set.md) Store a provider's API key (read from stdin or a hidden prompt)
   - [`agentctl refresh`](agentctl_refresh.md) Re-issue credential files for all running agents

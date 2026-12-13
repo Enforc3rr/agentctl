@@ -20,7 +20,7 @@ agentctl agent stop reviewer
 | `codex` | the `codex` CLI, one `codex exec` per message | built (flags not verified, see below) |
 | `byok` | a built-in agent loop that calls `--provider` (`anthropic`, `openai`, `openrouter`) with `--model` | not built yet: you can create one, but `agent start` fails with "byok driver not built yet" |
 
-Managed agents run with the local runtime only (docker and none are refused: "managed agents run locally for now") and take no `--cmd`. An agent is managed when it has a managed spec: `launch`, or `agent create` with `--kind codex|byok` or any of `--provider --model --task --access --arg`. A plain `agent create x --kind claude-code -- claude ...` stays an ordinary agent that runs your own command.
+Managed agents run with the local runtime only (docker and none are refused: "managed agents run locally for now") and take no `--cmd`. An agent is managed when it has a managed spec: `launch`, or `agent create` with `--kind codex|byok` or any of `--provider --model --task --access --arg`. A plain `agent create x --kind claude-code|codex|byok -- cmd ...` (a command and none of the managed flags) stays an ordinary agent that runs your own command.
 
 Flags (on `launch` and `agent create`): `--model`, `--provider` (byok), `--task TEXT` (a first instruction, handled once the first time the agent starts, like a first chat message), `--access read|edit|full` (default `edit`), `--arg ARG` (repeatable, appended to the claude/codex command line), `--workdir DIR` (default: a private `work` folder in the agent's state).
 
@@ -30,13 +30,25 @@ Access is what the agent's own tools may do on this machine. It is separate from
 
 | Access | claude-code | codex |
 |---|---|---|
-| `read` | `--allowedTools=Read,Grep,Glob --disallowedTools=Bash,Edit,Write,NotebookEdit` | `--sandbox read-only` |
-| `edit` | `--permission-mode acceptEdits` | `--full-auto` |
+| `read` | `--restricted --tools=Read,Grep,Glob --permission-mode dontAsk --allowedTools=Read(//WORKDIR/**),Grep,Glob` | `--sandbox read-only` |
+| `edit` | `--restricted --permission-mode acceptEdits` | `--sandbox workspace-write --ask-for-approval never` |
 | `full` | `--dangerously-skip-permissions` | `--dangerously-bypass-approvals-and-sandbox` |
 
-`--arg` values come last, so they can change or override these; that is on you. The Claude Code flags were checked against claude 2.1.x. **The Codex flags (`exec`, `--skip-git-repo-check`, `--json`, `--output-last-message`, `exec resume`, the access flags) follow the Codex docs from memory and were not verified against a real install**; they are all in `codexArgs` in `internal/agentrun/codex.go`, and the tests use a fake `codex`.
+Every claude call also gets `--setting-sources user`, so a `.claude/settings.json` in the working folder (project or local settings) cannot widen the agent's access; your user settings and your login still apply (the login is not a setting). From `claude --help` (2.1.x): `--tools` picks the built-in tools, `dontAsk` is the mode that never prompts and denies what is not allowed, and `--restricted` removes Bash and WebFetch, ignores settings files and confines the file tools to the working folder. The Read rule scopes reading to the working folder with claude's absolute path syntax (`//` prefix); this was checked only as command line shape, not against the API.
 
-In print mode neither CLI can ask you to approve a tool, so with `read` anything beyond the allowed tools is simply refused, and with `edit` a shell command is refused unless you allow it (for example `--arg --allowedTools=Bash(git status)`).
+`--arg` values come last, so they can change or override all of this; `launch` and `agent create` warn when one looks like it does. The **Codex flags** (`exec`, `--skip-git-repo-check`, `--json`, `--output-last-message`, `--sandbox`, `--ask-for-approval`, `exec resume ID`) follow the Codex docs from memory and **were not verified against a real install**; they are all in `codexArgs` in `internal/agentrun/codex.go`, and the tests use a fake `codex`. Codex resumes only by the thread id it printed, never `resume --last`; without an id a turn starts a new session.
+
+In print mode neither CLI can ask you to approve a tool, so with `read` and `edit` a shell command is simply not available (`edit` runs claude with `--restricted`).
+
+### What access does not protect
+
+Process isolation is not a security boundary. Everything runs as your OS user:
+
+- In `read` and `edit`, claude's file tools are confined to the working folder, and the default folder (`<agent folder>/work`) holds no credentials or tokens; a `--workdir` that contains or lies inside the workspace's `.agentctl` folder is refused. This relies on claude honouring its own restrictions.
+- In `full` (and in codex `full`), the agent can read any file your user can read: your age identity, `.agentctl/operator-token`, other agents' credentials and tokens, `~/.ssh`. With the operator token it can answer as the operator. Treat `full` as handing it your account.
+- The supervisor strips `AGENTCTL_*` from the child's environment, which only keeps the chat token out of accidental reach; it does not stop a tool that can read files.
+
+Docker support for managed agents is the planned fix: a container would give the agent only its credentials folder and working folder.
 
 ## How it runs
 
@@ -47,9 +59,11 @@ In print mode neither CLI can ask you to approve a tool, so with `read` anything
 - runs one turn through the driver and sends the reply. Replies are cut at 15000 bytes with a note. If a turn fails, the operator sees "(turn failed; see agent.log)" and the details go only to the log. A failed turn is never retried (it may have had side effects). Delivery is at most once, as for `examples/chat/claude-code/run.sh`: a message being worked on when the agent is killed is not offered again;
 - keeps the CLI's session id in the agent's folder, so the first message starts a session and later ones resume it, also after a restart;
 - when `agentctl serve` is not running, retries with a growing delay and logs that once. Start `serve` and the agent picks up;
-- exits on SIGTERM or Ctrl-C. `agent stop` signals the whole process group, so the `claude`/`codex` child dies with it.
+- if claude/codex no longer knows the stored session, clears it and retries that turn once as a new session (logged);
+- never drops a reply because `serve` was down: undelivered replies are kept in `reply-spool.jsonl` (0600) in the agent's folder and sent in order, before any new message is taken;
+- exits on SIGTERM or Ctrl-C. The child runs in its own process group (a process tree on Windows); on SIGTERM the supervisor kills that whole group and waits for it, so the CLI and the tools it started die with the agent on every OS, not only where `agent stop` can signal a group. On Windows `agent stop` also kills the supervisor's tree with `taskkill /T /F`. If the supervisor is SIGKILLed (the last resort of `stop`), the child group is orphaned.
 
-The CLI child gets the supervisor's environment without any `AGENTCTL_*` variable, so a tool it runs cannot read or answer the chat.
+The CLI child gets the supervisor's environment without any `AGENTCTL_*` variable.
 
 `agentctl agent start` fails at once, before anything is launched, if the CLI is not on PATH or a byok key is missing.
 
@@ -65,13 +79,19 @@ agentctl provider remove openai
 
 Keys are stored in the encrypted state (`state.age`) in `State.Secrets` as `provider/<name>`, so **everyone who can decrypt the workspace can read them**, and a leaked identity file leaks them. Setting and removing are in the audit log without the value. Modules and plugins cannot read `provider/*` secrets.
 
-At start the key goes only into the supervisor's environment: `ANTHROPIC_API_KEY` for `claude-code` if an anthropic key is stored, `OPENAI_API_KEY` for `codex` if an openai key is stored, `AGENTCTL_LLM_API_KEY` for `byok` (used by the built-in loop, which is not built yet). Without a stored key, `claude` and `codex` use the operator's own login (HOME is kept in the agent's environment; your shell's `ANTHROPIC_API_KEY` is not). Keys are never written to a file or the log and never put on a command line.
+At start the key goes only into the supervisor's environment: `ANTHROPIC_API_KEY` for `claude-code` if an anthropic key is stored, `OPENAI_API_KEY` for `codex` if an openai key is stored, `AGENTCTL_LLM_API_KEY` for `byok` (used by the built-in loop, which is not built yet). Without a stored key, `claude` and `codex` use the operator's own login (HOME is kept in the agent's environment; your shell's `ANTHROPIC_API_KEY` is not). Keys are never written to a file or the log and never put on a command line. `provider list` shows only set or not set and when; `secret set provider/NAME` is refused (use `provider set`).
+
+**A key passed to claude or codex is visible to the tools the agent runs.** With `edit` or `full` (and codex), `env` or `curl` run by the agent can read it and could print it into a chat reply, which is stored in the chat log. Where you can, store no key and let the CLI use your own login.
 
 `agentctl doctor` reports whether `claude` and `codex` are on PATH and which keys are set (never the values).
 
 ## Security notes
 
 - `full` access lets the agent do anything its OS user can, with any credentials the bound roles gave it. Prefer `read` or `edit` and a dedicated `--workdir`.
-- The agent runs as your user, not in a sandbox beyond what the CLI provides. The cloud permissions it holds are still limited to its roles.
+- The agent runs as your user, not in a sandbox beyond what the CLI provides (see above). The cloud permissions it holds are still limited to its roles.
 - Anyone who can send chat messages to the agent (anyone who can run `agentctl chat` on this machine as you) can make it run turns.
 - The key and the cloud credentials are in the process environment, so they are visible to the same user (for example in `/proc/PID/environ`).
+
+## State format
+
+A workspace is written in state format 3 only while some agent has a managed spec; otherwise it stays at format 2, so older builds still open workspaces that do not use managed agents. A build that knows only format 2 refuses a format 3 state instead of dropping the spec.

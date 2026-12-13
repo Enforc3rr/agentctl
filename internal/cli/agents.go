@@ -129,7 +129,7 @@ func agentCreateCmd() *cobra.Command {
 			ag, err := a.CreateAgent(app.CreateAgentOpts{
 				Name: args[0], Kind: kind, Description: desc, Labels: lab,
 				Runtime: model.Runtime{Type: rt, Image: image, Command: command, Workdir: workdir, Env: env},
-				Managed: mf.spec(cmd, kind, false),
+				Managed: mf.spec(cmd, kind, false, len(command) > 0),
 			})
 			if err != nil {
 				return err
@@ -138,6 +138,7 @@ func agentCreateCmd() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), ag)
 			}
 			if ag.Managed != nil {
+				warnArgs(cmd.ErrOrStderr(), ag.Managed.ExtraArgs)
 				fmt.Fprintf(cmd.OutOrStdout(), "Created managed agent %s (%s, %s).\nNext: give it permissions with `agentctl bind %s <role>`, then `agentctl agent start %s`.\n", ag.Name, ag.ID, ag.Kind, ag.Name, ag.Name)
 				return nil
 			}

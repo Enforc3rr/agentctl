@@ -16,7 +16,7 @@ file, a log or a command line.
 
 ## Subcommands
 
-- [`agentctl provider list`](agentctl_provider_list.md) Show which provider keys are set (never the key)
+- [`agentctl provider list`](agentctl_provider_list.md) Show which provider keys are set and when (never any part of the key)
 - [`agentctl provider remove`](agentctl_provider_remove.md) Delete a provider's API key
 - [`agentctl provider set`](agentctl_provider_set.md) Store a provider's API key (read from stdin or a hidden prompt)
 

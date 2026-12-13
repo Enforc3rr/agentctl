@@ -1219,8 +1219,15 @@ func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]st
 	}
 	cp := *ag
 	cp.Runtime.Command = []string{exe, "agent-run", ag.ID}
+	def := filepath.Join(agentDir, "work") // holds no credentials or tokens: those are in ../credentials
 	if cp.Runtime.Workdir == "" {
-		cp.Runtime.Workdir = filepath.Join(agentDir, "work")
+		cp.Runtime.Workdir = def
+	}
+	if abs, err := filepath.Abs(cp.Runtime.Workdir); err == nil {
+		cp.Runtime.Workdir = abs
+	}
+	if err := checkManagedWorkdir(cp.Runtime.Workdir, def, a.WS.LocalPath()); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(cp.Runtime.Workdir, 0o700); err != nil {
 		return nil, err
@@ -1231,6 +1238,29 @@ func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]st
 	env["AGENTCTL_AGENT_DIR"] = agentDir
 	env["AGENTCTL_HEARTBEAT_INTERVAL"] = (a.WS.HeartbeatInterval() / 2).String()
 	return &cp, nil
+}
+
+// checkManagedWorkdir refuses a working folder that would give the agent's
+// file tools the workspace's per-machine folder (tokens, credentials), by
+// being inside it or containing it. The default folder is the one exception.
+func checkManagedWorkdir(wd, def, local string) error {
+	if wd == def {
+		return nil
+	}
+	if strings.Contains(wd, ",") {
+		return errors.New("the working folder's path must not contain a comma")
+	}
+	within := func(p, root string) bool {
+		r, err := filepath.Rel(root, p)
+		return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
+	}
+	if abs, err := filepath.Abs(local); err == nil {
+		local = abs
+	}
+	if within(wd, local) || within(local, wd) {
+		return fmt.Errorf("working folder %s must not contain or be inside %s (it holds tokens and credentials)", wd, local)
+	}
+	return nil
 }
 
 // StopAgent stops the agent's sandbox and wipes its credential files.

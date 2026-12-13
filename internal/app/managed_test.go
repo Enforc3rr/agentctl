@@ -203,3 +203,21 @@ func TestModulesCannotReadProviderKeys(t *testing.T) {
 		t.Fatal("a module read a provider key")
 	}
 }
+
+func TestManagedWorkdirKeepsCredentialsOut(t *testing.T) {
+	local := "/ws/.agentctl"
+	def := local + "/agents/ag_1/work"
+	if err := checkManagedWorkdir(def, def, local); err != nil {
+		t.Fatalf("default: %v", err)
+	}
+	for _, bad := range []string{"/ws", "/", local, local + "/agents/ag_1", local + "/agents/ag_2/work", "/a,b"} {
+		if err := checkManagedWorkdir(bad, def, local); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+	for _, ok := range []string{"/home/me/code", "/ws2", "/ws-other/x"} {
+		if err := checkManagedWorkdir(ok, def, local); err != nil {
+			t.Errorf("%s refused: %v", ok, err)
+		}
+	}
+}
