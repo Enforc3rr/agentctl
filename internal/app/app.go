@@ -165,6 +165,9 @@ func (a *App) CreateAgent(o CreateAgentOpts) (*model.Agent, error) {
 		if err := model.ValidateManaged(o.Kind, o.Runtime.Type, len(o.Runtime.Command) > 0, o.Managed); err != nil {
 			return nil, err
 		}
+		if err := module.CheckEndpoint("--base-url", o.Managed.BaseURL); err != nil {
+			return nil, err
+		}
 		if o.Runtime.Image != "" {
 			return nil, errors.New("managed agents run locally for now: --image does not apply")
 		}

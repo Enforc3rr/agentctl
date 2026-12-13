@@ -105,8 +105,17 @@ func TestPreflight(t *testing.T) {
 	if _, err := Preflight(model.KindBYOK, byok, nil); err == nil || !strings.Contains(err.Error(), "agentctl provider set openai") {
 		t.Fatalf("byok without key: %v", err)
 	}
-	if _, err := Preflight(model.KindBYOK, byok, map[string]string{"provider/openai": "sk"}); !errors.Is(err, ErrNotBuilt) {
-		t.Fatalf("byok with key: %v", err)
+	if env, err := Preflight(model.KindBYOK, byok, map[string]string{"provider/openai": "sk"}); err != nil || env["AGENTCTL_LLM_API_KEY"] != "sk" || len(env) != 1 {
+		t.Fatalf("byok with key: %v %v", env, err)
+	}
+	if _, err := Preflight(model.KindBYOK, model.ManagedSpec{Provider: "openai"}, map[string]string{"provider/openai": "sk"}); err == nil || !strings.Contains(err.Error(), "--model") {
+		t.Fatalf("openai without a model: %v", err)
+	}
+	if _, err := Preflight(model.KindBYOK, model.ManagedSpec{Provider: "anthropic"}, map[string]string{"provider/anthropic": "sk"}); err != nil {
+		t.Fatalf("anthropic has a default model: %v", err)
+	}
+	if _, err := Preflight(model.KindBYOK, model.ManagedSpec{Provider: "anthropic", BaseURL: "http://evil.example/v1"}, map[string]string{"provider/anthropic": "sk"}); err == nil {
+		t.Fatal("plain http to a remote host accepted")
 	}
 }
 
