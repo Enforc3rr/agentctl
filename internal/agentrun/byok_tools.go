@@ -159,6 +159,79 @@ func (t *toolbox) confine(p string) (string, error) {
 	return real, nil
 }
 
+// protectedNames are never written, at any depth: a folder or file that makes
+// other programs run code (git hooks and config, direnv, editor tasks, agent
+// tool configuration). Reading them is fine. Compared case-insensitively.
+var protectedNames = []string{".git", ".envrc", ".vscode", ".idea", ".claude", ".codex", ".agents", ".mcp.json"}
+
+// protectedPath reports the protected component in p (relative to root), if any.
+func protectedPath(rel string) (string, bool) {
+	for _, c := range strings.FieldsFunc(rel, func(r rune) bool { return r == '/' || r == '\\' }) {
+		for _, n := range protectedNames {
+			if strings.EqualFold(c, n) {
+				return n, true
+			}
+		}
+	}
+	return "", false
+}
+
+// confineWrite is confine for paths that will be written: it also refuses
+// protectedNames, both in the path as given and after symlinks are resolved.
+func (t *toolbox) confineWrite(path string) (string, error) {
+	p, err := t.confine(path)
+	if err != nil {
+		return "", err
+	}
+	given := path
+	if filepath.IsAbs(path) {
+		given = t.rel(filepath.Clean(path))
+	}
+	for _, rel := range []string{given, t.rel(p)} {
+		if n, bad := protectedPath(rel); bad {
+			return "", fmt.Errorf("writing to %s is not allowed (%s paths can run code or change tool settings); ask the operator to change it", path, n)
+		}
+	}
+	return p, nil
+}
+
+// regularFile checks that p (already resolved) is a regular file, so a FIFO
+// or device cannot make a read or an edit block.
+func regularFile(p string) (os.FileInfo, error) {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	if fi.IsDir() {
+		return nil, errors.New("is a folder: use list_dir")
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	return fi, nil
+}
+
+// writeAtomic writes through a temp file in the same folder and renames it, so
+// a hard link to the old file is not written through.
+func writeAtomic(p string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".agentctl-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), p)
+}
+
 func within(p, root string) bool {
 	r, err := filepath.Rel(root, p)
 	return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
@@ -209,12 +282,9 @@ func (t *toolbox) readFile(path string, from, to int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	fi, err := os.Stat(p)
+	fi, err := regularFile(p)
 	if err != nil {
-		return "", err
-	}
-	if fi.IsDir() {
-		return "", errors.New(path + " is a folder: use list_dir")
+		return "", fmt.Errorf("%s: %v", path, err)
 	}
 	if fi.Size() > maxReadFile {
 		return "", fmt.Errorf("file is %d bytes, over the %d byte limit: read a part with search", fi.Size(), maxReadFile)
@@ -333,18 +403,25 @@ func (t *toolbox) writeFile(path, content string) (string, error) {
 	if path == "" {
 		return "", errors.New("path is required")
 	}
-	p, err := t.confine(path)
+	p, err := t.confineWrite(path)
 	if err != nil {
 		return "", err
+	}
+	if fi, err := os.Lstat(p); err == nil && !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%s exists and is not a regular file", path)
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return "", err
 	}
 	// The parent now exists: check again, in case it was made through a symlink.
-	if p2, err := t.confine(path); err != nil || p2 != p {
+	if p2, err := t.confineWrite(path); err != nil || p2 != p {
 		return "", errors.New("path changed while writing; refusing")
 	}
-	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+	mode := os.FileMode(0o644)
+	if fi, err := os.Lstat(p); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	if err := writeAtomic(p, []byte(content), mode); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("wrote %d bytes to %s", len(content), t.rel(p)), nil
@@ -354,9 +431,16 @@ func (t *toolbox) editFile(path, old, repl string) (string, error) {
 	if old == "" {
 		return "", errors.New("old_string is empty")
 	}
-	p, err := t.confine(path)
+	p, err := t.confineWrite(path)
 	if err != nil {
 		return "", err
+	}
+	fi, err := regularFile(p)
+	if err != nil {
+		return "", fmt.Errorf("%s: %v", path, err)
+	}
+	if fi.Size() > maxReadFile {
+		return "", fmt.Errorf("file is %d bytes, over the %d byte limit", fi.Size(), maxReadFile)
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
@@ -368,12 +452,11 @@ func (t *toolbox) editFile(path, old, repl string) (string, error) {
 	case n > 1:
 		return "", fmt.Errorf("old_string was found %d times: add surrounding text so it is unique", n)
 	}
-	fi, _ := os.Stat(p)
-	mode := os.FileMode(0o644)
-	if fi != nil {
-		mode = fi.Mode().Perm()
+	out := strings.Replace(string(b), old, repl, 1)
+	if len(out) > maxWriteFile {
+		return "", fmt.Errorf("the result would be over %d bytes", maxWriteFile)
 	}
-	if err := os.WriteFile(p, []byte(strings.Replace(string(b), old, repl, 1)), mode); err != nil {
+	if err := writeAtomic(p, []byte(out), fi.Mode().Perm()); err != nil {
 		return "", err
 	}
 	return "edited " + t.rel(p), nil

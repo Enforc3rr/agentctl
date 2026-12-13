@@ -53,7 +53,38 @@ func (m msg) isTurnStart() bool { return m.Role == "user" && len(m.Results) == 0
 type answer struct {
 	Text  string
 	Calls []toolCall
-	Cut   bool // the model hit its output limit
+	Cut   bool // the model hit its output limit (tool calls in it are incomplete)
+	// Refused is set when the model refused (its explanation, maybe empty);
+	// Filtered when the provider's content filter blocked the answer.
+	Refused  *string
+	Filtered bool
+}
+
+// apiErr is an error answer from the provider.
+type apiErr struct {
+	Status int
+	Code   string
+	Msg    string
+}
+
+func (e *apiErr) Error() string { return fmt.Sprintf("provider error (HTTP %d): %s", e.Status, e.Msg) }
+
+// isContextLength reports whether err says the prompt was too long.
+func isContextLength(err error) bool {
+	var e *apiErr
+	if !errors.As(err, &e) || e.Status != http.StatusBadRequest {
+		return false
+	}
+	if e.Code == "context_length_exceeded" {
+		return true
+	}
+	l := strings.ToLower(e.Msg)
+	for _, w := range []string{"context length", "context window", "maximum context", "prompt is too long", "too long", "too many tokens"} {
+		if strings.Contains(l, w) {
+			return true
+		}
+	}
+	return false
 }
 
 type provider interface {
@@ -71,6 +102,7 @@ const (
 	anthropicMaxTokens    = 8192
 	maxRetries            = 3
 	maxRetryAfter         = 60 * time.Second
+	maxRetryTime          = 3 * time.Minute // all retries of one request together
 )
 
 func newProvider(spec model.ManagedSpec, key string, h *httpAPI) (provider, error) {
@@ -109,12 +141,25 @@ type httpAPI struct {
 }
 
 func newHTTPAPI(key string) *httpAPI {
-	return &httpAPI{client: &http.Client{Timeout: 10 * time.Minute}, key: key, sleep: func(ctx context.Context, d time.Duration) error {
+	return &httpAPI{client: &http.Client{Timeout: 10 * time.Minute, CheckRedirect: sameHostRedirect}, key: key, sleep: func(ctx context.Context, d time.Duration) error {
 		if !sleep(ctx, d) {
 			return ctx.Err()
 		}
 		return nil
 	}}
+}
+
+// sameHostRedirect never follows a redirect to another host (or from https to
+// http), so the key header is not sent anywhere the endpoint did not name.
+func sameHostRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("too many redirects")
+	}
+	first := via[0].URL
+	if req.URL.Host != first.Host || (first.Scheme == "https" && req.URL.Scheme != "https") {
+		return fmt.Errorf("refusing a redirect from %s to %s: the API key is not sent to another host", first.Host, req.URL.Host)
+	}
+	return nil
 }
 
 func (h *httpAPI) redact(s string) string {
@@ -132,6 +177,7 @@ func (h *httpAPI) post(ctx context.Context, url string, headers map[string]strin
 		return nil, err
 	}
 	var lastErr error
+	deadline := time.Now().Add(maxRetryTime)
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 		if err != nil {
@@ -149,13 +195,24 @@ func (h *httpAPI) post(ctx context.Context, url string, headers map[string]strin
 				return nil, ctx.Err()
 			}
 			lastErr = errors.New(h.redact("request failed: " + err.Error()))
+			if strings.Contains(err.Error(), "refusing a redirect") {
+				return nil, lastErr
+			}
 		default:
 			b, rerr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK && rerr == nil {
 				return b, nil
 			}
-			lastErr = fmt.Errorf("provider error (HTTP %d): %s", resp.StatusCode, h.redact(apiErrorMessage(b)))
+			if resp.StatusCode == http.StatusOK {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				lastErr = errors.New(h.redact("the provider's answer was cut off while reading it: " + rerr.Error()))
+				break
+			}
+			code, msg := apiErrorParts(b)
+			lastErr = &apiErr{Status: resp.StatusCode, Code: code, Msg: h.redact(msg)}
 			if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500 {
 				return nil, lastErr // a 4xx other than 429 will not get better
 			}
@@ -163,7 +220,7 @@ func (h *httpAPI) post(ctx context.Context, url string, headers map[string]strin
 				wait = min(ra, maxRetryAfter)
 			}
 		}
-		if attempt >= maxRetries {
+		if attempt >= maxRetries || time.Now().Add(wait).After(deadline) {
 			return nil, lastErr
 		}
 		if err := h.sleep(ctx, wait); err != nil {
@@ -187,24 +244,30 @@ func retryAfter(v string) time.Duration {
 	return -1
 }
 
-// apiErrorMessage pulls {"error":{"message":...}} out of an error body.
-func apiErrorMessage(b []byte) string {
+// apiErrorParts pulls the code and message out of an error body
+// ({"error":{"message":...,"code":...}} for both providers).
+func apiErrorParts(b []byte) (code, msg string) {
 	var e struct {
 		Error json.RawMessage `json:"error"`
 	}
 	if json.Unmarshal(b, &e) == nil && len(e.Error) > 0 {
 		var inner struct {
 			Message string `json:"message"`
+			Code    any    `json:"code"`
+			Type    string `json:"type"`
 		}
 		if json.Unmarshal(e.Error, &inner) == nil && inner.Message != "" {
-			return inner.Message
+			if c, ok := inner.Code.(string); ok {
+				code = c
+			}
+			return code, inner.Message
 		}
 		var s string
 		if json.Unmarshal(e.Error, &s) == nil && s != "" {
-			return s
+			return "", s
 		}
 	}
-	return cutRunes(strings.TrimSpace(string(b)), 500)
+	return "", cutRunes(strings.TrimSpace(string(b)), 500)
 }
 
 // ---------- anthropic ----------
@@ -221,7 +284,7 @@ func (a *anthropicAPI) chat(ctx context.Context, system string, msgs []msg, tool
 		var blocks []map[string]any
 		switch {
 		case m.Role == "assistant":
-			if m.Text != "" {
+			if strings.TrimSpace(m.Text) != "" {
 				blocks = append(blocks, map[string]any{"type": "text", "text": m.Text})
 			}
 			for _, c := range m.Calls {
@@ -236,7 +299,14 @@ func (a *anthropicAPI) chat(ctx context.Context, system string, msgs []msg, tool
 				blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": r.CallID, "content": r.Content, "is_error": r.IsError})
 			}
 		default:
-			blocks = append(blocks, map[string]any{"type": "text", "text": m.Text})
+			t := m.Text
+			if strings.TrimSpace(t) == "" {
+				t = "(empty message)"
+			}
+			blocks = append(blocks, map[string]any{"type": "text", "text": t})
+		}
+		if len(blocks) == 0 {
+			blocks = append(blocks, map[string]any{"type": "text", "text": "(empty response)"})
 		}
 		ms = append(ms, map[string]any{"role": m.Role, "content": blocks})
 	}
@@ -268,7 +338,9 @@ func (a *anthropicAPI) chat(ctx context.Context, system string, msgs []msg, tool
 	for _, c := range r.Content {
 		switch c.Type {
 		case "text":
-			out.Text += c.Text
+			if strings.TrimSpace(c.Text) != "" {
+				out.Text += c.Text
+			}
 		case "tool_use":
 			args := string(c.Input)
 			if args == "" || args == "null" {
@@ -278,6 +350,10 @@ func (a *anthropicAPI) chat(ctx context.Context, system string, msgs []msg, tool
 		}
 	}
 	out.Cut = r.StopReason == "max_tokens"
+	if r.StopReason == "refusal" {
+		reason := strings.TrimSpace(out.Text)
+		out.Refused, out.Text, out.Calls = &reason, "", nil
+	}
 	return out, nil
 }
 
@@ -296,7 +372,7 @@ func (o *openaiAPI) chat(ctx context.Context, system string, msgs []msg, tools [
 		switch {
 		case m.Role == "assistant":
 			am := map[string]any{"role": "assistant"}
-			if m.Text != "" {
+			if strings.TrimSpace(m.Text) != "" {
 				am["content"] = m.Text
 			} else {
 				am["content"] = nil
@@ -314,7 +390,11 @@ func (o *openaiAPI) chat(ctx context.Context, system string, msgs []msg, tools [
 				ms = append(ms, map[string]any{"role": "tool", "tool_call_id": r.CallID, "content": r.Content})
 			}
 		default:
-			ms = append(ms, map[string]any{"role": "user", "content": m.Text})
+			t := m.Text
+			if strings.TrimSpace(t) == "" {
+				t = "(empty message)"
+			}
+			ms = append(ms, map[string]any{"role": "user", "content": t})
 		}
 	}
 	var ts []map[string]any
@@ -335,6 +415,7 @@ func (o *openaiAPI) chat(ctx context.Context, system string, msgs []msg, tools [
 		Choices []struct {
 			Message struct {
 				Content   *string `json:"content"`
+				Refusal   *string `json:"refusal"`
 				ToolCalls []struct {
 					ID       string `json:"id"`
 					Function struct {
@@ -354,12 +435,19 @@ func (o *openaiAPI) chat(ctx context.Context, system string, msgs []msg, tools [
 	}
 	c := r.Choices[0]
 	var out answer
-	if c.Message.Content != nil {
+	if c.Message.Content != nil && strings.TrimSpace(*c.Message.Content) != "" {
 		out.Text = *c.Message.Content
 	}
 	for _, tc := range c.Message.ToolCalls {
 		out.Calls = append(out.Calls, toolCall{ID: tc.ID, Name: tc.Function.Name, Args: tc.Function.Arguments})
 	}
 	out.Cut = c.FinishReason == "length"
+	switch {
+	case c.Message.Refusal != nil && strings.TrimSpace(*c.Message.Refusal) != "":
+		r := strings.TrimSpace(*c.Message.Refusal)
+		out.Refused, out.Text, out.Calls = &r, "", nil
+	case c.FinishReason == "content_filter":
+		out.Filtered, out.Calls = true, nil
+	}
 	return out, nil
 }

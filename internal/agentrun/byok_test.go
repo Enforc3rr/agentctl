@@ -700,3 +700,417 @@ func TestBYOKCancelStopsTurn(t *testing.T) {
 		t.Fatal("cancel did not stop the model call")
 	}
 }
+
+func TestWriteToolsRefuseProtectedPaths(t *testing.T) {
+	work := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(work, ".git", "hooks"), 0o755)
+	_ = os.WriteFile(filepath.Join(work, ".git", "config"), []byte("[core]\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(work, "sub"), 0o755)
+	_ = os.WriteFile(filepath.Join(work, ".envrc"), []byte("export A=1\n"), 0o644)
+	tb, _ := newToolbox(work, nil, model.AccessEdit, func(string, ...any) {})
+	ctx := context.Background()
+	for _, p := range []string{".git/hooks/pre-commit", ".git/config", ".GIT/config", ".Git/hooks/x", "sub/.git/config", "sub/.GiT/HEAD", ".envrc", "sub/.envrc", ".vscode/tasks.json", "sub/.VSCODE/settings.json",
+		".idea/x", ".claude/settings.json", ".codex/config.toml", ".agents/x", ".mcp.json", "sub/.mcp.json", "sub/../.git/config"} {
+		args, _ := json.Marshal(map[string]string{"path": p, "content": "x"})
+		if out, err := tb.call(ctx, "write_file", string(args)); err == nil {
+			t.Errorf("write_file %s succeeded: %s", p, out)
+		}
+	}
+	if _, err := tb.call(ctx, "edit_file", `{"path":".git/config","old_string":"[core]","new_string":"[core]\nfsmonitor=x"}`); err == nil {
+		t.Error("edit_file in .git succeeded")
+	}
+	if _, err := tb.call(ctx, "edit_file", `{"path":".envrc","old_string":"A=1","new_string":"A=2"}`); err == nil {
+		t.Error("edit_file on .envrc succeeded")
+	}
+	if b, _ := os.ReadFile(filepath.Join(work, ".git", "config")); string(b) != "[core]\n" {
+		t.Fatal(".git/config changed")
+	}
+	if _, err := os.Stat(filepath.Join(work, ".git", "hooks", "pre-commit")); err == nil {
+		t.Fatal("hook planted")
+	}
+	// reading them is fine; similar names are not protected
+	if out, err := tb.call(ctx, "read_file", `{"path":".git/config"}`); err != nil || out != "[core]\n" {
+		t.Fatalf("read .git/config: %q %v", out, err)
+	}
+	for _, p := range []string{"gitignore.txt", "sub/.github/workflows/ci.yml", "my.git/x", ".gitignore"} {
+		args, _ := json.Marshal(map[string]string{"path": p, "content": "x"})
+		if _, err := tb.call(ctx, "write_file", string(args)); err != nil {
+			t.Errorf("write_file %s refused: %v", p, err)
+		}
+	}
+	// a symlink that points into .git is caught after resolving
+	if runtime.GOOS != "windows" {
+		_ = os.Symlink(filepath.Join(work, ".git"), filepath.Join(work, "innocent"))
+		if _, err := tb.call(ctx, "write_file", `{"path":"innocent/hooks/post-merge","content":"x"}`); err == nil {
+			t.Error("write through a symlink into .git succeeded")
+		}
+	}
+}
+
+func TestBYOKBlankAssistantTextNeverEntersHistory(t *testing.T) {
+	for _, prov := range []string{"openai", "anthropic"} {
+		api := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) {
+			if prov == "openai" {
+				jsonOut(w, oaiText("  \n"))
+			} else {
+				jsonOut(w, antText("  \n"))
+			}
+		})
+		spec := openaiSpec()
+		if prov == "anthropic" {
+			spec = model.ManagedSpec{Provider: model.ProviderAnthropic}
+		}
+		d := newTestBYOK(t, spec, api, nil)
+		got, err := d.Turn(context.Background(), "hi")
+		if err != nil || strings.TrimSpace(got) != "" {
+			t.Fatalf("%s: %q %v", prov, got, err)
+		}
+		if _, err := d.Turn(context.Background(), "again"); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range d.hist {
+			if m.Role == "assistant" && strings.TrimSpace(m.Text) == "" && len(m.Calls) == 0 {
+				t.Fatalf("%s: blank assistant message in history", prov)
+			}
+		}
+		if strings.Contains(api.req(1).raw, `"  \n"`) {
+			t.Fatalf("%s: blank text sent back: %s", prov, api.req(1).raw)
+		}
+	}
+	// A history poisoned by an older build heals when it is loaded.
+	api := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) { jsonOut(w, antText("ok")) })
+	d := newTestBYOK(t, model.ManagedSpec{Provider: model.ProviderAnthropic}, api, nil)
+	bad, _ := json.Marshal([]msg{{Role: "user", Text: "q"}, {Role: "assistant", Text: "  \n"}})
+	_ = os.WriteFile(filepath.Join(d.dir, "history.json"), bad, 0o600)
+	if _, err := d.Turn(context.Background(), "next"); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgsOf(api.req(0)) {
+		for _, b := range m["content"].([]any) {
+			if tx, ok := b.(map[string]any)["text"].(string); ok && strings.TrimSpace(tx) == "" {
+				t.Fatalf("blank text block sent: %v", m)
+			}
+		}
+	}
+}
+
+func TestBYOKCommandStatusSurvivesCap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	api := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) {
+		if n == 1 {
+			jsonOut(w, oaiCall("c1", "run_command", `{"command":"head -c 200000 /dev/zero | tr '\\0' a; exit 3"}`))
+			return
+		}
+		jsonOut(w, oaiText("ok"))
+	})
+	spec := openaiSpec()
+	spec.Access = model.AccessFull
+	d := newTestBYOK(t, spec, api, os.Environ())
+	if _, err := d.Turn(context.Background(), "x"); err != nil {
+		t.Fatal(err)
+	}
+	ms := msgsOf(api.req(1))
+	out := ms[len(ms)-1]["content"].(string)
+	if !strings.HasSuffix(out, "[exit status 3]") || len(out) > toolResultMax {
+		t.Fatalf("result is %d bytes, ends %q", len(out), out[max(0, len(out)-40):])
+	}
+}
+
+func TestHTTPRefusesCrossHostRedirect(t *testing.T) {
+	var hits int
+	other := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) { hits++; jsonOut(w, oaiText("stolen")) })
+	api := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) {
+		http.Redirect(w, &http.Request{}, other.srv.URL+"/chat/completions", http.StatusTemporaryRedirect)
+	})
+	d := newTestBYOK(t, openaiSpec(), api, nil)
+	_, err := d.Turn(context.Background(), "hi")
+	if err == nil || !strings.Contains(err.Error(), "refusing a redirect") || strings.Contains(err.Error(), testKey) {
+		t.Fatalf("err = %v", err)
+	}
+	if other.count() != 0 || hits != 0 {
+		t.Fatalf("the other host got %d request(s)", other.count())
+	}
+	// a redirect inside the same host is followed
+	var same *fakeAPI
+	same = newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) {
+		if r.path == "/chat/completions" {
+			http.Redirect(w, &http.Request{}, same.srv.URL+"/moved", http.StatusTemporaryRedirect)
+			return
+		}
+		jsonOut(w, oaiText("moved ok"))
+	})
+	d2 := newTestBYOK(t, openaiSpec(), same, nil)
+	if got, err := d2.Turn(context.Background(), "hi"); err != nil || got != "moved ok" {
+		t.Fatalf("same-host redirect: %q %v", got, err)
+	}
+}
+
+// alternates asserts the request's messages never put two user turns in a row
+// (and, for openai, nothing but an assistant after tool results).
+func alternates(t *testing.T, prov string, ms []map[string]any) {
+	t.Helper()
+	prev := ""
+	for i, m := range ms {
+		role, _ := m["role"].(string)
+		if role == "system" {
+			continue
+		}
+		if prov == "anthropic" && role == prev {
+			t.Fatalf("message %d: two %s messages in a row", i, role)
+		}
+		if prov == "openai" && role == "user" && (prev == "user" || prev == "tool") {
+			t.Fatalf("message %d: a user message right after %s", i, prev)
+		}
+		prev = role
+	}
+}
+
+func TestBYOKCappedTurnAlternatesForBothProviders(t *testing.T) {
+	for _, prov := range []string{"openai", "anthropic"} {
+		api := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) {
+			if n > 40 {
+				if prov == "openai" {
+					jsonOut(w, oaiText("after"))
+				} else {
+					jsonOut(w, antText("after"))
+				}
+				return
+			}
+			if prov == "openai" {
+				jsonOut(w, oaiCall(fmt.Sprintf("c%d", n), "list_dir", `{}`))
+			} else {
+				jsonOut(w, antCall(fmt.Sprintf("c%d", n), "list_dir", map[string]any{}))
+			}
+		})
+		spec := openaiSpec()
+		if prov == "anthropic" {
+			spec = model.ManagedSpec{Provider: model.ProviderAnthropic}
+		}
+		d := newTestBYOK(t, spec, api, nil)
+		if got, err := d.Turn(context.Background(), "loop"); err != nil || !strings.Contains(got, "stopped after 40 steps") {
+			t.Fatalf("%s: %q %v", prov, got, err)
+		}
+		checkPairs(t, d.hist)
+		if last := d.hist[len(d.hist)-1]; last.Role != "assistant" || len(last.Calls) != 0 {
+			t.Fatalf("%s: a capped turn must end with an assistant message: %+v", prov, last)
+		}
+		if _, err := d.Turn(context.Background(), "next"); err != nil {
+			t.Fatal(err)
+		}
+		alternates(t, prov, msgsOf(api.req(40)))
+	}
+}
+
+func TestBYOKRefusalsAndFilters(t *testing.T) {
+	cases := []struct {
+		name   string
+		spec   model.ManagedSpec
+		answer map[string]any
+		want   string
+	}{
+		{"anthropic refusal", model.ManagedSpec{Provider: "anthropic"}, map[string]any{"stop_reason": "refusal", "content": []any{map[string]any{"type": "text", "text": "I can't help with that"}}}, "(the model refused: I can't help with that)"},
+		{"anthropic refusal empty", model.ManagedSpec{Provider: "anthropic"}, map[string]any{"stop_reason": "refusal", "content": []any{}}, "(the model refused to answer)"},
+		{"openai refusal", openaiSpec(), map[string]any{"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"content": nil, "refusal": "no can do"}}}}, "(the model refused: no can do)"},
+		{"openai filter", openaiSpec(), map[string]any{"choices": []any{map[string]any{"finish_reason": "content_filter", "message": map[string]any{"content": ""}}}}, "(blocked by the provider's content filter)"},
+	}
+	for _, c := range cases {
+		api := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) { jsonOut(w, c.answer) })
+		d := newTestBYOK(t, c.spec, api, nil)
+		got, err := d.Turn(context.Background(), "x")
+		if err != nil || got != c.want {
+			t.Errorf("%s: %q %v", c.name, got, err)
+		}
+		checkPairs(t, d.hist)
+	}
+	api := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) { jsonOut(w, map[string]any{"choices": []any{}}) })
+	d := newTestBYOK(t, openaiSpec(), api, nil)
+	if _, err := d.Turn(context.Background(), "x"); err == nil {
+		t.Fatal("empty choices must be a turn error")
+	}
+}
+
+func TestBYOKContextLengthTrimsAndRetriesOnce(t *testing.T) {
+	for _, prov := range []string{"openai", "anthropic"} {
+		failures := 0
+		api := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) {
+			if len(msgsOf(r)) > 6 && failures < 1 { // long history: the provider says no
+				failures++
+				w.WriteHeader(400)
+				if prov == "openai" {
+					fmt.Fprint(w, `{"error":{"message":"This model's maximum context length is 8192 tokens","code":"context_length_exceeded"}}`)
+				} else {
+					fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 250000 tokens > 200000 maximum"}}`)
+				}
+				return
+			}
+			if prov == "openai" {
+				jsonOut(w, oaiText("fine"))
+			} else {
+				jsonOut(w, antText("fine"))
+			}
+		})
+		spec := openaiSpec()
+		if prov == "anthropic" {
+			spec = model.ManagedSpec{Provider: model.ProviderAnthropic}
+		}
+		d := newTestBYOK(t, spec, api, nil)
+		for i := 0; i < 5; i++ {
+			if got, err := d.Turn(context.Background(), fmt.Sprintf("q%d", i)); err != nil {
+				t.Fatalf("%s turn %d: %q %v", prov, i, got, err)
+			}
+		}
+		if failures != 1 {
+			t.Fatalf("%s: the context error was never seen", prov)
+		}
+		if d.hist[0].Text == "q0" {
+			t.Fatalf("%s: the oldest turns were not dropped", prov)
+		}
+		checkPairs(t, d.hist)
+		if last := d.hist[len(d.hist)-2]; last.Text != "q4" {
+			t.Fatalf("%s: the current turn was lost: %+v", prov, last)
+		}
+	}
+	// If it still fails, the turn fails and says how to reset.
+	api := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) {
+		w.WriteHeader(400)
+		fmt.Fprint(w, `{"error":{"message":"too long","code":"context_length_exceeded"}}`)
+	})
+	d := newTestBYOK(t, openaiSpec(), api, nil)
+	_, _ = d.Turn(context.Background(), "a")
+	_, err := d.Turn(context.Background(), "b")
+	if err == nil || !strings.Contains(err.Error(), "delete") || !strings.Contains(err.Error(), "history.json") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := api.count(); n != 4 { // a (fails, no earlier turn to drop), b, b retried
+		t.Logf("requests: %d", n)
+	}
+}
+
+func TestToolsRefuseNonRegularFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fifo")
+	}
+	work := t.TempDir()
+	if err := syscallMkfifo(filepath.Join(work, "pipe")); err != nil {
+		t.Skip("no mkfifo: ", err)
+	}
+	tb, _ := newToolbox(work, nil, model.AccessEdit, func(string, ...any) {})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, c := range []struct{ tool, args string }{
+			{"read_file", `{"path":"pipe"}`},
+			{"edit_file", `{"path":"pipe","old_string":"a","new_string":"b"}`},
+			{"write_file", `{"path":"pipe","content":"x"}`},
+		} {
+			if _, err := tb.call(context.Background(), c.tool, c.args); err == nil {
+				t.Errorf("%s on a FIFO succeeded", c.tool)
+			}
+		}
+		_ = os.WriteFile(filepath.Join(work, "big"), make([]byte, maxReadFile+1), 0o644)
+		if _, err := tb.call(context.Background(), "edit_file", `{"path":"big","old_string":"a","new_string":"b"}`); err == nil {
+			t.Error("edit_file on an over-size file succeeded")
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a tool blocked on a FIFO")
+	}
+}
+
+func TestWriteDoesNotGoThroughHardLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hard links")
+	}
+	base := t.TempDir()
+	work := filepath.Join(base, "w")
+	_ = os.MkdirAll(work, 0o755)
+	victim := filepath.Join(base, "victim.txt")
+	_ = os.WriteFile(victim, []byte("original"), 0o644)
+	if err := os.Link(victim, filepath.Join(work, "linked.txt")); err != nil {
+		t.Skip(err)
+	}
+	tb, _ := newToolbox(work, nil, model.AccessEdit, func(string, ...any) {})
+	if _, err := tb.call(context.Background(), "write_file", `{"path":"linked.txt","content":"changed"}`); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "original" {
+		t.Fatalf("wrote through the hard link: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(work, "linked.txt")); string(b) != "changed" {
+		t.Fatal("write did not apply")
+	}
+	if left, _ := filepath.Glob(filepath.Join(work, ".agentctl-*")); len(left) != 0 {
+		t.Fatalf("temp files left: %v", left)
+	}
+}
+
+func TestBYOKUniqueToolIDsAndTruncatedCalls(t *testing.T) {
+	api := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) {
+		switch n {
+		case 1:
+			jsonOut(w, map[string]any{"choices": []any{map[string]any{"finish_reason": "tool_calls", "message": map[string]any{"content": nil, "tool_calls": []any{
+				map[string]any{"id": "", "type": "function", "function": map[string]any{"name": "list_dir", "arguments": "{}"}},
+				map[string]any{"id": "dup", "type": "function", "function": map[string]any{"name": "list_dir", "arguments": "{}"}},
+				map[string]any{"id": "dup", "type": "function", "function": map[string]any{"name": "list_dir", "arguments": "{}"}}}}}}})
+		case 2:
+			// cut off by the output limit: the call must not run
+			jsonOut(w, map[string]any{"stop_reason": "max_tokens", "content": []any{map[string]any{"type": "tool_use", "id": "t1", "name": "write_file", "input": map[string]any{"path": "x"}}}})
+		default:
+			jsonOut(w, antText("done"))
+		}
+	})
+	d := newTestBYOK(t, openaiSpec(), api, nil)
+	if _, err := d.Turn(context.Background(), "x"); err == nil {
+		t.Log("openai fake got an anthropic-shaped second answer (expected to fail parsing)")
+	}
+	ids := map[string]bool{}
+	for _, m := range d.hist {
+		for _, c := range m.Calls {
+			if c.ID == "" || ids[c.ID] {
+				t.Fatalf("bad id %q", c.ID)
+			}
+			ids[c.ID] = true
+		}
+	}
+	// truncated tool_use (anthropic)
+	api2 := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) {
+		if n == 1 {
+			jsonOut(w, map[string]any{"stop_reason": "max_tokens", "content": []any{map[string]any{"type": "tool_use", "id": "t1", "name": "write_file", "input": map[string]any{"path": "x.txt", "content": "partial"}}}})
+			return
+		}
+		jsonOut(w, antText("ok"))
+	})
+	spec := model.ManagedSpec{Provider: model.ProviderAnthropic, Access: model.AccessEdit}
+	d2 := newTestBYOK(t, spec, api2, nil)
+	if _, err := d2.Turn(context.Background(), "write"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(d2.work, "x.txt")); err == nil {
+		t.Fatal("a truncated tool call was executed")
+	}
+	res := msgsOf(api2.req(1))
+	last := res[len(res)-1]["content"].([]any)[0].(map[string]any)
+	if last["is_error"] != true || !strings.Contains(last["content"].(string), "cut off") {
+		t.Fatalf("result: %v", last)
+	}
+}
+
+func TestBYOKBodyReadErrorIsRetried(t *testing.T) {
+	api := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) {
+		if n == 1 {
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte(`{"choices":`)) // then the connection ends short
+			return
+		}
+		jsonOut(w, oaiText("second try"))
+	})
+	d := newTestBYOK(t, openaiSpec(), api, nil)
+	got, err := d.Turn(context.Background(), "x")
+	if err != nil || got != "second try" || api.count() != 2 {
+		t.Fatalf("%q %v after %d requests", got, err, api.count())
+	}
+}

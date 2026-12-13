@@ -131,57 +131,135 @@ func (d *byokDriver) Turn(ctx context.Context, prompt string) (string, error) {
 func (d *byokDriver) loop(ctx context.Context) (string, error) {
 	tools := d.tools.defs()
 	var last string
+	retriedContext := false
 	for step := 1; ; step++ {
 		ans, err := d.prov.chat(ctx, d.system, d.hist, tools)
 		if err != nil {
+			if isContextLength(err) {
+				if !retriedContext && d.trimHalf() {
+					retriedContext = true
+					d.cfg.logf("the conversation is too long for the model: dropped the oldest half of the turns, trying again")
+					step--
+					continue
+				}
+				return "", fmt.Errorf("%w; the conversation is too long for the model: stop the agent and delete %s to start a new one", err, d.historyPath())
+			}
 			return "", err
 		}
 		ans.Text = d.redact(ans.Text) // nothing the model echoes may put the key into history or chat
+		d.uniqueIDs(&ans)
 		for i := range ans.Calls {
 			ans.Calls[i].Args = d.redact(ans.Calls[i].Args)
 		}
+		switch {
+		case ans.Refused != nil:
+			text := "(the model refused to answer)"
+			if r := d.redact(*ans.Refused); r != "" {
+				text = "(the model refused: " + r + ")"
+			}
+			return d.finish(text), nil
+		case ans.Filtered:
+			return d.finish("(blocked by the provider's content filter)"), nil
+		}
 		am := msg{Role: "assistant", Text: ans.Text, Calls: ans.Calls}
-		if am.Text == "" && len(am.Calls) == 0 {
-			am.Text = "(empty response)"
+		if strings.TrimSpace(am.Text) == "" {
+			am.Text = ""
+			if len(am.Calls) == 0 {
+				am.Text = "(empty response)"
+			}
 		}
 		d.hist = append(d.hist, am)
 		if strings.TrimSpace(ans.Text) != "" {
 			last = ans.Text
 		}
 		if len(ans.Calls) == 0 {
-			d.saveHistory()
 			if ans.Cut {
 				last += "\n[cut: the model reached its output limit]"
 			}
+			d.saveHistory()
 			return last, nil
 		}
 		res := msg{Role: "user"}
 		for _, c := range ans.Calls {
-			if step >= maxSteps {
+			switch {
+			case step >= maxSteps:
 				res.Results = append(res.Results, toolResult{CallID: c.ID, Content: "not run: the step limit for one turn was reached", IsError: true})
+				continue
+			case ans.Cut:
+				res.Results = append(res.Results, toolResult{CallID: c.ID, Content: "not run: your answer was cut off by the output limit, so this tool call is incomplete; send a shorter call (write big files in smaller pieces)", IsError: true})
 				continue
 			}
 			out, err := d.tools.call(ctx, c.Name, c.Args)
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
-			r := toolResult{CallID: c.ID, Content: d.redact(capOutput(out))}
+			r := toolResult{CallID: c.ID, Content: d.redact(capTo(out, toolResultMax))}
 			if err != nil {
-				r.Content, r.IsError = d.redact(capOutput(err.Error())), true
+				r.Content, r.IsError = d.redact(capTo(err.Error(), toolResultMax)), true
 			}
 			res.Results = append(res.Results, r)
 		}
 		d.hist = append(d.hist, res)
-		d.saveHistory()
 		if step >= maxSteps {
 			d.cfg.logf("turn stopped at the step limit (%d)", maxSteps)
 			note := fmt.Sprintf("[stopped after %d steps without finishing; send another message to continue]", maxSteps)
 			if last != "" {
-				return last + "\n" + note, nil
+				note = last + "\n" + note
 			}
-			return note, nil
+			return d.finish(note), nil
+		}
+		d.saveHistory()
+	}
+}
+
+// toolResultMax leaves room for the exit status or timeout line a command's
+// output ends with: the body is cut first (at maxToolOutput), the suffix stays.
+const toolResultMax = maxToolOutput + 1024
+
+func capTo(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return Truncate(s, n)
+}
+
+// finish ends a turn early: the reply is recorded as the assistant's last
+// message, so the history alternates properly and the next prompt is not a
+// second user message after tool results.
+func (d *byokDriver) finish(text string) string {
+	d.hist = append(d.hist, msg{Role: "assistant", Text: text})
+	d.saveHistory()
+	return text
+}
+
+// uniqueIDs gives empty or repeated tool call IDs a synthetic unique one.
+func (d *byokDriver) uniqueIDs(a *answer) {
+	seen := map[string]bool{}
+	for i := range a.Calls {
+		id := a.Calls[i].ID
+		if id == "" || seen[id] {
+			id = fmt.Sprintf("agentctl_%d_%d", len(d.hist), i)
+		}
+		seen[id] = true
+		a.Calls[i].ID = id
+	}
+}
+
+// trimHalf drops the oldest half of the earlier turns (never the current one,
+// never part of a turn). It reports whether anything was dropped.
+func (d *byokDriver) trimHalf() bool {
+	var starts []int
+	for i, m := range d.hist {
+		if m.isTurnStart() {
+			starts = append(starts, i)
 		}
 	}
+	earlier := len(starts) - 1
+	if earlier < 1 {
+		return false
+	}
+	d.hist = d.hist[starts[(earlier+1)/2]:]
+	return true
 }
 
 func (d *byokDriver) historyPath() string { return filepath.Join(d.cfg.Dir, historyFile) }
@@ -202,6 +280,20 @@ func (d *byokDriver) readHistory() []msg {
 // validHistory drops a damaged start or end (a tool call without its result),
 // so a provider never gets a conversation it would reject.
 func validHistory(h []msg) []msg {
+	// An empty text block is rejected by some providers; heal an old history.
+	for i := range h {
+		if strings.TrimSpace(h[i].Text) != "" {
+			continue
+		}
+		switch {
+		case h[i].Role == "assistant" && len(h[i].Calls) == 0:
+			h[i].Text = "(empty response)"
+		case h[i].Role == "user" && len(h[i].Results) == 0:
+			h[i].Text = "(empty message)"
+		default:
+			h[i].Text = ""
+		}
+	}
 	for len(h) > 0 && !h[0].isTurnStart() {
 		h = h[1:]
 	}
