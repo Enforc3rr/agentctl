@@ -205,6 +205,9 @@ func TestModulesCannotReadProviderKeys(t *testing.T) {
 }
 
 func TestManagedWorkdirKeepsCredentialsOut(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("uses unix paths")
+	}
 	local := "/ws/.agentctl"
 	def := local + "/agents/ag_1/work"
 	if err := checkManagedWorkdir(def, def, local); err != nil {

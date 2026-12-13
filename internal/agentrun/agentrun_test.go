@@ -621,7 +621,11 @@ func TestSupervisorSpoolsRepliesWhileServeIsDown(t *testing.T) {
 	if got := e.agentSays(t, 1); got != "answer to one" {
 		t.Fatalf("spooled reply = %q", got)
 	}
-	if s.spoolLen() != 0 {
-		t.Fatal("spool not emptied")
+	// The reply is visible before the supervisor rewrites the spool file.
+	for deadline := time.Now().Add(5 * time.Second); s.spoolLen() != 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("spool not emptied")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
