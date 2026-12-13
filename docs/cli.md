@@ -164,6 +164,8 @@ After `unbind` (and once per affected agent after `expire`) agentctl cleans the 
 | `agentctl refresh` | re-issue credential files for running agents (`--every 15m`) |
 | `agentctl serve` | run the control server agents clock in to (Unix socket in `.agentctl/`); see [clock-in](clock-in.md) |
 | `agentctl heartbeat` | from inside an agent: send a heartbeat (`--state`, `--task`, `--every`) |
+| `agentctl launch NAME --kind claude-code\|codex\|byok` | create, bind `--role`s and start a managed agent; see [managed agents](managed-agents.md) |
+| `agentctl provider set\|list\|remove NAME` | LLM provider keys (anthropic, openai, openrouter) in the encrypted state |
 | `agentctl chat AGENT` | talk to a running agent through `serve`: interactive, or `-m TEXT` for one message and `--wait 60s` to print the first reply; see [chat](chat.md) |
 | `agentctl inbox` | from inside an agent: print new operator messages (`--wait 25s`, `--json`); remembers the last seen id |
 | `agentctl reply TEXT` | from inside an agent: send a message to the operator (`-` reads stdin) |
@@ -195,7 +197,7 @@ warn  module slack       untrusted plugin, not run
                          fix: agentctl module trust slack
 skip  modules            not configured: aws, kubernetes
 info  runtime docker     no agent uses the docker runtime
-info  version            agentctl v0.4.0, state format 2
+info  version            agentctl v0.4.0, state format 3
 ```
 
 | Check | What it looks at |

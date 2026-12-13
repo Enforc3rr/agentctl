@@ -1,0 +1,129 @@
+package model
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// Access levels of a managed agent's own tools (not its cloud permissions,
+// which come from the roles bound to it).
+const (
+	AccessRead = "read"
+	AccessEdit = "edit"
+	AccessFull = "full"
+)
+
+// LLM providers whose API keys agentctl can store.
+const (
+	ProviderAnthropic  = "anthropic"
+	ProviderOpenAI     = "openai"
+	ProviderOpenRouter = "openrouter"
+)
+
+// Providers lists the supported provider names.
+var Providers = []string{ProviderAnthropic, ProviderOpenAI, ProviderOpenRouter}
+
+// ProviderSecret is the State.Secrets name of a provider's API key.
+func ProviderSecret(provider string) string { return "provider/" + provider }
+
+// ValidProvider reports whether p is a supported provider name.
+func ValidProvider(p string) bool {
+	for _, x := range Providers {
+		if x == p {
+			return true
+		}
+	}
+	return false
+}
+
+// MaxTask is the longest first instruction, in bytes (same as a chat message).
+const MaxTask = 16 << 10
+
+// ManagedSpec describes an agent that agentctl launches and supervises as a
+// subprocess (`agentctl launch`). The kind (Agent.Kind) says which driver runs
+// it. Nothing machine-specific is stored: the command is computed at start.
+type ManagedSpec struct {
+	// Provider is the LLM provider (byok only; the CLIs use their own login
+	// unless the matching key is stored).
+	Provider string `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Model    string `yaml:"model,omitempty" json:"model,omitempty"`
+	// Task is an optional first instruction, handled as the first message the
+	// first time the agent starts.
+	Task string `yaml:"task,omitempty" json:"task,omitempty"`
+	// Access is read, edit (default) or full.
+	Access string `yaml:"access,omitempty" json:"access,omitempty"`
+	// ExtraArgs are appended to the claude/codex command line.
+	ExtraArgs []string `yaml:"extra_args,omitempty" json:"extra_args,omitempty"`
+}
+
+// IsManagedKind reports whether kind is one agentctl can launch itself.
+func IsManagedKind(kind string) bool {
+	return kind == KindClaudeCode || kind == KindCodex || kind == KindBYOK
+}
+
+// ProviderForKind is the provider whose key a kind uses by default.
+func ProviderForKind(kind string) string {
+	switch kind {
+	case KindClaudeCode:
+		return ProviderAnthropic
+	case KindCodex:
+		return ProviderOpenAI
+	}
+	return ""
+}
+
+// Normalize fills the defaults (access edit).
+func (m *ManagedSpec) Normalize() {
+	m.Provider = strings.TrimSpace(m.Provider)
+	m.Model = strings.TrimSpace(m.Model)
+	if m.Access == "" {
+		m.Access = AccessEdit
+	}
+}
+
+// ValidateManaged checks a spec against the agent's kind and runtime type.
+func ValidateManaged(kind, runtimeType string, hasCommand bool, m *ManagedSpec) error {
+	if !IsManagedKind(kind) {
+		return fmt.Errorf("managed agents are of kind %s, %s or %s, not %q", KindClaudeCode, KindCodex, KindBYOK, kind)
+	}
+	if runtimeType != "local" && runtimeType != "" {
+		return errors.New("managed agents run locally for now (use --runtime local)")
+	}
+	if hasCommand {
+		return errors.New("a managed agent runs agentctl's own driver: do not give it --cmd or a command")
+	}
+	switch m.Access {
+	case AccessRead, AccessEdit, AccessFull:
+	default:
+		return fmt.Errorf("access %q: use %s, %s or %s", m.Access, AccessRead, AccessEdit, AccessFull)
+	}
+	if len(m.Task) > MaxTask {
+		return fmt.Errorf("task is too long (max %d KiB)", MaxTask>>10)
+	}
+	for _, a := range m.ExtraArgs {
+		if strings.ContainsAny(a, "\x00\n\r") {
+			return errors.New("extra args must not contain newlines or NUL")
+		}
+	}
+	if strings.ContainsAny(m.Model, " \t\n\r\x00") || strings.HasPrefix(m.Model, "-") {
+		return fmt.Errorf("model %q is not a valid model name", m.Model)
+	}
+	switch kind {
+	case KindBYOK:
+		if !ValidProvider(m.Provider) {
+			return fmt.Errorf("byok agents need --provider (%s)", strings.Join(Providers, ", "))
+		}
+		if m.Model == "" {
+			return errors.New("byok agents need --model")
+		}
+		if len(m.ExtraArgs) > 0 {
+			return errors.New("--arg only applies to claude-code and codex agents")
+		}
+	default:
+		if m.Provider != "" && m.Provider != ProviderForKind(kind) {
+			return fmt.Errorf("%s agents use the %s provider (or their own login): --provider is only for byok", kind, ProviderForKind(kind))
+		}
+	}
+	return nil
+}

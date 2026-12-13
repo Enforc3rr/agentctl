@@ -274,7 +274,18 @@ func (m *Model) detailView() (string, string) {
 	if len(ag.Runtime.Command) > 0 {
 		rt += " · " + strings.Join(ag.Runtime.Command, " ")
 	}
-	b.WriteString(dimStyle.Render(trunc(fmt.Sprintf("kind %s · runtime %s · created %s by %s", ag.Kind, rt, ag.CreatedAt.Format("2006-01-02"), ag.CreatedBy), m.width)) + "\n")
+	info := fmt.Sprintf("kind %s · runtime %s · created %s by %s", ag.Kind, rt, ag.CreatedAt.Format("2006-01-02"), ag.CreatedBy)
+	if mg := ag.Managed; mg != nil {
+		info = fmt.Sprintf("kind %s (managed, access %s", ag.Kind, mg.Access)
+		if mg.Provider != "" {
+			info += ", " + mg.Provider
+		}
+		if mg.Model != "" {
+			info += ", " + mg.Model
+		}
+		info += fmt.Sprintf(") · runtime %s · created %s by %s", ag.Runtime.Type, ag.CreatedAt.Format("2006-01-02"), ag.CreatedBy)
+	}
+	b.WriteString(dimStyle.Render(trunc(info, m.width)) + "\n")
 	if ag.Description != "" {
 		b.WriteString(dimStyle.Render(trunc(ag.Description, m.width)) + "\n")
 	}

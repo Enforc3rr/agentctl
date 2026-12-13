@@ -88,12 +88,14 @@ func agentListCmd() *cobra.Command {
 func agentCreateCmd() *cobra.Command {
 	var kind, rt, image, workdir, desc string
 	var command, labels, envs []string
+	var mf managedFlags
 	c := &cobra.Command{
 		Use:   "create NAME [-- COMMAND [ARGS...]]",
 		Short: "Register a new agent",
 		Example: `  agentctl agent create reviewer --kind claude-code --runtime docker --image node:22 --cmd "npx,@anthropic-ai/claude-code"
   agentctl agent create indexer --runtime local --cmd "python3,indexer.py"
   agentctl agent create ci-bot --runtime none     # runs elsewhere, only fetches credentials
+  agentctl agent create coder --kind codex --access edit --task "fix the tests"   # managed: agentctl runs it (see launch)
   agentctl agent create summarizer -- python3 -c "print('a, b')"   # command after -- keeps commas and quotes`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -127,6 +129,7 @@ func agentCreateCmd() *cobra.Command {
 			ag, err := a.CreateAgent(app.CreateAgentOpts{
 				Name: args[0], Kind: kind, Description: desc, Labels: lab,
 				Runtime: model.Runtime{Type: rt, Image: image, Command: command, Workdir: workdir, Env: env},
+				Managed: mf.spec(cmd, kind, false),
 			})
 			if err != nil {
 				return err
@@ -134,11 +137,15 @@ func agentCreateCmd() *cobra.Command {
 			if g.json {
 				return printJSON(cmd.OutOrStdout(), ag)
 			}
+			if ag.Managed != nil {
+				fmt.Fprintf(cmd.OutOrStdout(), "Created managed agent %s (%s, %s).\nNext: give it permissions with `agentctl bind %s <role>`, then `agentctl agent start %s`.\n", ag.Name, ag.ID, ag.Kind, ag.Name, ag.Name)
+				return nil
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Created agent %s (%s, runtime %s).\nNext: give it permissions with `agentctl bind %s <role>`.\n", ag.Name, ag.ID, ag.Runtime.Type, ag.Name)
 			return nil
 		},
 	}
-	c.Flags().StringVar(&kind, "kind", model.KindCustom, "agent kind: claude-code, custom, process, or any label")
+	c.Flags().StringVar(&kind, "kind", model.KindCustom, "agent kind: claude-code, codex, byok, custom, process, or any label (codex and byok, or any of --provider/--model/--task/--access/--arg, make a managed agent)")
 	c.Flags().StringVar(&rt, "runtime", "", "sandbox: local, docker or none (default from agentctl.yaml)")
 	c.Flags().StringVar(&image, "image", "", "container image for the docker runtime")
 	c.Flags().StringSliceVar(&command, "cmd", nil, "command and args, comma-separated")
@@ -146,6 +153,7 @@ func agentCreateCmd() *cobra.Command {
 	c.Flags().StringVar(&desc, "description", "", "what the agent does")
 	c.Flags().StringArrayVar(&labels, "label", nil, "label key=value (repeatable)")
 	c.Flags().StringArrayVar(&envs, "env", nil, "extra environment KEY=VALUE (repeatable; not secret)")
+	mf.bind(c)
 	return c
 }
 
@@ -197,6 +205,9 @@ func agentShowCmd() *cobra.Command {
 				fmt.Fprintf(w, "  handle=%s", ag.Runtime.Handle)
 			}
 			fmt.Fprintf(w, "\nActivity   %s\n", activityLong(activity))
+			if ag.Managed != nil {
+				fmt.Fprintf(w, "Managed    %s\n", describeManaged(ag.Managed))
+			}
 			fmt.Fprintf(w, "Created    %s by %s\n", ag.CreatedAt.Format(time.RFC3339), ag.CreatedBy)
 			if ag.Description != "" {
 				fmt.Fprintf(w, "About      %s\n", ag.Description)

@@ -15,6 +15,8 @@ import (
 // Agent kinds. Any string is accepted; these are the common ones.
 const (
 	KindClaudeCode = "claude-code"
+	KindCodex      = "codex"
+	KindBYOK       = "byok"
 	KindCustom     = "custom"
 	KindProcess    = "process"
 )
@@ -39,6 +41,9 @@ type Agent struct {
 	Labels      map[string]string `yaml:"labels,omitempty" json:"labels,omitempty"`
 	CreatedAt   time.Time         `yaml:"created_at" json:"created_at"`
 	CreatedBy   string            `yaml:"created_by" json:"created_by"`
+	// Managed is set for agents that agentctl itself launches and supervises
+	// (see ManagedSpec). Nil for every other agent.
+	Managed *ManagedSpec `yaml:"managed,omitempty" json:"managed,omitempty"`
 }
 
 // Runtime says where and how an agent runs.
@@ -141,7 +146,10 @@ type State struct {
 // expiry; a build that knows only an older format refuses to load a newer
 // one, so it can't silently drop fields it doesn't know (and with them, e.g.,
 // a binding's expiry) on its next save.
-const StateVersion = 2
+//
+// 3 added Agent.Managed (launched agents): an older build would drop the spec
+// on its next save and silently turn the agent into one with no command.
+const StateVersion = 3
 
 // New returns an empty state.
 func New() *State {
@@ -376,6 +384,11 @@ func (s *State) Validate() error {
 		}
 		if err := validateRuntime(&a.Runtime); err != nil {
 			return fmt.Errorf("agent %s: %w", a.Name, err)
+		}
+		if a.Managed != nil {
+			if err := ValidateManaged(a.Kind, a.Runtime.Type, len(a.Runtime.Command) > 0, a.Managed); err != nil {
+				return fmt.Errorf("agent %s: %w", a.Name, err)
+			}
 		}
 	}
 	for _, r := range s.Roles {
