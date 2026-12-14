@@ -53,6 +53,12 @@ Role create/edit, team, sync, audit filters (#26); the AI assistant (#27).
 - The first pass of the launch-with-missing-key test showed the key form reopening itself: after the key was saved the launch form re-submitted against the stale `m.st` (refreshed only by the next `loadCmd`), saw the key as missing and asked again. The continuation now reloads the state first.
 - The help-view test pinned the exact list of help sections; it now only pins the built-in ones, because other PRs add sections.
 
+Review of the pushed PR found:
+
+1. **Launch form: byok had no default provider.** A plain byok submit failed with "byok agents need a provider" because the provider choice started at `none`. It now lists only the three providers, so anthropic is the default (model default `claude-opus-5-5`); switching provider updates the model placeholder (`field.onChange`). Tested with a stored anthropic key.
+2. **CLI launch errors changed wording and order.** Moving the checks into `app.Launch` dropped the flag names (`--kind`, `--runtime`, `--workdir X`, `--image`) and ran `openApp` before the kind check. The CLI again checks kind, then opens the workspace, then runtime and workdir, with the original text; `app.Launch` returns neutral errors (`ErrLaunchKind`, `ErrLaunchRuntime`, `ErrLaunchImage`) and the CLI words the image one. `TestLaunchErrorWordingNamesFlags` pins the messages and the order.
+3. `CheckModule` and `form.addSecret` keep their names (#26 rebases onto them).
+
 ## Verification
 
 - New tests: `internal/app/settings_test.go` (ConfigSet keys and errors, module settings round trip, CheckModule ok and fail, provider keys, ExpandWorkdir, Network, Launch checks), `internal/tui/settings_test.go` (menu, masked provider key, module form and check with fix hint, network with a bad and a good address, serve restart offer, general with a bad interval, launch with a role and plan, declined plan, validation errors, inline missing key, Docker without listener, full-access warning). The CLI tests for `config`, `provider`, `launch` and `doctor` pass unchanged.

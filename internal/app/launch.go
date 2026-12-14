@@ -11,6 +11,13 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/module"
 )
 
+// Errors Launch returns for bad options; the CLI words them with flag names.
+var (
+	ErrLaunchKind    = errors.New("kind must be claude-code, codex or byok")
+	ErrLaunchRuntime = errors.New("runtime must be local or docker")
+	ErrLaunchImage   = errors.New("an image only applies with the docker runtime")
+)
+
 // LaunchOpts describe `agentctl launch` (and the TUI launch screen): create a
 // managed agent, bind roles, start it.
 type LaunchOpts struct {
@@ -61,10 +68,10 @@ func (a *App) Launch(o LaunchOpts) (*model.Agent, error) {
 		say = func(string) {}
 	}
 	if !model.IsManagedKind(o.Kind) {
-		return nil, fmt.Errorf("kind must be %s, %s or %s", model.KindClaudeCode, model.KindCodex, model.KindBYOK)
+		return nil, ErrLaunchKind
 	}
 	if o.Runtime != "local" && o.Runtime != "docker" {
-		return nil, errors.New("runtime must be local or docker")
+		return nil, ErrLaunchRuntime
 	}
 	workdir, err := ExpandWorkdir(o.Workdir)
 	if err != nil {
@@ -87,7 +94,7 @@ func (a *App) Launch(o LaunchOpts) (*model.Agent, error) {
 		return nil, err
 	}
 	if o.Runtime != "docker" && o.Image != "" {
-		return nil, errors.New("an image only applies with the docker runtime")
+		return nil, ErrLaunchImage
 	}
 	if _, _, err := a.PreflightManaged(o.Kind, o.Runtime, o.Image, probe, st.Secrets); err != nil {
 		return nil, err

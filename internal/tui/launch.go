@@ -132,8 +132,15 @@ func (m *Model) launchForm() {
 	}
 	f.addChoice("runtime", "local runs on this machine; docker runs in a container and needs the network listener (Settings, Network)", "local", "docker")
 	f.add("workdir", "~/code/app", "folder the agent works in; ~ is expanded. Empty: a private folder", false)
-	f.addChoice("provider", "byok only: whose API key to use", append([]string{"none"}, model.Providers...)...)
-	f.add("model", agentrun.DefaultAnthropicModel, "byok only: required for openai and openrouter; anthropic defaults to "+agentrun.DefaultAnthropicModel+". Others: optional", false)
+	prov := f.addChoice("provider", "byok only (anthropic by default): whose API key to use", model.Providers...)
+	mdl := f.add("model", agentrun.DefaultAnthropicModel, "byok only: required for openai and openrouter; anthropic defaults to "+agentrun.DefaultAnthropicModel, false)
+	prov.onChange = func() {
+		if prov.choices[prov.choice] == model.ProviderAnthropic {
+			mdl.in.Placeholder = agentrun.DefaultAnthropicModel
+		} else {
+			mdl.in.Placeholder = "required for " + prov.choices[prov.choice]
+		}
+	}
 	f.add("task", "", "optional first instruction, run once when the agent first starts", false)
 	var roles []string
 	if m.st != nil {
@@ -154,10 +161,7 @@ func (m *Model) submitLaunch(f *form) tea.Cmd {
 	}
 	spec := model.ManagedSpec{Access: f.value(lfAccess), Model: f.value(lfModel), Task: f.value(lfTask)}
 	if kind == model.KindBYOK {
-		if spec.Provider = f.value(lfProvider); spec.Provider == "none" {
-			f.err = "byok agents need a provider"
-			return f.setFocus(lfProvider)
-		}
+		spec.Provider = f.value(lfProvider)
 		if spec.Model == "" && spec.Provider != model.ProviderAnthropic {
 			f.err = "model is required for " + spec.Provider
 			return f.setFocus(lfModel)

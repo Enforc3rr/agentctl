@@ -26,6 +26,8 @@ type field struct {
 	picked map[int]bool
 	// hintFn, if set, makes the hint depend on the current value.
 	hintFn func(fl *field) string
+	// onChange runs after ←/→ changed the selected choice.
+	onChange func()
 }
 
 // form is a vertical list of fields shown like a modal. While it is open it
@@ -169,6 +171,9 @@ func (f *form) update(k tea.KeyMsg) (bool, tea.Cmd) {
 				fl.choice = (fl.choice + 1) % n
 			} else {
 				fl.choice = (fl.choice + n - 1) % n
+			}
+			if fl.onChange != nil {
+				fl.onChange()
 			}
 			return false, nil
 		}

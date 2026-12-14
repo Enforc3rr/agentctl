@@ -287,3 +287,26 @@ func TestDoctorReportsManagedTools(t *testing.T) {
 		t.Fatalf("doctor:\n%s", out)
 	}
 }
+
+// The launch errors name flags, as they did before the logic moved to app.
+func TestLaunchErrorWordingNamesFlags(t *testing.T) {
+	setup(t)
+	fakeBinaries(t)
+	for want, args := range map[string][]string{
+		"--kind must be claude-code, codex or byok":  {"launch", "a1", "--kind", "custom"},
+		"--runtime must be local or docker":          {"launch", "a2", "--kind", "claude-code", "--runtime", "none"},
+		"--workdir /nonexistent/x is not a folder":   {"launch", "a3", "--kind", "claude-code", "--workdir", "/nonexistent/x"},
+		"--image only applies with --runtime docker": {"launch", "a4", "--kind", "claude-code", "--image", "img"},
+	} {
+		_, _, err := run(t, args...)
+		if err == nil || err.Error() != want {
+			t.Errorf("%v: error %v, want %q", args, err, want)
+		}
+	}
+	// The kind is checked before the workspace is opened (so even outside one).
+	t.Chdir(t.TempDir())
+	t.Setenv("AGENTCTL_WORKSPACE", "")
+	if _, _, err := run(t, "launch", "x", "--kind", "custom"); err == nil || err.Error() != "--kind must be claude-code, codex or byok" {
+		t.Errorf("outside a workspace: %v", err)
+	}
+}

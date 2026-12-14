@@ -299,15 +299,23 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
+			if !model.IsManagedKind(kind) {
+				return fmt.Errorf("--kind must be %s, %s or %s", model.KindClaudeCode, model.KindCodex, model.KindBYOK)
+			}
 			a, err := openApp(cmd)
 			if err != nil {
 				return err
 			}
 			a.AgentctlBinary, a.ContainerUser = binary, cuser
+			if rt != "local" && rt != "docker" {
+				return fmt.Errorf("--runtime must be local or docker")
+			}
 			if workdir != "" {
-				// Relative to the current folder, like every path flag.
 				if workdir, err = filepath.Abs(workdir); err != nil {
 					return err
+				}
+				if fi, err := os.Stat(workdir); err != nil || !fi.IsDir() {
+					return fmt.Errorf("--workdir %s is not a folder", workdir)
 				}
 			}
 			spec := mf.spec(cmd, kind, true, false)
@@ -326,6 +334,9 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 					return confirm(cmd, "Apply these changes?")
 				},
 			})
+			if errors.Is(err, app.ErrLaunchImage) {
+				return errors.New("--image only applies with --runtime docker")
+			}
 			if err != nil {
 				return err
 			}

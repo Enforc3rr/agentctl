@@ -326,9 +326,10 @@ func TestLaunchValidationErrors(t *testing.T) {
 	press(t, m, "right", "right") // kind byok
 	press(t, m, "tab")
 	typeText(t, m, "helper")
-	press(t, m, "ctrl+s")
-	wantIn(t, m.form.view(100, 30), "byok agents need a provider")
-	press(t, m, "right", "right") // focus is on provider now: openai
+	wantIn(t, m.View(), "< anthropic >", "claude-opus-5-5") // byok defaults to anthropic
+	m.form.setFocus(lfProvider)
+	press(t, m, "right") // openai: the model placeholder follows
+	wantIn(t, m.View(), "required for openai")
 	press(t, m, "ctrl+s")
 	wantIn(t, m.form.view(100, 30), "model is required for openai")
 	m.form.setFocus(lfModel)
@@ -350,9 +351,7 @@ func TestLaunchMissingKeyAsksInline(t *testing.T) {
 	const key = "sk-launch-KEY-987654"
 	press(t, m, "L", "right", "right", "tab") // byok
 	typeText(t, m, "helper")
-	m.form.setFocus(lfProvider)
-	press(t, m, "right") // anthropic: model has a default
-	press(t, m, "ctrl+s")
+	press(t, m, "ctrl+s") // provider defaults to anthropic, model to its default
 	v := m.View()
 	wantIn(t, v, "API key for anthropic", "not set yet")
 	typeText(t, m, key)
@@ -400,5 +399,26 @@ func TestLaunchDockerNeedsListenerAndFullAccessWarns(t *testing.T) {
 	defer a.StopAgent("yolo")
 	if m.screen != scrDetail {
 		t.Fatalf("screen %v flash %q form %+v", m.screen, m.flash, m.form)
+	}
+}
+
+func TestLaunchByokDefaultsToAnthropicWithStoredKey(t *testing.T) {
+	a := setup(t)
+	fakeManaged(t)
+	if _, err := a.SetProviderKey("anthropic", "sk-have-it-1234"); err != nil {
+		t.Fatal(err)
+	}
+	m := start(t, a)
+	press(t, m, "L", "right", "right", "tab") // kind byok, name
+	typeText(t, m, "plain")
+	press(t, m, "ctrl+s")
+	defer a.StopAgent("plain")
+	if m.screen != scrDetail {
+		t.Fatalf("screen %v flash %q form %+v", m.screen, m.flash, m.form)
+	}
+	st, _ := a.Load()
+	ag, err := st.Agent("plain")
+	if err != nil || ag.Managed == nil || ag.Managed.Provider != "anthropic" || ag.Kind != model.KindBYOK {
+		t.Fatalf("agent %+v %v", ag, err)
 	}
 }
