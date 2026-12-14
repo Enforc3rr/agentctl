@@ -3,11 +3,13 @@ package control
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -253,8 +255,8 @@ func TestJoinOverTLS(t *testing.T) {
 		if err == nil {
 			t.Fatal("join succeeded without an audit entry")
 		}
-		if _, ok := f.srv.Tokens.Verify(f.tok); ok {
-			t.Fatal("a token was left behind")
+		if _, ok := f.srv.Tokens.Verify(f.tok); !ok {
+			t.Fatal("the agent's previous token was not restored")
 		}
 	})
 	t.Run("audit gets the remote address", func(t *testing.T) {
@@ -273,7 +275,71 @@ func TestJoinOverTLS(t *testing.T) {
 	})
 }
 
-// ---------- rotation delivery ----------
+func TestJoinConcurrentSameTokenOneWinner(t *testing.T) {
+	tk, clk := newTokens(t)
+	jt, _ := NewToken()
+	_ = tk.Do(func(x *Tx) error { x.SetJoin("ag1", jt, clk.now().Add(time.Hour)); return nil })
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wins := 0
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, _, _, _, err := tk.Join(jt, okCheck); err == nil {
+				mu.Lock()
+				wins++
+				mu.Unlock()
+			} else if !errors.Is(err, ErrBadJoin) {
+				t.Errorf("err = %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if wins != 1 {
+		t.Fatalf("%d joins succeeded with one token", wins)
+	}
+}
+
+func TestMalformedJoinTokenTouchesNoDisk(t *testing.T) {
+	tk, _ := newTokens(t)
+	for _, bad := range []string{"", "x", strings.Repeat("g", 64), strings.Repeat("A", 64), strings.Repeat("a", 63)} {
+		if _, _, _, _, err := tk.Join(bad, okCheck); !errors.Is(err, ErrBadJoin) {
+			t.Fatalf("%q: %v", bad, err)
+		}
+	}
+	if _, err := os.Stat(tk.Path); err == nil {
+		t.Fatal("a malformed join token caused a write")
+	}
+}
+
+func TestTokensFileNeverWipedOnUnreadableVersion(t *testing.T) {
+	for name, body := range map[string]string{
+		"v4 other shape":    `{"version":4,"agents":["not","a","map"],"joins":7}`,
+		"version a string":  `{"version":"4","agents":{}}`,
+		"version a float":   `{"version":3.5,"agents":{}}`,
+		"version an object": `{"version":{"n":4}}`,
+	} {
+		path := filepath.Join(t.TempDir(), "t.json")
+		_ = os.WriteFile(path, []byte(body), 0o600)
+		tk := &Tokens{Path: path}
+		if err := tk.Set("a", "b"); !errors.Is(err, ErrNewerTokens) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		if b, _ := os.ReadFile(path); string(b) != body {
+			t.Errorf("%s: file was rewritten", name)
+		}
+	}
+}
+
+func TestValidTokenFormat(t *testing.T) {
+	good, _ := NewToken()
+	if !validTokenFormat(good) || validTokenFormat(good+"0") || validTokenFormat(strings.ToUpper(strings.Repeat("ab", 32))) {
+		t.Fatal("format check wrong")
+	}
+}
+
+// ---------- rotation ----------
 
 type rotFixture struct {
 	*tlsFixture
@@ -284,9 +350,15 @@ func rotationFixture(t *testing.T) *rotFixture {
 	t.Helper()
 	f := startTLS(t)
 	f.srv.Tokens.Now = f.clock.now
-	dir := shortDir(t)
-	file := filepath.Join(dir, "control-token")
-	if err := os.WriteFile(file, []byte(f.tok+"\n"), 0o600); err != nil {
+	f.srv.Tokens.PendingDir = filepath.Join(shortDir(t), "rotations")
+	// The fixture's token is not 64 hex; use a real one.
+	tok, _ := NewToken()
+	if err := f.srv.Tokens.Set("ag_a", tok); err != nil {
+		t.Fatal(err)
+	}
+	f.tok = tok
+	file := filepath.Join(shortDir(t), "control-token")
+	if err := os.WriteFile(file, []byte(tok+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(CAEnv, f.caPEM)
@@ -313,135 +385,248 @@ func (r *rotFixture) beat(t *testing.T) {
 
 func (r *rotFixture) markRotate(t *testing.T) {
 	t.Helper()
-	if err := r.srv.Tokens.Do(func(x *Tx) error { return x.MarkRotate("ag_a") }); err != nil {
+	if err := r.srv.Tokens.Do(func(x *Tx) error { return x.MarkRotate("ag_a", DefaultGrace) }); err != nil {
 		t.Fatal(err)
 	}
 }
 
+// ask sends a heartbeat that claims it can store a rotation but does not
+// (no token file in play), and returns what came back.
+func (r *rotFixture) ask(t *testing.T, tok string) (Response, error) {
+	t.Helper()
+	t.Setenv(TokenFileEnv, "")
+	return Do(context.Background(), r.url, Request{Type: "heartbeat", Token: tok, State: "idle", CanRotate: true}, 2*time.Second)
+}
+
+func (r *rotFixture) tokenFileJSON(t *testing.T) string {
+	t.Helper()
+	b, _ := os.ReadFile(r.srv.Tokens.Path)
+	return string(b)
+}
+
 func TestRotationDeliveredOnNextRequest(t *testing.T) {
 	r := rotationFixture(t)
-	old := r.tok
+	t1 := r.tok
 	r.markRotate(t)
-	if r.fileTok(t) != old {
+	if r.fileTok(t) != t1 {
 		t.Fatal("file changed before any request")
 	}
-	r.beat(t) // the request carries the old token and receives the new one
-	cur := r.fileTok(t)
-	if cur == old || cur == "" {
+	r.beat(t) // the request carries T1 and receives T2
+	t2 := r.fileTok(t)
+	if t2 == t1 || !validTokenFormat(t2) {
 		t.Fatal("rotated token not written to the token file")
 	}
 	if fi, _ := os.Stat(r.file); goruntime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %v", fi.Mode())
 	}
-	r.beat(t) // now uses the new token (confirms)
-	if _, ok := r.srv.Tokens.Verify(cur); !ok {
-		t.Fatal("new token rejected")
+	if _, ok := r.srv.Tokens.Verify(t1); !ok {
+		t.Fatal("T1 must work until T2 is used")
 	}
-	// no further rotation happens by itself
+	r.beat(t) // first use of T2
+	if _, ok := r.srv.Tokens.Verify(t1); ok {
+		t.Fatal("T1 still works after T2 was used: no further grace")
+	}
+	if _, err := os.Stat(r.srv.Tokens.pendingPath("ag_a")); err == nil {
+		t.Fatal("pending file left after first use")
+	}
 	r.beat(t)
-	if r.fileTok(t) != cur {
+	if r.fileTok(t) != t2 {
 		t.Fatal("token rotated again without a request to")
 	}
-	// the rotation reaches inbox and reply requests too
+	// inbox and reply carry the rotation as well
 	r.markRotate(t)
 	tok, _ := AgentToken()
 	if _, err := Do(context.Background(), r.url, Request{Type: "recv", Token: tok, Wait: "0s"}, 2*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if r.fileTok(t) == cur {
+	if r.fileTok(t) == t2 {
 		t.Fatal("recv did not deliver the rotation")
 	}
+	t3 := r.fileTok(t)
+	r.beat(t) // first use of T3
 	r.markRotate(t)
-	tok, _ = AgentToken()
-	if err := Send(r.url, tok, Request{Type: "send", Text: "hi"}, 2*time.Second); err != nil {
+	if err := Send(r.url, t3, Request{Type: "send", Text: "hi"}, 2*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if r.fileTok(t) == tok {
+	if r.fileTok(t) == t3 {
 		t.Fatal("send did not deliver the rotation")
 	}
 }
 
-func TestRotationOldTokenHonouredDuringGrace(t *testing.T) {
+// The reviewer's scenario: T1 leaked, the operator rotates, the thief replays
+// T1 (and sets can_rotate). Nothing new is minted; once the agent uses T2, T1
+// is dead and stays dead.
+func TestRotationStolenOldTokenMintsNothing(t *testing.T) {
 	r := rotationFixture(t)
-	old := r.tok
+	t1 := r.tok
 	r.markRotate(t)
-	r.beat(t)
-	r.clock.add(DefaultGrace - time.Minute)
-	if _, ok := r.srv.Tokens.Verify(old); !ok {
-		t.Fatal("old token dead inside the grace period")
+	hashAfterMark := r.srv.Tokens.pendingHashForTest(t)
+	got := map[string]bool{}
+	for i := 0; i < 5; i++ { // the thief asks over and over
+		resp, err := r.ask(t, t1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[resp.Rotate] = true
 	}
-	r.beat(t)
-	r.clock.add(2 * time.Minute)
-	if _, ok := r.srv.Tokens.Verify(old); ok {
-		t.Fatal("old token alive after the grace period")
+	if len(got) != 1 || got[""] {
+		t.Fatalf("redelivery returned %d different values (want one non-empty): %v", len(got), got)
 	}
-	if tok, _ := AgentToken(); tok == old {
-		t.Fatal("agent still on the old token")
+	if r.srv.Tokens.pendingHashForTest(t) != hashAfterMark {
+		t.Fatal("a request minted a new token")
 	}
-	r.beat(t)
+	t.Setenv(TokenFileEnv, r.file)
+	r.beat(t) // the legitimate agent: T1 -> receives the same T2, stores it
+	t2 := r.fileTok(t)
+	if !got[t2] {
+		t.Fatal("the legitimate agent got a different token than the thief")
+	}
+	r.beat(t) // uses T2
+	if _, err := r.ask(t, t1); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("T1 after T2 was used: %v", err)
+	}
+	if _, ok := r.srv.Tokens.Verify(t1); ok {
+		t.Fatal("T1 verifies")
+	}
+	var f tokensFile
+	if err := json.Unmarshal([]byte(r.tokenFileJSON(t)), &f); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.Agents["ag_a"]
+	if rec.Hash != HashToken(t2) || len(rec.Old) != 0 || rec.Next != nil {
+		t.Fatalf("record = %+v: want exactly T2, no old hashes, no open rotation", rec)
+	}
+	if _, err := os.Stat(r.srv.Tokens.pendingPath("ag_a")); err == nil {
+		t.Fatal("pending file left")
+	}
 }
 
-func TestRotationCrashBeforeFileWriteRecovers(t *testing.T) {
+func TestRotationLostAnswerRedeliversTheSameToken(t *testing.T) {
 	r := rotationFixture(t)
-	old := r.tok
+	t1 := r.tok
 	r.markRotate(t)
-	// The response is lost (the process died before storing it): speak the
-	// protocol by hand and drop the answer.
-	lost, err := DoPinned(context.Background(), r.url, Request{Type: "heartbeat", Token: old, State: "idle", CanRotate: true}, 2*time.Second, PinFromEnv)
-	_ = lost
+	first, err := r.ask(t, t1) // the answer is "lost": nothing is stored
+	if err != nil || first.Rotate == "" {
+		t.Fatalf("first = %+v %v", first, err)
+	}
+	second, err := r.ask(t, t1)
+	if err != nil || second.Rotate != first.Rotate {
+		t.Fatalf("redelivery = %q, want %q", second.Rotate, first.Rotate)
+	}
+	if _, ok := r.srv.Tokens.Verify(t1); !ok {
+		t.Fatal("T1 must keep working while T2 is unused")
+	}
+	if _, ok := r.srv.Tokens.Verify(first.Rotate); !ok {
+		t.Fatal("T2 not valid")
+	}
+}
+
+func TestRotationSurvivesServeRestart(t *testing.T) {
+	r := rotationFixture(t)
+	t1 := r.tok
+	r.markRotate(t)
+	first, err := r.ask(t, t1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.fileTok(t) != old {
-		// DoPinned itself stores; the test wants the "lost" case, so undo it
-		if err := os.WriteFile(r.file, []byte(old+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	// A new process sees only the files.
+	fresh := &Tokens{Path: r.srv.Tokens.Path, PendingDir: r.srv.Tokens.PendingDir, Now: r.clock.now}
+	if got := fresh.PendingFor("ag_a", t1); got != first.Rotate || got == "" {
+		t.Fatalf("after a restart PendingFor = %q, want %q", got, first.Rotate)
 	}
-	// The agent restarts with the old token: still accepted, and the
-	// rotation is handed out again because the last one was never used.
-	r.beat(t)
-	cur := r.fileTok(t)
-	if cur == old {
-		t.Fatal("rotation not re-delivered after the lost response")
+	if err := fresh.Promote("ag_a", first.Rotate); err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := r.srv.Tokens.Verify(old); !ok {
-		t.Fatal("old token must keep working through the grace period")
-	}
-	r.beat(t)
-	// and a failed write (read-only folder) leaves the old token usable
-	r.markRotate(t)
-	dir := filepath.Dir(r.file)
-	if os.Getuid() > 0 && goruntime.GOOS != "windows" {
-		_ = os.Chmod(dir, 0o500)
-		r.beat(t)
-		_ = os.Chmod(dir, 0o700)
-		if r.fileTok(t) != cur {
-			t.Fatal("file changed despite the failed write")
-		}
-		r.beat(t)
+	if _, ok := fresh.Verify(t1); ok {
+		t.Fatal("T1 works after T2 was used")
 	}
 }
 
-func TestRotationNotHandedToClientsThatCannotStoreIt(t *testing.T) {
-	f := startTLS(t)
-	t.Setenv(CAEnv, f.caPEM)
-	t.Setenv(TokenFileEnv, "")
-	if err := f.srv.Tokens.Do(func(x *Tx) error { return x.MarkRotate("ag_a") }); err != nil {
+func TestRotationEndsWithGraceAndRevoke(t *testing.T) {
+	r := rotationFixture(t)
+	t1 := r.tok
+	r.markRotate(t)
+	if resp, err := r.ask(t, t1); err != nil || resp.Rotate == "" {
+		t.Fatal(resp, err)
+	}
+	r.clock.add(DefaultGrace + time.Second)
+	if err := r.srv.Tokens.Prune(); err != nil {
 		t.Fatal(err)
 	}
-	resp, err := Do(context.Background(), f.url, Request{Type: "heartbeat", Token: f.tok, State: "idle"}, 2*time.Second)
-	if err != nil || resp.Rotate != "" {
-		t.Fatalf("resp = %+v err = %v", resp, err)
+	if _, err := os.Stat(r.srv.Tokens.pendingPath("ag_a")); err == nil {
+		t.Fatal("pending file kept after the grace period")
 	}
-	if _, ok := f.srv.Tokens.Verify(f.tok); !ok {
-		t.Fatal("token lost")
+	resp, err := r.ask(t, t1)
+	if err != nil || resp.Rotate != "" {
+		t.Fatalf("a rotation was offered after the grace period: %+v %v", resp, err)
+	}
+	// the abandoned rotation never minted another token, and T1 still works
+	r.markRotate(t)
+	if err := r.srv.Tokens.Remove("ag_a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.srv.Tokens.pendingPath("ag_a")); err == nil {
+		t.Fatal("pending file kept after revoke")
+	}
+	if _, ok := r.srv.Tokens.Verify(t1); ok {
+		t.Fatal("T1 works after revoke")
+	}
+}
+
+func TestRotationConcurrentRequestsGetOneToken(t *testing.T) {
+	r := rotationFixture(t)
+	t1 := r.tok
+	r.markRotate(t)
+	t.Setenv(TokenFileEnv, "")
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	got := map[string]int{}
+	for i := 0; i < 6; i++ { // under the per-source pre-auth limit
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := Do(context.Background(), r.url, Request{Type: "heartbeat", Token: t1, State: "idle", CanRotate: true}, 5*time.Second)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			mu.Lock()
+			got[resp.Rotate]++
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if len(got) != 1 || got[""] != 0 {
+		t.Fatalf("concurrent requests saw different tokens: %v", got)
+	}
+}
+
+func TestRotationNeverMintsWithoutAMark(t *testing.T) {
+	r := rotationFixture(t)
+	before := r.tokenFileJSON(t)
+	resp, err := r.ask(t, r.tok)
+	if err != nil || resp.Rotate != "" {
+		t.Fatalf("%+v %v", resp, err)
+	}
+	if r.tokenFileJSON(t) != before {
+		t.Fatal("a request changed the token file")
 	}
 }
 
 func TestMarkRotateNeedsAnEntry(t *testing.T) {
 	tk, _ := newTokens(t)
-	if err := tk.Do(func(x *Tx) error { return x.MarkRotate("nobody") }); !errors.Is(err, ErrNoToken) {
+	tk.PendingDir = filepath.Join(shortDir(t), "r")
+	if err := tk.Do(func(x *Tx) error { return x.MarkRotate("nobody", time.Minute) }); !errors.Is(err, ErrNoToken) {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+// pendingHashForTest is the hash of the token in the pending file.
+func (t *Tokens) pendingHashForTest(tb testing.TB) string {
+	tb.Helper()
+	b, err := os.ReadFile(t.pendingPath("ag_a"))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return HashToken(strings.TrimSpace(string(b)))
 }

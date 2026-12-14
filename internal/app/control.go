@@ -21,9 +21,10 @@ func (a *App) ControlSocket() string { return a.WS.LocalPath("control.sock") }
 // ControlTokens is the per-machine store of token hashes.
 func (a *App) ControlTokens() *control.Tokens {
 	return &control.Tokens{
-		Path: a.WS.LocalPath("control-tokens.json"),
-		Lock: func() (func(), error) { return a.WS.LocalLock("control.lock") },
-		Now:  a.now,
+		Path:       a.WS.LocalPath("control-tokens.json"),
+		PendingDir: a.WS.LocalPath("rotations"),
+		Lock:       func() (func(), error) { return a.WS.LocalLock("control.lock") },
+		Now:        a.now,
 	}
 }
 
@@ -282,7 +283,7 @@ func (a *App) RotateToken(ag *model.Agent, grace time.Duration) (rotated bool, e
 				return nil
 			}
 			rotated = true
-			return x.MarkRotate(cur.ID)
+			return x.MarkRotate(cur.ID, grace)
 		}
 		if err != nil || (cur.Runtime.Type != "local" && cur.Runtime.Type != "" && cur.Runtime.Type != "docker") {
 			return nil

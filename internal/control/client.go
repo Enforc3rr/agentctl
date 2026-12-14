@@ -73,7 +73,9 @@ func DoPinned(ctx context.Context, rawURL string, req Request, timeout time.Dura
 	if err := json.Unmarshal(line, &resp); err != nil {
 		return resp, fmt.Errorf("bad answer from agentctl serve: %w", err)
 	}
-	if resp.Rotate != "" && rotFile != "" {
+	// Only over a pinned tls connection or the local socket, and only a token
+	// of the right shape: nothing else may touch the token file.
+	if resp.Rotate != "" && rotFile != "" && (ep.TLS || ep.Network == "unix") && validTokenFormat(resp.Rotate) {
 		storeRotated(rotFile, req.Token, resp.Rotate)
 	}
 	if !resp.OK {

@@ -124,9 +124,6 @@ type Server struct {
 	// address; replaced says an existing control token was revoked). If it
 	// fails the join is undone and refused.
 	JoinAudit func(agentID, name, from string, replaced bool) error
-	// Grace is how long a rotated-out token keeps working after a rotation
-	// is delivered (default DefaultGrace).
-	Grace func() time.Duration
 	// Logf, if set, receives one summary line when an IP is blocked. It never
 	// gets tokens or request contents.
 	Logf func(format string, args ...any)
@@ -567,7 +564,7 @@ func (s *Server) prepare(line []byte, remote bool, from string) prepared {
 		}
 		return prepared{call: func(ctx context.Context) Response { req.Ctx = ctx; return oh(&req) }, long: long, wait: wait, ok: true}
 	}
-	id, ok, need := s.Tokens.verify(req.Token)
+	id, ok, kind := s.Tokens.verify(req.Token)
 	if !ok {
 		return prepared{resp: Response{Error: ErrUnauthorized.Error()}}
 	}
@@ -578,22 +575,18 @@ func (s *Server) prepare(line []byte, remote bool, from string) prepared {
 	return prepared{call: func(ctx context.Context) Response {
 		req.Ctx = ctx
 		rotate := ""
-		if need == needConfirm || (need == needDeliver && req.CanRotate) {
-			rotate, _ = s.Tokens.Deliver(id, req.Token, s.grace())
+		switch {
+		case kind == kindNext:
+			_ = s.Tokens.Promote(id, req.Token) // first use of the new token: the old one ends now
+		case kind == kindCurrent && req.CanRotate:
+			// CanRotate is only a hint (anyone can set it); the safety is that
+			// this hands out the one token minted at rotation time, never a new one.
+			rotate = s.Tokens.PendingFor(id, req.Token)
 		}
 		resp := h(id, &req)
 		resp.Rotate = rotate
 		return resp
 	}, long: long, wait: wait, agent: id, ok: true}
-}
-
-func (s *Server) grace() time.Duration {
-	if s.Grace != nil {
-		if g := s.Grace(); g > 0 {
-			return g
-		}
-	}
-	return DefaultGrace
 }
 
 // join answers the pre-auth join request. Every refusal is the same
@@ -602,12 +595,12 @@ func (s *Server) join(req *Request, remote bool) prepared {
 	if !remote {
 		return prepared{resp: Response{Error: "join is only served on the network listener"}}
 	}
-	bad := prepared{resp: Response{Error: ErrBadJoin.Error()}}
+	bad := prepared{resp: Response{Error: ErrBadJoin.Error()}, ok: false} // ok false: counted as a failed authentication
 	check := s.JoinCheck
 	if check == nil {
 		check = func(string) (string, error) { return "", nil }
 	}
-	id, name, tok, replaced, err := s.Tokens.Join(req.Join, check)
+	id, name, tok, replaced, undo, err := s.Tokens.JoinUndo(req.Join, check)
 	if err != nil {
 		if !errors.Is(err, ErrBadJoin) && s.Logf != nil {
 			s.Logf("agentctl serve: join failed: %v", err) // never carries the token
@@ -616,7 +609,9 @@ func (s *Server) join(req *Request, remote bool) prepared {
 	}
 	if s.JoinAudit != nil {
 		if err := s.JoinAudit(id, name, req.Remote, replaced); err != nil {
-			_ = s.Tokens.Remove(id) // no audit entry, no token
+			if uerr := undo(); uerr != nil && s.Logf != nil { // no audit entry, no new token; the previous one comes back
+				s.Logf("agentctl serve: could not restore the previous token of %s: %v", name, uerr)
+			}
 			if s.Logf != nil {
 				s.Logf("agentctl serve: join of %s refused, could not write the audit entry: %v", name, err)
 			}

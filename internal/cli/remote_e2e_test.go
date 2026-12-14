@@ -102,30 +102,33 @@ func TestRemoteEnrolEndToEnd(t *testing.T) {
 		t.Fatalf("enroll: %v\n%s", err, e)
 	}
 	fields := strings.Fields(cmdLine)
-	if len(fields) != 7 || fields[0] != "agentctl" || fields[1] != "join" || fields[2] != "tls://"+listen || fields[3] != "--token" || fields[5] != "--ca-sha256" {
+	if len(fields) != 6 || !strings.HasPrefix(fields[0], "AGENTCTL_JOIN_TOKEN=") || fields[1] != "agentctl" || fields[2] != "join" || fields[3] != "tls://"+listen || fields[4] != "--ca-sha256" {
 		t.Fatalf("join command = %q", cmdLine)
 	}
+	joinTok := strings.TrimPrefix(fields[0], "AGENTCTL_JOIN_TOKEN=")
+	// enroll again for an agent without a token needs no --force, but the first token is now void
 	dir := filepath.Join(root, "remote-agent")
-	args := append([]string{"join"}, fields[2:]...)
-	args = append(args, "--dir", dir)
-	out, e, err := runIn(remEnv, args...)
+	// the command as printed, run in the remote environment
+	args := []string{"join", fields[3], "--ca-sha256", fields[5], "--dir", dir}
+	jenv := append(append([]string{}, remEnv...), "AGENTCTL_JOIN_TOKEN="+joinTok)
+	out, e, err := runIn(jenv, args...)
 	if err != nil {
 		t.Fatalf("join: %v\n%s%s", err, out, e)
 	}
 	if !strings.Contains(out, "set -a; . ") {
 		t.Fatalf("join output has no usage line: %s", out)
 	}
-	if strings.Contains(out+e, fields[4]) {
+	if strings.Contains(out+e, joinTok) {
 		t.Fatal("join printed the join token")
 	}
 	if fi, err := os.Stat(filepath.Join(dir, "control-token")); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("token file: %v %v", fi, err)
 	}
 	// the one-time token is spent, and an existing token is not overwritten
-	if _, _, err := runIn(remEnv, args...); err == nil {
+	if _, _, err := runIn(jenv, args...); err == nil {
 		t.Fatal("second join into the same folder succeeded")
 	}
-	if _, e, err := runIn(remEnv, append(args, "--force")...); err == nil || !strings.Contains(e, "invalid or expired join token") {
+	if _, e, err := runIn(jenv, append(args, "--force")...); err == nil || !strings.Contains(e, "invalid or expired join token") {
 		t.Fatalf("replayed join token: %v %q", err, e)
 	}
 	use := ". " + filepath.Join(dir, "agent.env") + "; "
@@ -200,7 +203,7 @@ func TestRemoteEnrolEndToEnd(t *testing.T) {
 			t.Errorf("audit lacks %s:\n%s", want, audit)
 		}
 	}
-	if strings.Contains(audit, fields[4]) {
+	if strings.Contains(audit, joinTok) {
 		t.Error("audit contains the join token")
 	}
 	if !strings.Contains(serveErr.String(), "listening on tls://") {

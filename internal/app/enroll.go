@@ -66,7 +66,7 @@ func ShellQuote(s string) string {
 // earlier unused join token of the agent and audits agent.enroll (never the
 // token). Under the workspace lock, then the control lock, like stop and
 // revoke.
-func (a *App) Enroll(ref string, ttl time.Duration, urlOverride string) (*Enrolment, error) {
+func (a *App) Enroll(ref string, ttl time.Duration, urlOverride string, force bool) (*Enrolment, error) {
 	if ttl == 0 {
 		ttl = DefaultJoinTTL
 	}
@@ -83,6 +83,9 @@ func (a *App) Enroll(ref string, ttl time.Duration, urlOverride string) (*Enrolm
 	}
 	if ag.Runtime.Type != "remote" {
 		return nil, fmt.Errorf("%s has runtime %q: only remote agents are enrolled (create one with `agentctl agent create NAME --runtime remote`)", ag.Name, ag.Runtime.Type)
+	}
+	if !force && a.ControlTokens().Has(ag.ID) {
+		return nil, fmt.Errorf("%s already has a control token, and a join replaces it: the agent that holds it is cut off. Pass --force if that is what you want (to cut access without a new join, use `agentctl agent revoke`)", ag.Name)
 	}
 	if control.ListenPort(a.WS.LiveControl().Listen) == 0 {
 		return nil, errors.New("no network listener is configured on this machine: run `agentctl config set control.listen :7443` and restart `agentctl serve` (see docs/remote-agents.md)")
@@ -129,7 +132,7 @@ func (a *App) Enroll(ref string, ttl time.Duration, urlOverride string) (*Enrolm
 	}
 	return &Enrolment{
 		Agent: ag.Name, URL: url, Token: tok, Fingerprint: fp, Expires: expires,
-		Command: fmt.Sprintf("agentctl join %s --token %s --ca-sha256 %s", ShellQuote(url), tok, fp),
+		Command: fmt.Sprintf("AGENTCTL_JOIN_TOKEN=%s agentctl join %s --ca-sha256 %s", tok, ShellQuote(url), fp),
 	}, nil
 }
 

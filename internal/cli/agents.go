@@ -478,15 +478,17 @@ func agentLogsCmd() *cobra.Command {
 func agentEnrollCmd() *cobra.Command {
 	var ttl time.Duration
 	var url string
+	var force bool
 	c := &cobra.Command{
 		Use:   "enroll NAME",
 		Short: "Issue a one-time join command for a remote agent",
 		Long: `Makes a one-time join token for an agent with runtime remote (create it with
 'agentctl agent create NAME --runtime remote') and prints the command to run on
-the remote machine: 'agentctl join tls://HOST:PORT --token ... --ca-sha256 ...'.
+the remote machine: 'AGENTCTL_JOIN_TOKEN=... agentctl join tls://HOST:PORT --ca-sha256 ...'.
 Only the token's hash is stored here. It works once, for this agent only, until
 --ttl passes (default 15m, at most 24h); enrolling again voids the earlier
-unused token. The join replaces any control token the agent already has. The
+unused token. The join replaces any control token the agent already has, which
+cuts that agent off, so enrolling such an agent needs --force. The
 command goes to stdout and the notes to stderr, so it can be piped or copied.
 Send the command over a channel you trust: whoever uses it first becomes the
 agent. 'agentctl serve' must run with a network listener (control.listen).`,
@@ -499,7 +501,7 @@ agent. 'agentctl serve' must run with a network listener (control.listen).`,
 			if err != nil {
 				return err
 			}
-			e, err := a.Enroll(args[0], ttl, url)
+			e, err := a.Enroll(args[0], ttl, url, force || g.yes)
 			if err != nil {
 				return err
 			}
@@ -508,11 +510,13 @@ agent. 'agentctl serve' must run with a network listener (control.listen).`,
 			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "Join command for %s, good for one use until %s. Run it on the remote machine:\n", e.Agent, e.Expires.Local().Format(time.RFC3339))
 			fmt.Fprintln(cmd.OutOrStdout(), e.Command)
+			fmt.Fprintln(cmd.ErrOrStderr(), "The token is passed in the environment, not as an argument, so `ps` on the remote machine does not show it. It is still in your shell history there: start the line with a space if your shell ignores space-prefixed commands (HISTCONTROL=ignorespace), or use `agentctl join --token-file` or `--token-stdin`.")
 			fmt.Fprintln(cmd.ErrOrStderr(), "Send it over a channel you trust, and check the CA fingerprint ("+e.Fingerprint+") with the person on the other side. `agentctl serve` must be running with a network listener.")
 			return nil
 		},
 	}
 	c.Flags().DurationVar(&ttl, "ttl", app.DefaultJoinTTL, "how long the join token works (at most 24h)")
+	c.Flags().BoolVar(&force, "force", false, "enrol an agent that already has a control token (the join replaces it and cuts that agent off)")
 	c.Flags().StringVar(&url, "url", "", "where the remote machine reaches serve, tls://host[:port] (default: control.tls_hosts or the listen address)")
 	return c
 }

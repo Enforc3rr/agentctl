@@ -58,7 +58,6 @@ See docs/remote-agents.md.`,
 			srv.Lock = a.ServeLock
 			srv.JoinCheck = a.JoinCheck
 			srv.JoinAudit = a.RecordJoin
-			srv.Grace = func() time.Duration { return a.WS.LiveClockIn().GraceDuration() }
 			if a.WS.IgnoredControl() {
 				fmt.Fprintln(cmd.ErrOrStderr(), "warning: agentctl.yaml has a `control` section; it is ignored because opening a port is a per-machine decision. Use `agentctl config set control.listen ADDR` or `serve --listen` on this machine.")
 			}

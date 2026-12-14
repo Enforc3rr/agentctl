@@ -54,14 +54,14 @@ func TestRemoteRuntimeValidation(t *testing.T) {
 
 func TestEnrollJoinRevoke(t *testing.T) {
 	a := remoteApp(t)
-	e, err := a.Enroll("rem", 0, "")
+	e, err := a.Enroll("rem", 0, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if e.URL != "tls://hub.example.test:7443" || len(e.Token) != 64 || len(strings.Split(e.Fingerprint, ":")) != 32 {
 		t.Fatalf("enrolment = %+v", e)
 	}
-	want := "agentctl join tls://hub.example.test:7443 --token " + e.Token + " --ca-sha256 " + e.Fingerprint
+	want := "AGENTCTL_JOIN_TOKEN=" + e.Token + " agentctl join tls://hub.example.test:7443 --ca-sha256 " + e.Fingerprint
 	if e.Command != want {
 		t.Fatalf("command = %q", e.Command)
 	}
@@ -69,13 +69,13 @@ func TestEnrollJoinRevoke(t *testing.T) {
 	if len(ents) != 1 || strings.Contains(ents[0].Detail, e.Token) || strings.Contains(ents[0].Target+ents[0].Actor, e.Token) {
 		t.Fatalf("audit = %+v", ents)
 	}
-	if _, err := a.Enroll("rem", 0, "https://x"); err == nil {
+	if _, err := a.Enroll("rem", 0, "https://x", false); err == nil {
 		t.Fatal("non-tls url accepted")
 	}
-	if _, err := a.Enroll("rem", 48*time.Hour, ""); err == nil {
+	if _, err := a.Enroll("rem", 48*time.Hour, "", false); err == nil {
 		t.Fatal("ttl over the maximum accepted")
 	}
-	e2, err := a.Enroll("rem", time.Hour, "tls://other.example:9000")
+	e2, err := a.Enroll("rem", time.Hour, "tls://other.example:9000", false)
 	if err != nil || e2.URL != "tls://other.example:9000" {
 		t.Fatalf("e2 = %+v %v", e2, err)
 	}
@@ -100,7 +100,13 @@ func TestEnrollJoinRevoke(t *testing.T) {
 		t.Fatalf("status after join = %s", ag.Status)
 	}
 	// joining again replaces and says so
-	e3, _ := a.Enroll("rem", 0, "")
+	if _, err := a.Enroll("rem", 0, "", false); err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("enrolling an agent that has a token without --force: %v", err)
+	}
+	e3, err := a.Enroll("rem", 0, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, _, tok2, replaced, err := a.ControlTokens().Join(e3.Token, a.JoinCheck)
 	if err != nil || !replaced {
 		t.Fatalf("rejoin: %v %v", replaced, err)
@@ -120,7 +126,7 @@ func TestEnrollJoinRevoke(t *testing.T) {
 		t.Fatalf("rotate audit = %+v", r)
 	}
 	// revoke
-	e4, _ := a.Enroll("rem", 0, "")
+	e4, _ := a.Enroll("rem", 0, "", true)
 	if err := a.RevokeAgent("rem"); err != nil {
 		t.Fatal(err)
 	}
@@ -145,10 +151,10 @@ func TestEnrollRefusals(t *testing.T) {
 	if _, err := a.CreateAgent(CreateAgentOpts{Name: "loc", Runtime: model.Runtime{Type: "none"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Enroll("loc", 0, ""); err == nil || !strings.Contains(err.Error(), "only remote agents") {
+	if _, err := a.Enroll("loc", 0, "", false); err == nil || !strings.Contains(err.Error(), "only remote agents") {
 		t.Fatalf("err = %v", err)
 	}
-	if _, err := a.Enroll("nobody", 0, ""); err == nil {
+	if _, err := a.Enroll("nobody", 0, "", false); err == nil {
 		t.Fatal("unknown agent")
 	}
 	// revoke works for any runtime
@@ -159,13 +165,13 @@ func TestEnrollRefusals(t *testing.T) {
 	if err := a.WS.UpdateControl(func(c *workspace.ControlConfig) error { c.TLSHosts = nil; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Enroll("rem", 0, ""); err == nil || !strings.Contains(err.Error(), "--url") {
+	if _, err := a.Enroll("rem", 0, "", false); err == nil || !strings.Contains(err.Error(), "--url") {
 		t.Fatalf("err = %v", err)
 	}
 	if err := a.WS.UpdateControl(func(c *workspace.ControlConfig) error { c.Listen = ""; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Enroll("rem", 0, ""); err == nil || !strings.Contains(err.Error(), "listener") {
+	if _, err := a.Enroll("rem", 0, "", false); err == nil || !strings.Contains(err.Error(), "listener") {
 		t.Fatalf("err = %v", err)
 	}
 }

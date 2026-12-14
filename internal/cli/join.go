@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -20,18 +21,21 @@ import (
 )
 
 func joinCmd() *cobra.Command {
-	var token, fp, caFile, dir string
+	var token, tokenFile, fp, caFile, dir string
+	var tokenStdin bool
 	var force bool
 	c := &cobra.Command{
-		Use:   "join URL --token TOKEN (--ca-sha256 FP | --ca FILE)",
+		Use:   "join URL (--ca-sha256 FP | --ca FILE)",
 		Short: "Join this machine to an operator's agentctl serve as a remote agent",
 		Long: `Run on the remote machine, with the command that 'agentctl agent enroll'
-printed on the operator's machine. It connects to tls://HOST:PORT trusting only
+printed on the operator's machine. The one-time join token is read from
+AGENTCTL_JOIN_TOKEN, --token-file or --token-stdin (--token works but shows in
+shell history and the process list). It connects to tls://HOST:PORT trusting only
 the CA you pin (the SHA-256 fingerprint, or the CA certificate in a file),
 exchanges the one-time join token for a control token and writes into DIR:
 
   control-token   the control token (mode 0600)
-  control-ca.pem  the pinned CA certificate
+  control-ca.pem  the pinned CA certificate (not secret, 0600 anyway)
   agent.env       AGENTCTL_CONTROL_URL, AGENTCTL_CONTROL_CA, AGENTCTL_AGENT_TOKEN_FILE
 
 DIR defaults to the user config folder: agentctl/agents/<agent name>. It needs
@@ -39,12 +43,13 @@ no workspace. Afterwards load agent.env and use 'agentctl heartbeat', 'inbox'
 and 'reply'. The join token works once; a refused or replayed token says only
 that it is invalid or expired. Joining replaces any control token the agent
 already had. An existing token file is never overwritten without --force.`,
-		Example: `  agentctl join tls://hub.example.com:7443 --token 3f9c... --ca-sha256 15:a3:...
-  agentctl join tls://hub.example.com:7443 --token 3f9c... --ca control-ca.pem --dir ~/agent`,
+		Example: `  AGENTCTL_JOIN_TOKEN=3f9c... agentctl join tls://hub.example.com:7443 --ca-sha256 15:a3:...
+  agentctl join tls://hub.example.com:7443 --token-file join.txt --ca control-ca.pem --dir ~/agent`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if token == "" {
-				return errors.New("--token is required")
+			token, err := joinToken(cmd, token, tokenFile, tokenStdin)
+			if err != nil {
+				return err
 			}
 			if (fp == "") == (caFile == "") {
 				return errors.New("give exactly one of --ca-sha256 (the CA fingerprint) and --ca (the CA certificate file): the CA is what makes this connection safe")
@@ -92,33 +97,39 @@ already had. An existing token file is never overwritten without --force.`,
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return err
 			}
+			_ = os.Chmod(dir, 0o700) // an existing, looser folder is tightened
 			tokFile := filepath.Join(dir, control.TokenFile)
+			caOut := filepath.Join(dir, control.CAFile)
+			envFile := filepath.Join(dir, "agent.env")
+			// The control token goes to disk first (temp file, rename): the
+			// join token is spent, so nothing after this may lose it.
 			if !explicit && !force {
 				if _, err := os.Stat(tokFile); err == nil {
-					// The join token is spent: keep the new control token rather than lose it.
 					alt := tokFile + ".new"
 					if werr := control.WriteFileAtomic(alt, []byte(resp.Token+"\n"), 0o600); werr != nil {
 						return werr
 					}
-					return fmt.Errorf("%s already exists and was not overwritten. The join worked, and the new control token is in %s: move it over %s (or run `agentctl join ... --force` with a new `agent enroll`)", tokFile, alt, tokFile)
+					return fmt.Errorf("%s already exists and was not overwritten. The join worked, and the new control token is in %s: move it over %s to use it (the old token no longer works)", tokFile, alt, tokFile)
 				}
 			}
-			caPEM, err := pinnedPEM(pin, caFile, chain)
-			if err != nil {
-				return err
-			}
-			caOut := filepath.Join(dir, control.CAFile)
-			envFile := filepath.Join(dir, "agent.env")
 			if err := control.WriteFileAtomic(tokFile, []byte(resp.Token+"\n"), 0o600); err != nil {
 				return err
 			}
-			if err := control.WriteFileAtomic(caOut, caPEM, 0o644); err != nil {
-				return err
+			_ = os.Remove(tokFile + ".new") // a leftover from an earlier refused join
+			fail := func(err error) error {
+				return fmt.Errorf("the join worked and the control token is saved in %s, but: %w", tokFile, err)
+			}
+			caPEM, err := pinnedPEM(pin, caFile, chain)
+			if err != nil {
+				return fail(err)
+			}
+			if err := control.WriteFileAtomic(caOut, caPEM, 0o600); err != nil {
+				return fail(err)
 			}
 			env := fmt.Sprintf("AGENTCTL_CONTROL_URL=%s\nAGENTCTL_CONTROL_CA=%s\n%s=%s\n",
 				app.ShellQuote(args[0]), app.ShellQuote(caOut), control.TokenFileEnv, app.ShellQuote(tokFile))
-			if err := control.WriteFileAtomic(envFile, []byte(env), 0o644); err != nil {
-				return err
+			if err := control.WriteFileAtomic(envFile, []byte(env), 0o600); err != nil {
+				return fail(err)
 			}
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "Joined as agent %s. Wrote %s, %s and %s.\n", resp.Agent, tokFile, caOut, envFile)
@@ -130,7 +141,9 @@ already had. An existing token file is never overwritten without --force.`,
 			return nil
 		},
 	}
-	c.Flags().StringVar(&token, "token", "", "the one-time join token from `agentctl agent enroll`")
+	c.Flags().StringVar(&token, "token", "", "the join token (discouraged: it shows in shell history and `ps`; use AGENTCTL_JOIN_TOKEN, --token-file or --token-stdin)")
+	c.Flags().StringVar(&tokenFile, "token-file", "", "read the join token from this file")
+	c.Flags().BoolVar(&tokenStdin, "token-stdin", false, "read the join token from standard input")
 	c.Flags().StringVar(&fp, "ca-sha256", "", "SHA-256 fingerprint of the CA certificate (from the operator, over a channel you trust)")
 	c.Flags().StringVar(&caFile, "ca", "", "the CA certificate (PEM file, `agentctl serve ca`) to trust")
 	c.Flags().StringVar(&dir, "dir", "", "where to write the token and settings (default: user config folder, agentctl/agents/NAME)")
@@ -167,3 +180,44 @@ func pinnedPEM(pin control.Pin, caFile string, chain []*x509.Certificate) ([]byt
 	}
 	return nil, errors.New("the server's chain did not contain the pinned certificate")
 }
+
+// joinToken gets the join token from exactly one source: --token-file,
+// --token-stdin, AGENTCTL_JOIN_TOKEN or (discouraged) --token, which ends up
+// in shell history and in the process list.
+func joinToken(cmd *cobra.Command, flag, file string, stdin bool) (string, error) {
+	n := 0
+	for _, set := range []bool{flag != "", file != "", stdin} {
+		if set {
+			n++
+		}
+	}
+	if n > 1 {
+		return "", errors.New("give the join token one way only: --token-file, --token-stdin, AGENTCTL_JOIN_TOKEN or --token")
+	}
+	var tok string
+	switch {
+	case flag != "":
+		fmt.Fprintln(cmd.ErrOrStderr(), "warning: --token puts the join token in your shell history and in the process list; prefer --token-file, --token-stdin or AGENTCTL_JOIN_TOKEN")
+		tok = flag
+	case file != "":
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return "", err
+		}
+		tok = string(b)
+	case stdin:
+		b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 4096))
+		if err != nil {
+			return "", err
+		}
+		tok = string(b)
+	default:
+		tok = os.Getenv(joinTokenEnv)
+	}
+	if tok = strings.TrimSpace(tok); tok == "" {
+		return "", errors.New("no join token: set AGENTCTL_JOIN_TOKEN (the command from `agentctl agent enroll` does), or use --token-file or --token-stdin")
+	}
+	return tok, nil
+}
+
+const joinTokenEnv = "AGENTCTL_JOIN_TOKEN"

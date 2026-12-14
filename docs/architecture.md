@@ -126,7 +126,7 @@ An agent clocks in with `agentctl heartbeat` (`cli.heartbeatCmd` -> `control.Sen
 
 Token issue happens in `App.issueControlToken` at start: `control.NewToken`, then inside `Tokens.Do` (under `control.lock`) write `credentials/control-token` with `control.WriteFileAtomic` and `Tx.Set(agentID, token)`, which stores only the SHA-256. Docker agents get a token only when `control.listen` is set: the token file and `control-ca.pem` go into the mounted credentials folder, with `AGENTCTL_CONTROL_URL=tls://host.docker.internal:PORT` (see `docs/remote-agents.md`).
 
-Remote agents (runtime `remote`) get their token differently: `App.Enroll` stores a one-time join hash with `Tx.SetJoin`; `agentctl join` sends the pre-auth `join` request over the TLS listener, and `Tokens.Join` consumes the join token and installs the control token in one `Do` call. Rotation for them is `Tx.MarkRotate` (queued) then `Tokens.Deliver` on the agent's next request; `control.Do` stores the rotated token with `WriteFileAtomic`.
+Remote agents (runtime `remote`) get their token differently: `App.Enroll` stores a one-time join hash with `Tx.SetJoin`; `agentctl join` sends the pre-auth `join` request over the TLS listener, and `Tokens.Join` consumes the join token and installs the control token in one `Do` call. Rotation for them is `Tx.MarkRotate` (mints T2 once, plaintext in `.agentctl/rotations/`), `Tokens.PendingFor` (hands out that same T2 to the holder of the current token) and `Tokens.Promote` (first use of T2 ends the old token); `control.Do` stores the rotated token with `WriteFileAtomic`.
 
 ### chat and streaming
 

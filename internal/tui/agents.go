@@ -246,7 +246,7 @@ func (m *Model) agentsView() (string, string) {
 // command to run on the remote machine. The token is shown once and is not
 // kept anywhere else; closing the modal and pressing e again voids it.
 func (m *Model) enrollModal(name string) {
-	e, err := m.app.Enroll(name, 0, "")
+	e, err := m.app.Enroll(name, 0, "", false)
 	if err != nil {
 		m.setFlash(false, "%v", err)
 		return

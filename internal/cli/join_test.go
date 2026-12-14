@@ -55,14 +55,18 @@ func startJoinServer(t *testing.T) (listen string) {
 	return ""
 }
 
+// enrolFields enrols and splits `AGENTCTL_JOIN_TOKEN=T agentctl join URL --ca-sha256 FP`.
 func enrolFields(t *testing.T) (url, tok, fp string) {
 	t.Helper()
-	out, _, err := run(t, "agent", "enroll", "rem")
+	out, _, err := run(t, "agent", "enroll", "rem", "--force")
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := strings.Fields(out)
-	return f[2], f[4], f[6]
+	if len(f) != 6 || !strings.HasPrefix(f[0], "AGENTCTL_JOIN_TOKEN=") || f[1] != "agentctl" || f[2] != "join" || f[4] != "--ca-sha256" {
+		t.Fatalf("enroll printed %q", out)
+	}
+	return f[3], strings.TrimPrefix(f[0], "AGENTCTL_JOIN_TOKEN="), f[5]
 }
 
 func TestJoinCommand(t *testing.T) {
@@ -103,7 +107,7 @@ func TestJoinCommand(t *testing.T) {
 		if strings.Contains(out, tok) || !strings.Contains(out, "set -a; . ") {
 			t.Fatalf("output = %q", out)
 		}
-		for name, mode := range map[string]os.FileMode{"control-token": 0o600, "control-ca.pem": 0o644, "agent.env": 0o644} {
+		for name, mode := range map[string]os.FileMode{"control-token": 0o600, "control-ca.pem": 0o600, "agent.env": 0o600} {
 			fi, err := os.Stat(filepath.Join(dir, name))
 			if err != nil || fi.Mode().Perm() != mode {
 				t.Errorf("%s: %v %v", name, fi, err)
@@ -133,6 +137,51 @@ func TestJoinCommand(t *testing.T) {
 		}
 	})
 
+	t.Run("token sources, warning and folder tightening", func(t *testing.T) {
+		url, tok, fp := enrolFields(t)
+		dir := filepath.Join(t.TempDir(), "d")
+		_ = os.MkdirAll(dir, 0o755)
+		_ = os.Chmod(dir, 0o755)
+		_, errOut, err := run(t, "join", url, "--token", tok, "--ca-sha256", fp, "--dir", dir)
+		if err != nil || !strings.Contains(errOut, "shell history") {
+			t.Fatalf("--token: %v %q", err, errOut)
+		}
+		if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o700 {
+			t.Fatalf("folder mode = %v", fi.Mode().Perm())
+		}
+		// file
+		url, tok, fp = enrolFields(t)
+		tf := filepath.Join(t.TempDir(), "j")
+		_ = os.WriteFile(tf, []byte(tok+"\n"), 0o600)
+		if _, errOut, err := run(t, "join", url, "--token-file", tf, "--ca-sha256", fp, "--dir", dir, "--force"); err != nil || strings.Contains(errOut, "history") {
+			t.Fatalf("--token-file: %v %q", err, errOut)
+		}
+		// env
+		url, tok, fp = enrolFields(t)
+		t.Setenv("AGENTCTL_JOIN_TOKEN", tok)
+		if _, _, err := run(t, "join", url, "--ca-sha256", fp, "--dir", dir, "--force"); err != nil {
+			t.Fatalf("env: %v", err)
+		}
+		// stdin
+		url, tok, fp = enrolFields(t)
+		t.Setenv("AGENTCTL_JOIN_TOKEN", "")
+		root := NewRoot()
+		root.SetIn(strings.NewReader(tok + "\n"))
+		root.SetOut(&syncBuf{})
+		root.SetErr(&syncBuf{})
+		root.SetArgs([]string{"--yes", "join", url, "--token-stdin", "--ca-sha256", fp, "--dir", dir, "--force"})
+		if err := root.Execute(); err != nil {
+			t.Fatalf("stdin: %v", err)
+		}
+		// none, and two at once
+		if _, _, err := run(t, "join", url, "--ca-sha256", fp, "--dir", dir, "--force"); err == nil {
+			t.Fatal("joined without a token")
+		}
+		if _, _, err := run(t, "join", url, "--token", "a", "--token-file", tf, "--ca-sha256", fp); err == nil {
+			t.Fatal("two token sources accepted")
+		}
+	})
+
 	t.Run("fingerprint pin keeps the CA certificate", func(t *testing.T) {
 		url, tok, fp := enrolFields(t)
 		dir := filepath.Join(t.TempDir(), "d")
@@ -159,11 +208,20 @@ func TestJoinCommand(t *testing.T) {
 		// a second join without --force keeps the old file and saves the new token beside it
 		url, tok, fp = enrolFields(t)
 		_, _, err := run(t, "join", url, "--token", tok, "--ca-sha256", fp)
+		newF := filepath.Join(cfg, "agentctl", "agents", "rem", "control-token.new")
 		if err == nil || !strings.Contains(err.Error(), "control-token.new") {
 			t.Fatalf("err = %v", err)
 		}
-		if _, err := os.Stat(filepath.Join(cfg, "agentctl", "agents", "rem", "control-token.new")); err != nil {
+		if _, err := os.Stat(newF); err != nil {
 			t.Fatal(err)
+		}
+		// a later join with --force replaces the token and removes the leftover
+		url, tok, fp = enrolFields(t)
+		if _, _, err := run(t, "join", url, "--token", tok, "--ca-sha256", fp, "--force"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(newF); err == nil {
+			t.Fatal("stale control-token.new left behind")
 		}
 	})
 
