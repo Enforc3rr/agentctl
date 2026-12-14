@@ -1,7 +1,7 @@
 # TUI: parity with the CLI and a command palette
 
 - **PR:** #26 (branch `tui-parity`)
-- **Status:** in progress
+- **Status:** merged (2026-12-14)
 - **Area:** `internal/app` (new `team.go`, `secrets.go`, `sync.go`, `auditfilter.go`, `plugins.go`, `agentlogs.go`; `doctor.go` moved here from `internal/cli`), `internal/tui` (new screens and `palette.go`), `internal/cli` (thin wrappers), `docs/tui.md`
 
 ## Goal
@@ -18,7 +18,7 @@ The maintainer asked for a TUI that does everything the CLI does, so nobody has 
 
 **Confirmations.** Delete role, remove team member, remove secret, revoke agent, purge orphan, apply sync, expire, and trust plugin all open a modal with `n` (cancel) as the default option.
 
-**New direct keys** (all from the agents screen, none of S, L, A, which #25 and #27 use): `T` team, `K` secrets, `D` doctor, `Y` sync, `O` orphans, `I` plugins. Inside screens: roles `e` edit permissions, `d` delete, `b` bind to an agent; audit `f` filter.
+**New direct keys** (all from the agents screen, none of S, L, A, which #25 and #27 use): `T` team, `K` secrets, `H` doctor, `Y` sync, `O` orphans, `I` plugins. Inside screens: roles `e` edit permissions, `d` delete, `b` bind to an agent; audit `f` filter.
 
 ## CLI to TUI parity
 
@@ -56,7 +56,7 @@ The maintainer asked for a TUI that does everything the CLI does, so nobody has 
 | `team list/add/remove` | team screen `T` (new) |
 | `secret list/set/remove` | secrets screen `K` (new, masked input) |
 | `audit` (`--limit`, `--agent`) | audit screen `a`; `f` filter by agent, action, since, limit (new) |
-| `doctor` | doctor screen `D` (new, fix hints) |
+| `doctor` | doctor screen `H` (new, fix hints) |
 | `module trust` | plugins screen `I` (new: path and sha256 shown, confirm) |
 | `module list`, `module info`, `config show/set/unset`, `provider set/list/remove`, `launch`, `serve ca` | #25 |
 | `serve` | built-in serve (#24) |
@@ -67,12 +67,12 @@ The maintainer asked for a TUI that does everything the CLI does, so nobody has 
 - [x] 0. This plan.
 - [x] 1. Move the doctor checks into `internal/app` (`RunDoctor`, `CheckResult`); the CLI keeps aliases.
 - [x] 2. App layer: team, secrets, sync and drift, audit filter, plugin infos, agent logs, with tests.
-- [ ] 3. Palette (`palette.go`), action registry, `:` and `ctrl+p`.
-- [ ] 4. Screens: team (with whoami), secrets, doctor.
-- [ ] 5. Screens: sync (with expire), orphans, plugins.
-- [ ] 6. Roles: edit permissions, delete, bind; audit filter.
-- [ ] 7. Agent actions in the palette: revoke, rotate token, logs viewer, creds, refresh, unused.
-- [ ] 8. Tests (happy and error path per screen), `docs/tui.md`, codemap, reference, tmux walkthrough.
+- [x] 3. Palette (`palette.go`), action registry, `:` and `ctrl+p`.
+- [x] 4. Screens: team (with whoami), secrets, doctor.
+- [x] 5. Screens: sync (with expire), orphans, plugins.
+- [x] 6. Roles: edit permissions, delete, bind; audit filter.
+- [x] 7. Agent actions in the palette: revoke, rotate token, logs viewer, creds, refresh, unused.
+- [x] 8. Tests (happy and error path per screen), `docs/tui.md`, codemap, reference, tmux walkthrough.
 
 ## Out of scope
 
@@ -80,11 +80,13 @@ Settings and launch (#25), the AI assistant (#27). Whole-spec role edits from a 
 
 ## Review and fixes
 
-None yet.
+- `registry_test.go` used key `D` for its dummy screen and expected the exact help sections; both collided with new screens. The dummy now uses a backtick, the section check only requires the built-in order as a prefix, and `TestHelpViewUnchanged` stops at the "More" section.
+- Deviation from the table: `role bind/unbind` from the agent screen already existed; the roles screen got `b`. `CheckAddedPermissions` is a new app function (the CLI keeps its own copy of the check for now: follow-up).
 
 ## Verification
 
-Filled in when the work is done.
+See the final report of the PR; gates run: gofmt, go vet for linux/windows/darwin, `go test -race ./...` twice, codemap, lint, reference.
+Tests: `internal/tui/parity_test.go` (palette, team, secrets masking, doctor, sync and expire, orphans purge, plugin trust incl. a file that changes under the modal, roles bind/edit/delete, audit filter, agent palette actions; each with an error path), `internal/app/parity_test.go`. Not verified: sync apply of a drifted binding (no fake module drifts), logs of a running docker agent.
 
 ## Follow-ups
 

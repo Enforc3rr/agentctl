@@ -563,6 +563,10 @@ Package app holds the operations shared by the CLI and the TUI.
 
 Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/module`, `internal/runtime`, `internal/workspace`
 
+- `agentlogs.go`
+  - method `(*App).AgentLogs` - AgentLogs returns the tail (at most max bytes) of the agent's output.
+- `agentops.go`
+  - method `(*App).WriteAgentCredentials` - WriteAgentCredentials issues fresh credentials for every binding of the agent and writes them to it…
 - `app.go`
   - type `App` - App is an opened workspace.
   - func `Open` - Open finds and opens the workspace from the current folder.
@@ -604,16 +608,15 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - var `Executable` - Executable is how the supervisor command finds this binary (a variable for tests).
   - method `(*App).StopAgent` - StopAgent stops the agent's sandbox and wipes its credential files and its secret folder, also when…
   - method `(*App).RefreshRunning` - RefreshRunning re-issues credentials for every running agent and, if rotate is set, rotates the con…
+- `auditfilter.go`
+  - type `AuditFilter` - AuditFilter selects audit entries; zero fields match everything.
+  - func `FilterAudit` - FilterAudit applies f to entries (oldest first, as stored) and keeps order.
 - `chat.go`
   - method `(*App).ChatStore` - ChatStore is the per-machine store of conversations.
   - method `(*App).OperatorTokenPath` - OperatorTokenPath is where `agentctl serve` writes the operator token.
   - method `(*App).ResolveAgentID` - ResolveAgentID turns an agent name or id into the id.
   - var `ErrServeDown` - ErrServeDown is returned by ChatCall when serve is not running.
   - method `(*App).ChatCall` - ChatCall sends an operator request to `agentctl serve`, adding the operator token.
-- `configset.go`
-  - method `(*App).ConfigSet` - ConfigSet sets one configuration key from text (what `agentctl config set` and the TUI settings for…
-  - method `(*App).ConfigUnset` - ConfigUnset removes a module config key (`config unset`): modules.<module> or modules.<module>.<key…
-  - func `SetPath` - SetPath sets a nested key in a config or role-spec map (dotted path as a slice).
 - `control.go`
   - method `(*App).ControlSocket` - ControlSocket is where `agentctl serve` listens (per machine, not shared).
   - method `(*App).ControlTokens` - ControlTokens is the per-machine store of token hashes.
@@ -626,6 +629,15 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - method `(*App).RotateToken` - RotateToken issues a new control token to a running local agent.
   - method `(*App).RotateAgentToken` - RotateAgentToken rotates one agent's token by name and audits it.
   - method `(*App).CheckSilence` - CheckSilence logs agent.silent and agent.back for running agents that stopped or resumed clocking i…
+- `doctor.go`
+  - const `DocOK` - Doctor statuses.
+  - const `DocWarn` - Doctor statuses.
+  - const `DocFail` - Doctor statuses.
+  - const `DocInfo` - Doctor statuses.
+  - const `DocSkip` - Doctor statuses.
+  - type `CheckResult` - CheckResult is one line of `agentctl doctor`.
+  - func `RunDoctor` - RunDoctor runs every check (identity, workspace, modules, runtimes, listener) and returns one resul…
+  - func `CheckListener` - CheckListener reports the opt-in TLS listener: its address, the server certificate's names and expi…
 - `enroll.go`
   - const `DefaultJoinTTL` - Join-token lifetime limits.
   - const `MaxJoinTTL` - Join-token lifetime limits.
@@ -638,45 +650,21 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
 - `interrupt.go`
   - func `SetInterruptHold` - SetInterruptHold turns the hold on or off.
   - func `Interrupted` - Interrupted reports whether an interrupt arrived during a guarded operation.
-- `launch.go`
-  - var `ErrLaunchKind` - Errors Launch returns for bad options; the CLI words them with flag names.
-  - var `ErrLaunchRuntime` - Errors Launch returns for bad options; the CLI words them with flag names.
-  - var `ErrLaunchImage` - Errors Launch returns for bad options; the CLI words them with flag names.
-  - type `LaunchOpts` - LaunchOpts describe `agentctl launch` (and the TUI launch screen): create a managed agent, bind rol…
-  - func `ExpandWorkdir` - ExpandWorkdir expands a leading ~, makes the path absolute and checks that it is an existing folder.
-  - method `(*App).Launch` - Launch validates everything that can be checked, then creates the agent, binds each role and starts…
-  - func `LaunchBindNext` - LaunchBindNext is the hint after a failed bind: the commands to finish by hand.
 - `managed_docker.go`
   - method `(*App).ManagedImage` - ManagedImage is the image a managed agent of kind uses in docker: the one given, else (byok only) t…
   - method `(*App).PreflightManaged` - PreflightManaged checks, before anything is created or issued, that a managed agent could start: fo…
   - method `(*App).BinaryInfo` - BinaryInfo describes where a docker managed agent's agentctl would come from, for `doctor`, without…
   - method `(*App).StaleSecrets` - StaleSecrets lists agents whose secret folder is left over: the agent is not running (a crash or re…
-- `modcheck.go`
-  - const `ProbeTimeout` - ProbeTimeout bounds every module credential check.
-  - const `CheckOK` - Module check statuses.
-  - const `CheckWarn` - Module check statuses.
-  - const `CheckFail` - Module check statuses.
-  - type `ModuleCheck` - ModuleCheck is the result of checking one module's configuration and credentials (one line of `agen…
-  - method `(*App).CheckModule` - CheckModule makes the module's cheap authenticated read (see doctor), at most ProbeTimeout.
-  - type `ModuleSetting` - ModuleSetting is one config key of a module with its current value, for a settings form.
-  - method `(*App).ModuleSettings` - ModuleSettings returns the config keys of a module with their current values.
-  - method `(*App).SetModuleSetting` - SetModuleSetting writes (or, for an empty value, removes) modules.<name>.<key>.
-- `network.go`
-  - type `NetworkInfo` - NetworkInfo is the per-machine network listener setting and the CA fingerprint remote clients pin.
-  - method `(*App).Network` - Network reads the listener settings (control.json) and the CA fingerprint.
-  - method `(*App).RestartBuiltinServe` - RestartBuiltinServe stops the in-process serve (if any) and starts it again, so a changed listener…
 - `permcheck.go`
   - type `UnknownPermission` - UnknownPermission is a permission id in a role spec that is not in the module's catalogue, with the…
   - method `(*App).CheckPermissions` - CheckPermissions compares the permission ids in a role spec with the module's catalogue.
   - method `(*App).CheckNewPermissions` - CheckNewPermissions is CheckPermissions for an updated spec: ids already in old are not checked aga…
   - method `(UnknownPermission).Describe` - Describe formats an unknown permission for an error message.
-- `providers.go`
-  - type `ProviderKeyStatus` - ProviderKeyStatus says whether a provider's API key is stored.
-  - method `(*App).ProviderKeys` - ProviderKeys lists every provider with whether its key is set and when it was last set or rotated (…
-  - func `ProviderKeysIn` - ProviderKeysIn is ProviderKeys for a state that is already loaded.
-  - func `ValidateKey` - ValidateKey trims an API key and rejects an empty one or one with spaces or control characters.
-  - method `(*App).SetProviderKey` - SetProviderKey stores (or rotates) a provider's API key in the encrypted state.
-  - method `(*App).RemoveProviderKey` - RemoveProviderKey deletes a provider's API key.
+  - method `(*App).CheckAddedPermissions` - CheckAddedPermissions checks the ids that adding them to a role would add against the module's cata…
+- `secrets.go`
+  - method `(*App).SecretNames` - SecretNames lists the stored secret names (never values).
+  - method `(*App).SetSecret` - SetSecret stores or replaces a secret.
+  - method `(*App).RemoveSecret` - RemoveSecret deletes a secret.
 - `serve.go`
   - type `BuiltinServe` - BuiltinServe is the control server running inside this process (the TUI starts one when no `agentct…
   - method `(*App).StartBuiltinServe` - StartBuiltinServe starts the control server in this process.
@@ -702,10 +690,28 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
 - `spec.go`
   - func `ParseSpecValue` - ParseSpecValue parses one --set style value as YAML, so lists and numbers work: "[s3:GetObject]" be…
   - func `NormalizeSpec` - NormalizeSpec converts yaml's map[any]any and friends into JSON-safe types.
+- `sync.go`
+  - const `DriftInSync` - Drift statuses reported by `sync --check` and the TUI sync screen.
+  - const `DriftDrift` - Drift statuses reported by `sync --check` and the TUI sync screen.
+  - const `DriftExpired` - Drift statuses reported by `sync --check` and the TUI sync screen.
+  - const `DriftIncomplete` - Drift statuses reported by `sync --check` and the TUI sync screen.
+  - const `DriftError` - Drift statuses reported by `sync --check` and the TUI sync screen.
+  - type `DriftRow` - DriftRow is the result for one binding.
+  - func `HasRealChanges` - HasRealChanges reports whether a plan does anything (not only noop/keep).
+  - method `(*App).CheckBinding` - CheckBinding plans one binding without applying or saving anything.
+  - method `(*App).SyncCheck` - SyncCheck reports drift for every binding matching the (optional) role and agent names.
+  - method `(*App).SyncApply` - SyncApply re-applies one binding so the cloud matches the role's spec.
+- `team.go`
+  - method `(*App).TeamList` - TeamList returns the members who can decrypt the workspace.
+  - method `(*App).TeamAdd` - TeamAdd adds a member and re-encrypts the state to them.
+  - method `(*App).TeamRemove` - TeamRemove removes a member and re-encrypts without them.
 - `trust.go`
   - method `(*App).TrustModule` - TrustModule marks a workspace plugin as safe to run on this machine.
+  - method `(*App).TrustModuleHash` - TrustModuleHash is TrustModule that refuses if the file no longer has the hash the user was shown (…
   - method `(*App).Plugins` - Plugins lists discovered plugins without running them: untrusted workspace plugins are wrapped (see…
   - func `IsUntrusted` - IsUntrusted reports whether m is a workspace plugin this machine has not trusted.
+  - type `PluginInfo` - PluginInfo describes a plugin found in the workspace modules folder.
+  - method `(*App).PluginInfos` - PluginInfos lists discovered plugins with the hash that trusting would pin.
 - `unused.go`
   - type `UsageRow` - UsageRow is one permission in an unused-permissions report.
   - type `UsageReport` - UsageReport is the usage of one binding.
@@ -841,10 +847,12 @@ Imports: `internal/modules/aws`, `internal/modules/gcp`, `internal/modules/githu
 
 Package tui is the interactive terminal UI for agentctl, built on Bubble Tea.
 
-Imports: `internal/agentrun`, `internal/app`, `internal/control`, `internal/model`, `internal/module`, `internal/workspace`
+Imports: `internal/app`, `internal/control`, `internal/model`, `internal/module`, `internal/workspace`
 
 - `anim.go`
   - method `(*Model).SetAnimations` - SetAnimations turns animations on or off (tests, options).
+- `palette.go`
+  - type `Action` - Action is one entry of the palette.
 - `registry.go`
   - type `OpenKey` - OpenKey opens a screen from another one with a key.
   - type `HelpRow` - HelpRow is one row of the `?` view: a key and what it does.
