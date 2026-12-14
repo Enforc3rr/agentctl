@@ -1,7 +1,7 @@
 # 0023: Remote agent enrolment with one-time join tokens
 
 - **PR:** #23 (branch `remote-enroll`)
-- **Status:** in progress (review round 1 fixed, awaiting further review)
+- **Status:** merged (2026-12-14)
 - **Area:** `internal/control` (tokens, server, client), `internal/app` (enrol, revoke, rotation), `internal/runtime` (remote, minimal), `internal/model`, `internal/cli`, `internal/tui`, `docs/remote-agents.md`, `docs/clock-in.md`
 
 ## Goal
