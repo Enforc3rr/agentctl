@@ -104,8 +104,10 @@ func TestPluginTemplateMatchesExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := strings.ReplaceAll(string(src), "examples/modules/go-plugin", "examples/modules/hello")
-	if string(got) != want {
+	// Git may check files out with CRLF on Windows; compare content, not line endings.
+	want := strings.ReplaceAll(string(src), "\r\n", "\n")
+	want = strings.ReplaceAll(want, "examples/modules/go-plugin", "examples/modules/hello")
+	if strings.ReplaceAll(string(got), "\r\n", "\n") != want {
 		t.Fatal("tools/newmodule/templates/plugin.go.tmpl drifted from examples/modules/go-plugin/main.go; regenerate the template")
 	}
 }
@@ -141,7 +143,9 @@ func TestScaffoldBuildsAndPasses(t *testing.T) {
 			t.Fatalf("go %v: %v\n%s", args, err, out)
 		}
 	}
-	if out, err := exec.Command("gofmt", "-l", filepath.Join(root, "internal", "modules", "zzdemo"), filepath.Join(root, "internal", "fakes"), filepath.Join(root, "examples", "modules", "zzplug")).CombinedOutput(); err != nil || len(out) > 0 {
+	// Check only the files the scaffold wrote: copied repo files may have CRLF
+	// line endings on Windows, which gofmt reports.
+	if out, err := exec.Command("gofmt", "-l", filepath.Join(root, "internal", "modules", "zzdemo"), filepath.Join(root, "internal", "fakes", "zzdemo.go"), filepath.Join(root, "internal", "fakes", "zzdemo_test.go"), filepath.Join(root, "examples", "modules", "zzplug")).CombinedOutput(); err != nil || len(out) > 0 {
 		t.Fatalf("scaffold is not gofmt-clean: %v %s", err, out)
 	}
 }

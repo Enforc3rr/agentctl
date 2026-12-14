@@ -57,7 +57,7 @@ func render(tmpl string, d data) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := template.New(tmpl).Delims("<<", ">>").Option("missingkey=error").Parse(string(b))
+	t, err := template.New(tmpl).Delims("<<", ">>").Option("missingkey=error").Parse(strings.ReplaceAll(string(b), "\r\n", "\n")) // CRLF checkouts on Windows
 	if err != nil {
 		return nil, err
 	}
