@@ -88,7 +88,7 @@ func isContextLength(err error) bool {
 }
 
 type provider interface {
-	chat(ctx context.Context, system string, msgs []msg, tools []toolDef) (answer, error)
+	chat(ctx context.Context, system string, msgs []msg, tools []toolDef, out *textOut) (answer, error)
 }
 
 // Provider endpoints and defaults.
@@ -172,16 +172,36 @@ func (h *httpAPI) redact(s string) string {
 // post sends body as JSON and returns the response body of a 200. 429 and 5xx
 // (and network errors) are retried up to three times, honouring Retry-After.
 func (h *httpAPI) post(ctx context.Context, url string, headers map[string]string, body any) ([]byte, error) {
+	var out []byte
+	err := h.send(ctx, url, headers, body, func(resp *http.Response) (bool, error) {
+		b, rerr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		if rerr != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			return true, errors.New(h.redact("the provider's answer was cut off while reading it: " + rerr.Error()))
+		}
+		out = b
+		return false, nil
+	})
+	return out, err
+}
+
+// send is post with the handling of a 200 left to ok, which reads resp.Body
+// (the caller closes nothing) and says whether a failure may be retried. The
+// retry rule for streams lives in ok: it must say false once anything has
+// reached the chat.
+func (h *httpAPI) send(ctx context.Context, url string, headers map[string]string, body any, ok func(resp *http.Response) (retry bool, err error)) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var lastErr error
 	deadline := time.Now().Add(maxRetryTime)
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 		if err != nil {
-			return nil, errors.New(h.redact(err.Error()))
+			return errors.New(h.redact(err.Error()))
 		}
 		req.Header.Set("Content-Type", "application/json")
 		for k, v := range headers {
@@ -192,39 +212,39 @@ func (h *httpAPI) post(ctx context.Context, url string, headers map[string]strin
 		switch {
 		case err != nil:
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return ctx.Err()
 			}
 			lastErr = errors.New(h.redact("request failed: " + err.Error()))
 			if strings.Contains(err.Error(), "refusing a redirect") {
-				return nil, lastErr
+				return lastErr
 			}
-		default:
-			b, rerr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		case resp.StatusCode == http.StatusOK:
+			retry, err := ok(resp)
 			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK && rerr == nil {
-				return b, nil
+			if err == nil {
+				return nil
 			}
-			if resp.StatusCode == http.StatusOK {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				lastErr = errors.New(h.redact("the provider's answer was cut off while reading it: " + rerr.Error()))
-				break
+			if !retry {
+				return err
 			}
+			lastErr = err
+		default:
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+			resp.Body.Close()
 			code, msg := apiErrorParts(b)
 			lastErr = &apiErr{Status: resp.StatusCode, Code: code, Msg: h.redact(msg)}
 			if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500 {
-				return nil, lastErr // a 4xx other than 429 will not get better
+				return lastErr // a 4xx other than 429 will not get better
 			}
 			if ra := retryAfter(resp.Header.Get("Retry-After")); ra >= 0 {
 				wait = min(ra, maxRetryAfter)
 			}
 		}
 		if attempt >= maxRetries || time.Now().Add(wait).After(deadline) {
-			return nil, lastErr
+			return lastErr
 		}
 		if err := h.sleep(ctx, wait); err != nil {
-			return nil, err
+			return err
 		}
 	}
 }
@@ -278,7 +298,7 @@ type anthropicAPI struct {
 	model string
 }
 
-func (a *anthropicAPI) chat(ctx context.Context, system string, msgs []msg, tools []toolDef) (answer, error) {
+func (a *anthropicAPI) chat(ctx context.Context, system string, msgs []msg, tools []toolDef, out *textOut) (answer, error) {
 	var ms []map[string]any
 	for _, m := range msgs {
 		var blocks []map[string]any
@@ -315,12 +335,19 @@ func (a *anthropicAPI) chat(ctx context.Context, system string, msgs []msg, tool
 		ts = append(ts, map[string]any{"name": t.Name, "description": t.Description, "input_schema": t.Schema})
 	}
 	body := map[string]any{"model": a.model, "max_tokens": anthropicMaxTokens, "system": system, "messages": ms, "tools": ts}
-	raw, err := a.h.post(ctx, a.base+"/v1/messages", map[string]string{
-		"x-api-key": a.h.key, "anthropic-version": anthropicVersion,
-	}, body)
+	hdr := map[string]string{"x-api-key": a.h.key, "anthropic-version": anthropicVersion}
+	if out != nil {
+		body["stream"] = true
+		return a.h.stream(ctx, a.base+"/v1/messages", hdr, body, out, parseAnthropicSSE, parseAnthropicJSON)
+	}
+	raw, err := a.h.post(ctx, a.base+"/v1/messages", hdr, body)
 	if err != nil {
 		return answer{}, err
 	}
+	return parseAnthropicJSON(raw)
+}
+
+func parseAnthropicJSON(raw []byte) (answer, error) {
 	var r struct {
 		Content []struct {
 			Type  string          `json:"type"`
@@ -366,7 +393,7 @@ type openaiAPI struct {
 	openrouter bool
 }
 
-func (o *openaiAPI) chat(ctx context.Context, system string, msgs []msg, tools []toolDef) (answer, error) {
+func (o *openaiAPI) chat(ctx context.Context, system string, msgs []msg, tools []toolDef, out *textOut) (answer, error) {
 	ms := []map[string]any{{"role": "system", "content": system}}
 	for _, m := range msgs {
 		switch {
@@ -407,10 +434,18 @@ func (o *openaiAPI) chat(ctx context.Context, system string, msgs []msg, tools [
 	if o.openrouter {
 		hdr["X-Title"] = "agentctl"
 	}
+	if out != nil {
+		body["stream"] = true
+		return o.h.stream(ctx, o.base+"/chat/completions", hdr, body, out, parseOpenAISSE, parseOpenAIJSON)
+	}
 	raw, err := o.h.post(ctx, o.base+"/chat/completions", hdr, body)
 	if err != nil {
 		return answer{}, err
 	}
+	return parseOpenAIJSON(raw)
+}
+
+func parseOpenAIJSON(raw []byte) (answer, error) {
 	var r struct {
 		Choices []struct {
 			Message struct {

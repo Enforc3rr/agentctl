@@ -211,7 +211,7 @@ func TestChatPaneReset(t *testing.T) {
 	// answer and its next poll waits instead of asking again at once.
 	_ = chat.Remove(id)
 	_, _ = chat.Append(id, control.FromAgent, "fresh")
-	stale := chatPollCmd(m.app, m.chat.ctx, m.chat.gen, id, "2", 0)
+	stale := chatPollCmd(m.app, m.chat.ctx, m.chat.gen, id, "2", 0, nil)
 	_, next = m.Update(recvMsg(t, result(stale)))
 	if len(m.chat.msgs) != 1 || m.chat.msgs[0].Text != "fresh" || m.chat.after != "1" || next == nil {
 		t.Fatalf("after reset: msgs=%+v after=%q", m.chat.msgs, m.chat.after)
@@ -227,5 +227,56 @@ func TestChatPaneReset(t *testing.T) {
 	m.Update(key("esc")) // cancels the held poll
 	if _, c := m.Update(recvMsg(t, poll)); c != nil {
 		t.Fatal("cancelled poll should end the loop")
+	}
+}
+
+func TestChatPaneShowsReplyInProgress(t *testing.T) {
+	m, chat, _ := chatRig(t)
+	id := m.detail.agentID
+	_, cmd := m.Update(key("c"))
+	_, next := m.Update(recvMsg(t, result(cmd)))
+	poll := result(next)
+	// a delta wakes the poll; the pane shows the text with a cursor
+	if err := chat.Delta(id, "s1", "Working on it", false); err != nil {
+		t.Fatal(err)
+	}
+	_, next = m.Update(recvMsg(t, poll))
+	if v := m.View(); !strings.Contains(v, "Working on it"+streamCursor) || len(m.chat.msgs) != 0 {
+		t.Fatalf("view:\n%s", v)
+	}
+	// the next poll carries what the pane has, so it waits for the next change
+	poll = result(next)
+	_ = chat.Delta(id, "s1", " now", false)
+	_, next = m.Update(recvMsg(t, poll))
+	if v := m.View(); !strings.Contains(v, "Working on it now"+streamCursor) {
+		t.Fatalf("view:\n%s", v)
+	}
+	// the final message replaces it: shown once, no cursor
+	poll = result(next)
+	_, _ = chat.AppendStream(id, control.FromAgent, "Working on it now. Done.", "s1")
+	m.Update(recvMsg(t, poll))
+	v := m.View()
+	if strings.Contains(v, streamCursor) || strings.Contains(v, "writing...") || strings.Count(v, "Working on it") != 1 || len(m.chat.msgs) != 1 {
+		t.Fatalf("after final:\n%s", v)
+	}
+	m.Update(key("esc"))
+}
+
+// The cursor is a plain glyph: it looks the same with animations on and off
+// and nothing ticks for it.
+func TestChatPaneCursorIgnoresAnimationSetting(t *testing.T) {
+	var views []string
+	for _, anim := range []bool{false, true} {
+		m, _, _ := chatRig(t)
+		m.SetAnimations(anim)
+		m.Update(key("c"))
+		m.Update(chatPollMsg{gen: m.chat.gen, stream: &control.StreamInfo{ID: "s", Seq: 1, Text: "typing"}})
+		views = append(views, m.View())
+		if !strings.Contains(views[len(views)-1], "typing"+streamCursor) {
+			t.Fatalf("anim=%v:\n%s", anim, views[len(views)-1])
+		}
+	}
+	if views[0] != views[1] {
+		t.Fatal("the pane differs with animations on")
 	}
 }

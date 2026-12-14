@@ -44,6 +44,16 @@ type Request struct {
 	After    string `json:"after,omitempty"`
 	Wait     string `json:"wait,omitempty"`
 
+	// Streaming. An agent's chat.delta carries Stream (an id of its choice,
+	// the same one on its final send), Text to append and Reset to discard
+	// what the stream held first. An operator chat.history sets Live to
+	// also hear about the reply in progress, with Stream and Seq naming the
+	// state it already has.
+	Stream string `json:"stream,omitempty"`
+	Reset  bool   `json:"reset,omitempty"`
+	Live   bool   `json:"live,omitempty"`
+	Seq    int    `json:"seq,omitempty"`
+
 	Raw json.RawMessage `json:"-"`
 	// Ctx ends when the server shuts down or the client hangs up; handlers
 	// that wait must watch it.
@@ -62,6 +72,8 @@ type Response struct {
 	// conversation: Messages then holds everything stored and the caller
 	// should continue from its last id.
 	Reset bool `json:"reset,omitempty"`
+	// Stream is the reply in progress, in answer to a Live chat.history.
+	Stream *StreamInfo `json:"stream,omitempty"`
 }
 
 // Handler serves one authenticated request for agentID.

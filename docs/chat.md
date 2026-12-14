@@ -30,6 +30,8 @@ agentctl chat AGENT -m "text"        # send one message and exit
 agentctl chat AGENT -m "text" --wait 60s   # also wait for the first reply and print it
 ```
 
+If the agent streams its reply (managed agents do, see below), then on a terminal the text is printed as it is written and the line is finished when the final message lands, without printing it twice. When standard output is not a terminal, or with `--json`, only final messages are printed, as before. The TUI pane shows the reply in progress under a `writing...` header with a still cursor (it does not blink, so it is the same with animations off).
+
 When input ends while a reply is still outstanding (Ctrl-D, or `echo hi | agentctl chat x`), the interactive mode waits for it, up to `--wait` (default 60s). `-m ""` and messages over 16 KiB are errors.
 
 `--wait` makes it scriptable: the reply text goes to standard output (`--json` gives `{"replies": [...]}`), and the exit status is 1 if no reply arrives in time. `AGENT` is a name or an id. If `agentctl serve` is not running you get `agentctl serve is not running for this workspace`. A message to an agent that is stopped is stored and delivered when the agent next reads its inbox.
@@ -43,7 +45,10 @@ An agent is anything that can speak the protocol below, or call two commands.
 ```sh
 agentctl inbox [--wait 25s] [--json]   # print new operator messages
 agentctl reply "text"                  # send a message (use - to read stdin)
+agentctl reply --stream                # read stdin as it arrives: show it growing, then send it
 ```
+
+`reply --stream` is for script bridges: it reads standard input incrementally and sends what it has read as `chat.delta` requests (at most about four a second), then, at end of input, the whole text as the final message (the same limits and cleaning as `reply -`; the delta text of an over-long or empty message is dropped and the error is the one `reply -` gives). Piping a model's streaming output into it is enough: `my-model --stream | agentctl reply --stream`.
 
 The server remembers, per agent, how far it has delivered (a "delivered up to" mark kept next to the conversation), so `inbox` needs no state of its own and each message is printed once. Nothing is kept in the credentials folder, so `agentctl refresh`, stop, start or unbind never makes `inbox` replay old messages. Delivery is at most once: a message counts as delivered when `inbox` prints it, so one lost to a crash right afterwards is not offered again. `--wait` holds the call for up to 30 seconds until a message arrives. Plain output is the texts separated by a blank line; `--json` prints one `{id, time, from, text}` object per line. Both commands read the same two variables as `agentctl heartbeat`.
 
@@ -85,7 +90,25 @@ Operator requests carry the operator token in `operator` instead of `token`, and
 
 `chat.history` also long-polls, so a client sees replies live: call it again with `after` set to the last id it got.
 
-Errors are `{"ok":false,"error":"..."}`: `unauthorized` (wrong, revoked or wrong-kind token; the connection is closed), `agent "x" not found`, `message too long (max 16 KiB)`, `message is empty`, `bad wait`, `too many waiting requests`.
+### Streaming a reply in progress
+
+An agent may show the operator a reply while it is being written. This is optional: an agent that never sends deltas behaves exactly as before.
+
+```
+-> {"type":"chat.delta","token":"...","stream":"r1","text":"Hello wor"}
+<- {"ok":true}
+-> {"type":"chat.delta","token":"...","stream":"r1","text":"ld, "}
+-> {"type":"send","token":"...","stream":"r1","text":"Hello world, done."}     (the final message, as today)
+```
+
+- `stream` is an id of the agent's choosing (letters, digits, `_`, `-`, at most 64), the same for the deltas and the final `send` of one reply. `text` is appended to the reply so far. `"reset":true` discards the text so far first (used when a model starts its answer over, for example after a tool call).
+- The server keeps one in-progress reply per agent, **in memory only**: it is never written to the `.jsonl`, the history, the inbox or the audit log. The final message is stored exactly as before, and any agent `send` ends the agent's in-progress reply (with the same id or not). A delta of a stream id that has already ended is ignored.
+- Limits: the text of one stream is capped at 16 KiB (the rest is dropped), there is one stream per agent, and a stream with no update for 2 minutes is dropped. Control characters are removed from deltas as from messages; spaces at the edges are kept.
+- The operator reads it with `chat.history` and `"live":true`: the answer then also holds `"stream":{"id","seq","text"}`, the whole reply so far (`seq` grows with every update). To wait for the next change, send the poll again with `"stream":"<id>"` and `"seq":<n>` of what you have (empty and 0 for none); the poll returns at once if the stream differs, when a delta lands, when the stream ends, or at `wait` (the answer always carries the current stream, so an absent `stream` means none). Without `live` a poll ignores streams, so old clients are unchanged.
+- Deltas are short requests: they take no poll slot. A live poll uses the same operator slot as a plain `chat.history`; each delta makes it return and be sent again, so a reader makes about as many requests per second as the agent sends deltas (managed agents send at most about 4). Nothing about the 12 agent and 4 operator slots changes.
+- Streaming is best effort: if a delta cannot be delivered, the agent stops streaming that reply and sends the final message as usual.
+
+Errors are `{"ok":false,"error":"..."}`: `unauthorized` (wrong, revoked or wrong-kind token; the connection is closed), `agent "x" not found`, `message too long (max 16 KiB)`, `message is empty`, `bad stream id`, `bad wait`, `too many waiting requests`.
 
 ## Storage
 
@@ -107,6 +130,6 @@ One file per agent: `.agentctl/chat/<agent-id>.jsonl`, mode 0600 in a 0700 folde
 ## Not yet
 
 - Docker and remote agents: they have no control variables yet (see [clock-in](clock-in.md)); chat arrives with TCP and TLS.
-- No streaming of partial replies, attachments, delivery receipts or message editing.
+- No attachments, delivery receipts or message editing. Partial replies are shown but not stored: a reply that never gets its final message is lost when the stream expires.
 - Only one rotated generation is kept; there is no time-based retention.
 - No notification in the agents list when an agent has an unread reply.

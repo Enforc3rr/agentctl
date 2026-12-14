@@ -14,9 +14,11 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
+	"github.com/Enforc3rr/agentctl/internal/agentrun"
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/control"
 )
@@ -77,18 +79,34 @@ func chatOnce(ctx context.Context, cmd *cobra.Command, a *app.App, agent, text s
 	}
 	deadline := time.Now().Add(wait)
 	after := resp.ID
+	// On a terminal the reply is printed while it is written; otherwise (a
+	// pipe, --json) only the final messages are, as before.
+	live := !g.json && writerIsTTY(cmd.OutOrStdout())
+	lp := &livePrinter{out: cmd.OutOrStdout()}
+	var sid string
+	var sseq int
 	for {
 		left := time.Until(deadline)
 		if left <= 0 {
+			lp.abort()
 			return fmt.Errorf("no reply from %s within %s", agent, wait)
 		}
 		w := min(left, control.MaxWait)
-		r, err := a.ChatCall(ctx, control.Request{Type: "chat.history", Agent: agent, After: after}, w)
+		r, err := a.ChatCall(ctx, control.Request{Type: "chat.history", Agent: agent, After: after, Live: live, Stream: sid, Seq: sseq}, w)
 		if err != nil {
+			lp.abort()
 			return err
 		}
 		if r.Reset {
 			after = ""
+		}
+		if live {
+			if r.Stream != nil {
+				sid, sseq = r.Stream.ID, r.Stream.Seq
+				lp.update(r.Stream.Text)
+			} else {
+				sid, sseq = "", 0
+			}
 		}
 		if r.Messages == nil {
 			continue
@@ -104,8 +122,16 @@ func chatOnce(ctx context.Context, cmd *cobra.Command, a *app.App, agent, text s
 			if g.json {
 				return printJSON(cmd.OutOrStdout(), map[string]any{"replies": out})
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), strings.Join(out, "\n"))
+			if live && lp.finish(out[0]) {
+				out = out[1:]
+			}
+			if len(out) > 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), strings.Join(out, "\n"))
+			}
 			return nil
+		}
+		if live && r.Stream == nil {
+			lp.abort()
 		}
 	}
 }
@@ -139,6 +165,10 @@ func chatLive(ctx context.Context, cmd *cobra.Command, a *app.App, agent string,
 		}
 	}
 	say("-- chatting with %s; type a message and press enter, Ctrl-D to leave --", agent)
+	live := !g.json && writerIsTTY(out)
+	lp := &livePrinter{out: out, indent: "    ", head: func() string { return time.Now().Format("15:04") + "  " + agent + ": " }}
+	var sid string
+	var sseq int
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -149,7 +179,7 @@ func chatLive(ctx context.Context, cmd *cobra.Command, a *app.App, agent string,
 	pollErr := make(chan error, 1)
 	go func() {
 		for ctx.Err() == nil {
-			r, err := a.ChatCall(ctx, control.Request{Type: "chat.history", Agent: agent, After: after}, 25*time.Second)
+			r, err := a.ChatCall(ctx, control.Request{Type: "chat.history", Agent: agent, After: after, Live: live, Stream: sid, Seq: sseq}, 25*time.Second)
 			if err != nil {
 				if ctx.Err() == nil {
 					pollErr <- err
@@ -159,13 +189,31 @@ func chatLive(ctx context.Context, cmd *cobra.Command, a *app.App, agent string,
 			if r.Reset { // the conversation was replaced under us: start over from it
 				after = ""
 			}
+			if live {
+				mu.Lock()
+				if r.Stream != nil {
+					sid, sseq = r.Stream.ID, r.Stream.Seq
+					lp.update(r.Stream.Text)
+				} else {
+					sid, sseq = "", 0
+					if r.Messages == nil || len(*r.Messages) == 0 {
+						lp.abort()
+					}
+				}
+				mu.Unlock()
+			}
 			if r.Messages == nil {
 				continue
 			}
 			for _, m := range *r.Messages {
 				after = m.ID
 				if m.From == control.FromAgent { // your own lines are already on screen
-					say("%s", formatMessage(agent, m))
+					mu.Lock()
+					shown := live && lp.finish(m.Text)
+					mu.Unlock()
+					if !shown {
+						say("%s", formatMessage(agent, m))
+					}
 					mu.Lock()
 					if n, _ := strconv.Atoi(m.ID); n > pending {
 						pending = 0
@@ -345,16 +393,39 @@ line ({id, time, from, text}). Answer with 'agentctl reply'.`,
 }
 
 func replyCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "reply TEXT",
+	var stream bool
+	c := &cobra.Command{
+		Use:   "reply [TEXT]",
 		Short: "From inside an agent: send a message to the operator (- reads stdin)",
 		Long: `Sends TEXT to the operator's chat. Pass - to read the message from standard
 input. Messages are limited to 16 KiB; control characters other than newline
-and tab are removed.`,
+and tab are removed.
+
+With --stream the message is read from standard input as it arrives (TEXT is
+not given, or is -): the operator sees the text grow while it is written, at
+most about four updates a second, and the whole message is sent as the final
+message when input ends. Only that final message is stored. It is for script
+bridges that pipe a model's output through.`,
 		Example: `  agentctl reply "done: 42 files indexed"
-  my-tool | agentctl reply -`,
-		Args: cobra.ExactArgs(1),
+  my-tool | agentctl reply -
+  my-model --stream | agentctl reply --stream`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if stream {
+				if len(args) > 1 || len(args) == 1 && args[0] != "-" {
+					return errors.New("with --stream the message is read from standard input: give no TEXT (or -)")
+				}
+				return nil
+			}
+			return cobra.ExactArgs(1)(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if stream {
+				url, tok, err := agentConn()
+				if err != nil {
+					return err
+				}
+				return replyStream(cmd.InOrStdin(), url, tok)
+			}
 			text := args[0]
 			if text == "-" {
 				b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 4*control.MaxText))
@@ -374,4 +445,56 @@ and tab are removed.`,
 			return control.Send(url, tok, control.Request{Type: "send", Text: text}, 5*time.Second)
 		},
 	}
+	c.Flags().BoolVar(&stream, "stream", false, "read standard input as it arrives and send it as a reply in progress")
+	return c
+}
+
+// replyStream sends what arrives on in as deltas (throttled), then the whole
+// text as the final message.
+func replyStream(in io.Reader, url, tok string) error {
+	st := agentrun.NewStreamer(func(id, text string, reset bool) error {
+		return control.Send(url, tok, control.Request{Type: "chat.delta", Stream: id, Text: text, Reset: reset}, 3*time.Second)
+	})
+	var all strings.Builder
+	buf := make([]byte, 4096)
+	var carry []byte // the start of a character cut by the read
+	var rerr error
+	for {
+		n, err := in.Read(buf)
+		if n > 0 {
+			b := append(carry, buf[:n]...)
+			cut := len(b)
+			for i := 1; i <= 3 && i <= len(b); i++ { // keep an incomplete UTF-8 tail for the next read
+				if r := b[len(b)-i]; r&0xC0 == 0xC0 {
+					if !utf8.FullRune(b[len(b)-i:]) {
+						cut = len(b) - i
+					}
+					break
+				} else if r&0xC0 != 0x80 {
+					break
+				}
+			}
+			chunk := string(b[:cut])
+			carry = append([]byte(nil), b[cut:]...)
+			if all.Len() < 4*control.MaxText {
+				all.WriteString(chunk)
+				st.Add(chunk)
+			}
+		}
+		if err != nil {
+			if err != io.EOF {
+				rerr = err
+			}
+			break
+		}
+	}
+	st.Close() // the final message must come after the last delta
+	if rerr != nil {
+		return rerr
+	}
+	text, err := checkText(all.String())
+	if err != nil {
+		return err
+	}
+	return control.Send(url, tok, control.Request{Type: "send", Text: text, Stream: st.ID()}, 5*time.Second)
 }

@@ -99,7 +99,9 @@ type Chat struct {
 
 	mu      sync.Mutex
 	convs   map[string]*conv
-	waiters map[string]chan struct{} // closed (and replaced) on every append
+	waiters map[string]chan struct{} // closed (and replaced) on every append or delta
+	streams map[string]*stream       // in-progress replies, memory only
+	ended   map[string]string        // the last stream id that ended, per agent
 }
 
 // conv is the in-memory state of one conversation.
@@ -193,6 +195,12 @@ func bytesLastIndex(b []byte, x byte) int {
 // Append stores a message and wakes anyone waiting on the conversation. The
 // text is cleaned first; an empty or over-long text is refused.
 func (c *Chat) Append(agent, from, text string) (Message, error) {
+	return c.AppendStream(agent, from, text, "")
+}
+
+// AppendStream is Append for the final message of a stream: it ends the
+// agent's in-progress reply (an agent message always does, whatever its id).
+func (c *Chat) AppendStream(agent, from, text, streamID string) (Message, error) {
 	if from != FromOperator && from != FromAgent {
 		return Message{}, errors.New("bad sender")
 	}
@@ -248,10 +256,10 @@ func (c *Chat) Append(agent, from, text string) (Message, error) {
 	cv.last++
 	cv.size += int64(len(line))
 	cv.msgs = append(cv.msgs, m)
-	if ch := c.waiters[agent]; ch != nil {
-		close(ch)
-		delete(c.waiters, agent)
+	if from == FromAgent {
+		c.endStream(agent, streamID)
 	}
+	c.wake(agent)
 	return m, nil
 }
 
@@ -307,9 +315,32 @@ func (c *Chat) rotate(p string, cv *conv) error {
 // delivery mark, and what is returned (or acknowledged by after) moves the
 // mark up, so the agent needs no cursor of its own.
 func (c *Chat) Poll(ctx context.Context, agent, after, from string, wait time.Duration, recv bool) (msgs []Message, reset bool, err error) {
+	msgs, reset, _, err = c.PollLive(ctx, agent, after, from, wait, recv, nil)
+	return
+}
+
+// LiveCursor is what a streaming reader has already seen of the agent's
+// in-progress reply (the zero value: nothing). A poll given one also wakes
+// when that changes.
+type LiveCursor struct {
+	ID  string
+	Seq int
+}
+
+func (l LiveCursor) differs(s *StreamInfo) bool {
+	if s == nil {
+		return l.ID != ""
+	}
+	return s.ID != l.ID || s.Seq != l.Seq
+}
+
+// PollLive is Poll for a reader that also wants the reply in progress: with
+// live set it returns as soon as the stream differs from live (a delta
+// arrived, or the stream ended), and returns the stream as it is now.
+func (c *Chat) PollLive(ctx context.Context, agent, after, from string, wait time.Duration, recv bool, live *LiveCursor) (msgs []Message, reset bool, st *StreamInfo, err error) {
 	p, err := c.path(agent)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	var timer <-chan time.Time
 	if wait > 0 {
@@ -322,7 +353,7 @@ func (c *Chat) Poll(ctx context.Context, agent, after, from string, wait time.Du
 		cv, err := c.load(agent, p)
 		if err != nil {
 			c.mu.Unlock()
-			return nil, false, err
+			return nil, false, nil, err
 		}
 		cut := 0
 		if after != "" {
@@ -339,7 +370,13 @@ func (c *Chat) Poll(ctx context.Context, agent, after, from string, wait time.Du
 				out = append(out, m)
 			}
 		}
-		if len(out) > 0 || reset || timer == nil {
+		st = nil
+		changed := false
+		if live != nil {
+			st = c.streamLocked(agent)
+			changed = live.differs(st)
+		}
+		if len(out) > 0 || reset || changed || timer == nil {
 			if recv {
 				to := cv.mark
 				if reset {
@@ -352,11 +389,11 @@ func (c *Chat) Poll(ctx context.Context, agent, after, from string, wait time.Du
 				}
 				if err := c.setMark(p, cv, to); err != nil {
 					c.mu.Unlock()
-					return nil, false, errors.New("could not record delivery")
+					return nil, false, nil, errors.New("could not record delivery")
 				}
 			}
 			c.mu.Unlock()
-			return out, reset, nil
+			return out, reset, st, nil
 		}
 		// Take the wake-up channel under the same lock as the read, so a
 		// message that lands in between is not missed.
@@ -372,9 +409,12 @@ func (c *Chat) Poll(ctx context.Context, agent, after, from string, wait time.Du
 		select {
 		case <-ch:
 		case <-timer:
-			return []Message{}, false, nil
+			if live != nil {
+				st = c.Stream(agent)
+			}
+			return []Message{}, false, st, nil
 		case <-ctx.Done():
-			return nil, false, ctx.Err()
+			return nil, false, nil, ctx.Err()
 		}
 	}
 }
@@ -414,6 +454,8 @@ func (c *Chat) Remove(agent string) error {
 	}
 	defer unlock()
 	delete(c.convs, agent)
+	delete(c.streams, agent)
+	delete(c.ended, agent)
 	for _, f := range []string{p, markPath(p), strings.TrimSuffix(p, ".jsonl") + ".1.jsonl"} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -458,11 +500,18 @@ func (s *Server) EnableChat(c *Chat, operatorHash string, resolve func(ref strin
 	// Agent side: an agent only ever sees its own conversation, because the
 	// agent id comes from its token and never from the request.
 	s.Handlers["send"] = func(id string, r *Request) Response {
-		m, err := c.Append(id, FromAgent, r.Text)
+		m, err := c.AppendStream(id, FromAgent, r.Text, r.Stream)
 		if err != nil {
 			return Response{Error: err.Error()}
 		}
 		return Response{OK: true, ID: m.ID}
+	}
+	// chat.delta: partial text of a reply in progress (memory only).
+	s.Handlers["chat.delta"] = func(id string, r *Request) Response {
+		if err := c.Delta(id, r.Stream, r.Text, r.Reset); err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{OK: true}
 	}
 	s.Handlers["recv"] = func(id string, r *Request) Response {
 		return pollResponse(r, c, id, FromOperator, true)
@@ -505,14 +554,18 @@ func pollResponse(r *Request, c *Chat, agent, from string, recv bool) Response {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	msgs, reset, err := c.Poll(ctx, agent, r.After, from, wait, recv)
+	var live *LiveCursor
+	if r.Live {
+		live = &LiveCursor{ID: r.Stream, Seq: r.Seq}
+	}
+	msgs, reset, st, err := c.PollLive(ctx, agent, r.After, from, wait, recv, live)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Response{Error: "cancelled"}
 		}
 		return Response{Error: err.Error()}
 	}
-	return Response{OK: true, Messages: &msgs, Reset: reset}
+	return Response{OK: true, Messages: &msgs, Reset: reset, Stream: st}
 }
 
 // operatorOK compares a presented operator token with the stored hash.
