@@ -139,3 +139,32 @@ func (m *Model) rolesView() (string, string) {
 	b.WriteString(strings.Join(spec, "\n"))
 	return b.String(), foot
 }
+
+func init() {
+	register(ScreenFuncs{
+		Id: scrRoles, Name: "roles",
+		InitFn: func(m *Model) tea.Cmd { m.roles.showSpec = false; return nil },
+		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.rolesKey(k) },
+		ViewFn: func(m *Model) (string, string) { return m.rolesView() },
+		Opens:  []OpenKey{{Key: "R"}},
+		Rows: []HelpRow{
+			{"Roles", "n", "new role: pick a module, fill the form (permissions are checked against the catalogue)"},
+			{"Roles", "enter", "show the spec and bound agents"},
+			{"Roles", "w", "who has a permission: roles and agents that hold it"},
+		},
+		MsgFn: func(m *Model, msg tea.Msg) (tea.Cmd, bool) {
+			var cmd tea.Cmd
+			switch msg := msg.(type) {
+			case roleModulesMsg:
+				_, cmd = m.onRoleModules(msg)
+			case roleCheckMsg:
+				_, cmd = m.onRoleCheck(msg)
+			case roleCreatedMsg:
+				_, cmd = m.onRoleCreated(msg)
+			default:
+				return nil, false
+			}
+			return cmd, true
+		},
+	})
+}

@@ -79,18 +79,6 @@ func (m *Model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		m.flash = ""
 		return m, loadCmd(m.app)
-	case "R":
-		m.screen = scrRoles
-		m.roles.showSpec = false
-	case "c":
-		m.screen = scrCatalog
-		m.cat.stage = 0
-		if !m.cat.modulesLoaded {
-			return m, modulesCmd(m.app)
-		}
-	case "a":
-		m.screen = scrAudit
-		m.audit.offset = 0
 	case "enter":
 		if a := m.selectedAgent(); a != nil {
 			return m, m.openDetail(a.ID)
@@ -242,24 +230,25 @@ func (m *Model) agentsView() (string, string) {
 	return b.String(), foot
 }
 
-// enrollModal issues a one-time join token for a remote agent and shows the
-// command to run on the remote machine. The token is shown once and is not
-// kept anywhere else; closing the modal and pressing e again voids it.
-func (m *Model) enrollModal(name string) {
-	e, err := m.app.Enroll(name, 0, "", false)
-	if err != nil {
-		m.setFlash(false, "%v", err)
-		return
-	}
-	m.modal = &modal{
-		title: "Enrol " + name,
-		body: []string{
-			"Run this once on the remote machine (valid until " + e.Expires.Local().Format("15:04:05") + "):",
-			"",
-			e.Command,
-			"",
-			"Send it over a channel you trust. Pressing e again voids this token.",
+func init() {
+	register(ScreenFuncs{
+		Id: scrAgents, Name: "agents",
+		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.agentsKey(k) },
+		ViewFn: func(m *Model) (string, string) { return m.agentsView() },
+		TypeFn: func(m *Model) bool { return m.filtering },
+		Rows: []HelpRow{
+			{"Agents", "↑/↓ j/k", "move"}, {"Agents", "enter", "open agent"}, {"Agents", "s / x", "start / stop agent"}, {"Agents", "e", "enrol a remote agent (one-time join command)"},
+			{"Agents", "n", "new agent (form: tab next, ctrl+s save, esc cancel)"},
+			{"Agents", "d", "delete agent (asks what to do with its cloud resources)"},
+			{"Agents", "/", "filter"}, {"Agents", "r", "refresh"}, {"Agents", "R", "roles"}, {"Agents", "c", "permission catalogue"}, {"Agents", "a", "audit log"},
 		},
-		opts: []option{{"c", "close", nil}},
-	}
+		OtherFn: func(m *Model, msg tea.Msg) tea.Cmd {
+			if !m.filtering {
+				return nil
+			}
+			var cmd tea.Cmd
+			m.filter, cmd = m.filter.Update(msg)
+			return cmd
+		},
+	})
 }

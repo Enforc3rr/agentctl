@@ -124,3 +124,18 @@ func (m *Model) whoView() (string, string) {
 	head := titleStyle.Render("Who has "+m.who.query) + "\n\n"
 	return head + strings.Join(lines[off:], "\n"), hints("↑/↓", "scroll", "esc", "back")
 }
+
+func init() {
+	register(ScreenFuncs{
+		Id: scrWho, Name: "who has",
+		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.whoKey(k) },
+		ViewFn: func(m *Model) (string, string) { return m.whoView() },
+		MsgFn: func(m *Model, msg tea.Msg) (tea.Cmd, bool) {
+			if w, ok := msg.(whoMsg); ok {
+				_, cmd := m.onWho(w)
+				return cmd, true
+			}
+			return nil, false
+		},
+	})
+}

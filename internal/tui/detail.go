@@ -373,3 +373,21 @@ func (m *Model) detailView() (string, string) {
 	}
 	return b.String(), hints("tab", "module", "↑/↓", "role", "b", "bind", "u", "unbind", "c", "chat", "s/x", "start/stop", "e", "enroll", "r", "refresh", "esc", "back")
 }
+
+func init() {
+	register(ScreenFuncs{
+		Id: scrDetail, Name: "agent",
+		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.detailKey(k) },
+		ViewFn: func(m *Model) (string, string) { return m.detailView() },
+		Rows: []HelpRow{
+			{"Agent", "tab ←/→", "switch module tab"},
+			{"Agent", "c", "chat with the agent (needs agentctl serve)"},
+			{"Agent", "b", "bind a role (shows the plan first)"},
+			{"Agent", "u", "unbind the selected role"},
+			{"Agent", "esc", "back"},
+		},
+		// The chat pane lives inside this screen (chat.go).
+		TypeFn: func(m *Model) bool { return m.chat.open },
+		MsgFn:  func(m *Model, msg tea.Msg) (tea.Cmd, bool) { return m.chatMsg(msg) },
+	})
+}

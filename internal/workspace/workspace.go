@@ -89,6 +89,31 @@ func (w *Workspace) LiveClockIn() ClockInConfig {
 	return w.Config.ClockIn
 }
 
+// TUIConfig holds settings of the terminal UI.
+type TUIConfig struct {
+	// Serve is the policy for the control server while the TUI is open:
+	// auto (start it in the TUI process when none runs, ask on quit if agents
+	// run), off (never start it), background (start it, and on quit hand it
+	// to a detached `agentctl serve` without asking when agents run).
+	Serve string `yaml:"serve,omitempty" json:"serve,omitempty"`
+}
+
+// TUI serve policies.
+const (
+	ServeAuto       = "auto"
+	ServeOff        = "off"
+	ServeBackground = "background"
+)
+
+// ServePolicy is tui.serve with the default (auto) applied.
+func (c TUIConfig) ServePolicy() string {
+	switch c.Serve {
+	case ServeOff, ServeBackground:
+		return c.Serve
+	}
+	return ServeAuto
+}
+
 // ControlConfig holds the opt-in network listener of `agentctl serve`.
 //
 // It is a per-machine decision, so it lives in .agentctl/control.json (never
@@ -168,6 +193,7 @@ type Config struct {
 	Runtime    RuntimeConfig             `yaml:"runtime,omitempty" json:"runtime"`
 	ClockIn    ClockInConfig             `yaml:"clock_in,omitempty" json:"clock_in"`
 	Control    ControlConfig             `yaml:"control,omitempty" json:"control"`
+	TUI        TUIConfig                 `yaml:"tui,omitempty" json:"tui"`
 	Modules    map[string]map[string]any `yaml:"modules,omitempty" json:"modules"`
 }
 
@@ -249,6 +275,16 @@ func IdentityPath() (string, error) {
 	return filepath.Join(dir, "agentctl", "identity.txt"), nil
 }
 
+// ErrNoIdentity is wrapped by LoadIdentity when this machine has no identity file.
+var ErrNoIdentity = errors.New("no identity")
+
+type noIdentityError struct{ path string }
+
+func (e *noIdentityError) Error() string {
+	return fmt.Sprintf("no identity at %s: run `agentctl init` or `agentctl keygen`", e.path)
+}
+func (e *noIdentityError) Is(t error) bool { return t == ErrNoIdentity }
+
 // LoadIdentity reads the user's identity from AGENTCTL_IDENTITY or the identity file.
 func LoadIdentity() (*age.X25519Identity, error) {
 	if raw := strings.TrimSpace(os.Getenv("AGENTCTL_IDENTITY")); raw != "" {
@@ -261,7 +297,7 @@ func LoadIdentity() (*age.X25519Identity, error) {
 	data, err := os.ReadFile(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("no identity at %s: run `agentctl init` or `agentctl keygen`", p)
+			return nil, &noIdentityError{p}
 		}
 		return nil, err
 	}
@@ -355,6 +391,9 @@ func EnsureIdentity() (*age.X25519Identity, bool, error) {
 	return id, true, nil
 }
 
+// ErrNoWorkspace is what Find returns when no agentctl.yaml is found.
+var ErrNoWorkspace = errors.New("no agentctl workspace here or in any parent folder: run `agentctl init`")
+
 // Find walks up from start looking for agentctl.yaml. AGENTCTL_WORKSPACE overrides.
 func Find(start string) (string, error) {
 	if w := os.Getenv("AGENTCTL_WORKSPACE"); w != "" {
@@ -373,19 +412,31 @@ func Find(start string) (string, error) {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", errors.New("no agentctl workspace here or in any parent folder: run `agentctl init`")
+			return "", ErrNoWorkspace
 		}
 		dir = parent
 	}
 }
 
-// Init creates a workspace in dir with the current user as the only recipient.
-func Init(dir, name, member string) (*Workspace, error) {
+// CheckInit reports why a workspace cannot be created in dir, without
+// changing anything (so a caller can validate before creating an identity).
+func CheckInit(dir string) error {
+	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
+		return fmt.Errorf("%s is not a folder", dir)
+	}
 	if _, err := os.Stat(filepath.Join(dir, ConfigFile)); err == nil {
-		return nil, fmt.Errorf("%s already exists in %s", ConfigFile, dir)
+		return fmt.Errorf("%s already exists in %s", ConfigFile, dir)
 	}
 	if _, err := os.Stat(filepath.Join(dir, StateFile)); err == nil {
-		return nil, fmt.Errorf("%s exists without %s; restore %s from git instead of re-initialising", StateFile, ConfigFile, ConfigFile)
+		return fmt.Errorf("%s exists without %s; restore %s from git instead of re-initialising", StateFile, ConfigFile, ConfigFile)
+	}
+	return nil
+}
+
+// Init creates a workspace in dir with the current user as the only recipient.
+func Init(dir, name, member string) (*Workspace, error) {
+	if err := CheckInit(dir); err != nil {
+		return nil, err
 	}
 	id, _, err := EnsureIdentity()
 	if err != nil {

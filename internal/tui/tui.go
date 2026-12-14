@@ -5,27 +5,19 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
+	"filippo.io/age"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
-)
-
-type screen int
-
-const (
-	scrAgents screen = iota
-	scrDetail
-	scrRoles
-	scrCatalog
-	scrAudit
-	scrWho
 )
 
 // Model is the TUI state. It is exported so tests can drive it.
@@ -56,18 +48,27 @@ type Model struct {
 
 	anim animState
 
+	// screenState holds the state of registered screens that keep it out of
+	// this struct (see stateOf).
+	screenState map[screen]any
+
+	setup bool // the first-run wizard: no workspace yet (app is nil)
+
+	// built-in serve (serve.go)
+	serveAuto bool // start it when the program starts (Run sets it)
+	serveSt   app.ServeStatus
+	serveKnow bool
+	serveErr  string
+	handover  bool // on exit, keep serve running in the background
+	// logRestore undoes the stderr redirects, newest last.
+	logRestore []func()
+
 	detail detailState
 	chat   chatState
 	roles  rolesState
 	cat    catalogState
 	audit  auditState
 	who    whoState
-}
-
-// Run starts the TUI on the terminal.
-func Run(a *app.App) error {
-	_, err := tea.NewProgram(New(a), tea.WithAltScreen()).Run()
-	return err
 }
 
 // New builds the model.
@@ -81,11 +82,20 @@ func New(a *app.App) *Model {
 	q := textinput.New()
 	q.Prompt = "search: "
 	q.Placeholder = "type to filter permissions"
-	return &Model{app: a, filter: f, spin: sp, cat: catalogState{input: q}, width: 100, height: 30, anim: animState{off: reducedMotion(), screenAt: -crumbDur}}
+	return &Model{app: a, filter: f, spin: sp, cat: catalogState{input: q}, width: 100, height: 30, anim: animState{off: reducedMotion(), screenAt: -crumbDur, seenScr: scrAgents}, screen: scrAgents}
 }
 
 // Init loads the state and starts the refresh timer.
-func (m *Model) Init() tea.Cmd { return tea.Batch(loadCmd(m.app), tickCmd()) }
+func (m *Model) Init() tea.Cmd {
+	if m.setup {
+		return nil
+	}
+	cmds := []tea.Cmd{loadCmd(m.app), tickCmd()}
+	if m.serveAuto && m.app != nil {
+		cmds = append(cmds, serveStartCmd(m.app))
+	}
+	return tea.Batch(cmds...)
+}
 
 func (m *Model) setFlash(ok bool, format string, args ...any) {
 	m.flash = fmt.Sprintf(format, args...)
@@ -101,7 +111,8 @@ func (m *Model) startBusy(text string, cmd tea.Cmd) tea.Cmd {
 
 // typing reports whether a text input has focus (then letter keys are text).
 func (m *Model) typing() bool {
-	return (m.screen == scrDetail && m.chat.open) || (m.screen == scrAgents && m.filtering) || (m.screen == scrCatalog && m.cat.stage == 1 && m.cat.input.Focused())
+	t, ok := m.cur().(Typer)
+	return ok && t.Typing(m)
 }
 
 // Update handles messages, then starts the animation clock if needed.
@@ -126,12 +137,36 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.spin, cmd = m.spin.Update(msg)
 		return m, cmd
 	case tickMsg:
-		return m, tea.Batch(loadCmd(m.app), tickCmd())
+		if m.app == nil {
+			return m, tickCmd()
+		}
+		return m, tea.Batch(loadCmd(m.app), tickCmd(), serveStatusCmd(m.app, m.serveAuto, m.screen != scrNotMember))
+	case warnMsg:
+		m.setFlash(false, "%s", string(msg))
+		return m, nil
+	case serveMsg:
+		m.serveSt, m.serveKnow = msg.st, true
+		if msg.err != nil {
+			m.serveErr = m.shortPaths(msg.err.Error())
+		} else if msg.st.Mode != "off" {
+			m.serveErr = ""
+		}
+		return m, nil
 	case stateMsg:
 		m.loadErr = msg.err
-		if msg.err == nil {
+		var nim *age.NoIdentityMatchError
+		if errors.As(msg.err, &nim) {
+			// Not a member of this workspace: say how to get added.
+			m.loadErr = nil
+			if m.screen != scrNotMember {
+				m.screen = scrNotMember
+			}
+		} else if msg.err == nil {
 			m.st = msg.st
 			m.act = msg.act
+			if m.screen == scrNotMember {
+				m.screen = scrAgents
+			}
 			m.clamp()
 			m.selectCreated()
 		}
@@ -155,56 +190,35 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.detail.perms, m.detail.err = msg.perms, msg.err
 		}
 		return m, nil
-	case modulesMsg:
-		m.cat.modules = msg.infos
-		m.cat.modulesLoaded = true
-		return m, nil
-	case catalogMsg:
-		if msg.module == m.cat.module {
-			m.cat.loading = false
-			m.cat.all, m.cat.err = msg.perms, msg.err
-			m.cat.refilter()
-		}
-		return m, nil
 	case bindPlanMsg:
 		return m.onBindPlan(msg)
 	case unbindPlanMsg:
 		return m.onUnbindPlan(msg)
 	case deletePlanMsg:
 		return m.onDeletePlan(msg)
-	case roleModulesMsg:
-		return m.onRoleModules(msg)
 	case agentCreatedMsg:
 		return m.onAgentCreated(msg)
-	case roleCheckMsg:
-		return m.onRoleCheck(msg)
-	case roleCreatedMsg:
-		return m.onRoleCreated(msg)
-	case whoMsg:
-		return m.onWho(msg)
-	case chatPollMsg:
-		return m.onChatPoll(msg)
-	case chatSentMsg:
-		return m.onChatSent(msg)
-	case chatRetryMsg:
-		return m.onChatRetry(msg)
 	case tea.KeyMsg:
 		return m.onKey(msg)
 	}
-	// Anything else (cursor blink, ...) goes to the focused text input.
-	var cmd tea.Cmd
-	switch {
-	case m.filtering:
-		m.filter, cmd = m.filter.Update(msg)
-	case m.screen == scrCatalog && m.cat.stage == 1:
-		m.cat.input, cmd = m.cat.input.Update(msg)
+	// Screens that own a message type handle it.
+	for _, sc := range sortedScreens() {
+		if h, ok := sc.(MsgHandler); ok {
+			if cmd, done := h.Msg(m, msg); done {
+				return m, cmd
+			}
+		}
 	}
-	return m, cmd
+	// Anything else (cursor blink, ...) goes to the current screen's input.
+	if f, ok := m.cur().(Fallback); ok {
+		return m, f.Other(m, msg)
+	}
+	return m, nil
 }
 
 func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if k.String() == "ctrl+c" {
-		return m, tea.Quit
+		return m.quit(true)
 	}
 	if m.modal != nil {
 		closed, cmd := m.modal.update(k)
@@ -230,26 +244,17 @@ func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.help = true
 			return m, nil
 		case "q":
-			if m.screen == scrAgents {
-				return m, tea.Quit
+			if r, ok := m.cur().(Rooted); m.screen == scrAgents || (ok && r.Root()) {
+				return m.quit(false)
 			}
 			m.screen = scrAgents
 			return m, nil
 		}
+		if t := keyTarget(m.screen, k.String()); t != nil {
+			return m, m.open(t.ID())
+		}
 	}
-	switch m.screen {
-	case scrDetail:
-		return m.detailKey(k)
-	case scrRoles:
-		return m.rolesKey(k)
-	case scrCatalog:
-		return m.catalogKey(k)
-	case scrAudit:
-		return m.auditKey(k)
-	case scrWho:
-		return m.whoKey(k)
-	}
-	return m.agentsKey(k)
+	return m.cur().Update(m, k)
 }
 
 // bodyHeight is the number of lines available between header and footer.
@@ -268,8 +273,21 @@ func (m *Model) View() string {
 	if m.app != nil && m.app.WS != nil {
 		name, actor = m.app.WS.Config.Name, m.app.Actor()
 	}
-	crumb := map[screen]string{scrAgents: "agents", scrDetail: "agent", scrRoles: "roles", scrCatalog: "catalogue", scrAudit: "audit log", scrWho: "who has"}[m.screen]
-	b.WriteString(trunc(titleStyle.Render("agentctl")+dimStyle.Render("  "+name+" · ")+m.crumbStyle().Render(crumb)+dimStyle.Render(" · "+actor), m.width) + "\n")
+	crumb := m.cur().Title(m)
+	head := titleStyle.Render("agentctl") + dimStyle.Render("  "+name+" · ") + m.crumbStyle().Render(crumb) + dimStyle.Render(" · "+actor)
+	if m.setup {
+		head = titleStyle.Render("agentctl") + dimStyle.Render("  · ") + m.crumbStyle().Render(crumb)
+	}
+	if m.serveKnow && m.app != nil {
+		// The serve status stays visible on narrow terminals: the rest is cut first.
+		right := dimStyle.Render(" · ") + m.serveLine()
+		room := m.width - lipgloss.Width(right)
+		if room < 10 {
+			room = 10
+		}
+		head = trunc(head, room) + right
+	}
+	b.WriteString(trunc(head, m.width) + "\n")
 	switch {
 	case m.busy != "":
 		b.WriteString(m.spin.View() + " " + m.busy + "\n")
@@ -283,21 +301,10 @@ func (m *Model) View() string {
 		b.WriteString("\n")
 	}
 	var body, foot string
-	switch {
-	case m.help:
+	if m.help {
 		body, foot = helpView(), hints("any key", "close")
-	case m.screen == scrDetail:
-		body, foot = m.detailView()
-	case m.screen == scrRoles:
-		body, foot = m.rolesView()
-	case m.screen == scrCatalog:
-		body, foot = m.catalogView()
-	case m.screen == scrAudit:
-		body, foot = m.auditView()
-	case m.screen == scrWho:
-		body, foot = m.whoView()
-	default:
-		body, foot = m.agentsView()
+	} else {
+		body, foot = m.cur().View(m)
 	}
 	if m.form != nil {
 		body, foot = revealLines(m.form.view(m.width, m.bodyHeight()+1), m.progress(m.anim.formAt, revealDur)), formHints
@@ -322,20 +329,11 @@ func (m *Model) View() string {
 }
 
 func helpView() string {
-	rows := [][2]string{
-		{"Agents", ""},
-		{"↑/↓ j/k", "move"}, {"enter", "open agent"}, {"s / x", "start / stop agent"}, {"n", "new agent (form: tab next, ctrl+s save, esc cancel)"},
-		{"d", "delete agent (asks what to do with its cloud resources)"},
-		{"/", "filter"}, {"r", "refresh"}, {"R", "roles"}, {"c", "permission catalogue"}, {"a", "audit log"},
-		{"Roles", ""},
-		{"n", "new role: pick a module, fill the form (permissions are checked against the catalogue)"}, {"enter", "show the spec and bound agents"}, {"w", "who has a permission: roles and agents that hold it"},
-		{"Catalogue", ""},
-		{"enter", "add the permission to a role of that module"},
-		{"Agent", ""},
-		{"tab ←/→", "switch module tab"}, {"c", "chat with the agent (needs agentctl serve)"}, {"b", "bind a role (shows the plan first)"}, {"u", "unbind the selected role"}, {"esc", "back"},
+	rows := helpRows()
+	rows = append(rows, [][2]string{
 		{"Everywhere", ""},
 		{"?", "this help"}, {"q", "back / quit"}, {"ctrl+c", "quit"},
-	}
+	}...)
 	var b strings.Builder
 	for _, r := range rows {
 		if r[1] == "" {

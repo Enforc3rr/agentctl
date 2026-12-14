@@ -13,5 +13,6 @@ import (
 
 func main() {
 	cli.TUIFunc = tui.Run
+	cli.TUISetupFunc = tui.RunSetup
 	os.Exit(cli.Execute())
 }
