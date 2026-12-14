@@ -1,36 +1,91 @@
 # TUI: parity with the CLI and a command palette
 
-- **PR:** #NNNN (branch `name`)
+- **PR:** #26 (branch `tui-parity`)
 - **Status:** in progress
-- **Area:** packages and docs touched, e.g. `internal/app`, `internal/cli`, `docs/chat.md`
+- **Area:** `internal/app` (new `team.go`, `secrets.go`, `sync.go`, `auditfilter.go`, `plugins.go`, `agentlogs.go`; `doctor.go` moved here from `internal/cli`), `internal/tui` (new screens and `palette.go`), `internal/cli` (thin wrappers), `docs/tui.md`
 
 ## Goal
 
-What the user or maintainer asked for, in one paragraph, and why it matters.
+The maintainer asked for a TUI that does everything the CLI does, so nobody has to configure things by hand. #24 built the screen registry and wizard, #25 covers settings (modules, providers, network, general) and launch, #27 the AI assistant. This PR audits every CLI command against the TUI, fills the rest, and adds a command palette (`:` or `ctrl+p`) that lists every action by name, with its key, and filters as you type. The palette is the main way to discover what the TUI can do.
 
 ## Design
 
-The approach and the main decisions, each with its reason. Name the types, functions, files, commands, flags, config keys and on-disk files this adds or changes, so a reader can find them.
+**Palette.** `internal/tui/palette.go`. `registerAction(Action{Name, Group, Key, Run})` is called from each screen file's `init()`, like `register`. The palette is a registered screen (`palette`) with a text input and a fuzzy filter (every typed character must appear in order in the action name, case-insensitive; consecutive and early matches rank first). `:` and `ctrl+p` open it from any screen when no text input, modal or form has focus (a three-line addition in `tui.go`). Enter closes it and runs the action in the context of the screen it was opened from. Actions that need an agent use the selected agent (agents list or detail screen) or open an agent picker. Each row shows the key that does the same thing, or `palette` when the palette is the only way.
+
+**Logic in `internal/app`.** Code that only lived in `internal/cli` moves to `app` so both front ends call it: `RunDoctor` (moved with its checks, `CheckResult`), team (`TeamList`, `TeamAdd`, `TeamRemove`), secrets (`SecretNames`, `SetSecret`, `RemoveSecret`), sync (`CheckBinding`, `SyncPlan`, `SyncApply`, the drift rows of `sync --check`), `FilterAudit` (agent, action, since, limit), `PluginInfos` (name, path, sha256, trusted), `AgentLogs` (tail of the runtime's log). The CLI keeps its flags and output; its tests keep passing through aliases.
+
+**Secrets.** Secret values (`secret set`) are typed only into a masked field (`textinput` with `EchoPassword`), never shown again, never logged, never in argv. The secrets screen shows names only. `provider/*` names are refused (they belong to #25's provider screen), as in the CLI.
+
+**Confirmations.** Delete role, remove team member, remove secret, revoke agent, purge orphan, apply sync, expire, and trust plugin all open a modal with `n` (cancel) as the default option.
+
+**New direct keys** (all from the agents screen, none of S, L, A, which #25 and #27 use): `T` team, `K` secrets, `D` doctor, `Y` sync, `O` orphans, `I` plugins. Inside screens: roles `e` edit permissions, `d` delete, `b` bind to an agent; audit `f` filter.
+
+## CLI to TUI parity
+
+| CLI command | TUI |
+|---|---|
+| `init`, `keygen` | first-run wizard (#24) |
+| `whoami` | team screen header (name, key, workspace), palette "Show my public key" (new) |
+| `version`, `help`, `completion`, `tui` | CLI only (shell and meta commands) |
+| `agent list`, `agents` | agents screen |
+| `agent create` | agents `n` |
+| `agent show`, `perms AGENT` | agent detail screen (tabs per module) |
+| `agent start`, `agent stop` | agents and detail `s`, `x` |
+| `agent delete` | agents `d` (modal with cloud resource choice) |
+| `agent enroll` | agents and detail `e` |
+| `agent revoke` | palette "Revoke agent access" (new, confirm) |
+| `agent rotate-token` | palette "Rotate agent token" (new) |
+| `agent logs` | palette "Show agent logs" (new, scrollable viewer) |
+| `refresh` | palette "Refresh credentials of running agents" (new) |
+| `creds AGENT --write` | palette "Write agent credential files" (new; shows the folder, never the values) |
+| `creds AGENT` printing env or json | CLI only: it would print live credentials on the screen; use `--write` or the CLI |
+| `run AGENT -- CMD` | CLI only: runs a child process on your terminal with credentials in its environment |
+| `chat` | detail `c` |
+| `bind`, `unbind` | detail `b`, `u`; roles `b` (new, pick an agent) |
+| `role list`, `role show` | roles screen, `enter` |
+| `role create` | roles `n` |
+| `role update` (whole spec, `--spec-file`, `--set`, `--unset`) | CLI only for file and whole-spec edits; roles `e` (new) covers add and remove of permissions |
+| `role add`, `role remove` | roles `e` (new: two fields, checked against the catalogue like `role create`) |
+| `role delete` | roles `d` (new, confirm) |
+| `catalog MODULE QUERY` | catalogue screen `c` |
+| `who PERMISSION` | roles `w`, `who` screen |
+| `unused AGENT` | palette "Unused permissions of an agent" (new screen) |
+| `sync`, `sync --check`, `--role`, `--agent` | sync screen `Y` (new): drift per binding, `a` apply with the plan in a confirm modal; exit codes are CLI only |
+| `expire`, `expire --dry-run` | sync screen `e` (new: lists expired bindings, confirm) |
+| `orphan list`, `orphan purge` | orphans screen `O` (new, purge confirm) |
+| `team list/add/remove` | team screen `T` (new) |
+| `secret list/set/remove` | secrets screen `K` (new, masked input) |
+| `audit` (`--limit`, `--agent`) | audit screen `a`; `f` filter by agent, action, since, limit (new) |
+| `doctor` | doctor screen `D` (new, fix hints) |
+| `module trust` | plugins screen `I` (new: path and sha256 shown, confirm) |
+| `module list`, `module info`, `config show/set/unset`, `provider set/list/remove`, `launch`, `serve ca` | #25 |
+| `serve` | built-in serve (#24) |
+| `heartbeat`, `inbox`, `reply`, `join`, `agent-run` | CLI only: they run inside an agent or on the agent's machine |
 
 ## Items
 
-Small, checkable steps, each one reviewable on its own. Tick them as they land.
-
-- [ ] 1. ...
-- [ ] 2. ...
+- [x] 0. This plan.
+- [ ] 1. Move the doctor checks into `internal/app` (`RunDoctor`, `CheckResult`); the CLI keeps aliases.
+- [ ] 2. App layer: team, secrets, sync and drift, audit filter, plugin infos, agent logs, with tests.
+- [ ] 3. Palette (`palette.go`), action registry, `:` and `ctrl+p`.
+- [ ] 4. Screens: team (with whoami), secrets, doctor.
+- [ ] 5. Screens: sync (with expire), orphans, plugins.
+- [ ] 6. Roles: edit permissions, delete, bind; audit filter.
+- [ ] 7. Agent actions in the palette: revoke, rotate token, logs viewer, creds, refresh, unused.
+- [ ] 8. Tests (happy and error path per screen), `docs/tui.md`, codemap, reference, tmux walkthrough.
 
 ## Out of scope
 
-What this deliberately does not do, and where that work went.
+Settings and launch (#25), the AI assistant (#27). Whole-spec role edits from a file stay in the CLI.
 
 ## Review and fixes
 
-What review or CI found and how each was resolved. Keep the failure scenario: it explains code that looks odd.
+None yet.
 
 ## Verification
 
-Tests added, commands run, smoke steps, and what was not verified (and why).
+Filled in when the work is done.
 
 ## Follow-ups
 
-Open risks and later work, with links to issues or later plans.
+None yet.
