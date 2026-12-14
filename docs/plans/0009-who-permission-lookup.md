@@ -33,7 +33,7 @@ Agent to permissions already existed (`agentctl perms`), and role to agents too 
 
 ## Review and fixes
 
-The review found no build breakers but two ways to get a wrong "nobody has this" answer. Fixed in `160916f`:
+The review found no build breakers but two ways to get a wrong "nobody has this" answer. Fixed in `160916f` (PR branch commit):
 
 1. A trusted plugin's `RolePermissions` returned nil on any plugin error (it has no error return), so `WhoHas` saw zero matches and skipped the role. A broken or slow plugin read as "no role grants X". Fix: plugin errors are reported as skipped with the real reason (`Error` on the holder).
 2. When every candidate errored, the CLI printed "No role grants X." on stdout, exit 0, with the note only on stderr (a single truncated line in the TUI). Fix: "No role grants X (N role(s) skipped, see below)" with one line per skipped role on stdout.

@@ -37,7 +37,7 @@ The first bug sweep (0011) listed suspects it did not fix. This PR fixes eight o
 
 ## Review and fixes
 
-No blockers. Fixed in `080cd9a`.
+No blockers. Fixed in `080cd9a` (PR branch commit).
 
 1. Identity: plain O_EXCL create then write leaves a window where the file exists but is empty. A racing run would read it and fail with "holds no AGE-SECRET-KEY line", and a crash in the window left a broken file that `EnsureIdentity` refused to overwrite forever. Fix: temp file, fsync, `os.Link` as described above.
 2. `dropStaleCredentials` returned silently when a remaining binding could not be issued, so the leftover stayed while `unbind` printed success. Fix: a warning on stderr.
@@ -47,9 +47,9 @@ No blockers. Fixed in `080cd9a`.
 
 CI failures (the matrix found what the Linux box did not):
 
-6. Linux, `6c796a3`: `TestPreAuthDeadlineAndBusy` failed with `write: broken pipe` at the connection cap. The server closed a busy connection while the client's request was still unread, so the "server busy" reply could be lost. Fixed in `7e8daed` with `drainClose` in `internal/control/server.go`: half-close, drain, then close.
-7. Windows, `080cd9a`: `TestEnsureIdentityReplacesEmptyFile` failed with mode `-rw-rw-rw-`. Windows does not honour 0600. Fixed in `b381570`: the mode check is skipped on Windows.
-8. Windows, `b381570`: `TestPreAuthDeadlineAndBusy` failed with "An existing connection was forcibly closed by the remote host". Closing an AF_UNIX socket with unread client data makes Windows send a reset that can destroy a reply already written. Fixed by the same `drainClose` (`7e8daed`).
+6. Linux, `6c796a3` (PR branch commit): `TestPreAuthDeadlineAndBusy` failed with `write: broken pipe` at the connection cap. The server closed a busy connection while the client's request was still unread, so the "server busy" reply could be lost. Fixed in `7e8daed` (PR branch commit) with `drainClose` in `internal/control/server.go`: half-close, drain, then close.
+7. Windows, `080cd9a` (PR branch commit): `TestEnsureIdentityReplacesEmptyFile` failed with mode `-rw-rw-rw-`. Windows does not honour 0600. Fixed in `b381570` (PR branch commit): the mode check is skipped on Windows.
+8. Windows, `b381570` (PR branch commit): `TestPreAuthDeadlineAndBusy` failed with "An existing connection was forcibly closed by the remote host". Closing an AF_UNIX socket with unread client data makes Windows send a reset that can destroy a reply already written. Fixed by the same `drainClose` (`7e8daed` (PR branch commit)).
 
 ## Verification
 

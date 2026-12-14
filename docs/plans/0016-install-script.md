@@ -39,7 +39,7 @@ Give users one command to install agentctl without sudo: `curl -fsSL https://raw
 
 ## Review and fixes
 
-No blockers. Fixed in `a9bcb16`.
+No blockers. Fixed in `a9bcb16` (PR branch commit).
 
 1. `AGENTCTL_VERSION=0.1.0` (no `v`) built a 404 URL and made `go install @0.1.0` fail. Fix: normalised to `v${V#v}`.
 2. A transient curl or wget failure was read as "no release", so the script silently built `@latest` from source with no checksum, or died with a misleading message. Fix: only a redirect to `/releases` counts as no release; a network error stops with "could not reach github.com to find the latest release ...".
@@ -49,7 +49,7 @@ No blockers. Fixed in `a9bcb16`.
 
 CI failure:
 
-6. `install-script (ubuntu-latest)` failed on `a9bcb16`: ShellCheck reported SC2015 (info level, "A && B || C is not if-then-else") on the install line. Fixed in `f4effca` by using `if ! { a && b && c; }; then ...`.
+6. `install-script (ubuntu-latest)` failed on `a9bcb16` (PR branch commit): ShellCheck reported SC2015 (info level, "A && B || C is not if-then-else") on the install line. Fixed in `f4effca` (PR branch commit) by using `if ! { a && b && c; }; then ...`.
 
 Nits not changed: the trap replaces any existing EXIT trap; BusyBox wget lacks `--https-only` and `-S`, so it looks like "no release" (it now fails at the tag lookup instead).
 

@@ -35,7 +35,7 @@ Changing one permission meant rewriting the role's whole spec with `--set`. The 
 
 ## Review and fixes
 
-The review requested changes. Fixed in `d7c2026`:
+The review requested changes. Fixed in `d7c2026` (PR branch commit):
 
 1. Blocker: Kubernetes `role add` and `role remove` could never succeed. `parseSpec` requires exactly one of `cluster_role` or `rules`, and `EditRolePermissions` validates before saving. `role remove kube-view view` left neither key; `role add` on a rules role set both. The unit test passed because it built an invalid spec and never called `ValidateRole`, and the e2e only asserted a failure. Fix: a Kubernetes role binds exactly one ClusterRole, so `add` replaces it, removing the only one is refused ("delete the role instead"), and a role with inline `rules` points to `role update`. The editor test now runs `ValidateRole` on every result; the e2e replaces and restores the `cluster_role` on a bound role.
 2. AWS actions are case-insensitive but the editors were not: adding `S3:GetObject` to a role with `s3:GetObject` stored both, and removing `S3:GetObject` failed. Fix: `strings.EqualFold` in add and remove, keeping the existing spelling. Managed-policy ARNs stay case-sensitive.

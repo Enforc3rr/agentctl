@@ -39,7 +39,7 @@ Chat (0013) showed a reply only when the agent had finished it, which for a long
 
 ## Review and fixes
 
-One blocker, four should-fix items and nits. Fixed in `99e077a`.
+One blocker, four should-fix items and nits. Fixed in `99e077a` (PR branch commit).
 
 Blocker:
 
@@ -57,7 +57,7 @@ Nit the PR reply does not mention fixing: in interactive chat, `say()` can print
 
 CI failure:
 
-7. Linux, on `99e077a`: `TestStreamFloodWakesAreCoalesced` failed with "884 wake-ups in 0.5 s of flooding, want about 10 a second at most". The coalescing allowed pollers to compare against live state that kept changing, so on a fast machine each delta let a poller return at once. It passed locally and failed on fast CI. Fixed in `e0f5aa3`: wake coalescing also freezes what readers compare against, by publishing the live view once per wake interval.
+7. Linux, on `99e077a` (PR branch commit): `TestStreamFloodWakesAreCoalesced` failed with "884 wake-ups in 0.5 s of flooding, want about 10 a second at most". The coalescing allowed pollers to compare against live state that kept changing, so on a fast machine each delta let a poller return at once. It passed locally and failed on fast CI. Fixed in `e0f5aa3` (PR branch commit): wake coalescing also freezes what readers compare against, by publishing the live view once per wake interval.
 
 Other lesson recorded in the PR: error classification must read only the tool's own diagnostics, never model or tool output (item 1).
 

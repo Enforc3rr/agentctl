@@ -1,0 +1,25 @@
+package fakes
+
+import "testing"
+
+func Test<<.Type>>Strict(t *testing.T) {
+	f := New<<.Type>>()
+	if err := f.Grant("bot", "read"); err == nil {
+		t.Fatal("grant to an unknown principal accepted")
+	}
+	if err := f.CreatePrincipal("bot"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.CreatePrincipal("bot"); err == nil {
+		t.Fatal("duplicate create accepted")
+	}
+	if err := f.Grant("bot", "read"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Grant("bot", "read"); err == nil {
+		t.Fatal("duplicate grant accepted")
+	}
+	if g, err := f.Grants("bot"); err != nil || len(g) != 1 || g[0] != "read" {
+		t.Fatalf("grants = %v, %v", g, err)
+	}
+}

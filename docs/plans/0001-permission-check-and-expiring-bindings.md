@@ -37,7 +37,7 @@ Two gaps from Phase 1. First, role specs were not checked against the module's c
 
 ## Review and fixes
 
-An independent review approved with fixes. All fixed in `84f762f` except item 5.
+An independent review approved with fixes. All fixed in `84f762f` (PR branch commit) except item 5.
 
 1. Re-binding an expired binding without `--for` or `--until` printed "Bound" but left it expired: `creds` still refused and the next `expire` deleted it. `sync` also re-applied cloud permissions for dead access. Fix: the re-bind is refused with a message to pass `--for` or `--until`; new `--permanent` removes an expiry; `sync` skips expired bindings.
 2. `role update --description ...` checked the whole existing spec, so a role saved before the check, or with `--no-check`, or with an id since dropped from the catalogue, could not be edited. Fix: check only the ids the update adds.

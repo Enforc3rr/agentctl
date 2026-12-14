@@ -34,7 +34,7 @@ Cloud state can drift from what the workspace says (someone edits an IAM role by
 
 ## Review and fixes
 
-The review approved with fixes. It confirmed `sync --check` is read-only for the four built-ins (every write sits behind `!dryRun`). Fixed in `92559a6`:
+The review approved with fixes. It confirmed `sync --check` is read-only for the four built-ins (every write sits behind `!dryRun`). Fixed in `92559a6` (PR branch commit):
 
 1. Kubernetes `Check` called `GET /version`, which `system:unauthenticated` can read by default. A revoked or wrong token still returned 200, so doctor said `ok` and `bind` then failed with 401. Fix: follow `/version` with a SelfSubjectAccessReview. The fake serves `/version` without auth like a real cluster, and a test shows the review catches the bad token.
 2. `sync --check` exited 0 and printed "Everything is in sync" when bindings were expired. A nightly `sync --check || mail` would stay silent while an expired agent kept its IAM role. Fix: expired counts as drift (exit 2).

@@ -36,7 +36,7 @@ Two follow-ups to clock-in (0010) that the maintainer asked for after v0.1.0: co
 
 ## Review and fixes
 
-One blocker, six should-fix items, nits and test critiques. The review was by reading only. Fixed in `427b41b`.
+One blocker, six should-fix items, nits and test critiques. The review was by reading only. Fixed in `427b41b` (PR branch commit).
 
 Blocker:
 
@@ -56,7 +56,7 @@ Tests the reviewer called weak were strengthened: concurrent rotate, stop and st
 
 CI failure:
 
-9. Windows, on `04b20cb`: `TestAgentListActivity` (an unexpected list output) and `TestHandlersMapAndConcurrency` (client `i/o timeout` on the socket) failed. CI was green on the next commit, `427b41b`, which contained the fixes above. The commit message does not say which change fixed these two tests, so I cannot name the cause.
+9. Windows, on `04b20cb` (PR branch commit): `TestAgentListActivity` (an unexpected list output) and `TestHandlersMapAndConcurrency` (client `i/o timeout` on the socket) failed. CI was green on the next commit, `427b41b` (PR branch commit), which contained the fixes above. The commit message does not say which change fixed these two tests, so I cannot name the cause.
 
 ## Verification
 

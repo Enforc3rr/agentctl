@@ -1,7 +1,7 @@
 # 0020: Make the project easy for agents to pick up
 
 - **PR:** #20 (branch `agent-onboarding`)
-- **Status:** in progress
+- **Status:** in review
 - **Area:** `AGENTS.md`, `CLAUDE.md`, `docs/plans/`, `docs/architecture.md`, `docs/codemap.md`, `docs/for-agents.md`, `tools/codemap`, `tools/newmodule`, `scripts/dev-setup.sh`, `Makefile`, `.github/`, package doc comments
 
 ## Goal
@@ -30,7 +30,7 @@ Before Phase 3 (Docker and remote agents) starts, make agentctl something anothe
 - [x] 9. `docs/architecture.md`.
 - [x] 10. CI jobs `codemap` and `plan`.
 - [x] 11. Plan index filled in `docs/plans/README.md`.
-- [ ] 12. Independent review; fixes; CI green on all jobs.
+- [x] 12. Independent review; fixes; CI green on all jobs.
 
 ## Out of scope
 
@@ -38,12 +38,25 @@ Phase 3 (Docker and remote agents over TLS): next, on its own branch and plan. N
 
 ## Review and fixes
 
-(filled in after review)
+Reviewed by a cold-start agent that cloned the branch and used only the docs (setup, CLI, headless TUI, scaffold a module, answer "where is X" from the code map, spot-check plans 0004, 0012, 0018).
+
+- **Blocker: the fakecloud recipe in AGENTS.md failed as written.** `role create` errored "no project" and `bind` "no credentials": the GCP config keys (`modules.gcp.project`, `modules.gcp.access_token_env`, endpoint) were only in `scripts/demo.sh`. Fixed: a complete, copy-pasteable block (fakecloud in the background by PID, config, role create, bind, list, kill by PID), run end to end from the extracted doc.
+- AGENTS.md documented `agentctl roles --json`, which prints group help: now `role list --json`; every documented command was checked with `--help`. TUI keys (`R` roles, `Enter` detail, `Esc` back) added; `make codemap` used consistently.
+- "NNNN is the PR number" was circular before a PR exists: docs now give the draft-PR route and the next-free-number route.
+- CI `plan` job accepted any plan edit (even an old plan) and required plans for test-only changes: it now triggers only on non-test `*.go` files and requires `docs/plans/<PR number, 4 digits>-*.md`, naming the expected file on failure. Logic checked on six file lists.
+- The scaffold did not create the strict fake the docs require, and left `codemap-check` stale: `tools/newmodule` now writes `internal/fakes/NAME.go` plus a test, and its next steps say how to wire it into `cmd/fakecloud` and end with `make codemap`.
+- Commit ids in plan review sections that are not on `main` did not resolve in a fresh clone: 22 ids across 14 plans are now marked "(PR branch commit)".
 
 ## Verification
 
-(filled in after integration)
+- `gofmt -l .` clean; `go vet ./...` on linux, windows, darwin; `go test -race ./...` (includes `tools/codemap` determinism and staleness tests, `tools/newmodule` tests and a check that the plugin template matches `examples/modules/go-plugin`).
+- `make setup` from an empty `bin/` (about 9s, twice, idempotent); `make demo` against fakecloud.
+- Headless TUI recipe run in a private tmux server (open, roles, back, capture, quit).
+- Scaffolds `zzdemo` (built-in) and a plugin built and tested in a temp copy of the repo, then `make codemap` made `codemap-check` pass.
+- Cold-start review in a fresh clone answered "where is X" questions from `docs/codemap.md` and `docs/architecture.md` correctly.
+- Not verified: the CI `plan` job on a fork PR (logic reviewed and simulated locally only).
 
 ## Follow-ups
 
-(filled in at merge)
+- Phase 3: Docker and remote agents over TLS, on its own branch and plan.
+- Scaffolded fakes are not wired into `cmd/fakecloud` automatically; the scaffold prints the steps.

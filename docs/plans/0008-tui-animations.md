@@ -33,7 +33,7 @@ Add subtle motion to the TUI, as asked for Phase 2, without costing CPU when idl
 
 ## Review and fixes
 
-The review verified that `tea.Batch` swallows no command, that sizes 0x0, 1x1 and 10x3 do not panic, and that ticks stop once settled. Fixed in `aede294`:
+The review verified that `tea.Batch` swallows no command, that sizes 0x0, 1x1 and 10x3 do not panic, and that ticks stop once settled. Fixed in `aede294` (PR branch commit):
 
 1. A running agent on the agents screen keeps the 300 ms pulse tick alive. `track()` returned early while `ticking` was true, so the in-flight tick kept its 300 ms step: opening a modal showed one line for up to 300 ms and the 180 ms reveal never animated (same for forms, flashes and the crumb sweep). Fix: generation-counted ticks. A new fast animation starts a fast chain and drops the stale slow one; ticks of an old generation are ignored; toggling `SetAnimations` mid-flight leaves a single chain.
 2. An empty `NO_COLOR=` counted as set (`LookupEnv`), but the no-color spec says only non-empty applies, and doctor and unused already used `Getenv(...) != ""`. Fix: non-empty only.

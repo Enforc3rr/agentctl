@@ -38,7 +38,7 @@ Phase 1 knew whether an agent's process was up, not whether it was doing anythin
 
 ## Review and fixes
 
-The review found two blockers, nine should-fix items and several nits. Fixed in `52507ee`.
+The review found two blockers, nine should-fix items and several nits. Fixed in `52507ee` (PR branch commit).
 
 Blockers:
 

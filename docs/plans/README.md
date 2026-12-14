@@ -1,6 +1,8 @@
 # Implementation plans
 
-Every pull request has a plan here, named `NNNN-short-slug.md` where `NNNN` is the PR number (`0000` is the Phase 1 foundation that predates PRs). Write the plan before or with the code, keep its checklist current while you work, and finish it in the same PR. CI fails a PR that changes Go code without adding or updating a plan.
+Every pull request has a plan here, named `NNNN-short-slug.md` where `NNNN` is the PR number (`0000` is the Phase 1 foundation that predates PRs). Write the plan before or with the code, keep its checklist current while you work, and finish it in the same PR. CI fails a PR that changes non-test Go code without adding or modifying its own plan, `docs/plans/<PR number, 4 digits>-*.md`.
+
+To get NNNN: open the PR as a draft first (`gh pr create --draft`) and name the plan after its number, or use the next free number (`gh pr list --state all --limit 1 --json number`, add 1) and rename the file if the real number differs.
 
 Plans are the project's memory: why something was built the way it was, what was considered and rejected, what review found, and what is still open. Read the plans for the area you are about to change before changing it.
 

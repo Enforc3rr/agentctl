@@ -65,19 +65,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: a PR that changes Go code needs a plan
+      - name: a PR that changes Go code needs its own plan
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          changed=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
-          if ! echo "$changed" | grep -q '\.go$'; then
-            echo "No Go files changed: no plan needed."
+          changed=$(git diff --name-only "origin/$BASE_REF...HEAD")
+          gofiles=$(echo "$changed" | grep -E '\.go$' | grep -Ev '_test\.go$' || true)
+          if [ -z "$gofiles" ]; then
+            echo "No non-test Go files changed: no plan needed."
             exit 0
           fi
-          if echo "$changed" | grep -Eq '^docs/plans/[0-9][^/]*\.md$'; then
-            echo "Plan found."
+          nnnn=$(printf '%04d' "$PR_NUMBER")
+          if echo "$changed" | grep -Eq "^docs/plans/${nnnn}-[^/]+\.md\$"; then
+            echo "Plan found: docs/plans/${nnnn}-*.md."
             exit 0
           fi
-          echo "::error::This PR changes Go code but adds or modifies no plan in docs/plans/."
-          echo "Add docs/plans/NNNN-short-slug.md (NNNN is this PR's number), starting from docs/plans/TEMPLATE.md."
-          echo "See docs/plans/README.md. Changed Go files:"
-          echo "$changed" | grep '\.go$'
+          echo "::error::This PR changes Go code but adds or modifies no docs/plans/${nnnn}-<slug>.md (NNNN is this PR's number, ${nnnn})."
+          echo "Add docs/plans/${nnnn}-short-slug.md, starting from docs/plans/TEMPLATE.md, and a row in docs/plans/README.md."
+          echo "Non-test Go files changed:"
+          echo "$gofiles"
           exit 1

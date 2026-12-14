@@ -33,7 +33,7 @@ Optional capabilities (`check`, `permissions`, `edit`, `usage`) are additive.
 
 ## Add a module
 
-Scaffold with `make new-module NAME=x [PLUGIN=1]`, then see [writing-a-module.md](writing-a-module.md) and the module section of [CONTRIBUTING.md](../CONTRIBUTING.md). A built-in module touches `internal/modules/x/x.go` (registers in `init()` with `module.Register`), `internal/modules/all/x.go` (blank import), `internal/fakes/x.go`, `internal/modules/x/x_test.go`, `docs/modules/x.md`, and `cmd/fakecloud` if it serves the fake.
+Scaffold with `make new-module NAME=x [PLUGIN=1]`, then see [writing-a-module.md](writing-a-module.md) and the module section of [CONTRIBUTING.md](../CONTRIBUTING.md). A built-in module touches `internal/modules/x/x.go` (registers in `init()` with `module.Register`), `internal/modules/all/x.go` (blank import), `internal/fakes/x.go` (the scaffold writes a strict stub), `internal/modules/x/x_test.go`, `docs/modules/x.md`, and `cmd/fakecloud` if it serves the fake.
 
 ## Change the state format
 

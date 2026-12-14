@@ -31,7 +31,7 @@ A sweep of existing Phase 1 code for bugs that lose data or hide failures. It ra
 
 ## Review and fixes
 
-No blockers. Three should-fix items and several nits, fixed in `8abdeb2` (the branch commit that addressed review; PR comment cites `4c045d1` after a rebase onto main).
+No blockers. Three should-fix items and several nits, fixed in `8abdeb2` (PR branch commit) (the branch commit that addressed review; PR comment cites `4c045d1` (PR branch commit) after a rebase onto main).
 
 1. Only the first matching ignore line counted, so `.agentctl/` followed later by `!.agentctl/` made `init` skip the append while git tracked the directory. Fix: the last relevant line decides, and comment lines are skipped.
 2. Every `.gitignore` failure (a directory, an unreadable or read-only file) was swallowed, and `init` printed nothing and exited 0, although this function exists to keep credentials out of git. Fix: `Init` returns a warning that the CLI prints.

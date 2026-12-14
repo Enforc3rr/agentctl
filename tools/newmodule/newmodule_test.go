@@ -37,7 +37,7 @@ func TestScaffoldBuiltin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"internal/modules/redis/redis.go", "internal/modules/redis/redis_test.go", "internal/modules/all/redis.go", "docs/modules/redis.md"}
+	want := []string{"internal/modules/redis/redis.go", "internal/modules/redis/redis_test.go", "internal/modules/all/redis.go", "internal/fakes/redis.go", "internal/fakes/redis_test.go", "docs/modules/redis.md"}
 	if strings.Join(files, ",") != strings.Join(want, ",") {
 		t.Fatalf("files = %v", files)
 	}
@@ -52,6 +52,12 @@ func TestScaffoldBuiltin(t *testing.T) {
 	// Second run refuses and changes nothing.
 	if _, err := Scaffold(root, "redis", false); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
 		t.Fatalf("overwrite allowed: %v", err)
+	}
+}
+
+func TestNextSteps(t *testing.T) {
+	if n := next("redis", false); !strings.HasSuffix(n, "make codemap.") || !strings.Contains(n, "internal/fakes/redis.go") {
+		t.Fatalf("next = %q", n)
 	}
 }
 
@@ -126,8 +132,8 @@ func TestScaffoldBuildsAndPasses(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"build", "./..."},
-		{"vet", "./internal/modules/zzdemo/...", "./examples/modules/zzplug/..."},
-		{"test", "./internal/modules/zzdemo/...", "./examples/modules/zzplug/..."},
+		{"vet", "./internal/modules/zzdemo/...", "./internal/fakes/...", "./examples/modules/zzplug/..."},
+		{"test", "./internal/modules/zzdemo/...", "./internal/fakes/...", "./examples/modules/zzplug/..."},
 	} {
 		cmd := exec.Command("go", args...)
 		cmd.Dir = root
@@ -135,7 +141,7 @@ func TestScaffoldBuildsAndPasses(t *testing.T) {
 			t.Fatalf("go %v: %v\n%s", args, err, out)
 		}
 	}
-	if out, err := exec.Command("gofmt", "-l", filepath.Join(root, "internal", "modules", "zzdemo"), filepath.Join(root, "examples", "modules", "zzplug")).CombinedOutput(); err != nil || len(out) > 0 {
+	if out, err := exec.Command("gofmt", "-l", filepath.Join(root, "internal", "modules", "zzdemo"), filepath.Join(root, "internal", "fakes"), filepath.Join(root, "examples", "modules", "zzplug")).CombinedOutput(); err != nil || len(out) > 0 {
 		t.Fatalf("scaffold is not gofmt-clean: %v %s", err, out)
 	}
 }

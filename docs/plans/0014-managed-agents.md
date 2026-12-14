@@ -42,7 +42,7 @@ Until now an agent was a process the operator started and wired to `heartbeat` a
 
 ## Review and fixes
 
-One blocker, eight should-fix items, a test critique and nits. Fixed in `d8398bf`.
+One blocker, eight should-fix items, a test critique and nits. Fixed in `d8398bf` (PR branch commit).
 
 Blocker:
 
@@ -60,7 +60,7 @@ Should-fix:
 9. Tests compared flag builders to a copy of themselves and never ran the real `agent-run`. Fix: literal-argv tests, a grandchild kill test, and an end-to-end test with the real binary (`internal/cli/managed_e2e_test.go`).
 10. Nits: `--arg` can undo the access level (now warns on `--dangerously*`, `--permission-mode`, `--sandbox`); other nits listed by the reviewer (task cut at 80 bytes can split a rune, a killed turn loses its new session id, `secret set provider/x` skips provider validation, `provider list --json` shows the last 4 key characters) I could not confirm as fixed from the PR text; the last is documented behaviour.
 
-CI failures, macOS, fixed in `d9c8f76`:
+CI failures, macOS, fixed in `d9c8f76` (PR branch commit):
 
 11. `TestStartManagedClaudeKeyHandling` failed with "env lacks AGENTCTL_AGENT_TOKEN= / AGENTCTL_CONTROL_URL=". `t.TempDir()` on macOS is too long for a Unix socket path (104 bytes), so no control environment was issued. Fix: tests use `os.MkdirTemp("", "ac")`.
 12. `TestSupervisorSpoolsRepliesWhileServeIsDown` failed with "spool not emptied", a race in the test's assertion. Fixed in the same commit.

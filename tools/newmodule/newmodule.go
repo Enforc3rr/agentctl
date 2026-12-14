@@ -115,6 +115,8 @@ func Scaffold(root, name string, plugin bool) ([]string, error) {
 			{filepath.Join("internal", "modules", name, name+".go"), "module.go.tmpl"},
 			{filepath.Join("internal", "modules", name, name+"_test.go"), "module_test.go.tmpl"},
 			{filepath.Join("internal", "modules", "all", name+".go"), "all.go.tmpl"},
+			{filepath.Join("internal", "fakes", name+".go"), "fake.go.tmpl"},
+			{filepath.Join("internal", "fakes", name+"_test.go"), "fake_test.go.tmpl"},
 			{filepath.Join("docs", "modules", name+".md"), "module.md.tmpl"},
 		}
 	}

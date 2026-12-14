@@ -35,7 +35,7 @@ Part B of managed agents (0014). For people with an API key but no Claude Code o
 
 ## Review and fixes
 
-Two blockers, seven should-fix items and nits. The review was read-only (nothing was run). Fixed in `68948d2`.
+Two blockers, seven should-fix items and nits. The review was read-only (nothing was run). Fixed in `68948d2` (PR branch commit).
 
 Blockers:
 

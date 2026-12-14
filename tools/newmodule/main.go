@@ -1,6 +1,6 @@
 // Command newmodule scaffolds a new agentctl module.
 //
-//	go run ./tools/newmodule -name NAME            built-in: internal/modules/NAME, registration, fake-backed test, docs/modules/NAME.md
+//	go run ./tools/newmodule -name NAME            built-in: internal/modules/NAME, registration, strict fake stub in internal/fakes, docs/modules/NAME.md
 //	go run ./tools/newmodule -name NAME -plugin    plugin: examples/modules/NAME (Go, plugin JSON protocol) and a README
 //
 // It refuses to overwrite anything and validates NAME. It only writes new
@@ -59,5 +59,5 @@ func next(name string, plugin bool) string {
 	if plugin {
 		return fmt.Sprintf("\nNext: go build -o modules/agentctl-module-%[1]s ./examples/modules/%[1]s && go test ./examples/modules/%[1]s/", name)
 	}
-	return fmt.Sprintf("\nNext: implement the service client in internal/modules/%[1]s/%[1]s.go, then go build ./... && go test ./internal/modules/%[1]s/...\nAlso: add a plan under docs/plans/, link docs/modules/%[1]s.md from the docs, and run go run ./tools/codemap.", name)
+	return fmt.Sprintf("\nNext: implement the service client in internal/modules/%[1]s/%[1]s.go, then go build ./... && go test ./internal/modules/%[1]s/... ./internal/fakes/...\nAlso: grow the strict fake in internal/fakes/%[1]s.go (serving it from cmd/fakecloud is a manual step, only if e2e needs it), add a plan under docs/plans/, link docs/modules/%[1]s.md from the docs, and last run make codemap.", name)
 }

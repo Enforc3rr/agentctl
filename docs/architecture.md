@@ -72,7 +72,7 @@ graph TD
   fakecloud["cmd/fakecloud"] --> fakes
 ```
 
-(Edges are the real imports, simplified: `cli`, `tui` and `app` also import `model`, `control` and `module` directly. Regenerate the exact list with `go run ./tools/codemap`; each package section ends with its internal imports.)
+(Edges are the real imports, simplified: `cli`, `tui` and `app` also import `model`, `control` and `module` directly. Regenerate the exact list with `make codemap`; each package section ends with its internal imports.)
 
 ## 2. Lifecycle flows
 
