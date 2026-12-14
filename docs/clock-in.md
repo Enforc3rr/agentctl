@@ -39,7 +39,7 @@ agentctl agents
 
 | Variable | Meaning |
 |---|---|
-| `AGENTCTL_CONTROL_URL` | `unix:///abs/path/control.sock` |
+| `AGENTCTL_CONTROL_URL` | `unix:///abs/path/control.sock`, or `tls://host:port` for the [network listener](remote-agents.md) (then also `AGENTCTL_CONTROL_CA` or `AGENTCTL_CONTROL_CA_SHA256`) |
 | `AGENTCTL_AGENT_TOKEN` | the agent's token, as it was at start (a fallback for when there is no file; it goes stale after a rotation) |
 | `AGENTCTL_AGENT_TOKEN_FILE` | path of the `control-token` file, which always holds the current token |
 | `AGENTCTL_CREDENTIALS_DIR` | the folder that holds the `control-token` file |
@@ -85,7 +85,7 @@ Each run's first heartbeat writes one `agent.clockin` entry (actor `agent:NAME`,
 
 Rotation takes the same per-workspace lock (`control.lock`) as start, stop and revoke, and does everything inside it: check the agent is running, write the new token file, then store the new hash with the old one and its expiry. It never creates a token for an agent that has none, so a rotation racing `agent stop` cannot leave a valid token behind. If the file cannot be written (on Windows the rename is retried a few times while an agent has the file open) the hash is not changed and the old token stays current.
 
-**Custom agents must read the token file.** `refresh` rotates by default. Agents pick the new token up without a restart only if they read the file (`AGENTCTL_AGENT_TOKEN_FILE`, or `control-token` in `AGENTCTL_CREDENTIALS_DIR`) on every request. `agentctl heartbeat/inbox/reply`, the managed-agent supervisor and the chat examples do. A client that only reads `AGENTCTL_AGENT_TOKEN` keeps the token it started with and is rejected once the grace period ends (`heartbeat --every` then exits on `unauthorized`). `refresh` says so when it rotates; pass `agentctl refresh --no-rotate` to leave tokens alone. An empty or unreadable token file is an error: clients do not fall back to the environment copy, which is stale after a rotation. A stopped agent has no token, so `rotate-token` says so and `refresh` skips it. Docker agents get no token yet, so they are not rotated.
+**Custom agents must read the token file.** `refresh` rotates by default. Agents pick the new token up without a restart only if they read the file (`AGENTCTL_AGENT_TOKEN_FILE`, or `control-token` in `AGENTCTL_CREDENTIALS_DIR`) on every request. `agentctl heartbeat/inbox/reply`, the managed-agent supervisor and the chat examples do. A client that only reads `AGENTCTL_AGENT_TOKEN` keeps the token it started with and is rejected once the grace period ends (`heartbeat --every` then exits on `unauthorized`). `refresh` says so when it rotates; pass `agentctl refresh --no-rotate` to leave tokens alone. An empty or unreadable token file is an error: clients do not fall back to the environment copy, which is stale after a rotation. A stopped agent has no token, so `rotate-token` says so and `refresh` skips it. Docker agents get a token (and so rotation) when the network listener is on: see [remote agents](remote-agents.md).
 
 Format note: `control-tokens.json` now has a `version` field (2). Binaries from before rotation cannot read it and would start the file over, which revokes every token, so upgrade every `agentctl` on the machine together. This binary refuses to load a file with a newer version instead of overwriting it.
 
@@ -107,5 +107,5 @@ Open episodes are kept in `.agentctl/silence.json`. The file is written with the
 
 ## Limits and follow-ups
 
-- Docker agents get no control variables yet. A container cannot reach a host Unix socket without a bind mount that breaks when `serve` restarts (and does not work on Docker Desktop), and a TCP listener needs TLS. Planned: TCP with TLS for Docker and remote agents.
+- Docker agents get control variables only when the opt-in TLS listener is configured (`control.listen`); a container cannot reach the host Unix socket. See [remote agents](remote-agents.md). Remote machines (enrolment with one-time join tokens) are Phase 3 part 3.
 - Chat shares this server and its limits; see [chat](chat.md).

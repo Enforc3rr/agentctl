@@ -62,6 +62,7 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
     - [`agentctl secret remove`](agentctl_secret_remove.md) Delete a secret
     - [`agentctl secret set`](agentctl_secret_set.md) Store a secret read from stdin (or typed at a hidden prompt)
   - [`agentctl serve`](agentctl_serve.md) Run the control server that agents clock in to
+    - [`agentctl serve ca`](agentctl_serve_ca.md) Print the CA certificate and fingerprint that remote clients pin
   - [`agentctl sync`](agentctl_sync.md) Re-apply bindings so the cloud matches each role's current spec
   - [`agentctl team`](agentctl_team.md) Manage who can decrypt the workspace state
     - [`agentctl team add`](agentctl_team_add.md) Add a member and re-encrypt the state to them

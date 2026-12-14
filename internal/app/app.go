@@ -35,7 +35,10 @@ type App struct {
 	Clock func() time.Time // injectable clock for tokens and silence; nil means time.Now
 	// ServeStart is when `agentctl serve` started (zero elsewhere); silence is
 	// measured from no earlier than this.
-	ServeStart   time.Time
+	ServeStart time.Time
+	// Notice, if set, receives advice worth showing once (a hint, not a
+	// warning). The CLI prints it on stderr; the TUI leaves it unset.
+	Notice       func(string)
 	silenceRetry time.Time // CheckSilence does nothing before this
 
 	mu      sync.Mutex
@@ -1084,7 +1087,7 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 		return "", err
 	}
 	for name, content := range is.Files {
-		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." || name == "credentials.env" || name == control.TokenFile {
+		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." || name == "credentials.env" || name == control.TokenFile || name == control.CAFile {
 			return "", fmt.Errorf("module returned unsafe file name %q", name)
 		}
 		if err := writeAtomic(filepath.Join(credDir, name), []byte(content), fileMode); err != nil {
@@ -1099,7 +1102,7 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 			return "", err
 		}
 		for _, e := range ents {
-			if _, keep := is.Files[e.Name()]; keep || e.Name() == "credentials.env" || e.Name() == control.TokenFile {
+			if _, keep := is.Files[e.Name()]; keep || e.Name() == "credentials.env" || e.Name() == control.TokenFile || e.Name() == control.CAFile {
 				continue
 			}
 			if err := os.RemoveAll(filepath.Join(credDir, e.Name())); err != nil {
@@ -1181,7 +1184,8 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 			return nil, err
 		}
 	}
-	handle, err := rt.Start(runtime.Spec{Agent: startAg, AgentDir: agentDir, Env: env})
+	handle, err := rt.Start(runtime.Spec{Agent: startAg, AgentDir: agentDir, Env: env,
+		HostGateway: strings.HasPrefix(env["AGENTCTL_CONTROL_URL"], "tls://"+dockerHost+":")})
 	if err != nil {
 		a.revokeControl(ag.ID)
 		_ = os.Remove(filepath.Join(agentDir, "credentials", control.TokenFile))

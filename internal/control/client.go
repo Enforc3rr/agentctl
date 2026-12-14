@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"time"
 )
 
@@ -17,7 +16,7 @@ var ErrRejected = errors.New("rejected by agentctl serve")
 // ErrUnauthorized is the server's answer to an unknown or revoked token.
 var ErrUnauthorized = errors.New("unauthorized")
 
-// Send sends one request over the socket in rawURL and returns the response.
+// Send sends one request to the control URL (unix:// or tls://) and returns the response.
 // The token is never included in errors.
 func Send(rawURL, token string, req Request, timeout time.Duration) error {
 	req.Token = token
@@ -31,14 +30,13 @@ func Send(rawURL, token string, req Request, timeout time.Duration) error {
 // wrapping ErrRejected.
 func Do(ctx context.Context, rawURL string, req Request, timeout time.Duration) (Response, error) {
 	var resp Response
-	sock, err := SocketFromURL(rawURL)
+	ep, err := ParseURL(rawURL)
 	if err != nil {
 		return resp, err
 	}
-	d := net.Dialer{Timeout: timeout}
-	c, err := d.DialContext(ctx, "unix", sock)
+	c, err := dial(ctx, ep, timeout, PinFromEnv)
 	if err != nil {
-		return resp, fmt.Errorf("cannot reach agentctl serve at %s (is `agentctl serve` running?): %w", sock, err)
+		return resp, err
 	}
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })

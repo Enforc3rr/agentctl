@@ -18,7 +18,9 @@ const (
 	MaxLine     = 64 << 10
 	readTimeout = 10 * time.Second // default deadline once a connection has sent a valid request
 	preAuth     = 2 * time.Second  // deadline before the first valid request
-	maxConns    = 64
+	// restrictedPreAuth is the deadline for a source that is blocked.
+	restrictedPreAuth = time.Second
+	maxConns          = 64
 	// Held (long-poll) requests: an agent holds at most one (a new one
 	// replaces the old, so a restarted agent is not locked out by its own
 	// dead poll), agents together at most maxAgentPolls, and the operator has
@@ -96,11 +98,25 @@ type Server struct {
 	// Lock, if set, is taken in Listen and held until Serve returns, so only
 	// one server runs at a time. It must not wait: return an error if taken.
 	Lock func() (func(), error)
+	// Remote, if set, is a second listener (the TLS one) that serves only
+	// agent requests: operator requests are refused on it, and failed
+	// authentication is throttled per remote IP. Serve closes it.
+	Remote net.Listener
+	// Logf, if set, receives one summary line when an IP is blocked. It never
+	// gets tokens or request contents.
+	Logf func(format string, args ...any)
+	// Now is the clock of the throttle (for tests).
+	Now func() time.Time
+	// Limits of the network listener; zero means the defaults (maxRemoteConns,
+	// maxPreAuthPerIP) and the package pre-auth deadline. For tests.
+	MaxRemoteConns, MaxPreAuthPerIP int
+	PreAuth                         time.Duration
 
-	chat   *Chat
-	opHash string
-	ctx    context.Context
-	polls  pollSlots
+	throttle *authThrottle
+	chat     *Chat
+	opHash   string
+	ctx      context.Context
+	polls    pollSlots
 
 	mu     sync.Mutex
 	conns  map[net.Conn]struct{}
@@ -205,11 +221,15 @@ func (s *Server) removeSocket() {
 	}
 }
 
-// Serve accepts connections until ctx ends, then closes the listener and every
-// open connection and removes the socket.
+// Serve accepts connections until ctx ends, then closes the listener (and
+// Remote) and every open connection and removes the socket.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	s.conns = map[net.Conn]struct{}{}
 	s.ctx = ctx
+	s.throttle = newThrottle(s.Now)
+	if s.MaxPreAuthPerIP > 0 {
+		s.throttle.maxPreAuth = s.MaxPreAuthPerIP
+	}
 	var wg sync.WaitGroup
 	defer func() {
 		s.removeSocket()
@@ -220,6 +240,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	go func() {
 		<-ctx.Done()
 		ln.Close()
+		if s.Remote != nil {
+			s.Remote.Close()
+		}
 		s.mu.Lock()
 		for c := range s.conns {
 			c.Close()
@@ -227,14 +250,48 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		s.mu.Unlock()
 	}()
 	sem := make(chan struct{}, maxConns)
+	if s.Remote != nil {
+		// The network listener has its own cap: nobody on the network can
+		// use up the slots of local agents and the operator.
+		n := maxRemoteConns
+		if s.MaxRemoteConns > 0 {
+			n = s.MaxRemoteConns
+		}
+		rsem := make(chan struct{}, n)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			s.accept(ctx, s.Remote, true, rsem, &wg)
+		}()
+		go func() { // drop forgotten sources on a timer, not on the accept path
+			defer wg.Done()
+			t := time.NewTicker(pruneEvery)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					s.throttle.prune()
+				}
+			}
+		}()
+	}
+	s.accept(ctx, ln, false, sem, &wg)
+	wg.Wait()
+	return nil
+}
+
+// accept runs one accept loop until ctx ends. remote marks the network
+// listener.
+func (s *Server) accept(ctx context.Context, ln net.Listener, remote bool, sem chan struct{}, wg *sync.WaitGroup) {
 	backoff := time.Duration(0)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				ln.Close()
-				wg.Wait()
-				return nil
+				return
 			}
 			// A temporary error (too many open files, an aborted connection)
 			// must not end the server: back off and keep accepting.
@@ -250,10 +307,25 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			continue
 		}
 		backoff = 0
+		var ip string
+		var restricted bool
+		if remote {
+			ip = remoteIP(c)
+			var ok bool
+			if ok, restricted = s.throttle.begin(ip); !ok {
+				c.Close() // too many unauthenticated connections from this source
+				continue
+			}
+		}
 		select {
 		case sem <- struct{}{}:
 		default:
 			// At the cap: say so and hang up at once; never block accepting.
+			if remote {
+				s.throttle.release(ip)
+				c.Close() // a TLS client could not read it anyway, and the handshake would block
+				continue
+			}
 			_ = c.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
 			_ = json.NewEncoder(c).Encode(Response{Error: "server busy"})
 			go drainClose(c)
@@ -269,7 +341,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			s.handle(c)
+			s.handle(c, remote, restricted, ip)
 			s.mu.Lock()
 			delete(s.conns, c)
 			s.mu.Unlock()
@@ -284,17 +356,34 @@ func (s *Server) timeout() time.Duration {
 	return readTimeout
 }
 
-func (s *Server) handle(c net.Conn) {
+func (s *Server) handle(c net.Conn, remote, restricted bool, ip string) {
 	defer c.Close()
+	// A network connection holds a pre-auth slot of its source until it
+	// authenticates or ends.
+	pending := remote
+	settle := func() {
+		if pending {
+			pending = false
+			s.throttle.release(ip)
+		}
+	}
+	defer settle()
 	defer func() { _ = recover() }() // one bad connection must not take the daemon down
 	br := bufio.NewReaderSize(c, 4096)
 	enc := json.NewEncoder(c)
 	enc.SetEscapeHTML(false)
 	authed := false
+	pre := preAuth
+	if s.PreAuth > 0 {
+		pre = s.PreAuth
+	}
+	if restricted && pre > restrictedPreAuth {
+		pre = restrictedPreAuth // a blocked source gets one short try
+	}
 	for {
 		d := s.timeout()
-		if !authed && d > preAuth {
-			d = preAuth
+		if !authed && d > pre {
+			d = pre
 		}
 		_ = c.SetReadDeadline(time.Now().Add(d))
 		line, err := readLine(br, MaxLine)
@@ -303,10 +392,13 @@ func (s *Server) handle(c net.Conn) {
 				_ = c.SetWriteDeadline(time.Now().Add(d))
 				_ = enc.Encode(Response{Error: "request too large"})
 			}
+			if remote && !authed {
+				s.noteFailure(ip) // failed handshake, pre-auth timeout or hang-up before authenticating
+			}
 			return // EOF, timeout or oversized: drop the connection
 		}
 		_ = c.SetWriteDeadline(time.Now().Add(d))
-		p := s.prepare(line)
+		p := s.prepare(line, remote)
 		resp, ok := p.resp, p.ok
 		if p.call != nil {
 			resp = s.run(c, p, d)
@@ -316,9 +408,13 @@ func (s *Server) handle(c net.Conn) {
 			return
 		}
 		if !ok {
+			if remote {
+				s.noteFailure(ip)
+			}
 			return // failed authentication: hang up
 		}
 		authed = true
+		settle()
 	}
 }
 
@@ -419,7 +515,7 @@ type prepared struct {
 func isLong(typ string) bool { return typ == "recv" || typ == "chat.history" }
 
 // prepare authenticates one line.
-func (s *Server) prepare(line []byte) prepared {
+func (s *Server) prepare(line []byte, remote bool) prepared {
 	var req Request
 	if err := json.Unmarshal(line, &req); err != nil {
 		return prepared{resp: Response{Error: "invalid JSON"}}
@@ -433,6 +529,10 @@ func (s *Server) prepare(line []byte) prepared {
 	// Operator requests carry the operator token and agent requests an agent
 	// token; neither is accepted for the other's methods.
 	if oh := s.OpHandlers[req.Type]; oh != nil {
+		if remote {
+			// The operator stays on the local socket.
+			return prepared{resp: Response{Error: "operator requests are not served on the network listener"}}
+		}
 		if !s.operatorOK(req.Operator) {
 			return prepared{resp: Response{Error: ErrUnauthorized.Error()}}
 		}
@@ -447,6 +547,14 @@ func (s *Server) prepare(line []byte) prepared {
 		return prepared{resp: Response{Error: "unknown request type"}, agent: id, ok: true}
 	}
 	return prepared{call: func(ctx context.Context) Response { req.Ctx = ctx; return h(id, &req) }, long: long, wait: wait, agent: id, ok: true}
+}
+
+// noteFailure counts a failed authentication from c's IP and logs one line
+// when that starts a block.
+func (s *Server) noteFailure(ip string) {
+	if s.throttle.fail(ip) && s.Logf != nil {
+		s.Logf("agentctl serve: blocking %s for %s after %d failed authentications", ip, blockFor, maxFails)
+	}
 }
 
 var errTooLong = errors.New("line too long")

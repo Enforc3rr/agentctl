@@ -119,6 +119,7 @@ func openApp(cmd *cobra.Command) (*app.App, error) {
 		return nil, err
 	}
 	a.WS.OnWarn = func(m string) { fmt.Fprintln(cmd.ErrOrStderr(), m) }
+	a.Notice = func(m string) { fmt.Fprintln(cmd.ErrOrStderr(), m) }
 	return a, nil
 }
 
