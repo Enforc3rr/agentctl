@@ -93,6 +93,8 @@ Review of the pushed PR:
 - A modal opened by an option of another modal (the pickers) was closed again by the key handler; `onKey` now closes only the modal that handled the key.
 - **CLI `team add` and `team remove` restored to main's behaviour and text.** `TeamAdd` no longer trims or checks the name (the key check stays in the CLI, before opening the workspace, as on main); the "note: you are removing yourself; you will lose access after this." line prints before the removal again. The stricter key check lives only in the TUI form.
 
+- **Windows CI: `TestPluginInfosAndTrustHash` found no plugin.** The test wrote `agentctl-module-demo`; on Windows `module.Discover` only accepts `agentctl-module-NAME.exe` (`pluginName`), so `PluginInfos` was right and the test wrong. The test now names the file `.exe` on Windows (it is only hashed, never run). The other plugin tests skip on Windows because their fake plugins are shell scripts; this one needs no shell, so it runs there.
+
 ## Verification
 
 See the final report of the PR; gates run: gofmt, go vet for linux/windows/darwin, `go test -race ./...` twice, codemap, lint, reference.

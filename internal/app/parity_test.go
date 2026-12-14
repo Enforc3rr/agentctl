@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -136,7 +137,12 @@ func TestPluginInfosAndTrustHash(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// Discovery only hashes the file, it never runs it; on Windows a plugin
+	// must be named *.exe (the other plugin tests skip there: they need sh).
 	p := dir + "/agentctl-module-demo"
+	if runtime.GOOS == "windows" {
+		p += ".exe"
+	}
 	if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
