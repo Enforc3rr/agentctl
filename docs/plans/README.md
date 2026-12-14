@@ -38,4 +38,4 @@ Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a
 | [#21](https://github.com/Enforc3rr/agentctl/pull/21) | [opt-in TLS network listener for `agentctl serve`](0021-network-listener.md) | merged (2026-12-14) |
 | [#22](https://github.com/Enforc3rr/agentctl/pull/22) | [managed agents in Docker](0022-managed-agents-in-docker.md) | merged (2026-12-14) |
 | [#23](https://github.com/Enforc3rr/agentctl/pull/23) | [Remote agent enrolment with one-time join tokens](0023-remote-enrolment.md) | merged (2026-12-14) |
-| [#24](https://github.com/Enforc3rr/agentctl/pull/24) | [TUI foundation: screen registry, first-run wizard, built-in serve](0024-tui-foundation.md) | in progress |
+| [#24](https://github.com/Enforc3rr/agentctl/pull/24) | [TUI foundation: screen registry, first-run wizard, built-in serve](0024-tui-foundation.md) | merged (2026-12-14) |

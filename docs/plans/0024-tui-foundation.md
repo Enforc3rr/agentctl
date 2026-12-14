@@ -1,7 +1,7 @@
 # 0024: TUI foundation: screen registry, first-run wizard, built-in serve
 
 - **PR:** #24 (branch `tui-foundation`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-14)
 - **Area:** `internal/tui`, `internal/app` (new `serve.go`), `internal/workspace` (config), `internal/cli` (root, serve, config), `docs/tui.md`, `docs/for-agents.md`
 
 ## Goal
