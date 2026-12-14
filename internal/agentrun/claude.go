@@ -179,12 +179,19 @@ const maxClaudeDiag = 64 << 10
 // events (text_delta pieces go to st), the last line is the "result" with
 // the final text and the session id. Lines of sub-agents (parent_tool_use_id
 // set) are not the reply and are skipped. Other lines (system, assistant,
-// user) are kept, up to a bound, in diag. When a new API message starts
+// user) are not: diag, which is searched for a lost session, holds only
+// claude's own lines (system, error results, non-JSON). When a new API message starts
 // after text was already shown (a tool ran in between), the streamed text
 // starts over, because the result is only the last message.
 func parseClaudeStream(r io.Reader, st *Streamer, diag *bytes.Buffer) (cs claudeStream) {
 	var initID string
 	gotResult, shown, newMsg := false, false, false
+	keep := func(line []byte) {
+		if diag.Len() < maxClaudeDiag {
+			diag.Write(line)
+			diag.WriteByte('\n')
+		}
+	}
 	err := readLines(r, 16<<20, func(line []byte) {
 		line = bytes.TrimSpace(line)
 		var ev struct {
@@ -201,10 +208,7 @@ func parseClaudeStream(r io.Reader, st *Streamer, diag *bytes.Buffer) (cs claude
 			} `json:"event"`
 		}
 		if json.Unmarshal(line, &ev) != nil {
-			if diag.Len() < maxClaudeDiag {
-				diag.Write(line)
-				diag.WriteByte('\n')
-			}
+			keep(line) // not JSON: claude's own words
 			return
 		}
 		switch ev.Type {
@@ -229,15 +233,19 @@ func parseClaudeStream(r io.Reader, st *Streamer, diag *bytes.Buffer) (cs claude
 			if ev.Subtype == "init" && ev.SessionID != "" {
 				initID = ev.SessionID
 			}
+			keep(line)
 		case "result":
 			if json.Unmarshal(line, &cs.res) == nil {
 				gotResult = true
+				// Only an error result is claude speaking about itself; a
+				// success result is the model's text.
+				if cs.res.IsError {
+					keep(line)
+				}
 			}
 		}
-		if diag.Len() < maxClaudeDiag {
-			diag.Write(line)
-			diag.WriteByte('\n')
-		}
+		// assistant and user lines carry the model's text and tool output
+		// (file contents): never part of the diagnostics.
 	})
 	switch {
 	case err != nil:

@@ -147,10 +147,13 @@ func formatMessage(agent string, m control.Message) string {
 
 func chatLive(ctx context.Context, cmd *cobra.Command, a *app.App, agent string, wait time.Duration) error {
 	out := cmd.OutOrStdout()
+	live := !g.json && writerIsTTY(out)
+	lp := &livePrinter{out: out, indent: "    ", head: func() string { return time.Now().Format("15:04") + "  " + agent + ": " }}
 	var mu sync.Mutex
 	say := func(format string, args ...any) {
 		mu.Lock()
 		defer mu.Unlock()
+		lp.breakLine() // do not print into the middle of a reply being written
 		fmt.Fprintf(out, format+"\n", args...)
 	}
 	hist, err := a.ChatCall(ctx, control.Request{Type: "chat.history", Agent: agent}, 0)
@@ -165,8 +168,6 @@ func chatLive(ctx context.Context, cmd *cobra.Command, a *app.App, agent string,
 		}
 	}
 	say("-- chatting with %s; type a message and press enter, Ctrl-D to leave --", agent)
-	live := !g.json && writerIsTTY(out)
-	lp := &livePrinter{out: out, indent: "    ", head: func() string { return time.Now().Format("15:04") + "  " + agent + ": " }}
 	var sid string
 	var sseq int
 
@@ -489,12 +490,23 @@ func replyStream(in io.Reader, url, tok string) error {
 		}
 	}
 	st.Close() // the final message must come after the last delta
+	final := func(text string) error {
+		return control.Send(url, tok, control.Request{Type: "send", Text: text, Stream: st.ID()}, 5*time.Second)
+	}
+	// The final message is always sent once something was shown, so a
+	// stream never lingers until it expires.
 	if rerr != nil {
+		if t := control.CleanText(all.String()); t != "" {
+			_ = final(agentrun.Truncate(t, agentrun.Limit) + "\n[interrupted: reading input failed]")
+		}
 		return rerr
 	}
 	text, err := checkText(all.String())
 	if err != nil {
+		if t := control.CleanText(all.String()); t != "" && errors.Is(err, control.ErrTooLong) {
+			_ = final(agentrun.Truncate(t, agentrun.Limit)) // what was shown, cut, instead of nothing
+		}
 		return err
 	}
-	return control.Send(url, tok, control.Request{Type: "send", Text: text, Stream: st.ID()}, 5*time.Second)
+	return final(text)
 }

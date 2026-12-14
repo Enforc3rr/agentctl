@@ -1,6 +1,8 @@
 package control
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,16 +112,7 @@ func TestStreamBoundsAndExpiry(t *testing.T) {
 	if c.Stream("ag_a") != nil {
 		t.Fatal("not dropped after the TTL")
 	}
-	// expired streams of idle agents are swept by other agents' deltas
-	_ = c.Delta("ag_b", "s", "x", false)
-	now = now.Add(StreamTTL + time.Second)
 	_ = c.Delta("ag_c", "s", "y", false)
-	c.mu.Lock()
-	n := len(c.streams)
-	c.mu.Unlock()
-	if n != 1 {
-		t.Fatalf("%d streams held, want 1", n)
-	}
 	// deleting the agent drops its stream
 	_ = c.Remove("ag_c")
 	if c.Stream("ag_c") != nil {
@@ -148,5 +141,83 @@ func TestStreamDoesNotUsePollSlots(t *testing.T) {
 	}
 	if r, err := e.operator(Request{Type: "chat.history", Agent: "alpha", Live: true, Wait: "50ms", Stream: "", Seq: 0}); err != nil || r.Stream == nil || len(r.Stream.Text) != 30 {
 		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+func TestStreamExpiryTimerWakesPollers(t *testing.T) {
+	old := StreamTTL
+	StreamTTL = 150 * time.Millisecond
+	defer func() { StreamTTL = old }()
+	e := newChatEnv(t)
+	_ = e.chat.Delta("ag_a", "s", "abc", false)
+	s := e.chat.Stream("ag_a")
+	start := time.Now()
+	r, err := e.operator(Request{Type: "chat.history", Agent: "alpha", Live: true, Stream: s.ID, Seq: s.Seq, Wait: "10s"})
+	if err != nil || r.Stream != nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("poll not woken by expiry: %+v %v after %v", r.Stream, err, time.Since(start))
+	}
+	e.chat.mu.Lock()
+	n := len(e.chat.streams)
+	e.chat.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d streams held after expiry", n)
+	}
+}
+
+func TestStreamFloodWakesAreCoalesced(t *testing.T) {
+	c := &Chat{Dir: filepath.Join(shortDir(t), "chat")}
+	var wakes int
+	// count wake-ups by polling the waiter channel the way Poll does
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cur := &LiveCursor{}
+		deadline := time.Now().Add(600 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			ctx, cancel := context.WithDeadline(context.Background(), deadline)
+			_, _, st, err := c.PollLive(ctx, "ag_a", "", "", time.Second, false, cur)
+			cancel()
+			if err != nil {
+				return
+			}
+			if st != nil {
+				cur = &LiveCursor{ID: st.ID, Seq: st.Seq}
+				wakes++
+			}
+		}
+	}()
+	end := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(end) {
+		_ = c.Delta("ag_a", "s", "x", false) // as fast as it can
+	}
+	<-done
+	if wakes > 8 {
+		t.Fatalf("%d wake-ups in 0.5 s of flooding, want about 10 a second at most", wakes)
+	}
+	if s := c.Stream("ag_a"); s == nil || len(s.Text) < 1000 {
+		t.Fatal("the flood's text was not applied")
+	}
+}
+
+func TestStreamLateDeltaOfAnEarlierStreamCannotReplaceTheCurrent(t *testing.T) {
+	c := &Chat{Dir: filepath.Join(shortDir(t), "chat")}
+	_ = c.Delta("ag_a", "A", "first", false)
+	_, _ = c.AppendStream("ag_a", FromAgent, "first done", "A")
+	_ = c.Delta("ag_a", "B", "second", false)
+	_ = c.Delta("ag_a", "A", "LATE", false) // arrives after B began
+	if s := c.Stream("ag_a"); s == nil || s.ID != "B" || s.Text != "second" {
+		t.Fatalf("stream = %+v", s)
+	}
+	// the set is bounded: only the last few ended ids are remembered
+	for i := 0; i < 20; i++ {
+		id := fmt.Sprintf("x%d", i)
+		_ = c.Delta("ag_a", id, "t", false)
+		_, _ = c.AppendStream("ag_a", FromAgent, "done", id)
+	}
+	c.mu.Lock()
+	n := len(c.ended["ag_a"])
+	c.mu.Unlock()
+	if n > endedKeep {
+		t.Fatalf("%d ended ids kept", n)
 	}
 }

@@ -9,7 +9,15 @@ import (
 
 // StreamTTL is how long an in-progress reply may go without an update before
 // the server drops it.
-const StreamTTL = 2 * time.Minute
+var StreamTTL = 2 * time.Minute
+
+// WakeEvery is the least time between two wake-ups of the pollers of one
+// agent caused by deltas: a flood of deltas is applied (the text is bounded)
+// but readers hear of it about 10 times a second at most.
+var WakeEvery = 100 * time.Millisecond
+
+// endedKeep is how many ended stream ids are remembered per agent.
+const endedKeep = 8
 
 // StreamInfo is the reply an agent is writing right now: the text so far.
 // Seq grows with every update, so a long poll can tell whether the caller has
@@ -26,6 +34,11 @@ type stream struct {
 	seq     int
 	text    string
 	updated time.Time
+	// lastWake and wakeTimer coalesce the wake-ups; expiry is the timer that
+	// drops the stream when it goes quiet.
+	lastWake  time.Time
+	wakeTimer *time.Timer
+	expiry    *time.Timer
 }
 
 // cleanChunk is CleanText without the trim: a delta may begin or end with
@@ -67,15 +80,19 @@ func (c *Chat) Delta(agent, id, text string, reset bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	c.sweep(now)
-	if c.ended[agent] == id {
-		return nil
+	for _, e := range c.ended[agent] {
+		if e == id {
+			return nil
+		}
 	}
 	if c.streams == nil {
 		c.streams = map[string]*stream{}
 	}
 	s := c.streams[agent]
 	if s == nil || s.id != id {
+		if s != nil {
+			s.stop()
+		}
 		s = &stream{id: id}
 		c.streams[agent] = s
 	}
@@ -94,19 +111,77 @@ func (c *Chat) Delta(agent, id, text string, reset bool) error {
 	}
 	s.seq++
 	s.updated = now
-	c.wake(agent)
+	c.armExpiry(agent, s)
+	if d := WakeEvery - now.Sub(s.lastWake); d <= 0 {
+		s.lastWake = now
+		c.wake(agent)
+	} else if s.wakeTimer == nil {
+		s.wakeTimer = time.AfterFunc(d, func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.streams[agent] == s {
+				s.wakeTimer = nil
+				s.lastWake = c.now()
+				c.wake(agent)
+			}
+		})
+	}
 	return nil
+}
+
+func (s *stream) stop() {
+	if s.wakeTimer != nil {
+		s.wakeTimer.Stop()
+		s.wakeTimer = nil
+	}
+	if s.expiry != nil {
+		s.expiry.Stop()
+		s.expiry = nil
+	}
+}
+
+// armExpiry (re)starts the timer that drops a stream with no update for
+// StreamTTL and wakes its pollers, so no sweep runs on the delta path.
+// c.mu must be held.
+func (c *Chat) armExpiry(agent string, s *stream) {
+	if s.expiry != nil {
+		s.expiry.Reset(StreamTTL)
+		return
+	}
+	s.expiry = time.AfterFunc(StreamTTL, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.streams[agent] != s {
+			return
+		}
+		if left := StreamTTL - c.now().Sub(s.updated); left > 0 {
+			s.expiry.Reset(left)
+			return
+		}
+		s.stop()
+		delete(c.streams, agent)
+		c.wake(agent)
+	})
 }
 
 func utf8RuneStart(s string) bool { return s == "" || (s[0]&0xC0) != 0x80 }
 
-// sweep drops expired streams. c.mu must be held.
-func (c *Chat) sweep(now time.Time) {
-	for a, s := range c.streams {
-		if now.Sub(s.updated) > StreamTTL {
-			delete(c.streams, a)
+// markEnded remembers a finished stream id (the last endedKeep per agent).
+func (c *Chat) markEnded(agent, id string) {
+	if c.ended == nil {
+		c.ended = map[string][]string{}
+	}
+	l := c.ended[agent]
+	for _, e := range l {
+		if e == id {
+			return
 		}
 	}
+	l = append(l, id)
+	if len(l) > endedKeep {
+		l = l[len(l)-endedKeep:]
+	}
+	c.ended[agent] = l
 }
 
 // endStream drops the agent's stream (its final message arrived) and
@@ -114,16 +189,12 @@ func (c *Chat) sweep(now time.Time) {
 func (c *Chat) endStream(agent, id string) {
 	s := c.streams[agent]
 	if s != nil {
-		if id == "" {
-			id = s.id
-		}
+		s.stop()
+		c.markEnded(agent, s.id)
 		delete(c.streams, agent)
 	}
 	if id != "" {
-		if c.ended == nil {
-			c.ended = map[string]string{}
-		}
-		c.ended[agent] = id
+		c.markEnded(agent, id)
 	}
 }
 
@@ -135,8 +206,12 @@ func (c *Chat) Stream(agent string) *StreamInfo {
 }
 
 func (c *Chat) streamLocked(agent string) *StreamInfo {
-	c.sweep(c.now())
 	s := c.streams[agent]
+	if s != nil && c.now().Sub(s.updated) > StreamTTL { // the timer is only a wake-up
+		s.stop()
+		delete(c.streams, agent)
+		s = nil
+	}
 	if s == nil || s.text == "" {
 		return nil
 	}

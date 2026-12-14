@@ -101,7 +101,7 @@ type Chat struct {
 	convs   map[string]*conv
 	waiters map[string]chan struct{} // closed (and replaced) on every append or delta
 	streams map[string]*stream       // in-progress replies, memory only
-	ended   map[string]string        // the last stream id that ended, per agent
+	ended   map[string][]string      // the last few stream ids that ended, per agent
 }
 
 // conv is the in-memory state of one conversation.
@@ -454,6 +454,9 @@ func (c *Chat) Remove(agent string) error {
 	}
 	defer unlock()
 	delete(c.convs, agent)
+	if st := c.streams[agent]; st != nil {
+		st.stop()
+	}
 	delete(c.streams, agent)
 	delete(c.ended, agent)
 	for _, f := range []string{p, markPath(p), strings.TrimSuffix(p, ".jsonl") + ".1.jsonl"} {

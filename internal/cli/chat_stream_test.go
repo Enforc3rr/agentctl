@@ -70,7 +70,19 @@ func TestLivePrinter(t *testing.T) {
 	if p.finish("x") || b.String() != "" {
 		t.Fatalf("nothing shown: %q", b.String())
 	}
+	// another message printed mid-reply: the line is broken and the reply goes on below it
+	b.Reset()
+	p.update("part one")
+	p.breakLine()
+	p.update("part one and two")
+	if b.String() != "alpha: part one\n   and two" && b.String() != "alpha: part one\n   "+" and two" {
+		t.Fatalf("broken line = %q", b.String())
+	}
+	if !p.finish("part one and two!") || !strings.HasSuffix(b.String(), "!\n") {
+		t.Fatalf("after break = %q", b.String())
+	}
 	// an aborted reply (expired) ends its line
+	b.Reset()
 	p.update("lost")
 	p.abort()
 	if !strings.HasSuffix(b.String(), "lost\n") {
@@ -173,7 +185,7 @@ func TestChatInteractiveShowsTheReplyGrowing(t *testing.T) {
 		m, _ := r.chat.After(r.id, "", control.FromAgent)
 		return len(m) == 1
 	})
-	time.Sleep(300 * time.Millisecond)
+	waitFor(t, "the line to be finished", func() bool { return strings.Contains(out.String(), "Line two\n") })
 	pw.Close()
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -202,10 +214,7 @@ func TestReplyStream(t *testing.T) {
 	_, _ = pw.Write(append([]byte("caf"), e[0]))
 	waitFor(t, "the first delta", func() bool { return r.chat.Stream(r.id) != nil })
 	_, _ = pw.Write(append(e[1:], []byte(" and more\n")...))
-	time.Sleep(400 * time.Millisecond)
-	if s := r.chat.Stream(r.id); s == nil || s.Text != "café and more\n" {
-		t.Fatalf("stream = %+v", s)
-	}
+	waitFor(t, "the rest of the text", func() bool { s := r.chat.Stream(r.id); return s != nil && s.Text == "café and more\n" })
 	if m, _ := r.chat.After(r.id, "", control.FromAgent); len(m) != 0 {
 		t.Fatal("stored before the end of input")
 	}
@@ -232,5 +241,49 @@ func TestReplyStream(t *testing.T) {
 	root.SetArgs([]string{"reply", "--stream"})
 	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Fatalf("empty: %v", err)
+	}
+}
+
+type failingReader struct{ first string }
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if f.first != "" {
+		n := copy(p, f.first)
+		f.first = f.first[n:]
+		return n, nil
+	}
+	return 0, io.ErrUnexpectedEOF
+}
+
+// Whatever happens to the input, a reply that was shown ends with a final message.
+func TestReplyStreamAlwaysEndsWithAFinalMessage(t *testing.T) {
+	r := chatSetup(t)
+	t.Setenv("AGENTCTL_CONTROL_URL", r.url)
+	t.Setenv("AGENTCTL_AGENT_TOKEN", r.agTok)
+	t.Setenv("AGENTCTL_CREDENTIALS_DIR", r.credit)
+	root := NewRoot()
+	root.SetOut(&bytes.Buffer{})
+	root.SetErr(&bytes.Buffer{})
+	root.SetIn(&failingReader{first: "half an answer"})
+	root.SetArgs([]string{"reply", "--stream"})
+	if err := root.Execute(); err == nil {
+		t.Fatal("a read error was not reported")
+	}
+	m, _ := r.chat.After(r.id, "", control.FromAgent)
+	if len(m) != 1 || !strings.HasPrefix(m[0].Text, "half an answer") || !strings.Contains(m[0].Text, "interrupted") || r.chat.Stream(r.id) != nil {
+		t.Fatalf("after a read error: %+v", m)
+	}
+	// over-long text: the shown text, cut, is the final message, and the error is reported
+	root = NewRoot()
+	root.SetOut(&bytes.Buffer{})
+	root.SetErr(&bytes.Buffer{})
+	root.SetIn(strings.NewReader(strings.Repeat("y", control.MaxText+10)))
+	root.SetArgs([]string{"reply", "--stream"})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("long input: %v", err)
+	}
+	m, _ = r.chat.After(r.id, "", control.FromAgent)
+	if len(m) != 2 || len(m[1].Text) > control.MaxText || r.chat.Stream(r.id) != nil {
+		t.Fatalf("after over-long input: %d messages", len(m))
 	}
 }

@@ -148,31 +148,38 @@ func readSSE(r io.Reader, fn func(event, data string) (done bool, err error)) er
 		event, data = "", nil
 		return fn(ev, d)
 	}
+	skipLF := false
 	for {
 		var line []byte
 		for {
-			frag, err := br.ReadSlice('\n')
-			line = append(line, frag...)
-			if len(line) > maxLine {
-				return fmt.Errorf("%w: an event line is too long", errStreamBroken)
+			c, err := br.ReadByte()
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					if len(line) > 0 { // a last line without its terminator
+						break
+					}
+					_, derr := dispatch()
+					return derr
+				}
+				return fmt.Errorf("%w: %v", errStreamBroken, err)
 			}
-			if err == nil {
-				break
-			}
-			if errors.Is(err, bufio.ErrBufferFull) {
+			if c == '\n' && skipLF {
+				skipLF = false
 				continue
 			}
-			if errors.Is(err, io.EOF) {
-				if len(line) > 0 { // a last line without its newline
-					break
-				}
-				done, err := dispatch()
-				_ = done
-				return err
+			skipLF = false
+			if c == '\r' {
+				skipLF = true // CR, LF and CR LF all end a line
+				break
 			}
-			return fmt.Errorf("%w: %v", errStreamBroken, err)
+			if c == '\n' {
+				break
+			}
+			if line = append(line, c); len(line) > maxLine {
+				return fmt.Errorf("%w: an event line is too long", errStreamBroken)
+			}
 		}
-		l := strings.TrimRight(string(line), "\r\n")
+		l := string(line)
 		switch {
 		case l == "":
 			if done, err := dispatch(); err != nil || done {
@@ -333,6 +340,7 @@ func parseOpenAISSE(r io.Reader, out *textOut) (answer, error) {
 		args     strings.Builder
 	}
 	calls := map[int]*call{}
+	lastSlot := 0
 	var text, refusal strings.Builder
 	finish := ""
 	complete := false
@@ -348,7 +356,7 @@ func parseOpenAISSE(r io.Reader, out *textOut) (answer, error) {
 					Content   *string `json:"content"`
 					Refusal   *string `json:"refusal"`
 					ToolCalls []struct {
-						Index    int    `json:"index"`
+						Index    *int   `json:"index"`
 						ID       string `json:"id"`
 						Function struct {
 							Name      string `json:"name"`
@@ -382,10 +390,29 @@ func parseOpenAISSE(r io.Reader, out *textOut) (answer, error) {
 			refusal.WriteString(*c.Delta.Refusal)
 		}
 		for _, tc := range c.Delta.ToolCalls {
-			cl := calls[tc.Index]
+			slot := lastSlot
+			switch {
+			case tc.Index != nil:
+				slot = *tc.Index
+			case tc.ID != "": // some compatible providers send no index: a new id is a new call
+				slot = -1
+				for i, x := range calls {
+					if x.id == tc.ID {
+						slot = i
+					}
+				}
+				if slot < 0 {
+					slot = len(calls)
+					for calls[slot] != nil {
+						slot++
+					}
+				}
+			}
+			lastSlot = slot
+			cl := calls[slot]
 			if cl == nil {
 				cl = &call{}
-				calls[tc.Index] = cl
+				calls[slot] = cl
 			}
 			if cl.id == "" {
 				cl.id = tc.ID
@@ -420,7 +447,11 @@ func parseOpenAISSE(r io.Reader, out *textOut) (answer, error) {
 	sort.Ints(idx)
 	for _, i := range idx {
 		c := calls[i]
-		res.Calls = append(res.Calls, toolCall{ID: c.id, Name: c.name, Args: c.args.String()})
+		args := strings.TrimSpace(c.args.String())
+		if args == "" {
+			args = "{}" // a call without arguments, as Anthropic's is
+		}
+		res.Calls = append(res.Calls, toolCall{ID: c.id, Name: c.name, Args: args})
 	}
 	res.Cut = finish == "length"
 	switch {

@@ -129,6 +129,13 @@ func (s *Streamer) kick() {
 	}()
 }
 
+// idle reports that nothing is waiting to be sent (tests).
+func (s *Streamer) idle() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.busy && s.timer == nil && s.pending == "" && !s.reset
+}
+
 // Close stops streaming and waits for a delta in flight, so the final message
 // sent next cannot be overtaken by it. Text still waiting is dropped: the
 // final message has all of it.
@@ -181,6 +188,9 @@ func readLines(r io.Reader, max int, fn func(line []byte)) error {
 // deltaSender is the Streamer send function of the supervisor: chat.delta
 // requests on the agent's control socket.
 func (s *Supervisor) deltaSender() func(id, text string, reset bool) error {
+	if s.deltaFn != nil {
+		return s.deltaFn
+	}
 	return func(id, text string, reset bool) error {
 		return control.Send(s.url(), s.o.Token(), control.Request{Type: "chat.delta", Stream: id, Text: text, Reset: reset}, 3*time.Second)
 	}

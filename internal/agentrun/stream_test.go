@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,6 +48,18 @@ func newCollector(interval time.Duration) *collector {
 	return c
 }
 
+// settle waits until everything added has been delivered.
+func (c *collector) settle(t *testing.T) {
+	t.Helper()
+	for i := 0; i < 500; i++ {
+		if c.st.idle() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("the streamer did not go idle")
+}
+
 func (c *collector) got() string { c.mu.Lock(); defer c.mu.Unlock(); return c.text }
 
 func TestStreamerThrottle(t *testing.T) {
@@ -77,7 +91,9 @@ func TestStreamerThrottle(t *testing.T) {
 func TestStreamerFirstPieceGoesAtOnceAndFailureStops(t *testing.T) {
 	c := newCollector(time.Hour)
 	c.st.Add("hello")
-	time.Sleep(50 * time.Millisecond)
+	for i := 0; i < 500 && c.got() == ""; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if c.got() != "hello" {
 		t.Fatalf("first piece waited: %q", c.got())
 	}
@@ -98,13 +114,12 @@ func TestStreamerFirstPieceGoesAtOnceAndFailureStops(t *testing.T) {
 	f := newCollector(time.Millisecond)
 	f.fail = errors.New("down")
 	f.st.Add("a")
-	time.Sleep(30 * time.Millisecond)
+	f.st.Close() // waits for the failing send
 	f.mu.Lock()
 	f.fail = nil
 	f.mu.Unlock()
 	f.st.Add("b")
-	time.Sleep(30 * time.Millisecond)
-	f.st.Close()
+	f.st.Reset() // after a failure and a close: no panic, nothing sent
 	if len(f.sends) != 0 {
 		t.Fatalf("kept streaming after a failure: %v", f.sends)
 	}
@@ -116,7 +131,7 @@ func TestStreamerStopsAtTheCap(t *testing.T) {
 		c.st.Add(strings.Repeat("x", 5000))
 		time.Sleep(3 * time.Millisecond)
 	}
-	time.Sleep(20 * time.Millisecond)
+	c.settle(t)
 	c.st.Close()
 	if len(c.got()) > control.MaxText+5000 {
 		t.Fatalf("sent %d bytes", len(c.got()))
@@ -124,16 +139,38 @@ func TestStreamerStopsAtTheCap(t *testing.T) {
 }
 
 func TestReadSSE(t *testing.T) {
-	in := ": comment\r\nevent: a\r\ndata: one\r\n\r\ndata: x\ndata: y\n\nevent: z\n\ndata: last"
-	var got []string
-	err := readSSE(strings.NewReader(in), func(ev, d string) (bool, error) {
-		got = append(got, ev+"|"+d)
-		return false, nil
-	})
-	if err != nil || strings.Join(got, ";") != "a|one;|x\ny;|last" {
-		t.Fatalf("%v %v", got, err)
+	collect := func(in string) (string, error) {
+		var got []string
+		err := readSSE(strings.NewReader(in), func(ev, d string) (bool, error) {
+			got = append(got, ev+"|"+d)
+			return d == "[DONE]", nil
+		})
+		return strings.Join(got, ";"), err
+	}
+	for _, c := range []struct{ in, want string }{
+		{": comment\r\nevent: a\r\ndata: one\r\n\r\ndata: x\ndata: y\n\nevent: z\n\ndata: last", "a|one;|x\ny;|last"},
+		{"data: a\r\rdata: b\r\r", "|a;|b"}, // lone CR line endings
+		{"data: héllo 日本 🙂\n\n", "|héllo 日本 🙂"},
+		{"data: 1\n\ndata: [DONE]\n\ndata: never\n\n", "|1;|[DONE]"}, // stops at [DONE]
+	} {
+		if got, err := collect(c.in); err != nil || got != c.want {
+			t.Errorf("%q: got %q, %v; want %q", c.in, got, err, c.want)
+		}
+	}
+	// an over-long line is an error, not an allocation
+	if _, err := collect("data: " + strings.Repeat("x", 5<<20) + "\n\n"); !errors.Is(err, errStreamBroken) {
+		t.Fatalf("over-long line: %v", err)
+	}
+	// a read error ends the stream as broken
+	err := readSSE(io.MultiReader(strings.NewReader("data: a\n"), errReader{}), func(string, string) (bool, error) { return false, nil })
+	if !errors.Is(err, errStreamBroken) {
+		t.Fatalf("read error: %v", err)
 	}
 }
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, errors.New("boom") }
 
 // ---- fake SSE providers ----
 
@@ -168,7 +205,7 @@ func antTextStream(parts ...string) []string {
 func streamTurn(t *testing.T, d *testDriver, c *collector) (string, error) {
 	t.Helper()
 	reply, err := d.TurnStream(context.Background(), "go", c.st)
-	time.Sleep(30 * time.Millisecond) // text still waiting for its turn is dropped by Close
+	c.settle(t) // text still waiting for its turn is dropped by Close
 	c.st.Close()
 	return reply, err
 }
@@ -435,7 +472,7 @@ func TestClaudeStreamJSON(t *testing.T) {
 	}
 	c := newCollector(time.Millisecond)
 	reply, err := sd.TurnStream(context.Background(), "hi", c.st)
-	time.Sleep(30 * time.Millisecond)
+	c.settle(t)
 	c.st.Close()
 	if err != nil || reply != "All good." {
 		t.Fatalf("reply = %q %v", reply, err)
@@ -528,4 +565,100 @@ func TestSupervisorStreamsThenSendsTheFinalMessage(t *testing.T) {
 	if e.chat.Stream("ag_a") != nil {
 		t.Fatal("stream outlived the final message")
 	}
+}
+
+func TestBYOKOpenAIToolCallsWithoutIndexAndWithoutArguments(t *testing.T) {
+	api := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) {
+		if n == 1 {
+			sse(w,
+				oaiChunk(`{"tool_calls":[{"id":"c1","function":{"name":"list_dir","arguments":""}}]}`, ""),
+				oaiChunk(`{"tool_calls":[{"id":"c2","function":{"name":"read_file","arguments":"{\"path\":\"a.txt\"}"}}]}`, ""),
+				oaiChunk(`{}`, "tool_calls"), "data: [DONE]")
+			return
+		}
+		sse(w, oaiChunk(`{"content":"ok"}`, "stop"), "data: [DONE]")
+	})
+	d := newTestBYOK(t, openaiSpec(), api, nil)
+	_ = os.WriteFile(filepath.Join(d.work, "a.txt"), []byte("A"), 0o644)
+	if reply, err := streamTurn(t, d, newCollector(time.Millisecond)); err != nil || reply != "ok" {
+		t.Fatalf("%q %v", reply, err)
+	}
+	var calls []toolCall
+	for _, m := range d.hist {
+		calls = append(calls, m.Calls...)
+	}
+	if len(calls) != 2 || calls[0].ID != "c1" || calls[0].Args != "{}" || calls[1].ID != "c2" || calls[1].Args != `{"path":"a.txt"}` {
+		t.Fatalf("calls = %+v", calls)
+	}
+}
+
+// The lost-session check must read only claude's own words: a tool result
+// that happens to say "session not found" is not a reason to run the turn
+// (and its side effects) a second time.
+func TestClaudeStreamIgnoresToolOutputWhenLookingForALostSession(t *testing.T) {
+	logf := filepath.Join(t.TempDir(), "calls")
+	fakeCLI(t, "claude", `
+printf '%s\n' "$*" >> "$FAKE_LOG"
+cat >/dev/null
+cat <<'JSONL'
+{"type":"system","subtype":"init","session_id":"sess-1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{}}]},"session_id":"sess-1"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"error: session not found; conversation does not exist"}]},"session_id":"sess-1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"the session was not found, it is invalid"}]},"session_id":"sess-1"}
+{"type":"result","subtype":"error_max_turns","is_error":true,"result":"stopped","session_id":"sess-1"}
+JSONL
+exit 1
+`)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "session-id"), []byte("sess-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := New(Config{Kind: model.KindClaudeCode, Dir: dir, Workdir: dir, Env: append(os.Environ(), "FAKE_LOG="+logf)})
+	if _, err := d.(StreamDriver).TurnStream(context.Background(), "hi", newCollector(time.Millisecond).st); err == nil {
+		t.Fatal("expected the turn to fail")
+	}
+	if b, _ := os.ReadFile(logf); strings.Count(string(b), "\n") != 1 {
+		t.Fatalf("the turn was run again:\n%s", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "session-id")); strings.TrimSpace(string(b)) != "sess-1" {
+		t.Fatalf("session cleared: %q", b)
+	}
+}
+
+// A delta that cannot be delivered stops the streaming for the turn (also a
+// Reset after it) but the final message is still sent and stored.
+func TestSupervisorFinalMessageSurvivesFailedDeltas(t *testing.T) {
+	e := newEnv(t)
+	sup := NewSupervisor(Options{URL: e.url, Token: func() string { return e.tok }, Dir: t.TempDir(), Driver: failStreamDriver{},
+		Wait: 300 * time.Millisecond, Heartbeat: 50 * time.Millisecond})
+	var sends int32
+	sup.deltaFn = func(id, text string, reset bool) error {
+		atomic.AddInt32(&sends, 1)
+		return errors.New("delta refused")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = sup.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	e.say(t, "go")
+	if got := e.agentSays(t, 1); got != "final text" {
+		t.Fatalf("final = %q", got)
+	}
+	if e.chat.Stream("ag_a") != nil {
+		t.Fatal("stream left behind")
+	}
+	if n := atomic.LoadInt32(&sends); n > 1 {
+		t.Fatalf("%d deltas tried after the first failed", n)
+	}
+}
+
+type failStreamDriver struct{}
+
+func (failStreamDriver) Turn(context.Context, string) (string, error) { return "", nil }
+func (failStreamDriver) TurnStream(ctx context.Context, p string, st *Streamer) (string, error) {
+	st.Add("a")
+	st.Reset()
+	st.Add("b")
+	st.Reset()
+	return "final text", nil
 }

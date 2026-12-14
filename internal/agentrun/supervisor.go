@@ -64,6 +64,8 @@ type Supervisor struct {
 	failed bool // the control server is currently unreachable
 	wake   chan struct{}
 	urlFn  func() string // tests: where the server is right now
+	// deltaFn, if set, replaces the delivery of deltas (tests).
+	deltaFn func(id, text string, reset bool) error
 }
 
 // NewSupervisor returns a supervisor.
