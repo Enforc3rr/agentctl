@@ -5,9 +5,11 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
+	"filippo.io/age"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -49,18 +51,21 @@ type Model struct {
 	// this struct (see stateOf).
 	screenState map[screen]any
 
+	setup bool // the first-run wizard: no workspace yet (app is nil)
+
+	// built-in serve (serve.go)
+	serveAuto bool // start it when the program starts (Run sets it)
+	serveSt   app.ServeStatus
+	serveKnow bool
+	serveErr  string
+	handover  bool // on exit, keep serve running in the background
+
 	detail detailState
 	chat   chatState
 	roles  rolesState
 	cat    catalogState
 	audit  auditState
 	who    whoState
-}
-
-// Run starts the TUI on the terminal.
-func Run(a *app.App) error {
-	_, err := tea.NewProgram(New(a), tea.WithAltScreen()).Run()
-	return err
 }
 
 // New builds the model.
@@ -78,7 +83,16 @@ func New(a *app.App) *Model {
 }
 
 // Init loads the state and starts the refresh timer.
-func (m *Model) Init() tea.Cmd { return tea.Batch(loadCmd(m.app), tickCmd()) }
+func (m *Model) Init() tea.Cmd {
+	if m.setup {
+		return nil
+	}
+	cmds := []tea.Cmd{loadCmd(m.app), tickCmd()}
+	if m.serveAuto && m.app != nil {
+		cmds = append(cmds, serveStartCmd(m.app))
+	}
+	return tea.Batch(cmds...)
+}
 
 func (m *Model) setFlash(ok bool, format string, args ...any) {
 	m.flash = fmt.Sprintf(format, args...)
@@ -120,12 +134,36 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.spin, cmd = m.spin.Update(msg)
 		return m, cmd
 	case tickMsg:
-		return m, tea.Batch(loadCmd(m.app), tickCmd())
+		if m.app == nil {
+			return m, tickCmd()
+		}
+		return m, tea.Batch(loadCmd(m.app), tickCmd(), serveStatusCmd(m.app, m.serveAuto))
+	case warnMsg:
+		m.setFlash(false, "%s", string(msg))
+		return m, nil
+	case serveMsg:
+		m.serveSt, m.serveKnow = msg.st, true
+		if msg.err != nil {
+			m.serveErr = msg.err.Error()
+		} else if msg.st.Mode != "off" {
+			m.serveErr = ""
+		}
+		return m, nil
 	case stateMsg:
 		m.loadErr = msg.err
-		if msg.err == nil {
+		var nim *age.NoIdentityMatchError
+		if errors.As(msg.err, &nim) {
+			// Not a member of this workspace: say how to get added.
+			m.loadErr = nil
+			if m.screen != scrNotMember {
+				m.screen = scrNotMember
+			}
+		} else if msg.err == nil {
 			m.st = msg.st
 			m.act = msg.act
+			if m.screen == scrNotMember {
+				m.screen = scrAgents
+			}
 			m.clamp()
 			m.selectCreated()
 		}
@@ -177,7 +215,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if k.String() == "ctrl+c" {
-		return m, tea.Quit
+		return m.quit(true)
 	}
 	if m.modal != nil {
 		closed, cmd := m.modal.update(k)
@@ -203,8 +241,8 @@ func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.help = true
 			return m, nil
 		case "q":
-			if m.screen == scrAgents {
-				return m, tea.Quit
+			if r, ok := m.cur().(Rooted); m.screen == scrAgents || (ok && r.Root()) {
+				return m.quit(false)
 			}
 			m.screen = scrAgents
 			return m, nil
@@ -233,7 +271,14 @@ func (m *Model) View() string {
 		name, actor = m.app.WS.Config.Name, m.app.Actor()
 	}
 	crumb := m.cur().Title(m)
-	b.WriteString(trunc(titleStyle.Render("agentctl")+dimStyle.Render("  "+name+" · ")+m.crumbStyle().Render(crumb)+dimStyle.Render(" · "+actor), m.width) + "\n")
+	head := titleStyle.Render("agentctl") + dimStyle.Render("  "+name+" · ") + m.crumbStyle().Render(crumb) + dimStyle.Render(" · "+actor)
+	if m.setup {
+		head = titleStyle.Render("agentctl") + dimStyle.Render("  · ") + m.crumbStyle().Render(crumb)
+	}
+	if m.serveKnow && m.app != nil {
+		head += dimStyle.Render(" · ") + m.serveLine()
+	}
+	b.WriteString(trunc(head, m.width) + "\n")
 	switch {
 	case m.busy != "":
 		b.WriteString(m.spin.View() + " " + m.busy + "\n")

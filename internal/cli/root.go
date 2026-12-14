@@ -36,6 +36,10 @@ var g globals
 // TUIFunc starts the TUI; set by main to avoid an import cycle.
 var TUIFunc func(*app.App) error
 
+// TUISetupFunc starts the TUI's first-run wizard (no workspace, or no
+// identity for it); set by main.
+var TUISetupFunc func(app.SetupInfo) error
+
 // Execute runs the CLI.
 func Execute() int {
 	app.SetInterruptHold(true)
@@ -82,6 +86,14 @@ Run with no arguments in a terminal to open the interactive TUI.`,
 func runTUI(cmd *cobra.Command) error {
 	a, err := openApp(cmd)
 	if err != nil {
+		// In a terminal, a missing workspace or identity starts the wizard
+		// instead of an error. Without one the error stays as it was.
+		if wd, werr := os.Getwd(); werr == nil && isTTY() && TUISetupFunc != nil {
+			if info, ok := app.DetectSetup(err, wd); ok {
+				app.SetInterruptHold(false)
+				return TUISetupFunc(info)
+			}
+		}
 		return err
 	}
 	if TUIFunc == nil {
@@ -126,7 +138,8 @@ func openApp(cmd *cobra.Command) (*app.App, error) {
 
 // ---------- output helpers ----------
 
-func isTTY() bool {
+// isTTY reports whether stdin and stdout are terminals (a variable so tests can fake it).
+var isTTY = func() bool {
 	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 }
 

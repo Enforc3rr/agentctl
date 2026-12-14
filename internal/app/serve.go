@@ -36,8 +36,8 @@ type BuiltinServe struct {
 // StartBuiltinServe starts the control server in this process. It fails like
 // `agentctl serve` does when another one holds the lock. logf may be nil.
 func (a *App) StartBuiltinServe(logf func(format string, args ...any)) (*BuiltinServe, error) {
-	if a.builtin != nil {
-		return a.builtin, nil
+	if b := a.getBuiltin(); b != nil {
+		return b, nil
 	}
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -107,9 +107,28 @@ func (a *App) StartBuiltinServe(logf func(format string, args ...any)) (*Builtin
 		defer close(b.done)
 		_ = srv.Serve(ctx, ln)
 	}()
-	a.builtin = b
+	a.setBuiltin(b, nil)
 	return b, nil
 }
+
+func (a *App) getBuiltin() *BuiltinServe {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.builtin
+}
+
+// setBuiltin stores b; with b nil it clears the field if it still holds old.
+func (a *App) setBuiltin(b, old *BuiltinServe) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if b == nil && a.builtin != old {
+		return
+	}
+	a.builtin = b
+}
+
+// HasBuiltinServe reports whether this process runs the control server.
+func (a *App) HasBuiltinServe() bool { return a.getBuiltin() != nil }
 
 func (a *App) baseCtx() context.Context {
 	// The server must outlive a command's context: it ends with Stop.
@@ -129,9 +148,7 @@ func (b *BuiltinServe) Stop() {
 		b.cancel()
 		<-b.done
 		b.loop.Wait()
-		if b.a.builtin == b {
-			b.a.builtin = nil
-		}
+		b.a.setBuiltin(nil, b)
 	})
 }
 
@@ -145,7 +162,7 @@ type ServeStatus struct {
 // ServeState says whether a control server runs for this workspace. It
 // checks the serve lock and the socket the way serve's own start-up does.
 func (a *App) ServeState() ServeStatus {
-	if a.builtin != nil {
+	if a.getBuiltin() != nil {
 		return ServeStatus{Mode: "built-in", PID: os.Getpid()}
 	}
 	held := false
@@ -195,7 +212,7 @@ func (a *App) ServeLockWait(wait time.Duration) func() (func(), error) {
 // answers. If the detached one dies at once the built-in server keeps
 // running and an error is returned.
 func (a *App) HandOver(exe string) error {
-	b := a.builtin
+	b := a.getBuiltin()
 	if b == nil {
 		return errors.New("no built-in serve to hand over")
 	}
@@ -276,4 +293,11 @@ func NetworkListener(a *App, addr, certFile, keyFile, caFile string, hosts []str
 		line += "\nwarning: " + addr + " listens on every network interface. Restrict who can reach this port with a firewall (docs/remote-agents.md), or bind one address, e.g. the docker bridge address."
 	}
 	return tl, line, nil
+}
+
+// StopBuiltinServe stops the in-process server, if any.
+func (a *App) StopBuiltinServe() {
+	if b := a.getBuiltin(); b != nil {
+		b.Stop()
+	}
 }

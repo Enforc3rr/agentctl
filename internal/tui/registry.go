@@ -76,6 +76,10 @@ type Fallback interface {
 	Other(m *Model, msg tea.Msg) tea.Cmd
 }
 
+// Rooted is implemented by screens that have no "back": q quits from them,
+// as it does from the agents screen.
+type Rooted interface{ Root() bool }
+
 var screens = map[screen]Screen{}
 
 // register adds a screen; call it from init(). A duplicate id is a bug.

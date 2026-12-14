@@ -381,6 +381,9 @@ func EnsureIdentity() (*age.X25519Identity, bool, error) {
 	return id, true, nil
 }
 
+// ErrNoWorkspace is what Find returns when no agentctl.yaml is found.
+var ErrNoWorkspace = errors.New("no agentctl workspace here or in any parent folder: run `agentctl init`")
+
 // Find walks up from start looking for agentctl.yaml. AGENTCTL_WORKSPACE overrides.
 func Find(start string) (string, error) {
 	if w := os.Getenv("AGENTCTL_WORKSPACE"); w != "" {
@@ -399,7 +402,7 @@ func Find(start string) (string, error) {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", errors.New("no agentctl workspace here or in any parent folder: run `agentctl init`")
+			return "", ErrNoWorkspace
 		}
 		dir = parent
 	}
