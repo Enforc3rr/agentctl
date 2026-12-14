@@ -1,7 +1,7 @@
 # 0020: Make the project easy for agents to pick up
 
 - **PR:** #20 (branch `agent-onboarding`)
-- **Status:** in review
+- **Status:** merged (2026-12-14)
 - **Area:** `AGENTS.md`, `CLAUDE.md`, `docs/plans/`, `docs/architecture.md`, `docs/codemap.md`, `docs/for-agents.md`, `tools/codemap`, `tools/newmodule`, `scripts/dev-setup.sh`, `Makefile`, `.github/`, package doc comments
 
 ## Goal
