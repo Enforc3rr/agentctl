@@ -5,7 +5,7 @@
 This is part 1 of Phase 3 (plan [0021](plans/0021-network-listener.md)):
 
 - **#21, this page:** the listener, certificates, pinning, Docker agents that clock in and chat.
-- **#22:** managed agents (Claude Code, Codex, BYOK) inside Docker.
+- **#22:** managed agents (Claude Code, Codex, BYOK) inside Docker (done; see [managed agents](managed-agents.md#running-in-docker)).
 - **#23, [enrolling agents on other machines](#enrolling-a-remote-agent) with one-time join tokens** (plan [0023](plans/0023-remote-enrolment.md)).
 
 ## Turn it on
@@ -66,6 +66,8 @@ With `control.listen` set on this machine, `agentctl agent start` for a docker a
 - on Linux adds `--add-host host.docker.internal:host-gateway` (Docker Desktop resolves the name itself).
 
 The plain token is not put in the container's environment (`docker inspect` shows it); it is only in the file, which `refresh` and `agent rotate-token` rewrite. Inside the container, `agentctl heartbeat`, `inbox` and `reply` work if the image contains an `agentctl` binary (a static one: `CGO_ENABLED=0 go build ./cmd/agentctl`). Stop and delete revoke the token as for local agents.
+
+Managed agents (Claude Code, Codex, BYOK) can run in Docker through this listener: see [managed agents in Docker](managed-agents.md#running-in-docker).
 
 Without `control.listen` a docker agent is unchanged and `agent start` prints one hint. The flag `serve --listen` alone is not seen by `agent start` (a different process), so use the config key for Docker agents. The token file is mode 0644 like the other credential files of a docker agent: the container may run as another uid, and the 0700 agent folder above keeps other host users out.
 

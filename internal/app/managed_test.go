@@ -46,9 +46,9 @@ func TestCreateManagedValidation(t *testing.T) {
 	if _, err := a.CreateAgent(CreateAgentOpts{Name: "b10", Kind: model.KindBYOK, Managed: &model.ManagedSpec{Provider: "openrouter", Model: "x/y"}}); err != nil {
 		t.Fatalf("valid byok: %v", err)
 	}
-	// docker is refused with the reason
+	// codex in docker needs an image, and the error points at the examples
 	_, err = a.CreateAgent(CreateAgentOpts{Name: "b11", Kind: model.KindCodex, Runtime: model.Runtime{Type: "docker"}, Managed: &model.ManagedSpec{}})
-	if err == nil || !strings.Contains(err.Error(), "run locally for now") {
+	if err == nil || !strings.Contains(err.Error(), "examples/docker/codex") {
 		t.Fatalf("docker error: %v", err)
 	}
 }
@@ -215,16 +215,16 @@ func TestManagedWorkdirKeepsCredentialsOut(t *testing.T) {
 	}
 	local := "/ws/.agentctl"
 	def := local + "/agents/ag_1/work"
-	if err := checkManagedWorkdir(def, def, local); err != nil {
+	if _, err := checkManagedWorkdir(def, def, local); err != nil {
 		t.Fatalf("default: %v", err)
 	}
 	for _, bad := range []string{"/ws", "/", local, local + "/agents/ag_1", local + "/agents/ag_2/work", "/a,b"} {
-		if err := checkManagedWorkdir(bad, def, local); err == nil {
+		if _, err := checkManagedWorkdir(bad, def, local); err == nil {
 			t.Errorf("%s accepted", bad)
 		}
 	}
 	for _, ok := range []string{"/home/me/code", "/ws2", "/ws-other/x"} {
-		if err := checkManagedWorkdir(ok, def, local); err != nil {
+		if _, err := checkManagedWorkdir(ok, def, local); err != nil {
 			t.Errorf("%s refused: %v", ok, err)
 		}
 	}

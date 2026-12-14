@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1025,6 +1026,16 @@ func configCmd() *cobra.Command {
 					cfg.Runtime.Default = s
 				case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "docker_image":
 					cfg.Runtime.DockerImage = fmt.Sprint(v)
+				case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "agentctl_binary":
+					cfg.Runtime.AgentctlBinary = fmt.Sprint(v)
+				case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "container_user":
+					cfg.Runtime.ContainerUser = fmt.Sprint(v)
+				case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "read_only_root":
+					b, err := strconv.ParseBool(fmt.Sprint(v))
+					if err != nil {
+						return fmt.Errorf("runtime.read_only_root must be true or false")
+					}
+					cfg.Runtime.ReadOnlyRoot = &b
 				case parts[0] == "clock_in" && len(parts) == 2 && parts[1] == "interval":
 					d, err := time.ParseDuration(fmt.Sprint(v))
 					if err != nil || d <= 0 {
@@ -1049,7 +1060,7 @@ func configCmd() *cobra.Command {
 						return fmt.Errorf("%s: %w", args[0], err)
 					}
 				default:
-					return fmt.Errorf("unknown key %q (try runtime.default, runtime.docker_image, clock_in.interval, clock_in.token_grace, control.listen, control.tls_hosts, name, modules.<module>.<key>)", args[0])
+					return fmt.Errorf("unknown key %q (try runtime.default, runtime.docker_image, runtime.agentctl_binary, runtime.read_only_root, runtime.container_user, clock_in.interval, clock_in.token_grace, control.listen, control.tls_hosts, name, modules.<module>.<key>)", args[0])
 				}
 				return nil
 			})

@@ -90,8 +90,8 @@ func ValidateManaged(kind, runtimeType string, hasCommand bool, m *ManagedSpec) 
 	if !IsManagedKind(kind) {
 		return fmt.Errorf("managed agents are of kind %s, %s or %s, not %q", KindClaudeCode, KindCodex, KindBYOK, kind)
 	}
-	if runtimeType != "local" && runtimeType != "" {
-		return errors.New("managed agents run locally for now (use --runtime local)")
+	if runtimeType != "local" && runtimeType != "docker" && runtimeType != "" {
+		return errors.New("managed agents run with --runtime local or docker")
 	}
 	if hasCommand {
 		return errors.New("a managed agent runs agentctl's own driver: do not give it --cmd or a command")

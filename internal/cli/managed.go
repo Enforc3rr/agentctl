@@ -19,6 +19,7 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/agentrun"
 	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
 
@@ -104,8 +105,22 @@ func agentRunCmd() *cobra.Command {
 			wd, _ := os.Getwd()
 			apiKey := os.Getenv("AGENTCTL_LLM_API_KEY")
 			_ = os.Unsetenv("AGENTCTL_LLM_API_KEY")
+			env := agentrun.ChildEnv(os.Environ())
+			if kf := os.Getenv(agentrun.KeyFileEnv); kf != "" {
+				// In a container the key is a file in a private mount, read once and deleted.
+				if err := agentrun.HardenProcess(); err != nil {
+					log.Printf("warning: could not make the supervisor non-dumpable: %v", err)
+				}
+				if apiKey, err = agentrun.ReadKeyFile(kf); err != nil {
+					return err
+				}
+				if l.Kind != model.KindBYOK {
+					env = append(env, agentrun.KeyEnv(l.Kind, apiKey)...)
+					apiKey = ""
+				}
+			}
 			lg := log.New(cmd.ErrOrStderr(), "", log.LstdFlags)
-			drv, err := agentrun.New(agentrun.Config{Kind: l.Kind, Spec: l.Spec, Name: l.Name, APIKey: apiKey, Dir: dir, Workdir: wd, Env: agentrun.ChildEnv(os.Environ()), Log: lg.Printf})
+			drv, err := agentrun.New(agentrun.Config{Kind: l.Kind, Spec: l.Spec, Name: l.Name, APIKey: apiKey, Dir: dir, Workdir: wd, Env: env, Log: lg.Printf})
 			if err != nil {
 				return err
 			}
@@ -299,7 +314,7 @@ func warnArgs(w io.Writer, args []string) {
 // ---------- launch ----------
 
 func launchCmd() *cobra.Command {
-	var kind, workdir string
+	var kind, workdir, rt, image, binary, cuser string
 	var roles []string
 	var mf managedFlags
 	c := &cobra.Command{
@@ -311,7 +326,9 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 'agentctl chat NAME'; that needs 'agentctl serve' running. See docs/managed-agents.md.`,
 		Example: `  agentctl launch reviewer --kind claude-code --role s3-reader --access read --workdir ~/code/app
   agentctl launch coder --kind codex --task "fix the failing tests" --yes
-  agentctl launch helper --kind byok --provider openai --model gpt-4.1`,
+  agentctl launch helper --kind byok --provider openai --model gpt-4.1
+  agentctl launch helper --kind byok --provider openai --model gpt-4.1 --runtime docker   # in a container (needs control.listen)
+  agentctl launch coder --kind codex --runtime docker --image my-codex:latest`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
@@ -321,6 +338,10 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 			a, err := openApp(cmd)
 			if err != nil {
 				return err
+			}
+			a.AgentctlBinary, a.ContainerUser = binary, cuser
+			if rt != "local" && rt != "docker" {
+				return fmt.Errorf("--runtime must be local or docker")
 			}
 			if workdir != "" {
 				if workdir, err = filepath.Abs(workdir); err != nil {
@@ -343,10 +364,13 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 			}
 			probe := *spec
 			probe.Normalize()
-			if err := model.ValidateManaged(kind, "local", false, &probe); err != nil {
+			if err := model.ValidateManaged(kind, rt, false, &probe); err != nil {
 				return err
 			}
-			if _, err := agentrun.Preflight(kind, probe, st.Secrets); err != nil {
+			if rt != "docker" && image != "" {
+				return errors.New("--image only applies with --runtime docker")
+			}
+			if _, _, err := a.PreflightManaged(kind, rt, image, probe, st.Secrets); err != nil {
 				return err
 			}
 			if _, err := st.Agent(name); err == nil {
@@ -354,7 +378,7 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 			}
 			w, ew := cmd.OutOrStdout(), cmd.ErrOrStderr()
 			warnArgs(ew, spec.ExtraArgs)
-			ag, err := a.CreateAgent(app.CreateAgentOpts{Name: name, Kind: kind, Runtime: model.Runtime{Type: "local", Workdir: workdir}, Managed: spec})
+			ag, err := a.CreateAgent(app.CreateAgentOpts{Name: name, Kind: kind, Runtime: model.Runtime{Type: rt, Image: image, Workdir: workdir}, Managed: spec})
 			if err != nil {
 				return err
 			}
@@ -394,8 +418,12 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 			if g.json {
 				return printJSON(w, started)
 			}
-			fmt.Fprintf(w, "Launched %s (pid %s).\nNext: run `agentctl serve` if it is not running, then `agentctl chat %s`.\n",
-				name, strings.SplitN(started.Runtime.Handle, ":", 2)[0], name)
+			what := "pid"
+			if rt == "docker" {
+				what = "container"
+			}
+			fmt.Fprintf(w, "Launched %s (%s %s).\nNext: run `agentctl serve` if it is not running, then `agentctl chat %s`.\n",
+				name, what, strings.SplitN(started.Runtime.Handle, ":", 2)[0], name)
 			return nil
 		},
 	}
@@ -403,6 +431,10 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 	_ = c.MarkFlagRequired("kind")
 	c.Flags().StringArrayVar(&roles, "role", nil, "role to bind (repeatable)")
 	c.Flags().StringVar(&workdir, "workdir", "", "folder the agent works in (default: a private folder in the agent's state)")
+	c.Flags().StringVar(&rt, "runtime", "local", "local, or docker (the agent runs in a container; needs control.listen, see docs/managed-agents.md)")
+	c.Flags().StringVar(&image, "image", "", "container image for --runtime docker (byok: default is runtime.docker_image; claude-code and codex need one with the CLI, see examples/docker)")
+	c.Flags().StringVar(&binary, "agentctl-binary", "", "Linux agentctl binary to run in the container (default: this binary on Linux, else the matching release; config runtime.agentctl_binary)")
+	c.Flags().StringVar(&cuser, "container-user", "", "UID[:GID] the container runs as (docker; default: you, or a non-root user if you are root)")
 	mf.bind(c)
 	return c
 }
@@ -417,13 +449,33 @@ func bindNext(agent string, roles []string) string {
 
 // ---------- doctor ----------
 
-func checkManagedTools(st *model.State) []checkResult {
+func checkManagedTools(a *app.App, st *model.State) []checkResult {
 	var out []checkResult
-	n := 0
+	n, nDocker := 0, 0
 	for _, ag := range st.Agents {
 		if ag.Managed != nil {
 			n++
+			if ag.Runtime.Type == "docker" {
+				nDocker++
+			}
 		}
+	}
+	if nDocker > 0 {
+		a.Version = Version
+		r := checkResult{Check: "managed docker", Status: docOK}
+		src := a.BinaryInfo()
+		switch {
+		case control.ListenPort(a.WS.LiveControl().Listen) == 0:
+			r.Status, r.Message, r.Hint = docFail, fmt.Sprintf("%d managed agent(s) use docker but control.listen is not set", nDocker), "agentctl config set control.listen :7443"
+		case src == "":
+			r.Status, r.Message, r.Hint = docFail, "this is a development build on a non-Linux host: no Linux agentctl for the containers", "pass --agentctl-binary PATH or set runtime.agentctl_binary"
+		default:
+			r.Message = fmt.Sprintf("%d managed agent(s); agentctl in the container: %s", nDocker, src)
+		}
+		out = append(out, r)
+	}
+	if stale := a.StaleSecrets(st); len(stale) > 0 {
+		out = append(out, checkResult{Check: "managed secrets", Status: docWarn, Message: fmt.Sprintf("leftover provider-key folder(s) for %s (a crash or reboot skipped the cleanup)", strings.Join(stale, ", ")), Hint: "run `agentctl agent stop NAME` or `agentctl agent start NAME`; either removes it"})
 	}
 	for _, bin := range []string{"claude", "codex"} {
 		if p, err := exec.LookPath(bin); err == nil {

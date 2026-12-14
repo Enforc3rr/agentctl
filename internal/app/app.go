@@ -38,7 +38,16 @@ type App struct {
 	ServeStart time.Time
 	// Notice, if set, receives advice worth showing once (a hint, not a
 	// warning). The CLI prints it on stderr; the TUI leaves it unset.
-	Notice       func(string)
+	Notice func(string)
+	// Version is this build's version (for downloading the matching release
+	// for managed agents in docker); AgentctlBinary overrides the Linux
+	// binary they run (flag; the config key is runtime.agentctl_binary).
+	// Fetcher replaces the GitHub download (tests).
+	Version, AgentctlBinary string
+	// ContainerUser ("UID[:GID]") overrides the user managed containers run as.
+	ContainerUser string
+	Fetcher       runtime.Fetcher
+
 	silenceRetry time.Time // CheckSilence does nothing before this
 
 	mu      sync.Mutex
@@ -172,7 +181,7 @@ func (a *App) CreateAgent(o CreateAgentOpts) (*model.Agent, error) {
 		m.Normalize()
 		o.Managed = &m
 		if o.Runtime.Type == "" {
-			o.Runtime.Type = "local" // not the workspace default: managed agents cannot use docker yet
+			o.Runtime.Type = "local" // not the workspace default: docker is an explicit choice for managed agents
 		}
 		if err := model.ValidateManaged(o.Kind, o.Runtime.Type, len(o.Runtime.Command) > 0, o.Managed); err != nil {
 			return nil, err
@@ -180,8 +189,21 @@ func (a *App) CreateAgent(o CreateAgentOpts) (*model.Agent, error) {
 		if err := module.CheckEndpoint("--base-url", o.Managed.BaseURL); err != nil {
 			return nil, err
 		}
-		if o.Runtime.Image != "" {
-			return nil, errors.New("managed agents run locally for now: --image does not apply")
+		switch {
+		case o.Runtime.Type != "docker" && o.Runtime.Image != "":
+			return nil, errors.New("--image only applies to the docker runtime")
+		case o.Runtime.Type == "docker":
+			img, err := a.ManagedImage(o.Kind, o.Runtime.Image)
+			if err != nil {
+				return nil, err
+			}
+			o.Runtime.Image = img
+			if err := checkImageName(img); err != nil {
+				return nil, err
+			}
+			if control.ListenPort(a.WS.LiveControl().Listen) == 0 {
+				return nil, errors.New("managed agents in docker need the network listener: run `agentctl config set control.listen :7443` first (see docs/remote-agents.md)")
+			}
 		}
 	}
 	if o.Runtime.Type == "" {
@@ -1096,7 +1118,7 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 		return "", err
 	}
 	for name, content := range is.Files {
-		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." || name == "credentials.env" || name == control.TokenFile || name == control.CAFile {
+		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." || name == "credentials.env" || name == control.TokenFile || name == control.CAFile || name == agentrun.KeyFile {
 			return "", fmt.Errorf("module returned unsafe file name %q", name)
 		}
 		if err := writeAtomic(filepath.Join(credDir, name), []byte(content), fileMode); err != nil {
@@ -1111,7 +1133,7 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 			return "", err
 		}
 		for _, e := range ents {
-			if _, keep := is.Files[e.Name()]; keep || e.Name() == "credentials.env" || e.Name() == control.TokenFile || e.Name() == control.CAFile {
+			if _, keep := is.Files[e.Name()]; keep || e.Name() == "credentials.env" || e.Name() == control.TokenFile || e.Name() == control.CAFile || e.Name() == agentrun.KeyFile {
 				continue
 			}
 			if err := os.RemoveAll(filepath.Join(credDir, e.Name())); err != nil {
@@ -1143,13 +1165,27 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 func (a *App) StartAgent(ref string) (*model.Agent, error) {
 	// Managed agents: check what they need before anything is issued.
 	var mgdEnv map[string]string
+	var mgdKey string
+	var mounts *runtime.ManagedMounts
 	if st0, err := a.Load(); err == nil {
 		if cur, err := st0.Agent(ref); err == nil && cur.Runtime.Type == "remote" {
 			_, err := runtime.Remote{}.Start(runtime.Spec{})
 			return nil, err // before anything is issued
 		} else if err == nil && cur.Managed != nil {
-			if mgdEnv, err = agentrun.Preflight(cur.Kind, *cur.Managed, st0.Secrets); err != nil {
+			if mgdEnv, mgdKey, err = a.PreflightManaged(cur.Kind, cur.Runtime.Type, cur.Runtime.Image, *cur.Managed, st0.Secrets); err != nil {
 				return nil, err
+			}
+			if cur.Runtime.Type == "docker" {
+				d := runtime.Docker{Bin: runtime.DockerBin()}
+				if err := d.Available(); err != nil {
+					return nil, err
+				}
+				bin, src, err := a.agentBinary(d, cur.Runtime.Image)
+				if err != nil {
+					return nil, err
+				}
+				a.notice("agentctl in the container: " + src + " " + bin)
+				mounts = &runtime.ManagedMounts{Binary: bin, ReadOnly: a.readOnlyRoot(cur.Kind)}
 			}
 		}
 	}
@@ -1173,6 +1209,7 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 	if st, _ := rt.Status(ag); st == model.StatusRunning {
 		return nil, fmt.Errorf("agent %s is already running", ag.Name)
 	}
+	a.removeSecret(ag.ID) // leftovers of a crash or reboot
 	env := map[string]string{}
 	for k, v := range is.Env {
 		env[k] = v
@@ -1190,17 +1227,42 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 		for k, v := range mgdEnv {
 			env[k] = v
 		}
-		if startAg, err = a.prepareManaged(ag, agentDir, env); err != nil {
-			a.revokeControl(ag.ID)
-			_ = os.Remove(filepath.Join(agentDir, "credentials", control.TokenFile))
+		if startAg, err = a.prepareManaged(ag, agentDir, env, mounts); err != nil {
+			a.startCleanup(ag.ID, agentDir)
 			return nil, err
 		}
+		if mounts != nil {
+			user, uid, gid, uerr := a.containerUser(mounts.Workdir, agentDir)
+			if uerr != nil {
+				a.startCleanup(ag.ID, agentDir)
+				return nil, uerr
+			}
+			mounts.User = user
+			if uid >= 0 && uid != os.Getuid() {
+				// A root operator: hand the container user what it must write.
+				if err := chownTree(agentDir, uid, gid, "credentials"); err != nil {
+					a.startCleanup(ag.ID, agentDir)
+					return nil, fmt.Errorf("give the agent folder to the container user: %w", err)
+				}
+				if mounts.Workdir != "" {
+					// Never change the ownership of a folder the operator chose.
+					if u, _, ok := fileOwner(mounts.Workdir); ok && u != uid {
+						a.startCleanup(ag.ID, agentDir)
+						return nil, fmt.Errorf("the working folder %s belongs to uid %d, but the container would run as uid %d: run agentctl as a non-root user, or chown %s to %d yourself, or set --container-user to a non-root uid that owns it", mounts.Workdir, u, uid, mounts.Workdir, uid)
+					}
+				}
+			}
+			if mounts.Secret, err = a.writeSecret(ag.ID, mgdKey, uid, gid); err != nil {
+				a.startCleanup(ag.ID, agentDir)
+				return nil, err
+			}
+			env[agentrun.KeyFileEnv] = agentrun.SecretMount + "/" + agentrun.KeyFile
+		}
 	}
-	handle, err := rt.Start(runtime.Spec{Agent: startAg, AgentDir: agentDir, Env: env,
+	handle, err := rt.Start(runtime.Spec{Agent: startAg, AgentDir: agentDir, Env: env, Managed: mounts,
 		HostGateway: strings.HasPrefix(env["AGENTCTL_CONTROL_URL"], "tls://"+dockerHost+":")})
 	if err != nil {
-		a.revokeControl(ag.ID)
-		_ = os.Remove(filepath.Join(agentDir, "credentials", control.TokenFile))
+		a.startCleanup(ag.ID, agentDir)
 		return nil, err
 	}
 	err = a.WS.Update(func(st *model.State) error {
@@ -1224,13 +1286,21 @@ var Executable = os.Executable
 // prepareManaged returns a copy of ag whose command is the supervisor, writes
 // the supervisor's non-secret description into the agent folder and adds its
 // environment (env is changed).
-func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]string) (*model.Agent, error) {
-	exe, err := Executable()
-	if err != nil {
-		return nil, fmt.Errorf("cannot find the agentctl binary to supervise the agent: %w", err)
-	}
+//
+// With mounts set (docker) the supervisor is the binary mounted in the
+// container, paths in env and the command are container paths, and mounts is
+// completed with the working folder.
+func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]string, mounts *runtime.ManagedMounts) (*model.Agent, error) {
 	cp := *ag
-	cp.Runtime.Command = []string{exe, "agent-run", ag.ID}
+	if mounts != nil {
+		cp.Runtime.Command = []string{runtime.ContainerBinary, "agent-run", ag.ID}
+	} else {
+		exe, err := Executable()
+		if err != nil {
+			return nil, fmt.Errorf("cannot find the agentctl binary to supervise the agent: %w", err)
+		}
+		cp.Runtime.Command = []string{exe, "agent-run", ag.ID}
+	}
 	def := filepath.Join(agentDir, "work") // holds no credentials or tokens: those are in ../credentials
 	if cp.Runtime.Workdir == "" {
 		cp.Runtime.Workdir = def
@@ -1238,46 +1308,49 @@ func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]st
 	if abs, err := filepath.Abs(cp.Runtime.Workdir); err == nil {
 		cp.Runtime.Workdir = abs
 	}
-	if err := checkManagedWorkdir(cp.Runtime.Workdir, def, a.WS.LocalPath()); err != nil {
-		return nil, err
-	}
 	if err := os.MkdirAll(cp.Runtime.Workdir, 0o700); err != nil {
 		return nil, err
+	}
+	// Resolve symlinks (the folder and every parent) before the check, and use
+	// the resolved path from here on, so a link cannot point the agent at the
+	// workspace's tokens after the check.
+	resolved, err := checkManagedWorkdir(cp.Runtime.Workdir, def, a.WS.LocalPath())
+	if err != nil {
+		return nil, err
+	}
+	cp.Runtime.Workdir = resolved
+	if r, err := evalExisting(def); err == nil {
+		def = r
 	}
 	if err := agentrun.WriteLaunch(agentDir, agentrun.Launch{Kind: ag.Kind, Name: ag.Name, Spec: *ag.Managed}); err != nil {
 		return nil, err
 	}
-	env["AGENTCTL_AGENT_DIR"] = agentDir
+	if mounts != nil {
+		cdir := runtime.ContainerAgentDir(ag.ID)
+		home := filepath.Join(agentDir, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			return nil, err
+		}
+		if cp.Runtime.Workdir == def {
+			cp.Runtime.Workdir = cdir + "/work"
+		} else {
+			mounts.Workdir, cp.Runtime.Workdir = cp.Runtime.Workdir, runtime.ContainerWorkdir
+		}
+		env["AGENTCTL_AGENT_DIR"] = cdir
+		env["HOME"] = cdir + "/home"
+	} else {
+		env["AGENTCTL_AGENT_DIR"] = agentDir
+	}
 	env["AGENTCTL_HEARTBEAT_INTERVAL"] = (a.WS.HeartbeatInterval() / 2).String()
 	return &cp, nil
 }
 
-// checkManagedWorkdir refuses a working folder that would give the agent's
-// file tools the workspace's per-machine folder (tokens, credentials), by
-// being inside it or containing it. The default folder is the one exception.
-func checkManagedWorkdir(wd, def, local string) error {
-	if wd == def {
-		return nil
-	}
-	if strings.Contains(wd, ",") {
-		return errors.New("the working folder's path must not contain a comma")
-	}
-	within := func(p, root string) bool {
-		r, err := filepath.Rel(root, p)
-		return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
-	}
-	if abs, err := filepath.Abs(local); err == nil {
-		local = abs
-	}
-	if within(wd, local) || within(local, wd) {
-		return fmt.Errorf("working folder %s must not contain or be inside %s (it holds tokens and credentials)", wd, local)
-	}
-	return nil
-}
-
-// StopAgent stops the agent's sandbox and wipes its credential files.
+// StopAgent stops the agent's sandbox and wipes its credential files and its
+// secret folder, also when stopping the sandbox fails (the error is returned
+// after the cleanup, and the agent stays marked as it was).
 func (a *App) StopAgent(ref string) error {
-	return a.WS.Update(func(st *model.State) error {
+	var stopErr error
+	err := a.WS.Update(func(st *model.State) error {
 		ag, err := st.Agent(ref)
 		if err != nil {
 			return err
@@ -1286,15 +1359,19 @@ func (a *App) StopAgent(ref string) error {
 		if err != nil {
 			return err
 		}
-		if err := rt.Stop(ag); err != nil {
-			return err
+		if stopErr = rt.Stop(ag); stopErr == nil {
+			ag.Status = model.StatusStopped
+			st.Log(a.Actor(), "agent.stop", ag.Name, "")
 		}
-		ag.Status = model.StatusStopped
 		_ = os.RemoveAll(a.WS.LocalPath("agents", ag.ID, "credentials"))
+		a.removeSecret(ag.ID)
 		a.revokeControl(ag.ID) // the token file is gone with the credentials folder
-		st.Log(a.Actor(), "agent.stop", ag.Name, "")
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return stopErr
 }
 
 // RefreshRunning re-issues credentials for every running agent and, if

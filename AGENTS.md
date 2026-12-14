@@ -10,7 +10,7 @@ agentctl is a Go CLI and TUI that manages AI agents and their cloud permissions.
 
 - Read [docs/architecture.md](docs/architecture.md) for how the pieces fit and [docs/codemap.md](docs/codemap.md) for a generated map of packages and files (`make codemap` regenerates it, `make codemap-check` verifies it).
 - Read [docs/plans/](docs/plans/README.md) for the area you will change. Plans record why things are built the way they are and what was rejected.
-- The shape: `cmd/agentctl` calls `internal/cli` (cobra) or `internal/tui` (Bubble Tea). Both call `internal/app`, which holds every operation (so CLI and TUI cannot drift). `app` uses `internal/workspace` (find, decrypt, lock, save), `internal/model` (data types), `internal/module` (module interface and plugin protocol), `internal/modules/*` (aws, gcp, github, kubernetes), `internal/runtime` (local, docker, none, remote), `internal/agentrun` and `internal/control` (managed agents, the local control socket for chat, and the opt-in TLS listener for Docker and remote agents).
+- The shape: `cmd/agentctl` calls `internal/cli` (cobra) or `internal/tui` (Bubble Tea). Both call `internal/app`, which holds every operation (so CLI and TUI cannot drift). `app` uses `internal/workspace` (find, decrypt, lock, save), `internal/model` (data types), `internal/module` (module interface and plugin protocol), `internal/modules/*` (aws, gcp, github, kubernetes), `internal/runtime` (local, docker, none, remote), `internal/agentrun` and `internal/control` (managed agents, which can run in Docker, the local control socket for chat, and the opt-in TLS listener for Docker and remote agents).
 - Put logic in `internal/app`, not in `cli` or `tui`.
 
 ## Setup

@@ -648,3 +648,56 @@ func TestSupervisorSpoolsRepliesWhileServeIsDown(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestDockerKey(t *testing.T) {
+	sec := map[string]string{"provider/openai": "k1"}
+	if k, err := DockerKey(model.KindBYOK, model.ManagedSpec{Provider: "openai", Model: "m"}, sec); err != nil || k != "k1" {
+		t.Fatalf("byok: %q %v", k, err)
+	}
+	if k, err := DockerKey(model.KindCodex, model.ManagedSpec{}, sec); err != nil || k != "k1" {
+		t.Fatalf("codex: %q %v", k, err)
+	}
+	if _, err := DockerKey(model.KindClaudeCode, model.ManagedSpec{}, sec); err == nil || !strings.Contains(err.Error(), "anthropic") || !strings.Contains(err.Error(), "~/.claude") {
+		t.Fatalf("claude without key: %v", err)
+	}
+	if _, err := DockerKey(model.KindBYOK, model.ManagedSpec{Provider: "anthropic"}, sec); err == nil {
+		t.Fatal("byok anthropic without key accepted")
+	}
+	if got := KeyEnv(model.KindCodex, "k"); len(got) != 2 || got[0] != "OPENAI_API_KEY=k" || got[1] != "CODEX_API_KEY=k" {
+		t.Fatalf("codex env %v", got)
+	}
+	if got := KeyEnv(model.KindBYOK, "k"); got != nil {
+		t.Fatalf("byok env %v", got)
+	}
+	p := filepath.Join(t.TempDir(), "k")
+	os.WriteFile(p, []byte(" secret \n"), 0o600)
+	if k, err := ReadKeyFile(p); err != nil || k != "secret" {
+		t.Fatalf("read: %q %v", k, err)
+	}
+	if _, err := os.Stat(p); err == nil {
+		t.Fatal("the key file must be deleted once read")
+	}
+	if _, err := ReadKeyFile(p); err == nil || !strings.Contains(err.Error(), "agentctl agent start") {
+		t.Fatalf("a second read must fail and say how to restart: %v", err)
+	}
+	os.WriteFile(p, []byte("\n"), 0o600)
+	if _, err := ReadKeyFile(p); err == nil {
+		t.Fatal("empty key file accepted")
+	}
+}
+
+func TestHardenProcessClearsDumpable(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("prctl is Linux only")
+	}
+	if Dumpable() != 1 {
+		t.Skip("the test process is not dumpable to begin with")
+	}
+	t.Cleanup(func() { syscallSetDumpable(1) })
+	if err := HardenProcess(); err != nil {
+		t.Fatal(err)
+	}
+	if got := Dumpable(); got != 0 {
+		t.Fatalf("PR_GET_DUMPABLE = %d after HardenProcess, want 0", got)
+	}
+}

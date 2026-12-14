@@ -272,3 +272,72 @@ func Truncate(s string, limit int) string {
 	}
 	return s[:cut] + fmt.Sprintf("\n[... cut: the reply was longer than %d bytes]", limit)
 }
+
+// KeyFile is the provider key's file name in a docker agent's credentials
+// folder, and KeyFileEnv the variable that holds its path. In a container the
+// key is never in the environment (`docker inspect` shows it).
+const (
+	KeyFile    = "llm-key"
+	KeyFileEnv = "AGENTCTL_LLM_KEY_FILE"
+)
+
+// DockerKey returns the provider key a managed agent needs in a container, or
+// an error saying what is missing. The host's own login (~/.claude, ~/.codex)
+// is not available in a container, so claude-code and codex need a stored key.
+func DockerKey(kind string, spec model.ManagedSpec, secrets map[string]string) (string, error) {
+	switch kind {
+	case model.KindBYOK:
+		if !model.ValidProvider(spec.Provider) {
+			return "", fmt.Errorf("byok agent has no valid provider (%s)", strings.Join(model.Providers, ", "))
+		}
+		if err := checkBYOK(spec); err != nil {
+			return "", err
+		}
+		if k := secrets[model.ProviderSecret(spec.Provider)]; k != "" {
+			return k, nil
+		}
+		return "", fmt.Errorf("no %s key stored: run `agentctl provider set %s`", spec.Provider, spec.Provider)
+	case model.KindClaudeCode, model.KindCodex:
+		p := model.ProviderForKind(kind)
+		if k := secrets[model.ProviderSecret(p)]; k != "" {
+			return k, nil
+		}
+		return "", fmt.Errorf("%s agents in docker need a stored %s key (run `agentctl provider set %s`): your own login in ~/.%s is not available inside the container", kind, p, p, map[string]string{model.KindClaudeCode: "claude", model.KindCodex: "codex"}[kind])
+	}
+	return "", fmt.Errorf("no driver for kind %q", kind)
+}
+
+// KeyEnv is the environment a CLI driver's child gets for a key read from the
+// key file (the same variables Preflight sets for a local agent).
+func KeyEnv(kind, key string) []string {
+	switch kind {
+	case model.KindClaudeCode:
+		return []string{"ANTHROPIC_API_KEY=" + key}
+	case model.KindCodex:
+		return []string{"OPENAI_API_KEY=" + key, "CODEX_API_KEY=" + key}
+	}
+	return nil
+}
+
+// SecretMount is where the per-start secret folder (nothing but the key file)
+// is mounted in the container.
+const SecretMount = "/run/agentctl-secret"
+
+// ReadKeyFile reads the key from the file named by AGENTCTL_LLM_KEY_FILE and
+// deletes the file at once, so the agent's tools cannot read it later. The
+// key is therefore available once per start: a restarted supervisor must be
+// started again with `agentctl agent start`.
+func ReadKeyFile(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("the provider key is not available (it is readable once, at start): restart the agent with `agentctl agent start`: %w", err)
+	}
+	if err := os.Remove(path); err != nil {
+		return "", fmt.Errorf("remove the provider key file after reading it: %w", err)
+	}
+	k := strings.TrimSpace(string(b))
+	if k == "" {
+		return "", fmt.Errorf("the provider key file %s is empty", path)
+	}
+	return k, nil
+}

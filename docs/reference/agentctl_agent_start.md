@@ -3,7 +3,14 @@
 Issue fresh credentials and start the agent in its sandbox (not for remote agents)
 
 ```
-agentctl agent start NAME
+agentctl agent start NAME [flags]
+```
+
+## Flags
+
+```
+      --agentctl-binary launch --help   Linux agentctl binary for a managed agent in docker (default: see launch --help)
+      --container-user string           UID[:GID] a managed agent's container runs as (docker)
 ```
 
 ## Global flags

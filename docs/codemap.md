@@ -404,6 +404,18 @@ Imports: `internal/control`, `internal/model`, `internal/module`
   - func `ChildEnv` - ChildEnv turns the supervisor's environment into the child's: everything except agentctl's own vari…
   - const `Limit` - Limit is the longest reply sent to the chat, in bytes (the chat itself takes 16 KiB).
   - func `Truncate` - Truncate cuts s at limit bytes (on a character boundary) and says so.
+  - const `KeyFile` - KeyFile is the provider key's file name in a docker agent's credentials folder, and KeyFileEnv the…
+  - const `KeyFileEnv` - KeyFile is the provider key's file name in a docker agent's credentials folder, and KeyFileEnv the…
+  - func `DockerKey` - DockerKey returns the provider key a managed agent needs in a container, or an error saying what is…
+  - func `KeyEnv` - KeyEnv is the environment a CLI driver's child gets for a key read from the key file (the same vari…
+  - const `SecretMount` - SecretMount is where the per-start secret folder (nothing but the key file) is mounted in the conta…
+  - func `ReadKeyFile` - ReadKeyFile reads the key from the file named by AGENTCTL_LLM_KEY_FILE and deletes the file at once…
+- `harden_linux.go`
+  - func `HardenProcess` - HardenProcess makes the process non-dumpable (prctl PR_SET_DUMPABLE 0), so tools running as the sam…
+  - func `Dumpable` - Dumpable reports the PR_GET_DUMPABLE flag (1 dumpable, 0 not, -1 unknown).
+- `harden_other.go`
+  - func `HardenProcess` - HardenProcess does nothing outside Linux (agents in docker run Linux).
+  - func `Dumpable` - Dumpable is -1 outside Linux.
 - `stream.go`
   - type `StreamDriver` - StreamDriver is a Driver that can report its reply while it is written.
   - const `StreamInterval` - StreamInterval is the least time between two deltas sent for one reply (about 4 a second).
@@ -426,6 +438,17 @@ Package runtime starts and stops agents in their sandbox: a Docker container, a 
 
 Imports: `internal/model`
 
+- `agentbin.go`
+  - const `SourceOverride` - Where the agentctl binary for a container came from.
+  - const `SourceExecutable` - Where the agentctl binary for a container came from.
+  - const `SourceDownload` - Where the agentctl binary for a container came from.
+  - type `Fetcher` - Fetcher gets a Linux agentctl release binary for a version and CPU architecture and returns the pat…
+  - type `BinarySelector` - BinarySelector picks the Linux agentctl binary a managed agent's container runs as its supervisor.
+  - method `(BinarySelector).Select` - Select returns the binary path and its source for a container of arch (amd64 or arm64).
+  - func `CheckLinuxBinary` - CheckLinuxBinary refuses a file that is not a Linux ELF executable for arch.
+  - const `ReleaseBase` - ReleaseBase is where GitHubFetcher reads releases from.
+  - type `GitHubFetcher` - GitHubFetcher downloads a release archive, checks it against the release's checksums.txt (as instal…
+  - method `(GitHubFetcher).Fetch` - Fetch implements Fetcher.
 - `envfmt.go`
   - func `ValidEnvKey` - ValidEnvKey reports whether k is a portable environment variable name.
   - func `SortedKeys` - SortedKeys returns the map's keys in order.
@@ -434,8 +457,14 @@ Imports: `internal/model`
   - const `ContainerCredDir` - ContainerCredDir is where the credentials folder is mounted in containers.
   - const `CredDirVar` - CredDirVar is the placeholder modules use in env values for file paths.
   - type `Spec` - Spec is what Start needs.
+  - const `ContainerBinary` - Container paths for managed agents in docker.
+  - const `ContainerWorkdir` - Container paths for managed agents in docker.
+  - const `StopTimeout` - StopTimeout is how long `docker stop` waits for the supervisor to finish (its SIGTERM handling) bef…
+  - func `ContainerAgentDir` - ContainerAgentDir is where a managed agent's folder is mounted.
+  - type `ManagedMounts` - ManagedMounts describes what a managed agent's container may see: its own folder (read-write), the…
   - type `Runtime` - Runtime is a sandbox backend.
   - func `Get` - Get returns the runtime by name.
+  - func `DockerBin` - DockerBin is the docker CLI ($AGENTCTL_DOCKER or "docker").
   - func `ExpandEnv` - ExpandEnv replaces CredDirVar with dir in every value.
   - func `EnvList` - EnvList turns a map into sorted KEY=VALUE pairs.
   - type `Local` - Local runs the agent as a detached local process.
@@ -452,6 +481,7 @@ Imports: `internal/model`
   - method `(Docker).Available`
   - method `(Docker).Start`
   - method `(Docker).Stop`
+  - method `(Docker).ImageArch` - ImageArch is the CPU architecture (amd64, arm64) of an image, falling back to the daemon's when the…
   - method `(Docker).Status`
   - method `(Docker).Logs`
   - type `None` - None is for agents agentctl does not run (they run elsewhere and only fetch credentials with `agent…
@@ -564,7 +594,7 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - method `(*App).WriteCredentials` - WriteCredentials writes credential files and credentials.env into the agent's local folder, returni…
   - method `(*App).StartAgent` - StartAgent issues credentials, writes them, and starts the agent's sandbox.
   - var `Executable` - Executable is how the supervisor command finds this binary (a variable for tests).
-  - method `(*App).StopAgent` - StopAgent stops the agent's sandbox and wipes its credential files.
+  - method `(*App).StopAgent` - StopAgent stops the agent's sandbox and wipes its credential files and its secret folder, also when…
   - method `(*App).RefreshRunning` - RefreshRunning re-issues credentials for every running agent and, if rotate is set, rotates the con…
 - `chat.go`
   - method `(*App).ChatStore` - ChatStore is the per-machine store of conversations.
@@ -596,6 +626,11 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
 - `interrupt.go`
   - func `SetInterruptHold` - SetInterruptHold turns the hold on or off.
   - func `Interrupted` - Interrupted reports whether an interrupt arrived during a guarded operation.
+- `managed_docker.go`
+  - method `(*App).ManagedImage` - ManagedImage is the image a managed agent of kind uses in docker: the one given, else (byok only) t…
+  - method `(*App).PreflightManaged` - PreflightManaged checks, before anything is created or issued, that a managed agent could start: fo…
+  - method `(*App).BinaryInfo` - BinaryInfo describes where a docker managed agent's agentctl would come from, for `doctor`, without…
+  - method `(*App).StaleSecrets` - StaleSecrets lists agents whose secret folder is left over: the agent is not running (a crash or re…
 - `permcheck.go`
   - type `UnknownPermission` - UnknownPermission is a permission id in a role spec that is not in the module's catalogue, with the…
   - method `(*App).CheckPermissions` - CheckPermissions compares the permission ids in a role spec with the module's catalogue.

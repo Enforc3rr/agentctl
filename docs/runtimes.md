@@ -49,6 +49,7 @@ docker run -d --name agentctl-<name>-<id> \
 - Environment values go through an env file, so tokens don't appear on the `docker run` command line or in `ps`. The file is deleted once Docker has read it. Values containing a newline are rejected for docker agents (the env-file format cannot carry them); use a file-based credential instead. Anyone who can run `docker inspect` on the container can still read its environment, as with any container.
 - `agent stop` and `agent delete` remove the container.
 - With `control.listen` set, a docker agent can clock in and chat through the TLS listener ([remote agents](remote-agents.md)); `agent start` adds `--add-host host.docker.internal:host-gateway` on Linux.
+- Managed agents (`launch --runtime docker`) run `agentctl agent-run` in the container with a different set of mounts, a non-root uid on Linux, extra hardening and the provider key as a read-once file: see [managed agents in Docker](managed-agents.md#running-in-docker). `agent stop` for every docker agent is `docker stop -t 10` and then `docker rm -f` (the removal is tried even if the stop fails, and both errors are reported).
 - Containers use Docker's default bridge network. If a module endpoint points at `127.0.0.1` (an emulator on the host), the container can't reach it.
 
 ## none

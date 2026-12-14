@@ -20,7 +20,7 @@ agentctl agent stop reviewer
 | `codex` | the `codex` CLI, one `codex exec` per message | built (flags not verified, see below) |
 | `byok` | a built-in agent loop that calls `--provider` (`anthropic`, `openai`, `openrouter`) directly with your stored key | built, see [BYOK agents](#byok-agents) |
 
-Managed agents run with the local runtime only (docker and none are refused: "managed agents run locally for now") and take no `--cmd`. An agent is managed when it has a managed spec: `launch`, or `agent create` with `--kind codex|byok` or any of `--provider --model --task --access --arg`. A plain `agent create x --kind claude-code|codex|byok -- cmd ...` (a command and none of the managed flags) stays an ordinary agent that runs your own command.
+Managed agents run with the local runtime (the default) or in Docker ([below](#running-in-docker)); `none` is refused. They take no `--cmd`. An agent is managed when it has a managed spec: `launch`, or `agent create` with `--kind codex|byok` or any of `--provider --model --task --access --arg`. A plain `agent create x --kind claude-code|codex|byok -- cmd ...` (a command and none of the managed flags) stays an ordinary agent that runs your own command.
 
 Flags (on `launch` and `agent create`): `--model`, `--provider` and `--base-url` (byok), `--task TEXT` (a first instruction, handled once the first time the agent starts, like a first chat message), `--access read|edit|full` (default `edit`), `--arg ARG` (repeatable, appended to the claude/codex command line), `--workdir DIR` (default: a private `work` folder in the agent's state).
 
@@ -44,11 +44,11 @@ In print mode neither CLI can ask you to approve a tool, so with `read` and `edi
 
 Process isolation is not a security boundary. Everything runs as your OS user:
 
-- In `read` and `edit`, claude's file tools are confined to the working folder, and the default folder (`<agent folder>/work`) holds no credentials or tokens; a `--workdir` that contains or lies inside the workspace's `.agentctl` folder is refused. This relies on claude honouring its own restrictions.
+- In `read` and `edit`, claude's file tools are confined to the working folder, and the default folder (`<agent folder>/work`) holds no credentials or tokens; a `--workdir` that contains, lies inside or (through symlinks) resolves into the workspace's `.agentctl` folder is refused. This relies on claude honouring its own restrictions.
 - In `full` (and in codex `full`), the agent can read any file your user can read: your age identity, `.agentctl/operator-token`, other agents' credentials and tokens, `~/.ssh`. With the operator token it can answer as the operator. Treat `full` as handing it your account.
 - The supervisor strips `AGENTCTL_*` from the child's environment, which only keeps the chat token out of accidental reach; it does not stop a tool that can read files.
 
-Docker support for managed agents is the planned fix: a container would give the agent only its credentials folder and working folder.
+Docker is the fix: see [Running in Docker](#running-in-docker). There the agent runs as the container's user and sees only its mounts.
 
 ## How it runs
 
@@ -129,12 +129,61 @@ At start the key goes only into the supervisor's environment: `ANTHROPIC_API_KEY
 
 `agentctl doctor` reports whether `claude` and `codex` are on PATH and which keys are set (never the values).
 
+## Running in Docker
+
+`agentctl launch NAME --kind byok --provider openai --model gpt-4.1 --runtime docker` (or `agent create ... --runtime docker`, then `agent start`) runs the supervisor, `agentctl agent-run`, inside a container. Only that process and what it starts run in the container; `agentctl serve` stays on the host.
+
+**What you need first**
+
+- The network listener: `agentctl config set control.listen :7443` and `agentctl serve` ([remote agents](remote-agents.md)). The supervisor in the container clocks in and chats over TLS through `host.docker.internal`. Without it `launch` and `agent start` stop with a hint before anything is created or issued.
+- A stored provider key for the kind: `agentctl provider set openai` (byok) or `anthropic` (claude-code) or `openai` (codex). **Your own login (`~/.claude`, `~/.codex`) is not mounted, so claude-code and codex in Docker always use a stored key**; without one the start fails and says so.
+- An image. byok defaults to `runtime.docker_image` (alpine; it only needs `sh` for `run_command`). claude-code and codex need `--image` with the CLI installed: build one from [examples/docker/claude-code](../examples/docker/claude-code) or [examples/docker/codex](../examples/docker/codex) (node slim, the CLI from npm, a non-root user; see [examples/docker/README.md](../examples/docker/README.md)). agentctl never builds or pulls these for you.
+
+**The agentctl binary in the container.** `agent start` picks it in this order and prints which one:
+
+1. `--agentctl-binary PATH` (on `launch` and `agent start`) or `runtime.agentctl_binary`: a Linux ELF for the image's architecture, checked before use.
+2. On a Linux host, the running `agentctl`, mounted read-only, when its architecture matches the image's **and it is a static build** (releases are; a plain `go build` with cgo is dynamic and would crash in alpine, so it is not used: build with `CGO_ENABLED=0`). A file that cannot be read as ELF counts as not static.
+3. The release that matches the running version, downloaded from GitHub and cached in your user cache folder (`$AGENTCTL_CACHE_DIR`, or the OS cache folder; never a shared temp folder, and a cache folder that belongs to someone else or is group or world writable is refused). This is what a macOS or Windows host uses. The download only follows redirects to `github.com`, `objects.githubusercontent.com` and `release-assets.githubusercontent.com`, never from https to http. It is verified against the release's `checksums.txt`, **which comes from the same release, so it is not a signature**: it catches a corrupted or swapped archive, not a compromised release. The verified SHA-256 is stored next to the binary and checked again before every mount. If you need more, build the binary yourself and use 1.
+4. A `dev` build that cannot use 2 or 3 fails and names `--agentctl-binary PATH` and `runtime.agentctl_binary`.
+
+**What the container sees**
+
+| Mount | Where | Mode |
+|---|---|---|
+| the agent's folder (`managed.json`, session and history files, the default `work` folder, a `home` folder) | `/agentctl/agents/ID` | read-write |
+| the credentials folder (cloud credentials, control token and CA) | `/run/agentctl`, and over `/agentctl/agents/ID/credentials` | read-only |
+| a private folder holding only the provider key file, created per start | `/run/agentctl-secret` | read-write |
+| the agentctl binary | `/opt/agentctl/agentctl` | read-only |
+| a custom `--workdir` | `/work` (the container's working directory) | read-write |
+
+Nothing else: not the workspace, `.agentctl`, your identity file or your home folder. The working folder is resolved first (symlinks in it and in every parent), the resolved path is what is mounted, and a folder that resolves to, into or around `.agentctl` (which holds every agent's folder), a folder containing your identity file, or your home folder itself (or a folder containing it) is refused. `HOME` is `/agentctl/agents/ID/home`.
+
+Hardening on every managed container: `--cap-drop ALL`, `--pids-limit 512`, `--security-opt no-new-privileges`, no restart policy, and `--read-only` with a tmpfs `/tmp` for byok. claude-code and codex do not get `--read-only` by default because the npm CLIs write outside the mounted folders; set `agentctl config set runtime.read_only_root true` (or `false` for byok) to change it for all managed agents. On Linux the container runs as your uid and gid. If you are root it never runs as root: it uses the owner of a custom working folder, or 65532 for the default one, and agentctl hands the agent folder to that user. agentctl never changes the owner of a `--workdir` you give it: if it belongs to another uid, the start is refused and tells you to `chown` it yourself, run as a non-root user, or pass `--container-user UID[:GID]` (or `runtime.container_user`). On macOS and Windows Docker Desktop maps ownership and the image's user is used. Paths with a colon cannot be mounted. Images that start with `-` are refused. `host.docker.internal` points at the host, so **a service on the host bound to 0.0.0.0 (not only agentctl's) is reachable from the container**; bind services to loopback or firewall them.
+
+**The provider key** is never in the container environment (`docker inspect` shows that) or in the agent's folder. `agent start` writes it to `llm-key` (mode 0600) in a fresh per-start folder outside the agent folder, mounted at `/run/agentctl-secret` and holding nothing else. The supervisor reads it at startup and deletes the file at once, and on Linux marks itself non-dumpable (`prctl(PR_SET_DUMPABLE, 0)`), so tools running as the same uid cannot read its memory through `/proc/PID/mem`. This is best effort. Because the key is read once, the container has **no restart policy**: a supervisor that starts without the key (after a crash or a daemon restart) exits and tells you to restart with `agentctl agent start`. `agent stop` removes the container, the credentials and the secret folder, even when `docker stop` fails (the stop error is still reported, and the agent stays marked running). A host reboot or crash can leave the secret folder until the next `agent start` or `agent stop`; `agentctl doctor` warns about it.
+
+**The honest limit:** claude-code and codex need `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in their own environment, so their tools (`env`, `curl`) can read the key; a byok agent's tools cannot (the key is not in their environment and the supervisor is non-dumpable), but the model can still be talked into misusing a key it holds in memory through its own tool calls. Use a key with a spending limit.
+
+**Access levels in Docker.** The flags (`--access read|edit|full`) are the same, but `full` is contained: commands run as the container's user, and only the mounts above are visible. The agent cannot read your age identity, `.agentctl/operator-token`, other agents' tokens or `~/.ssh`. That closes the "same OS user" gap above. What it can still do with `full`: use its own cloud credentials and token, write to the working folder and its agent folder (but not rewrite its credentials, which are mounted read-only), and use the network. byok keeps its workdir confinement for the file tools on top of this.
+
+**Lifecycle.** `agent stop` runs `docker stop -t 10` (the supervisor handles SIGTERM and stops its child) and then removes the container. `agent rotate-token` works as for any docker agent: the token file is in the mount and the supervisor re-reads it. `agent show` and the TUI detail show the runtime and image; `agentctl doctor` checks Docker, the listener and where the container's binary will come from.
+
+```sh
+agentctl config set control.listen :7443
+agentctl provider set openai
+agentctl launch helper --kind byok --provider openai --model gpt-4.1 --runtime docker --yes
+agentctl serve &                       # if it is not running
+agentctl chat helper -m "hello" --wait
+agentctl launch coder --kind claude-code --runtime docker --image my-claude:latest --access full --workdir ~/code/app
+```
+
 ## Security notes
 
 - `full` access lets the agent do anything its OS user can, with any credentials the bound roles gave it. Prefer `read` or `edit` and a dedicated `--workdir`.
-- The agent runs as your user, not in a sandbox beyond what the CLI provides (see above). The cloud permissions it holds are still limited to its roles.
+- With the local runtime the agent runs as your user, not in a sandbox beyond what the CLI provides (see above). In Docker it runs as the container's user with only its mounts ([Running in Docker](#running-in-docker)); `full` there is the contained kind. The cloud permissions it holds are limited to its roles either way.
 - Anyone who can send chat messages to the agent (anyone who can run `agentctl chat` on this machine as you) can make it run turns.
-- The key and the cloud credentials are in the process environment, so they are visible to the same user (for example in `/proc/PID/environ`).
+- The key and the cloud credentials are in the process environment, so they are visible to the same user (for example in `/proc/PID/environ`). In Docker the key is a file the supervisor reads once and deletes, so neither `docker inspect` nor a byok agent's tools see it (see above for claude-code and codex).
+- The container reaches `agentctl serve` over the TLS listener, so everything in [remote agents](remote-agents.md) (firewalling, the throttle) applies. The agent's token only works for that agent.
 
 ## State format
 
