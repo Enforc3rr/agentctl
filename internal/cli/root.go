@@ -177,14 +177,7 @@ func printChanges(w io.Writer, title string, ch []module.Change) {
 	}
 }
 
-func hasRealChanges(ch []module.Change) bool {
-	for _, c := range ch {
-		if c.Op != "noop" && c.Op != "keep" {
-			return true
-		}
-	}
-	return false
-}
+func hasRealChanges(ch []module.Change) bool { return app.HasRealChanges(ch) }
 
 // confirm asks a yes/no question. With --yes it returns true; without a
 // terminal it fails so scripts never hang.

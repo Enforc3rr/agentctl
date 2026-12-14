@@ -65,8 +65,8 @@ The maintainer asked for a TUI that does everything the CLI does, so nobody has 
 ## Items
 
 - [x] 0. This plan.
-- [ ] 1. Move the doctor checks into `internal/app` (`RunDoctor`, `CheckResult`); the CLI keeps aliases.
-- [ ] 2. App layer: team, secrets, sync and drift, audit filter, plugin infos, agent logs, with tests.
+- [x] 1. Move the doctor checks into `internal/app` (`RunDoctor`, `CheckResult`); the CLI keeps aliases.
+- [x] 2. App layer: team, secrets, sync and drift, audit filter, plugin infos, agent logs, with tests.
 - [ ] 3. Palette (`palette.go`), action registry, `:` and `ctrl+p`.
 - [ ] 4. Screens: team (with whoami), secrets, doctor.
 - [ ] 5. Screens: sync (with expire), orphans, plugins.
