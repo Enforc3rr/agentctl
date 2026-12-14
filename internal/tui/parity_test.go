@@ -495,3 +495,28 @@ func TestSyncApplyReplansWhenPlanChanged(t *testing.T) {
 		t.Fatal("no new plan modal")
 	}
 }
+
+// No key may open two screens from the same screen, and none may shadow a
+// key the agents screen handles itself.
+func TestNoOpenKeyBoundTwice(t *testing.T) {
+	seen := map[string]screen{}
+	for _, s := range sortedScreens() {
+		for _, k := range s.Keys() {
+			from := k.From
+			if from == "" {
+				from = scrAgents
+			}
+			id := string(from) + "/" + k.Key
+			if other, dup := seen[id]; dup {
+				t.Errorf("key %q from %s opens both %s and %s", k.Key, from, other, s.ID())
+			}
+			seen[id] = s.ID()
+			if from == scrAgents {
+				switch k.Key {
+				case "n", "s", "x", "e", "d", "/", "r", "g", "G", "j", "k", "q", "?", ":":
+					t.Errorf("open key %q of %s shadows a key of the agents screen", k.Key, s.ID())
+				}
+			}
+		}
+	}
+}

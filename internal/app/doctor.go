@@ -28,7 +28,6 @@ const (
 	DocSkip = "skip"
 )
 
-
 // CheckResult is one line of `agentctl doctor`.
 type CheckResult struct {
 	Check   string `json:"check"`
