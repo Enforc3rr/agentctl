@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -156,7 +157,9 @@ func (c *fakeClock) add(d time.Duration) {
 	c.mu.Unlock()
 }
 
-func startTLS(t *testing.T) *tlsFixture {
+func startTLS(t *testing.T) *tlsFixture { return startTLSWith(t, nil) }
+
+func startTLSWith(t *testing.T, tune func(*Server)) *tlsFixture {
 	t.Helper()
 	dir := shortDir(t)
 	f := &tlsFixture{logs: make(chan string, 16), clock: &fakeClock{t: time.Now()}}
@@ -171,6 +174,9 @@ func startTLS(t *testing.T) *tlsFixture {
 	f.opTok, _ = NewToken()
 	srv.EnableChat(&Chat{Dir: filepath.Join(dir, "chat")}, HashToken(f.opTok), nil)
 	srv.Now = f.clock.now
+	if tune != nil {
+		tune(srv)
+	}
 	srv.Logf = func(format string, args ...any) {
 		select {
 		case f.logs <- format:
@@ -356,16 +362,6 @@ func TestAuthThrottleClock(t *testing.T) {
 		}
 		clk.add(failWindow/5 + time.Second)
 	}
-	// The table stays bounded.
-	for i := 0; i < maxTracked+50; i++ {
-		th.fail(net.IPv4(10, byte(i>>16), byte(i>>8), byte(i)).String())
-	}
-	th.mu.Lock()
-	n := len(th.m)
-	th.mu.Unlock()
-	if n > maxTracked {
-		t.Fatalf("throttle table has %d entries", n)
-	}
 }
 
 func TestThrottleOverTLS(t *testing.T) {
@@ -382,9 +378,13 @@ func TestThrottleOverTLS(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no summary line logged")
 	}
-	// Blocked: even the right token cannot connect from this IP.
-	if err := f.hb(); err == nil {
-		t.Fatal("blocked IP connected")
+	// Blocked, but a client that authenticates still works from this IP
+	// (Docker Desktop and NAT put every container behind one address).
+	if err := f.hb(); err != nil {
+		t.Fatalf("valid token refused from a blocked IP: %v", err)
+	}
+	if err := Send(f.url, "bad", Request{Type: "heartbeat", State: "idle"}, 2*time.Second); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("bad token from a blocked IP: %v", err)
 	}
 	if len(f.logs) != 0 {
 		t.Fatal("more than one summary line")
@@ -394,8 +394,181 @@ func TestThrottleOverTLS(t *testing.T) {
 		t.Fatalf("socket affected by the throttle: %v", err)
 	}
 	f.clock.add(blockFor + time.Second)
+	if f.srv.throttle.blockedNow("127.0.0.1") {
+		t.Fatal("still blocked after the block time")
+	}
+}
+
+func TestThrottleKeys(t *testing.T) {
+	for in, want := range map[string]string{
+		"1.2.3.4":              "1.2.3.4",
+		"::ffff:1.2.3.4":       "1.2.3.4",
+		"2001:db8:1:2:aaaa::1": "2001:db8:1:2::/64",
+		"2001:db8:1:2:bbbb::9": "2001:db8:1:2::/64",
+		"fe80::1%eth0":         "fe80::/64",
+		"not-an-ip":            "not-an-ip",
+	} {
+		if got := throttleKey(in); got != want {
+			t.Errorf("throttleKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// Failures from different addresses of one /64 add up.
+	th := newThrottle(nil)
+	blocked := false
+	for i := 0; i < maxFails; i++ {
+		blocked = th.fail(throttleKey(fmt.Sprintf("2001:db8::%x", i+1)))
+	}
+	if !blocked || !th.blockedNow(throttleKey("2001:db8::ffff")) {
+		t.Fatal("a /64 was not throttled as one source")
+	}
+	// IPv4-mapped and plain forms are the same source.
+	th = newThrottle(nil)
+	for i := 0; i < maxFails; i++ {
+		ip := "9.9.9.9"
+		if i%2 == 1 {
+			ip = "::ffff:9.9.9.9"
+		}
+		th.fail(throttleKey(ip))
+	}
+	if !th.blockedNow("9.9.9.9") {
+		t.Fatal("mapped address evaded the throttle")
+	}
+}
+
+func TestThrottleEvictionAndPrune(t *testing.T) {
+	clk := &fakeClock{t: time.Now()}
+	th := newThrottle(clk.now)
+	th.maxTracked = 8
+	// A source that is already blocked stays blocked while a flood of new
+	// sources churns through the full table.
+	for i := 0; i < maxFails; i++ {
+		th.fail("66.66.66.66")
+	}
+	for i := 0; i < 100; i++ {
+		clk.add(time.Millisecond)
+		th.fail("10.0.0." + string(rune('0'+i%10)) + string(rune('0'+i/10)))
+	}
+	if !th.blockedNow("66.66.66.66") {
+		t.Fatal("a blocked source was evicted by new ones")
+	}
+	// A new source is still tracked and can be blocked when the table is full.
+	for i := 0; i < maxFails; i++ {
+		th.fail("77.77.77.77")
+	}
+	if !th.blockedNow("77.77.77.77") {
+		t.Fatal("new source evaded the throttle on a full table")
+	}
+	th.mu.Lock()
+	n := len(th.m)
+	th.mu.Unlock()
+	if n > 8 {
+		t.Fatalf("table has %d entries, cap 8", n)
+	}
+	clk.add(blockFor + failWindow + time.Second)
+	th.prune()
+	th.mu.Lock()
+	n = len(th.m)
+	th.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("prune left %d entries", n)
+	}
+}
+
+func TestPreAuthLimits(t *testing.T) {
+	th := newThrottle(nil)
+	for i := 0; i < maxPreAuthPerIP; i++ {
+		if ok, _ := th.begin("1.1.1.1"); !ok {
+			t.Fatalf("connection %d refused", i)
+		}
+	}
+	if ok, _ := th.begin("1.1.1.1"); ok {
+		t.Fatal("per-IP pre-auth cap not enforced")
+	}
+	if ok, _ := th.begin("2.2.2.2"); !ok {
+		t.Fatal("another source was refused")
+	}
+	th.release("1.1.1.1")
+	if ok, _ := th.begin("1.1.1.1"); !ok {
+		t.Fatal("slot not freed on release")
+	}
+}
+
+// rawConns opens n plain TCP connections to the listener and returns them.
+func rawConns(t *testing.T, f *tlsFixture, n int) []net.Conn {
+	t.Helper()
+	var out []net.Conn
+	for i := 0; i < n; i++ {
+		c, err := net.Dial("tcp", strings.TrimPrefix(f.url, "tls://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		out = append(out, c)
+	}
+	return out
+}
+
+// closedByServer reports whether the server hangs up on c soon.
+func closedByServer(c net.Conn) bool {
+	_ = c.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
+	_, err := c.Read(make([]byte, 1))
+	var ne net.Error
+	return err != nil && !(errors.As(err, &ne) && ne.Timeout())
+}
+
+func TestPerIPPreAuthConnectionLimit(t *testing.T) {
+	f := startTLSWith(t, func(s *Server) { s.MaxPreAuthPerIP = 2 })
+	cs := rawConns(t, f, 3)
+	if !closedByServer(cs[2]) {
+		t.Fatal("third unauthenticated connection from one IP was kept")
+	}
+	if closedByServer(cs[0]) {
+		t.Fatal("first connection was dropped")
+	}
+	t.Setenv(CAEnv, f.caPEM)
+	cs[0].Close()
+	cs[1].Close()
+	time.Sleep(100 * time.Millisecond)
 	if err := f.hb(); err != nil {
-		t.Fatalf("still blocked after the block time: %v", err)
+		t.Fatalf("after the idle connections closed: %v", err)
+	}
+}
+
+func TestRemoteCapDoesNotStarveSocket(t *testing.T) {
+	f := startTLSWith(t, func(s *Server) { s.MaxRemoteConns = 2; s.MaxPreAuthPerIP = 50 })
+	cs := rawConns(t, f, 4) // two held, two refused
+	if !closedByServer(cs[3]) {
+		t.Fatal("remote cap not enforced")
+	}
+	for i := 0; i < 5; i++ { // the socket still has all its slots
+		if err := Send(URL(f.srv.Socket), f.tok, Request{Type: "heartbeat", State: "idle"}, 2*time.Second); err != nil {
+			t.Fatalf("socket starved by network connections: %v", err)
+		}
+	}
+}
+
+func TestPreAuthFailuresAreThrottled(t *testing.T) {
+	f := startTLSWith(t, func(s *Server) { s.PreAuth = 100 * time.Millisecond; s.MaxPreAuthPerIP = 50 })
+	// EOF before the handshake, a handshake failure (TLS 1.2) and a silent
+	// connection that times out each count.
+	for i := 0; i < 4; i++ {
+		c, _ := net.Dial("tcp", strings.TrimPrefix(f.url, "tls://"))
+		c.Close()
+	}
+	for i := 0; i < 3; i++ {
+		if c, err := tls.Dial("tcp", strings.TrimPrefix(f.url, "tls://"), &tls.Config{MaxVersion: tls.VersionTLS12, InsecureSkipVerify: true}); err == nil {
+			c.Close()
+		}
+	}
+	for _, c := range rawConns(t, f, 3) {
+		if !closedByServer(c) {
+			t.Fatal("silent connection not timed out")
+		}
+	}
+	select {
+	case <-f.logs:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("10 pre-auth failures did not block the IP")
 	}
 }
 

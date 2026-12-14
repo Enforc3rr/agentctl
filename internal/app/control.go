@@ -95,6 +95,34 @@ func (a *App) CertStore(extraHosts ...string) *control.CertStore {
 	}
 }
 
+// ControlCAPEM is the CA certificate clients pin: override if given, else the
+// CA of the configured bring-your-own certificate (control.tls_ca), else the
+// generated CA (created if missing).
+func (a *App) ControlCAPEM(override string) ([]byte, error) {
+	file := override
+	if cc := a.WS.LiveControl(); file == "" && cc.TLSCert != "" {
+		if cc.TLSCA == "" {
+			return nil, errors.New("control.tls_cert is set without control.tls_ca: set the CA that signed it")
+		}
+		file = cc.TLSCA
+	}
+	if file != "" {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("read CA: %w", err)
+		}
+		if _, err := control.ParseCerts(b); err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+		return b, nil
+	}
+	cs := a.CertStore()
+	if _, err := cs.EnsureCA(); err != nil {
+		return nil, err
+	}
+	return cs.ReadCAPEM()
+}
+
 // dockerHost is the name a container uses for the host running serve.
 const dockerHost = "host.docker.internal"
 
@@ -126,14 +154,17 @@ func (a *App) issueControlToken(ag *model.Agent, credDir string) (map[string]str
 		if control.LoopbackOnly(addr) && goruntime.GOOS == "linux" {
 			a.notice("warning: control.listen is " + addr + ", which a container cannot reach on Linux; listen on :" + fmt.Sprint(port) + " (all interfaces, firewall it) or on the docker0 address")
 		}
-		if _, err := a.CertStore().EnsureCA(); err != nil {
-			return nil, err
+		if a.WS.IgnoredControl() {
+			a.notice("warning: agentctl.yaml has a `control` section; it is ignored (opening a port is a per-machine decision: use `agentctl config set control.listen`)")
 		}
 		var err error
-		if caPEM, err = a.CertStore().ReadCAPEM(); err != nil {
+		if caPEM, err = a.ControlCAPEM(""); err != nil {
 			return nil, err
 		}
-		fileMode = 0o644 // like other docker credential files: a non-root container must read it
+		// 0644, not 0600, like every other credential file of a docker agent:
+		// the container may run as a different uid than the host user, and
+		// the 0700 agent folder above already keeps other host users out.
+		fileMode = 0o644
 		env = map[string]string{
 			"AGENTCTL_CONTROL_URL": fmt.Sprintf("tls://%s:%d", dockerHost, port),
 			control.CAEnv:          runtime.ContainerCredDir + "/" + control.CAFile,

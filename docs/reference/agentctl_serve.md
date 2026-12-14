@@ -23,7 +23,8 @@ agentctl serve [flags]
 
 ```
       --listen string      also listen on this TCP address with TLS 1.3, e.g. :7443 (default: control.listen, else off)
-      --tls-cert string    use this certificate (PEM, with the CA after it) instead of the generated one
+      --tls-ca string      the CA certificate (PEM) that signed --tls-cert; clients and docker agents pin it
+      --tls-cert string    use this certificate (PEM) instead of the generated one; needs --tls-key and --tls-ca
       --tls-host strings   extra name for the server certificate (repeatable; also control.tls_hosts)
       --tls-key string     private key for --tls-cert
 ```

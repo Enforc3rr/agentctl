@@ -190,7 +190,7 @@ Package control is the clock-in channel between agents and `agentctl serve`: per
   - method `(*CertStore).Info` - Info reads the CA and server certificate without creating or changing anything.
   - method `(*CertStore).Certificate` - Certificate returns the server certificate, creating the CA and the certificate if needed and renew…
   - func `ServerConfig` - ServerConfig is the listener's TLS 1.3 config.
-  - func `StaticCertificate` - StaticCertificate loads a bring-your-own certificate pair.
+  - func `StaticCertificate` - StaticCertificate loads a bring-your-own certificate pair and the CA that signed it.
   - func `Fingerprint` - Fingerprint is the SHA-256 of a certificate, as lower-case hex with colons.
   - method `(*CertStore).ReadCAPEM` - ReadCAPEM returns the CA certificate PEM.
 - `tlsclient.go`
@@ -199,12 +199,14 @@ Package control is the clock-in channel between agents and `agentctl serve`: per
   - var `ErrNoPin` - ErrNoPin is returned for a tls:// URL when no CA is pinned.
   - type `Endpoint` - Endpoint is a parsed control URL.
   - func `ParseURL` - ParseURL parses unix:///path or tls://host[:port].
-  - type `Pin` - Pin is the client's trust for a tls:// URL: the CA certificates from a PEM file and/or the fingerpr…
+  - type `Pin` - Pin is the client's trust for a tls:// URL: the certificates from a PEM file (normally the CA) and/…
   - func `PinFromEnv` - PinFromEnv reads AGENTCTL_CONTROL_CA and AGENTCTL_CONTROL_CA_SHA256.
   - method `(Pin).TLSConfig` - TLSConfig is the client config for host: TLS 1.3 only, no system roots, the server's chain verified…
   - func `CheckListenAddr` - CheckListenAddr validates a --listen / control.listen value (host:port or :port; port 0 is allowed…
   - func `ListenPort` - ListenPort returns the port of a listen address, or 0 when it is unusable for agents (empty or port…
   - func `LoopbackOnly` - LoopbackOnly reports whether addr binds only the loopback interface.
+  - func `ParseCerts` - ParseCerts parses the certificates in PEM data.
+  - func `Unspecified` - Unspecified reports whether addr binds every interface (":7443", 0.0.0.0, ::).
 - `token.go`
   - const `TokenFile` - TokenFile is the credentials-folder file that holds an agent's control token.
   - const `TokenFileEnv` - TokenFileEnv names the env var that holds the path of the token file.
@@ -466,7 +468,10 @@ Imports: `internal/model`
   - method `(ClockInConfig).GraceDuration` - GraceDuration is how long a rotated-out control token keeps working.
   - method `(*Workspace).LiveClockIn` - LiveClockIn re-reads only the clock-in settings from agentctl.yaml, for long-running processes; on…
   - type `ControlConfig` - ControlConfig holds the opt-in network listener of `agentctl serve`.
-  - method `(*Workspace).LiveControl` - LiveControl re-reads only the control settings from agentctl.yaml, for processes that outlive a con…
+  - const `ControlFile` - ControlFile is the per-machine listener setting.
+  - method `(*Workspace).LiveControl` - LiveControl reads the per-machine control settings (an unreadable or missing file means no listener…
+  - method `(*Workspace).UpdateControl` - UpdateControl changes the per-machine control settings under a lock.
+  - method `(*Workspace).IgnoredControl` - IgnoredControl reports a `control` section in the committed agentctl.yaml, which is not honoured.
   - const `DefaultHeartbeatInterval` - DefaultHeartbeatInterval is used when clock_in.interval is not set.
   - type `Config` - Config is agentctl.yaml.
   - type `Workspace` - Workspace is a loaded workspace.
@@ -551,6 +556,7 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - method `(*App).HeartbeatStore` - HeartbeatStore is the per-machine store of last heartbeats.
   - method `(*App).ServeLock` - ServeLock is held by `agentctl serve` for its whole life; it fails at once if another serve holds i…
   - method `(*App).CertStore` - CertStore is the TLS certificate store of the network listener, in .agentctl/tls.
+  - method `(*App).ControlCAPEM` - ControlCAPEM is the CA certificate clients pin: override if given, else the CA of the configured br…
   - method `(*App).Activity` - Activity returns the clock-in activity of running agents that have sent a heartbeat, keyed by agent…
   - method `(*App).RecordFirstClockIn` - RecordFirstClockIn writes the audit entry for an agent's first heartbeat.
   - method `(*App).RotateToken` - RotateToken issues a new control token to a running local agent.

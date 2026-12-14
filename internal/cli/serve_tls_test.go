@@ -180,8 +180,19 @@ func TestServeListenHeartbeatAndReply(t *testing.T) {
 		t.Fatal("bad control.listen accepted")
 	}
 	res := checkListener(mustApp(t), time.Now())
-	if len(res) < 2 || res[0].Status != docOK || !strings.Contains(res[0].Message, ":7443") || !strings.Contains(res[1].Message, "agents.example.test") {
-		t.Fatalf("doctor listener = %+v", res)
+	var all []string
+	warned := false
+	for _, r := range res {
+		all = append(all, r.Check+": "+r.Message)
+		warned = warned || r.Status == docWarn && strings.Contains(r.Message, "every network interface")
+	}
+	j := strings.Join(all, "\n")
+	if !strings.Contains(j, ":7443, CA sha256:") || !strings.Contains(j, "agents.example.test") || !warned {
+		t.Fatalf("doctor listener = %s", j)
+	}
+	// a control section committed in agentctl.yaml is ignored, with a warning
+	if mustApp(t).WS.LiveControl().Listen != ":7443" {
+		t.Fatal("config set did not store control.listen per machine")
 	}
 }
 
@@ -205,6 +216,31 @@ func TestDoctorListenerOff(t *testing.T) {
 func TestServeTLSFlagsNeedListen(t *testing.T) {
 	setup(t)
 	if _, _, err := run(t, "serve", "--tls-host", "x"); err == nil || !strings.Contains(err.Error(), "--listen") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestControlYAMLIgnored(t *testing.T) {
+	ws := shortWorkspace(t)
+	p := filepath.Join(ws, "agentctl.yaml")
+	b, _ := os.ReadFile(p)
+	if err := os.WriteFile(p, append(b, []byte("control:\n  listen: \":9999\"\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := mustApp(t)
+	if a.WS.LiveControl().Listen != "" || !a.WS.IgnoredControl() {
+		t.Fatal("a listen address from the committed config was honoured")
+	}
+	res := checkListener(a, time.Now())
+	if len(res) < 2 || res[0].Status != docWarn || !strings.Contains(res[0].Message, "ignored") {
+		t.Fatalf("doctor = %+v", res)
+	}
+	_ = a
+}
+
+func TestServeBYOCertNeedsCA(t *testing.T) {
+	setup(t)
+	if _, _, err := run(t, "serve", "--listen", "127.0.0.1:0", "--tls-cert", "x.pem", "--tls-key", "x.key"); err == nil || !strings.Contains(err.Error(), "--tls-ca") {
 		t.Fatalf("err = %v", err)
 	}
 }

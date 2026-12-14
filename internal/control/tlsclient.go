@@ -61,8 +61,9 @@ func ParseURL(raw string) (Endpoint, error) {
 	return Endpoint{}, fmt.Errorf("unsupported control URL %q (want unix:///absolute/path/control.sock or tls://host:port)", raw)
 }
 
-// Pin is the client's trust for a tls:// URL: the CA certificates from a PEM
-// file and/or the fingerprint of the CA certificate. System roots are never used.
+// Pin is the client's trust for a tls:// URL: the certificates from a PEM
+// file (normally the CA) and/or a SHA-256 fingerprint of the CA certificate
+// or of the server's own certificate. System roots are never used.
 type Pin struct {
 	CAs         []*x509.Certificate
 	Fingerprint string // normalised hex, "" if not set
@@ -120,11 +121,15 @@ func (p Pin) verify(raw [][]byte, host string, now time.Time) error {
 		}
 		chain = append(chain, c)
 	}
-	// Anchors: the pinned PEM if given, else the chain's own certificates;
-	// then only those matching the fingerprint, if one is set.
+	// Trust anchors. A PEM pin gives them; a fingerprint-only pin picks them
+	// from the chain the server sent. Either way, with a fingerprint set only
+	// certificates with that SHA-256 qualify, so the fingerprint may name the
+	// CA or the server's own (leaf) certificate. A leaf pin means the exact
+	// leaf, which must still be in its validity period and valid for host
+	// (Verify checks both for a leaf that is its own root).
 	anchors := p.CAs
 	if len(anchors) == 0 {
-		anchors = chain[1:]
+		anchors = chain
 	}
 	roots := x509.NewCertPool()
 	n := 0
@@ -216,4 +221,20 @@ func LoopbackOnly(addr string) bool {
 	}
 	ip := net.ParseIP(h)
 	return ip != nil && ip.IsLoopback()
+}
+
+// ParseCerts parses the certificates in PEM data.
+func ParseCerts(pem []byte) ([]*x509.Certificate, error) { return parsePEMCerts(pem) }
+
+// Unspecified reports whether addr binds every interface (":7443", 0.0.0.0, ::).
+func Unspecified(addr string) bool {
+	h, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if h == "" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsUnspecified()
 }

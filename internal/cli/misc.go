@@ -1012,6 +1012,9 @@ func configCmd() *cobra.Command {
 			}
 			v := app.NormalizeSpec(app.ParseSpecValue(args[1]))
 			parts := strings.Split(args[0], ".")
+			if parts[0] == "control" {
+				return setControl(cmd, a, parts, v)
+			}
 			err = a.WS.UpdateConfig(func(cfg *workspace.Config) error {
 				switch {
 				case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "default":
@@ -1034,23 +1037,6 @@ func configCmd() *cobra.Command {
 						return fmt.Errorf("clock_in.token_grace must be a duration like 10m or 1h")
 					}
 					cfg.ClockIn.TokenGrace = fmt.Sprint(v)
-				case parts[0] == "control" && len(parts) == 2 && parts[1] == "listen":
-					addr := fmt.Sprint(v)
-					if addr == "<nil>" {
-						addr = ""
-					}
-					if addr != "" {
-						if err := control.CheckListenAddr(addr); err != nil {
-							return fmt.Errorf("control.listen: %w", err)
-						}
-					}
-					cfg.Control.Listen = addr
-				case parts[0] == "control" && len(parts) == 2 && parts[1] == "tls_hosts":
-					hosts, err := toStrings(v)
-					if err != nil {
-						return fmt.Errorf("control.tls_hosts must be a list of names, e.g. '[build.example.com, 10.0.0.5]'")
-					}
-					cfg.Control.TLSHosts = hosts
 				case parts[0] == "name" && len(parts) == 1:
 					cfg.Name = fmt.Sprint(v)
 				case parts[0] == "modules" && len(parts) >= 3:
@@ -1120,6 +1106,49 @@ func truncRunes(s string, n int) string {
 		return s
 	}
 	return string(r[:n-3]) + "..."
+}
+
+// setControl sets a control.* key. These are per-machine and kept in
+// .agentctl/control.json, never in the committed agentctl.yaml.
+func setControl(cmd *cobra.Command, a *app.App, parts []string, v any) error {
+	if len(parts) != 2 {
+		return fmt.Errorf("unknown key %q (try control.listen, control.tls_hosts, control.tls_cert, control.tls_key, control.tls_ca)", strings.Join(parts, "."))
+	}
+	str := fmt.Sprint(v)
+	if str == "<nil>" {
+		str = ""
+	}
+	err := a.WS.UpdateControl(func(c *workspace.ControlConfig) error {
+		switch parts[1] {
+		case "listen":
+			if str != "" {
+				if err := control.CheckListenAddr(str); err != nil {
+					return fmt.Errorf("control.listen: %w", err)
+				}
+			}
+			c.Listen = str
+		case "tls_hosts":
+			hosts, err := toStrings(v)
+			if err != nil {
+				return fmt.Errorf("control.tls_hosts must be a list of names, e.g. '[build.example.com, 10.0.0.5]'")
+			}
+			c.TLSHosts = hosts
+		case "tls_cert":
+			c.TLSCert = str
+		case "tls_key":
+			c.TLSKey = str
+		case "tls_ca":
+			c.TLSCA = str
+		default:
+			return fmt.Errorf("unknown key %q (try control.listen, control.tls_hosts, control.tls_cert, control.tls_key, control.tls_ca)", strings.Join(parts, "."))
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Set %s (this machine only: .agentctl/control.json).\n", strings.Join(parts, "."))
+	return nil
 }
 
 // toStrings turns a parsed YAML value (a string or a list) into names.

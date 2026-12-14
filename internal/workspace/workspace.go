@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -81,18 +82,71 @@ func (w *Workspace) LiveClockIn() ClockInConfig {
 }
 
 // ControlConfig holds the opt-in network listener of `agentctl serve`.
+//
+// It is a per-machine decision, so it lives in .agentctl/control.json (never
+// committed), not in agentctl.yaml: pulling a teammate's config must not be
+// able to open a port on your machine. A `control` section found in
+// agentctl.yaml is ignored (IgnoredControl reports it).
 type ControlConfig struct {
 	Listen   string   `yaml:"listen,omitempty" json:"listen,omitempty"`       // e.g. ":7443"; empty means no network listener
 	TLSHosts []string `yaml:"tls_hosts,omitempty" json:"tls_hosts,omitempty"` // extra names for the server certificate
+	TLSCert  string   `yaml:"tls_cert,omitempty" json:"tls_cert,omitempty"`   // bring-your-own certificate (PEM path)
+	TLSKey   string   `yaml:"tls_key,omitempty" json:"tls_key,omitempty"`
+	TLSCA    string   `yaml:"tls_ca,omitempty" json:"tls_ca,omitempty"` // the CA that signed it; pinned by clients and given to docker agents
 }
 
-// LiveControl re-reads only the control settings from agentctl.yaml, for
-// processes that outlive a config change.
+// ControlFile is the per-machine listener setting.
+const ControlFile = "control.json"
+
+// LiveControl reads the per-machine control settings (an unreadable or
+// missing file means no listener).
 func (w *Workspace) LiveControl() ControlConfig {
-	if cfg, err := readConfig(w.Dir); err == nil {
-		return cfg.Control
+	var c ControlConfig
+	if b, err := os.ReadFile(w.LocalPath(ControlFile)); err == nil {
+		_ = json.Unmarshal(b, &c)
 	}
-	return w.Config.Control
+	return c
+}
+
+// UpdateControl changes the per-machine control settings under a lock.
+func (w *Workspace) UpdateControl(f func(*ControlConfig) error) error {
+	unlock, err := w.LocalLock("control-config.lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	c := w.LiveControl()
+	if err := f(&c); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(w.LocalPath(), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), w.LocalPath(ControlFile))
+}
+
+// IgnoredControl reports a `control` section in the committed agentctl.yaml,
+// which is not honoured.
+func (w *Workspace) IgnoredControl() bool {
+	cfg := w.Config
+	if c, err := readConfig(w.Dir); err == nil {
+		cfg = c
+	}
+	c := cfg.Control
+	return c.Listen != "" || len(c.TLSHosts) > 0 || c.TLSCert != "" || c.TLSKey != "" || c.TLSCA != ""
 }
 
 // DefaultHeartbeatInterval is used when clock_in.interval is not set.

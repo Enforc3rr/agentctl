@@ -18,7 +18,9 @@ const (
 	MaxLine     = 64 << 10
 	readTimeout = 10 * time.Second // default deadline once a connection has sent a valid request
 	preAuth     = 2 * time.Second  // deadline before the first valid request
-	maxConns    = 64
+	// restrictedPreAuth is the deadline for a source that is blocked.
+	restrictedPreAuth = time.Second
+	maxConns          = 64
 	// Held (long-poll) requests: an agent holds at most one (a new one
 	// replaces the old, so a restarted agent is not locked out by its own
 	// dead poll), agents together at most maxAgentPolls, and the operator has
@@ -105,6 +107,10 @@ type Server struct {
 	Logf func(format string, args ...any)
 	// Now is the clock of the throttle (for tests).
 	Now func() time.Time
+	// Limits of the network listener; zero means the defaults (maxRemoteConns,
+	// maxPreAuthPerIP) and the package pre-auth deadline. For tests.
+	MaxRemoteConns, MaxPreAuthPerIP int
+	PreAuth                         time.Duration
 
 	throttle *authThrottle
 	chat     *Chat
@@ -221,6 +227,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	s.conns = map[net.Conn]struct{}{}
 	s.ctx = ctx
 	s.throttle = newThrottle(s.Now)
+	if s.MaxPreAuthPerIP > 0 {
+		s.throttle.maxPreAuth = s.MaxPreAuthPerIP
+	}
 	var wg sync.WaitGroup
 	defer func() {
 		s.removeSocket()
@@ -242,10 +251,30 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	}()
 	sem := make(chan struct{}, maxConns)
 	if s.Remote != nil {
-		wg.Add(1)
+		// The network listener has its own cap: nobody on the network can
+		// use up the slots of local agents and the operator.
+		n := maxRemoteConns
+		if s.MaxRemoteConns > 0 {
+			n = s.MaxRemoteConns
+		}
+		rsem := make(chan struct{}, n)
+		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			s.accept(ctx, s.Remote, true, sem, &wg)
+			s.accept(ctx, s.Remote, true, rsem, &wg)
+		}()
+		go func() { // drop forgotten sources on a timer, not on the accept path
+			defer wg.Done()
+			t := time.NewTicker(pruneEvery)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					s.throttle.prune()
+				}
+			}
 		}()
 	}
 	s.accept(ctx, ln, false, sem, &wg)
@@ -278,15 +307,22 @@ func (s *Server) accept(ctx context.Context, ln net.Listener, remote bool, sem c
 			continue
 		}
 		backoff = 0
-		if remote && s.throttle.blockedNow(remoteIP(c)) {
-			c.Close() // too many failed attempts: no answer, no TLS work
-			continue
+		var ip string
+		var restricted bool
+		if remote {
+			ip = remoteIP(c)
+			var ok bool
+			if ok, restricted = s.throttle.begin(ip); !ok {
+				c.Close() // too many unauthenticated connections from this source
+				continue
+			}
 		}
 		select {
 		case sem <- struct{}{}:
 		default:
 			// At the cap: say so and hang up at once; never block accepting.
 			if remote {
+				s.throttle.release(ip)
 				c.Close() // a TLS client could not read it anyway, and the handshake would block
 				continue
 			}
@@ -305,7 +341,7 @@ func (s *Server) accept(ctx context.Context, ln net.Listener, remote bool, sem c
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			s.handle(c, remote)
+			s.handle(c, remote, restricted, ip)
 			s.mu.Lock()
 			delete(s.conns, c)
 			s.mu.Unlock()
@@ -320,17 +356,34 @@ func (s *Server) timeout() time.Duration {
 	return readTimeout
 }
 
-func (s *Server) handle(c net.Conn, remote bool) {
+func (s *Server) handle(c net.Conn, remote, restricted bool, ip string) {
 	defer c.Close()
+	// A network connection holds a pre-auth slot of its source until it
+	// authenticates or ends.
+	pending := remote
+	settle := func() {
+		if pending {
+			pending = false
+			s.throttle.release(ip)
+		}
+	}
+	defer settle()
 	defer func() { _ = recover() }() // one bad connection must not take the daemon down
 	br := bufio.NewReaderSize(c, 4096)
 	enc := json.NewEncoder(c)
 	enc.SetEscapeHTML(false)
 	authed := false
+	pre := preAuth
+	if s.PreAuth > 0 {
+		pre = s.PreAuth
+	}
+	if restricted && pre > restrictedPreAuth {
+		pre = restrictedPreAuth // a blocked source gets one short try
+	}
 	for {
 		d := s.timeout()
-		if !authed && d > preAuth {
-			d = preAuth
+		if !authed && d > pre {
+			d = pre
 		}
 		_ = c.SetReadDeadline(time.Now().Add(d))
 		line, err := readLine(br, MaxLine)
@@ -338,6 +391,9 @@ func (s *Server) handle(c net.Conn, remote bool) {
 			if errors.Is(err, errTooLong) {
 				_ = c.SetWriteDeadline(time.Now().Add(d))
 				_ = enc.Encode(Response{Error: "request too large"})
+			}
+			if remote && !authed {
+				s.noteFailure(ip) // failed handshake, pre-auth timeout or hang-up before authenticating
 			}
 			return // EOF, timeout or oversized: drop the connection
 		}
@@ -353,11 +409,12 @@ func (s *Server) handle(c net.Conn, remote bool) {
 		}
 		if !ok {
 			if remote {
-				s.noteFailure(c)
+				s.noteFailure(ip)
 			}
 			return // failed authentication: hang up
 		}
 		authed = true
+		settle()
 	}
 }
 
@@ -494,8 +551,7 @@ func (s *Server) prepare(line []byte, remote bool) prepared {
 
 // noteFailure counts a failed authentication from c's IP and logs one line
 // when that starts a block.
-func (s *Server) noteFailure(c net.Conn) {
-	ip := remoteIP(c)
+func (s *Server) noteFailure(ip string) {
 	if s.throttle.fail(ip) && s.Logf != nil {
 		s.Logf("agentctl serve: blocking %s for %s after %d failed authentications", ip, blockFor, maxFails)
 	}

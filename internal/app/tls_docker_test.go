@@ -82,7 +82,7 @@ func TestDockerAgentOverTLS(t *testing.T) {
 	a := shortApp(t)
 	var notes []string
 	a.Notice = func(m string) { notes = append(notes, m) }
-	if err := a.WS.UpdateConfig(func(c *workspace.Config) error { c.Control.Listen = ":7443"; return nil }); err != nil {
+	if err := a.WS.UpdateControl(func(c *workspace.ControlConfig) error { c.Listen = ":7443"; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	dockerBot(t, a)
@@ -161,5 +161,39 @@ func TestDockerAgentOverTLS(t *testing.T) {
 	}
 	if _, ok := a.ControlTokens().Verify(tok); ok {
 		t.Fatal("grace token valid after stop")
+	}
+}
+
+func TestDockerAgentGetsBYOCA(t *testing.T) {
+	fakeDocker(t)
+	a := shortApp(t)
+	// "Your" certificate and CA come from a separate store.
+	mine := &control.CertStore{Dir: filepath.Join(filepath.Dir(a.WS.Dir), "mine")}
+	if _, err := mine.Certificate(); err != nil {
+		t.Fatal(err)
+	}
+	set := func(ca string) {
+		if err := a.WS.UpdateControl(func(c *workspace.ControlConfig) error {
+			c.Listen, c.TLSCert, c.TLSKey, c.TLSCA = ":7443", filepath.Join(mine.Dir, "server.pem"), filepath.Join(mine.Dir, "server-key.pem"), ca
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("")
+	dockerBot(t, a)
+	if _, err := a.StartAgent("dbot"); err == nil || !strings.Contains(err.Error(), "tls_ca") {
+		t.Fatalf("BYO cert without its CA must refuse, got %v", err)
+	}
+	set(mine.CAPath())
+	ag, err := a.StartAgent("dbot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.StopAgent("dbot") })
+	got, _ := os.ReadFile(filepath.Join(a.WS.LocalPath("agents", ag.ID, "credentials"), control.CAFile))
+	want, _ := mine.ReadCAPEM()
+	if string(got) != string(want) {
+		t.Fatal("docker agent did not get the CA of the bring-your-own certificate")
 	}
 }

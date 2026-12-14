@@ -23,7 +23,8 @@ agentctl serve ca [flags]
 ## Flags
 
 ```
-      --fingerprint   print only the SHA-256 fingerprint
+      --fingerprint     print only the SHA-256 fingerprint
+      --tls-ca string   print this CA (the one that signed your --tls-cert) instead of the generated one
 ```
 
 ## Global flags

@@ -43,7 +43,8 @@ var DefaultTLSHosts = []string{"localhost", "127.0.0.1", "::1", "host.docker.int
 
 // CertStore manages the private CA and the server certificate in Dir
 // (the workspace's .agentctl/tls). Hosts are the extra names for the
-// certificate. Lock, if set, serialises writers across processes.
+// certificate. Lock, if set, serialises writers across processes; it must
+// wait for the lock rather than fail.
 type CertStore struct {
 	Dir   string
 	Hosts []string
@@ -198,6 +199,15 @@ func (c *CertStore) Certificate() (*tls.Certificate, error) {
 		return err
 	})
 	if err != nil {
+		// Keep serving the certificate we have while it is still valid, so a
+		// failing renewal cannot break handshakes (the lock itself waits for
+		// other writers, such as `agent start` or `serve ca`).
+		if c.cached != nil {
+			if leaf, perr := x509.ParseCertificate(c.cached.Certificate[0]); perr == nil && c.now().Before(leaf.NotAfter) {
+				c.renew = c.now().Add(time.Minute) // try again in a minute
+				return c.cached, nil
+			}
+		}
 		return nil, err
 	}
 	c.cached, c.renew = out, renew
@@ -242,11 +252,14 @@ func (c *CertStore) ensureServer() (*tls.Certificate, time.Time, error) {
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	if err := writeKey(c.path(serverKeyName), key); err != nil {
-		return nil, time.Time{}, err
-	}
+	// Certificate first, key last: a crash in between leaves a mismatched
+	// pair, which the next call notices and regenerates (all readers of the
+	// pair hold the store lock, so none sees the gap).
 	chain := append(pemCert(der), pemCert(ca.Raw)...)
 	if err := WriteFileAtomic(c.path(serverCertName), chain, 0o644); err != nil {
+		return nil, time.Time{}, err
+	}
+	if err := writeKey(c.path(serverKeyName), key); err != nil {
 		return nil, time.Time{}, err
 	}
 	pair, err := tls.LoadX509KeyPair(c.path(serverCertName), c.path(serverKeyName))
@@ -268,13 +281,44 @@ func ServerConfig(get func() (*tls.Certificate, error)) *tls.Config {
 	}
 }
 
-// StaticCertificate loads a bring-your-own certificate pair.
-func StaticCertificate(certFile, keyFile string) (func() (*tls.Certificate, error), error) {
+// StaticCertificate loads a bring-your-own certificate pair and the CA that
+// signed it. The CA is required: clients (and Docker agents) pin it, so it
+// must really sign the certificate, be valid for localhost, and be a CA.
+// It returns the certificate getter and the CA certificate PEM.
+func StaticCertificate(certFile, keyFile, caFile string) (func() (*tls.Certificate, error), []byte, error) {
 	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
-		return nil, fmt.Errorf("load --tls-cert/--tls-key: %w", err)
+		return nil, nil, fmt.Errorf("load --tls-cert/--tls-key: %w", err)
 	}
-	return func() (*tls.Certificate, error) { return &pair, nil }, nil
+	caPEM, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read --tls-ca: %w", err)
+	}
+	cas, err := parsePEMCerts(caPEM)
+	if err != nil {
+		return nil, nil, fmt.Errorf("--tls-ca: %w", err)
+	}
+	roots := x509.NewCertPool()
+	for _, c := range cas {
+		roots.AddCert(c)
+	}
+	inter := x509.NewCertPool()
+	var leaf *x509.Certificate
+	for i, der := range pair.Certificate {
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, nil, fmt.Errorf("--tls-cert: %w", err)
+		}
+		if i == 0 {
+			leaf = c
+		} else {
+			inter.AddCert(c)
+		}
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err != nil {
+		return nil, nil, fmt.Errorf("--tls-cert is not signed by --tls-ca (or is expired): %w", err)
+	}
+	return func() (*tls.Certificate, error) { return &pair, nil }, caPEM, nil
 }
 
 // Fingerprint is the SHA-256 of a certificate, as lower-case hex with colons.

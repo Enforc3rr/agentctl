@@ -202,6 +202,7 @@ In `.agentctl/` (per machine, never committed; created 0700):
 | `chat.lock` | `Workspace.LocalLock("chat.lock")` | guards `chat/` file changes |
 | `serve.lock` | `App.ServeLock` | held for the life of `agentctl serve`; `TryLocalLock` |
 | `control.sock` | `Server.listen` | Unix socket, mode 0600 |
+| `control.json` | `Workspace.UpdateControl` | per-machine listener settings (`control.listen` and friends), never committed |
 | `tls/` | `CertStore` | opt-in listener: `ca.pem`, `ca-key.pem` (0600), `server.pem`, `server-key.pem` (0600) |
 | `operator-token` | `control.NewOperatorToken` (serve) | removed when serve exits |
 | `control-tokens.json` | `control.Tokens` (start, stop, rotate, revoke, prune) | SHA-256 hashes only, plus rotated-out hashes with expiry |

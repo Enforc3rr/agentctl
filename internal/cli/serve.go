@@ -18,7 +18,7 @@ import (
 )
 
 func serveCmd() *cobra.Command {
-	var listen, certFile, keyFile string
+	var listen, certFile, keyFile, caFile string
 	var tlsHosts []string
 	c := &cobra.Command{
 		Use:   "serve",
@@ -55,20 +55,27 @@ See docs/remote-agents.md.`,
 				return err
 			})
 			srv.Lock = a.ServeLock
+			if a.WS.IgnoredControl() {
+				fmt.Fprintln(cmd.ErrOrStderr(), "warning: agentctl.yaml has a `control` section; it is ignored because opening a port is a per-machine decision. Use `agentctl config set control.listen ADDR` or `serve --listen` on this machine.")
+			}
+			cc := a.WS.LiveControl()
 			addr := listen
 			if addr == "" {
-				addr = a.WS.LiveControl().Listen
+				addr = cc.Listen
+			}
+			if certFile == "" && keyFile == "" && caFile == "" {
+				certFile, keyFile, caFile = cc.TLSCert, cc.TLSKey, cc.TLSCA
 			}
 			var banner string
 			if addr != "" {
 				var tl net.Listener
-				if tl, banner, err = networkListener(a, addr, certFile, keyFile, tlsHosts); err != nil {
+				if tl, banner, err = networkListener(a, addr, certFile, keyFile, caFile, tlsHosts); err != nil {
 					return err
 				}
 				srv.Remote = tl
 				srv.Logf = func(f string, args ...any) { fmt.Fprintf(cmd.ErrOrStderr(), f+"\n", args...) }
-			} else if certFile != "" || keyFile != "" || len(tlsHosts) > 0 {
-				return errors.New("--tls-cert, --tls-key and --tls-host need --listen (or control.listen in agentctl.yaml)")
+			} else if len(tlsHosts) > 0 || listen == "" && (certFile != "" || keyFile != "" || caFile != "") && cc.TLSCert == "" {
+				return errors.New("--tls-cert, --tls-key, --tls-ca and --tls-host need --listen (or `agentctl config set control.listen`)")
 			}
 			ln, err := srv.Listen()
 			if err != nil {
@@ -122,8 +129,9 @@ See docs/remote-agents.md.`,
 	}
 	c.Flags().StringVar(&listen, "listen", "", "also listen on this TCP address with TLS 1.3, e.g. :7443 (default: control.listen, else off)")
 	c.Flags().StringSliceVar(&tlsHosts, "tls-host", nil, "extra name for the server certificate (repeatable; also control.tls_hosts)")
-	c.Flags().StringVar(&certFile, "tls-cert", "", "use this certificate (PEM, with the CA after it) instead of the generated one")
+	c.Flags().StringVar(&certFile, "tls-cert", "", "use this certificate (PEM) instead of the generated one; needs --tls-key and --tls-ca")
 	c.Flags().StringVar(&keyFile, "tls-key", "", "private key for --tls-cert")
+	c.Flags().StringVar(&caFile, "tls-ca", "", "the CA certificate (PEM) that signed --tls-cert; clients and docker agents pin it")
 	c.AddCommand(serveCACmd())
 	return c
 }
@@ -131,22 +139,23 @@ See docs/remote-agents.md.`,
 // networkListener opens the TLS listener on addr and returns a one-line
 // description. Without --tls-cert it creates (or renews) the CA and server
 // certificate first, so a problem shows before serve starts.
-func networkListener(a *app.App, addr, certFile, keyFile string, hosts []string) (net.Listener, string, error) {
+func networkListener(a *app.App, addr, certFile, keyFile, caFile string, hosts []string) (net.Listener, string, error) {
 	if err := control.CheckListenAddr(addr); err != nil {
 		return nil, "", fmt.Errorf("--listen: %w", err)
 	}
 	var get func() (*tls.Certificate, error)
 	var desc string
 	switch {
-	case certFile != "" || keyFile != "":
-		if certFile == "" || keyFile == "" {
-			return nil, "", errors.New("--tls-cert and --tls-key go together")
+	case certFile != "" || keyFile != "" || caFile != "":
+		if certFile == "" || keyFile == "" || caFile == "" {
+			return nil, "", errors.New("--tls-cert, --tls-key and --tls-ca go together (clients and docker agents pin the CA that signed the certificate)")
 		}
-		g, err := control.StaticCertificate(certFile, keyFile)
+		g, caPEM, err := control.StaticCertificate(certFile, keyFile, caFile)
 		if err != nil {
 			return nil, "", err
 		}
-		get, desc = g, "certificate "+certFile+" (yours; not renewed by agentctl)"
+		cas, _ := control.ParseCerts(caPEM)
+		get, desc = g, "your certificate "+certFile+" (not renewed by agentctl), CA sha256:"+control.Fingerprint(cas[0])
 	default:
 		cs := a.CertStore(hosts...)
 		if _, err := cs.Certificate(); err != nil {
@@ -162,11 +171,16 @@ func networkListener(a *app.App, addr, certFile, keyFile string, hosts []string)
 	if err != nil {
 		return nil, "", err
 	}
-	return tl, "agentctl serve: listening on tls://" + tl.Addr().String() + " (TLS 1.3, agent requests only), " + desc, nil
+	line := "agentctl serve: listening on tls://" + tl.Addr().String() + " (TLS 1.3, agent requests only), " + desc
+	if control.Unspecified(addr) {
+		line += "\nwarning: " + addr + " listens on every network interface. Restrict who can reach this port with a firewall (docs/remote-agents.md), or bind one address, e.g. the docker bridge address."
+	}
+	return tl, line, nil
 }
 
 func serveCACmd() *cobra.Command {
 	var fpOnly bool
+	var caFile string
 	c := &cobra.Command{
 		Use:   "ca",
 		Short: "Print the CA certificate and fingerprint that remote clients pin",
@@ -187,24 +201,25 @@ fingerprint is printed, on stdout.`,
 			if err := os.MkdirAll(a.WS.LocalPath(), 0o700); err != nil {
 				return err
 			}
-			cs := a.CertStore()
-			ca, err := cs.EnsureCA()
+			pem, err := a.ControlCAPEM(caFile)
 			if err != nil {
 				return err
 			}
+			cas, err := control.ParseCerts(pem)
+			if err != nil {
+				return err
+			}
+			ca := cas[0]
 			if fpOnly {
 				fmt.Fprintln(cmd.OutOrStdout(), control.Fingerprint(ca))
 				return nil
-			}
-			pem, err := cs.ReadCAPEM()
-			if err != nil {
-				return err
 			}
 			fmt.Fprint(cmd.OutOrStdout(), string(pem))
 			fmt.Fprintf(cmd.ErrOrStderr(), "SHA-256 fingerprint: %s\n", control.Fingerprint(ca))
 			return nil
 		},
 	}
+	c.Flags().StringVar(&caFile, "tls-ca", "", "print this CA (the one that signed your --tls-cert) instead of the generated one")
 	c.Flags().BoolVar(&fpOnly, "fingerprint", false, "print only the SHA-256 fingerprint")
 	return c
 }
