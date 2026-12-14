@@ -836,6 +836,101 @@ s10_listener() {
 	trap - EXIT
 }
 
+# ---------- 11. managed agent (byok) in Docker, chat over the TLS listener ----------
+# The fake provider runs inside the container: the image's entrypoint starts
+# test/fakellm on 127.0.0.1, which the byok base-URL rule allows (http only to
+# loopback), so no TLS or test CA is needed and the rule is not weakened. Only
+# the supervisor's way back to `agentctl serve` crosses the container network.
+# AGENTCTL_E2E_HOSTNET=1 runs containers with --network host (for sandboxes
+# where containers cannot reach host ports); CI uses the normal bridge.
+s11_managed_docker() {
+	if [ "$DOCKER" != 1 ]; then echo "    SKIP: docker not available"; return 0; fi
+	local port spid cid arch img dir key=sk-e2e-not-a-real-key out
+	port=$(freeport)
+	arch=$(docker version --format '{{.Server.Arch}}')
+	dir="$WORK/dk-image"
+	mkdir -p "$dir"
+	CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$dir/fakellm" ./test/fakellm
+	CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$WORK/agentctl-linux-$arch" ./cmd/agentctl
+	printf '#!/bin/sh\n/fakellm 127.0.0.1:18080 &\nexec "$@"\n' >"$dir/entry.sh"
+	chmod 755 "$dir/entry.sh"
+	printf 'FROM alpine:3\nCOPY fakellm entry.sh /\nENTRYPOINT ["/entry.sh"]\n' >"$dir/Dockerfile"
+	img="agentctl-e2e-byok:$$"
+	docker build -q -t "$img" "$dir" >/dev/null || fail "building the test image"
+	if [ "${AGENTCTL_E2E_HOSTNET:-}" = 1 ]; then
+		# Wrapper: host networking, and host.docker.internal pointing at the host.
+		cat >"$WORK/docker-hostnet" <<'WRAP'
+#!/bin/sh
+if [ "$1" = run ]; then
+	shift; a=""
+	while [ $# -gt 0 ]; do
+		if [ "$1" = --add-host ]; then shift; shift; continue; fi
+		a="$a '$1'"; shift
+	done
+	eval "set -- $a"
+	exec docker run --network host --add-host host.docker.internal:127.0.0.1 "$@"
+fi
+exec docker "$@"
+WRAP
+		chmod 755 "$WORK/docker-hostnet"
+		export AGENTCTL_DOCKER="$WORK/docker-hostnet"
+	fi
+	ac config set control.listen ":$port" >/dev/null
+	printf %s "$key" | ac provider set openai >/dev/null
+	( cd "$WS" && exec "$BIN" serve ) >"$LOGS/serve-dk.log" 2>&1 &
+	spid=$!
+	trap 'kill "$spid" 2>/dev/null; docker rm -f "$(docker ps -aq --filter label=agentctl.name=e2e-dk)" >/dev/null 2>&1; docker rmi -f "$img" >/dev/null 2>&1' EXIT
+	waitport "$port" || { cat "$LOGS/serve-dk.log"; fail "serve did not listen on $port"; }
+	# Early failures, before anything is created.
+	ac config set control.listen "" >/dev/null
+	must_fail "docker managed agent without a listener" launch e2e-dk0 --kind byok --provider openai --model fake --runtime docker --image "$img"
+	has "$LAST_OUT" "control.listen" "the error names control.listen"
+	ac config set control.listen ":$port" >/dev/null
+	must_fail "claude-code in docker without an image" launch e2e-dk0 --kind claude-code --runtime docker
+	has "$LAST_OUT" "examples/docker/claude-code" "the error points at the example Dockerfile"
+	ac launch e2e-dk --kind byok --provider openai --model fake --base-url http://127.0.0.1:18080 \
+		--runtime docker --image "$img" --agentctl-binary "$WORK/agentctl-linux-$arch" --yes >/dev/null
+	cid=$(docker ps -q --filter label=agentctl.name=e2e-dk)
+	[ -n "$cid" ] || fail "e2e-dk container not running"
+	out=$(ac agent show e2e-dk)
+	has "$out" "docker  image=$img" "agent show names runtime and image"
+	# The key is only in a file in the credentials mount, never in docker's view of the container.
+	hasnt "$(docker inspect "$cid")" "$key" "docker inspect does not show the provider key"
+	hasnt "$(docker exec "$cid" env)" "$key" "the container env does not hold the provider key"
+	has "$(docker exec "$cid" cat /run/agentctl/llm-key)" "$key" "the key file is in the credentials mount"
+	has "$(docker exec "$cid" sh -c 'ls /run/agentctl; ls /agentctl/agents/*')" "llm-key" "agent folder is mounted"
+	# Mounts: only the agent folder, credentials and the binary.
+	for m in $(docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}' "$cid"); do
+		case "$m" in
+		"$WS" | "$WS/.agentctl" | "$WS/state.age" | "$WS/agentctl.yaml" | "$HOME" | "$AGENTCTL_IDENTITY_FILE" | "$WORK") fail "container mounts $m" ;;
+		esac
+	done
+	ok "only the agent folder, its credentials and the binary are mounted"
+	if ! docker exec "$cid" sh -c "nc -z -w 3 host.docker.internal $port" >/dev/null 2>&1; then
+		echo "    SKIP: the container cannot reach the host on port $port (set AGENTCTL_E2E_HOSTNET=1 here; CI reaches it)"
+		ac agent stop e2e-dk >/dev/null
+		kill "$spid" 2>/dev/null || true
+		trap - EXIT
+		docker rmi -f "$img" >/dev/null 2>&1 || true
+		return 0
+	fi
+	out=$(ac chat e2e-dk -m "hello docker" --wait 60s 2>&1) || { echo "$out" >&2; docker logs "$cid" >&2; cat "$LOGS/serve-dk.log" >&2; fail "chat with the docker agent"; }
+	has "$out" "fake reply: hello docker" "chat reply came back through the TLS listener"
+	hasnt "$(docker logs "$cid" 2>&1)" "$key" "the container log has no key"
+	ac agent rotate-token e2e-dk >/dev/null
+	out=$(ac chat e2e-dk -m "after rotation" --wait 60s 2>&1) || fail "chat after token rotation"
+	has "$out" "fake reply: after rotation" "chat works after token rotation"
+	ac agent stop e2e-dk >/dev/null
+	[ -z "$(docker ps -aq --filter label=agentctl.name=e2e-dk)" ] || fail "container left behind after stop"
+	ok "stop removed the container"
+	[ -z "$(find "$WS/.agentctl" -name llm-key 2>/dev/null)" ] || fail "key file left after stop"
+	ok "stop removed the key file"
+	ac agent delete e2e-dk --delete-resources -y >/dev/null
+	kill "$spid" 2>/dev/null || true
+	trap - EXIT
+	docker rmi -f "$img" >/dev/null 2>&1 || true
+}
+
 section "1. workspace and team" s1_team
 section "2. module config" s2_config
 section "3. agents" s3_agents
@@ -846,6 +941,7 @@ section "7. audit log" s7_audit
 section "8. non-interactive safety" s8_safety
 section "9. TUI" s9_tui
 section "10. network listener (docker agent over TLS)" s10_listener
+section "11. managed agent in docker (byok chat over TLS)" s11_managed_docker
 
 echo
 echo "== summary"

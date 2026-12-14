@@ -67,6 +67,8 @@ make e2e           # builds bin/agentctl and bin/fakecloud, then runs test/e2e.s
 7. audit log
 8. non-interactive safety (commands that would prompt fail cleanly without a terminal)
 9. TUI (rendered in a pseudo-terminal)
+10. network listener: a docker agent over TLS (skips when containers cannot reach the host)
+11. a managed byok agent in Docker: chat through the TLS listener against `test/fakellm`, which runs inside the container (the image's entrypoint starts it on `127.0.0.1`, so the "https except loopback" base-URL rule is untouched); also checks the key is absent from `docker inspect` and the env, the mounts, rotation and cleanup (skips the same way)
 
 Options:
 
@@ -74,6 +76,7 @@ Options:
 |---|---|
 | `AGENTCTL_AWS_ENDPOINT=http://127.0.0.1:4566` | use an AWS emulator that is already running |
 | `AGENTCTL_E2E_KEEP=1` | keep the temporary folder for debugging |
+| `AGENTCTL_E2E_HOSTNET=1` | section 11 only: run containers with `--network host` (for sandboxes where containers cannot reach host ports; CI does not need it) |
 
 `make setup` runs a quick smoke test (`scripts/dev-setup.sh`); `make demo` is a scripted tour against fakecloud.
 

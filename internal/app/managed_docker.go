@@ -83,7 +83,7 @@ func (a *App) BinaryInfo() string {
 	case sel.Override != "":
 		return "override " + sel.Override
 	case goruntime.GOOS == "linux":
-		return "this executable (mounted read-only) for a matching image architecture"
+		return "this executable if it is a static Linux build for the image's architecture, else a cached release"
 	case sel.Version == "" || sel.Version == "dev":
 		return ""
 	}

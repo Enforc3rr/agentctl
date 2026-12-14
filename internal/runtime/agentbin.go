@@ -69,6 +69,7 @@ func (b BinarySelector) Select(arch string) (path, source string, err error) {
 		}
 		return abs, SourceOverride, nil
 	}
+	dynamic := ""
 	if hostOS == "linux" && hostArch == arch {
 		p, err := exe()
 		if err != nil {
@@ -77,16 +78,41 @@ func (b BinarySelector) Select(arch string) (path, source string, err error) {
 		if r, err := filepath.EvalSymlinks(p); err == nil {
 			p = r
 		}
-		return p, SourceExecutable, nil
+		// A dynamically linked build (a plain `go build` with cgo) needs the
+		// host's libc: it would crash-loop in an image without it (alpine).
+		if !isStatic(p) {
+			dynamic = p
+		} else {
+			return p, SourceExecutable, nil
+		}
 	}
 	if b.Version == "" || b.Version == "dev" || b.Fetcher == nil {
-		return "", "", fmt.Errorf("this agentctl is a development build on %s/%s and the container is linux/%s, so there is no release to download: build a Linux binary (GOOS=linux GOARCH=%s go build ./cmd/agentctl) and pass --agentctl-binary PATH (or set runtime.agentctl_binary)", hostOS, hostArch, arch, arch)
+		if dynamic != "" {
+			return "", "", fmt.Errorf("this agentctl (%s) is dynamically linked, so it may not run in the container, and it is a development build with no release to download: build a static one (CGO_ENABLED=0 go build ./cmd/agentctl) and pass --agentctl-binary PATH (or set runtime.agentctl_binary)", dynamic)
+		}
+		return "", "", fmt.Errorf("this agentctl is a development build on %s/%s and the container is linux/%s, so there is no release to download: build a Linux binary (CGO_ENABLED=0 GOOS=linux GOARCH=%s go build ./cmd/agentctl) and pass --agentctl-binary PATH (or set runtime.agentctl_binary)", hostOS, hostArch, arch, arch)
 	}
 	p, err := b.Fetcher.Fetch(b.Version, arch)
 	if err != nil {
 		return "", "", fmt.Errorf("get agentctl %s for linux/%s: %w (or pass --agentctl-binary PATH)", b.Version, arch, err)
 	}
 	return p, SourceDownload, nil
+}
+
+// isStatic reports whether the ELF file has no dynamic loader (PT_INTERP). A
+// file that cannot be read as ELF is not blocked here.
+func isStatic(path string) bool {
+	f, err := elf.Open(path)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	for _, p := range f.Progs {
+		if p.Type == elf.PT_INTERP {
+			return false
+		}
+	}
+	return true
 }
 
 // CheckLinuxBinary refuses a file that is not a Linux ELF executable for arch.

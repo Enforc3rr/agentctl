@@ -25,6 +25,16 @@ func elfFile(t *testing.T, arch string) string {
 	return p
 }
 
+// dynamicELF is elfBytes plus a PT_INTERP program header.
+func dynamicELF(arch string) []byte {
+	h := elfBytes(arch)
+	h[32] = 64 // e_phoff
+	h[56] = 1  // e_phnum
+	ph := make([]byte, 56)
+	ph[0] = 3 // PT_INTERP
+	return append(h, ph...)
+}
+
 func elfBytes(arch string) []byte {
 	h := make([]byte, 64)
 	copy(h, "\x7fELF")
@@ -42,6 +52,28 @@ type fakeFetcher struct {
 func (f *fakeFetcher) Fetch(version, arch string) (string, error) {
 	f.calls++
 	return "/cache/" + version + "/" + arch, f.err
+}
+
+func TestDynamicExecutableIsNotMounted(t *testing.T) {
+	dyn := filepath.Join(t.TempDir(), "agentctl")
+	os.WriteFile(dyn, dynamicELF("amd64"), 0o755)
+	if isStatic(dyn) {
+		t.Fatal("PT_INTERP not detected")
+	}
+	exe := func() (string, error) { return dyn, nil }
+	_, _, err := BinarySelector{HostOS: "linux", HostArch: "amd64", Version: "dev", Executable: exe}.Select("amd64")
+	if err == nil || !strings.Contains(err.Error(), "CGO_ENABLED=0") || !strings.Contains(err.Error(), "--agentctl-binary") {
+		t.Fatalf("dev dynamic: %v", err)
+	}
+	f := &fakeFetcher{}
+	p, src, err := BinarySelector{HostOS: "linux", HostArch: "amd64", Version: "v1.0.0", Executable: exe, Fetcher: f}.Select("amd64")
+	if err != nil || src != SourceDownload || f.calls != 1 {
+		t.Fatalf("release dynamic: %q %q %v", p, src, err)
+	}
+	// an override is the operator's choice, dynamic or not
+	if _, src, err := (BinarySelector{Override: dyn, Executable: exe}).Select("amd64"); err != nil || src != SourceOverride {
+		t.Fatalf("override: %v", err)
+	}
 }
 
 func TestBinarySelection(t *testing.T) {

@@ -88,12 +88,12 @@ Function names are exact; `a` is an `*app.App` from `app.Open`.
 
 - **create**: `cli.agentCreateCmd` -> `App.CreateAgent`. Validates the name (`model.ValidName`), fills the runtime from `agentctl.yaml` defaults, checks `runtime.Get`, then `WS.Update` appends an `Agent` (`model.NewID("ag")`, status `created`) and calls `st.Log("agent.create")`.
 - **start**: `cli.agentStartCmd` -> `App.StartAgent(ref)`:
-  1. A managed agent first runs `agentrun.Preflight` (binary on PATH, provider key present) so nothing is issued for a start that cannot work.
+  1. A managed agent first runs `App.PreflightManaged`: `agentrun.Preflight` (binary on PATH, provider key present) for a local one; for a docker one the image, the network listener, the key (`agentrun.DockerKey`) and the Linux binary for the container (`runtime.BinarySelector`), so nothing is issued for a start that cannot work.
   2. `App.IssueCredentials` loops over the agent's bindings, skips expired ones (`Binding.Expired`), calls `Module.Credentials` for each and merges env and files, with warnings for clashes.
   3. `App.WriteCredentials` writes `agents/<id>/credentials/*` and `credentials.env` atomically and deletes files of roles that were unbound.
   4. `runtime.Get(type)`; refuses if `Runtime.Status` is already running.
   5. `App.clearHeartbeat`, then `App.issueControlToken` (local runtime only; see [credentials and clock-in](#serve-with-clock-in)).
-  6. Managed only: `App.prepareManaged` swaps the command for `<this binary> agent-run <id>`, writes `managed.json` with `agentrun.WriteLaunch` and sets `AGENTCTL_AGENT_DIR`.
+  6. Managed only: `App.prepareManaged` swaps the command for `<this binary> agent-run <id>`, writes `managed.json` with `agentrun.WriteLaunch` and sets `AGENTCTL_AGENT_DIR`. In docker the command is `/opt/agentctl/agentctl agent-run <id>` with container paths, the provider key goes to `credentials/llm-key` (0600, `AGENTCTL_LLM_KEY_FILE`) and `runtime.ManagedMounts` adds the mounts (see [managed agents](managed-agents.md#running-in-docker), plan 0022).
   7. `Runtime.Start(runtime.Spec{...})` returns a handle (container id or pid). On failure the token is revoked (`App.revokeControl`).
   8. `WS.Update` records `Handle`, status `running` and `agent.start` in the audit log.
 - **stop**: `cli.agentStopCmd` -> `App.StopAgent`: inside `WS.Update`, `Runtime.Stop`, status `stopped`, delete `agents/<id>/credentials`, `App.revokeControl` (token hash and heartbeat gone), audit `agent.stop`.
@@ -146,7 +146,7 @@ The process that runs is `agentctl agent-run <id>` (`cli.agentRunCmd`, hidden):
 
 1. Reads `AGENTCTL_AGENT_DIR`, `AGENTCTL_CONTROL_URL` and the token; refuses if the folder name is not the agent id.
 2. `agentrun.ReadLaunch(dir)` reads the non-secret `managed.json`.
-3. Takes `AGENTCTL_LLM_API_KEY` from the environment and unsets it, then `agentrun.New(agentrun.Config{Kind: ...})` builds the driver from the `factories` registry: `newClaude`, `newCodex`, or `newBYOK` (registered by `init` in `byok.go`). The child env is `agentrun.ChildEnv(os.Environ())`, which drops agentctl's own variables so tools the agent runs cannot read the control token or the key.
+3. Takes `AGENTCTL_LLM_API_KEY` from the environment and unsets it (in docker it reads the key from `AGENTCTL_LLM_KEY_FILE` instead), then `agentrun.New(agentrun.Config{Kind: ...})` builds the driver from the `factories` registry: `newClaude`, `newCodex`, or `newBYOK` (registered by `init` in `byok.go`). The child env is `agentrun.ChildEnv(os.Environ())`, which drops agentctl's own variables so tools the agent runs cannot read the control token or the key.
 4. `agentrun.NewSupervisor(Options{...}).Run(ctx)`:
    - `Supervisor.heartbeats` clocks in at every interval and whenever the state changes (`idle`, `working`).
    - an optional first `Task` runs once, after `waitReachable` sees serve; `markTaskDone` records it before the turn so it runs at most once.
@@ -283,6 +283,7 @@ The plans in [docs/plans/](plans/) explain the why. The number is the PR number 
 | Clock-in: `serve`, tokens, heartbeats | 10 |
 | Chat over the control server, streaming replies | 13, 19 |
 | Managed agents, the supervisor and drivers, BYOK | 14, 15 |
+| Managed agents in Docker | 22 |
 | Install script | 16, 17 |
 | Token rotation and the silence audit | 18 |
 | This onboarding and navigation work (codemap, newmodule, CI) | 20 |

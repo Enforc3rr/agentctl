@@ -17,20 +17,25 @@ agentctl launch NAME --kind claude-code|codex|byok [flags]
   agentctl launch reviewer --kind claude-code --role s3-reader --access read --workdir ~/code/app
   agentctl launch coder --kind codex --task "fix the failing tests" --yes
   agentctl launch helper --kind byok --provider openai --model gpt-4.1
+  agentctl launch helper --kind byok --provider openai --model gpt-4.1 --runtime docker   # in a container (needs control.listen)
+  agentctl launch coder --kind codex --runtime docker --image my-codex:latest
 ```
 
 ## Flags
 
 ```
-      --access string      the agent's own tool access: read, edit (default) or full
-      --arg stringArray    extra argument for the claude/codex command line (repeatable)
-      --base-url string    API address for byok agents (compatible endpoints; https, or http to localhost)
-      --kind string        claude-code, codex or byok (required)
-      --model string       model name (optional for claude-code, codex and byok anthropic; required for byok openai and openrouter)
-      --provider string    LLM provider for byok agents: anthropic, openai, openrouter
-      --role stringArray   role to bind (repeatable)
-      --task string        first instruction, run once when the agent first starts
-      --workdir string     folder the agent works in (default: a private folder in the agent's state)
+      --access string            the agent's own tool access: read, edit (default) or full
+      --agentctl-binary string   Linux agentctl binary to run in the container (default: this binary on Linux, else the matching release; config runtime.agentctl_binary)
+      --arg stringArray          extra argument for the claude/codex command line (repeatable)
+      --base-url string          API address for byok agents (compatible endpoints; https, or http to localhost)
+      --image string             container image for --runtime docker (byok: default is runtime.docker_image; claude-code and codex need one with the CLI, see examples/docker)
+      --kind string              claude-code, codex or byok (required)
+      --model string             model name (optional for claude-code, codex and byok anthropic; required for byok openai and openrouter)
+      --provider string          LLM provider for byok agents: anthropic, openai, openrouter
+      --role stringArray         role to bind (repeatable)
+      --runtime string           local, or docker (the agent runs in a container; needs control.listen, see docs/managed-agents.md) (default "local")
+      --task string              first instruction, run once when the agent first starts
+      --workdir string           folder the agent works in (default: a private folder in the agent's state)
 ```
 
 ## Global flags
