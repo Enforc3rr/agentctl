@@ -127,10 +127,10 @@ from_release() { # from_release DIR TAG OS ARCH
 	# Copy next to the target, then rename: atomic, and works while an old
 	# agentctl is running (writing over a running binary fails).
 	local part="$dir/.agentctl.part.$$"
-	cp "$tmp/agentctl" "$part" && chmod 0755 "$part" && mv -f "$part" "$dir/agentctl" || {
+	if ! { cp "$tmp/agentctl" "$part" && chmod 0755 "$part" && mv -f "$part" "$dir/agentctl"; }; then
 		rm -f "$part"
 		die "could not write $dir/agentctl"
-	}
+	fi
 }
 
 main() {
