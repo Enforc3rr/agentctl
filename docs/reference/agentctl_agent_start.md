@@ -1,6 +1,6 @@
 # agentctl agent start
 
-Issue fresh credentials and start the agent in its sandbox
+Issue fresh credentials and start the agent in its sandbox (not for remote agents)
 
 ```
 agentctl agent start NAME

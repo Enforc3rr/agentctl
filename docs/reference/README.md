@@ -6,11 +6,13 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
   - [`agentctl agent`](agentctl_agent.md) Create, inspect, start, stop and delete agents
     - [`agentctl agent create`](agentctl_agent_create.md) Register a new agent
     - [`agentctl agent delete`](agentctl_agent_delete.md) Delete an agent; asks what to do with the cloud resources made for it
+    - [`agentctl agent enroll`](agentctl_agent_enroll.md) Issue a one-time join command for a remote agent
     - [`agentctl agent list`](agentctl_agent_list.md) List agents with status, sandbox and bound modules
     - [`agentctl agent logs`](agentctl_agent_logs.md) Print the agent's output
+    - [`agentctl agent revoke`](agentctl_agent_revoke.md) Cut an agent's access to agentctl serve now
     - [`agentctl agent rotate-token`](agentctl_agent_rotate-token.md) Issue a new control token to a running agent
     - [`agentctl agent show`](agentctl_agent_show.md) Show an agent, its roles and its effective permissions
-    - [`agentctl agent start`](agentctl_agent_start.md) Issue fresh credentials and start the agent in its sandbox
+    - [`agentctl agent start`](agentctl_agent_start.md) Issue fresh credentials and start the agent in its sandbox (not for remote agents)
     - [`agentctl agent stop`](agentctl_agent_stop.md) Stop the agent and wipe its local credential files
   - [`agentctl agents`](agentctl_agents.md) List agents (same as `agent list`)
   - [`agentctl audit`](agentctl_audit.md) Show the audit log (who granted what to which agent, when)
@@ -32,6 +34,7 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
   - [`agentctl heartbeat`](agentctl_heartbeat.md) Clock in from inside an agent (needs agentctl serve running)
   - [`agentctl inbox`](agentctl_inbox.md) From inside an agent: print new messages from the operator
   - [`agentctl init`](agentctl_init.md) Create a workspace (agentctl.yaml + encrypted state.age)
+  - [`agentctl join`](agentctl_join.md) Join this machine to an operator's agentctl serve as a remote agent
   - [`agentctl keygen`](agentctl_keygen.md) Create your identity if missing and print your public key
   - [`agentctl launch`](agentctl_launch.md) Create, give permissions to and start a managed agent in one step
   - [`agentctl module`](agentctl_module.md) List modules and see their config and role spec

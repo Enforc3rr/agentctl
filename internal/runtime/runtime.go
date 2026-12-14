@@ -58,8 +58,10 @@ func Get(name string) (Runtime, error) {
 		return Docker{Bin: dockerBin()}, nil
 	case "none":
 		return None{}, nil
+	case "remote":
+		return Remote{}, nil
 	}
-	return nil, fmt.Errorf("unknown runtime %q (use local, docker or none)", name)
+	return nil, fmt.Errorf("unknown runtime %q (use local, docker, none or remote)", name)
 }
 
 func dockerBin() string {
@@ -386,6 +388,26 @@ func (None) Status(a *model.Agent) (string, error) {
 	return a.Status, nil
 }
 func (None) Logs(*model.Agent, string, io.Writer) error { return nil }
+
+// Remote is an agent on another machine that enrols with `agentctl agent
+// enroll` and clocks in over the TLS listener. agentctl never starts or stops
+// it; its liveness comes from heartbeats (see App.RefreshStatus).
+type Remote struct{}
+
+func (Remote) Name() string                   { return "remote" }
+func (Remote) Available() error               { return nil }
+func (Remote) CredDir(agentDir string) string { return filepath.Join(agentDir, "credentials") }
+func (Remote) Start(Spec) (string, error)     { return "", errRemoteStartStop }
+func (Remote) Stop(*model.Agent) error        { return errRemoteStartStop }
+func (Remote) Status(a *model.Agent) (string, error) {
+	if a.Status == "" {
+		return model.StatusCreated, nil
+	}
+	return a.Status, nil
+}
+func (Remote) Logs(*model.Agent, string, io.Writer) error { return nil }
+
+var errRemoteStartStop = errors.New("this agent runs on another machine (runtime remote): agentctl cannot start or stop it. Use `agentctl agent enroll NAME` to let it join and `agentctl agent revoke NAME` to cut its access")
 
 // noSuch reports a docker "no such container/object" error (wording and case vary by version).
 func noSuch(err error) bool { return strings.Contains(strings.ToLower(err.Error()), "no such") }

@@ -9,7 +9,8 @@ Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.
 
 With --listen ADDR (or control.listen in agentctl.yaml) it also listens on a
 TCP port with TLS 1.3, for agents in Docker containers and on other machines.
-The listener serves agent requests only (heartbeat, inbox, reply); the
+The listener serves agent requests only (heartbeat, inbox, reply) and the
+one-time join of remote agents ('agentctl agent enroll', 'agentctl join'); the
 operator (chat, TUI) stays on the local socket. The certificate comes from a
 private CA that serve creates in .agentctl/tls, or from --tls-cert and
 --tls-key. Clients pin the CA: 'agentctl serve ca' prints it.

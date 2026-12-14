@@ -66,8 +66,8 @@ func (m *Model) selectCreated() {
 func (m *Model) newAgentForm() {
 	f := newForm("New agent")
 	f.add("name", "reviewer", "letters, digits, - and _", true)
-	f.addChoice("runtime", "default uses the runtime from agentctl.yaml; none runs elsewhere and only fetches credentials",
-		"default", "local", "docker", "none")
+	f.addChoice("runtime", "default uses the runtime from agentctl.yaml; none runs elsewhere and only fetches credentials; remote runs on another machine and joins with a token (needs control.listen)",
+		"default", "local", "docker", "none", "remote")
 	f.add("command", "python3 indexer.py", "split on spaces, quotes keep words together; for anything fancier use `agentctl agent create`", false)
 	f.add("image", "node:22", "container image, docker runtime only (empty: the default from agentctl.yaml)", false)
 	f.add("workdir", "", "working directory for the command", false)

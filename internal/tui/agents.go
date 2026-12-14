@@ -110,6 +110,10 @@ func (m *Model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			name := a.Name
 			return m, m.startBusy("stopping "+name+"…", opCmd("Stopped "+name+".", func() error { return m.app.StopAgent(name) }))
 		}
+	case "e":
+		if a := m.selectedAgent(); a != nil {
+			m.enrollModal(a.Name)
+		}
 	case "d":
 		if a := m.selectedAgent(); a != nil {
 			return m, m.startBusy("planning delete of "+a.Name+"…", deletePlanCmd(m.app, a.Name))
@@ -169,7 +173,7 @@ func (m *Model) activityCell(id string) string {
 }
 
 func (m *Model) agentsView() (string, string) {
-	foot := hints("enter", "open", "n", "new", "s/x", "start/stop", "d", "delete", "/", "filter", "R", "roles", "c", "catalogue", "a", "audit", "?", "help", "q", "quit")
+	foot := hints("enter", "open", "n", "new", "s/x", "start/stop", "e", "enroll", "d", "delete", "/", "filter", "R", "roles", "c", "catalogue", "a", "audit", "?", "help", "q", "quit")
 	var b strings.Builder
 	if m.filtering || m.filter.Value() != "" {
 		b.WriteString(m.filter.View() + "\n")
@@ -236,4 +240,26 @@ func (m *Model) agentsView() (string, string) {
 	}
 	b.WriteString(dimStyle.Render(fmt.Sprintf("\n%s · %s", plural(len(agents), "agent", "agents"), plural(len(m.st.Roles), "role", "roles"))) + "\n")
 	return b.String(), foot
+}
+
+// enrollModal issues a one-time join token for a remote agent and shows the
+// command to run on the remote machine. The token is shown once and is not
+// kept anywhere else; closing the modal and pressing e again voids it.
+func (m *Model) enrollModal(name string) {
+	e, err := m.app.Enroll(name, 0, "", false)
+	if err != nil {
+		m.setFlash(false, "%v", err)
+		return
+	}
+	m.modal = &modal{
+		title: "Enrol " + name,
+		body: []string{
+			"Run this once on the remote machine (valid until " + e.Expires.Local().Format("15:04:05") + "):",
+			"",
+			e.Command,
+			"",
+			"Send it over a channel you trust. Pressing e again voids this token.",
+		},
+		opts: []option{{"c", "close", nil}},
+	}
 }

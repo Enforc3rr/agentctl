@@ -453,6 +453,10 @@ func validateRuntime(r *Runtime) error {
 		if !dockerHandleRe.MatchString(r.Handle) {
 			return fmt.Errorf("malformed docker handle %q", r.Handle)
 		}
+	case "remote":
+		if r.Handle != "" || r.Image != "" || len(r.Command) > 0 || r.Workdir != "" {
+			return fmt.Errorf("a remote agent runs on another machine: it has no handle, image, command or workdir")
+		}
 	case "none", "":
 	default:
 		return fmt.Errorf("unknown runtime type %q", r.Type)

@@ -62,6 +62,10 @@ agentctl creds ci-bot --format json       # env, file names, folder, expiry
 agentctl run ci-bot -- ./deploy.sh        # one command with the credentials
 ```
 
+## remote
+
+For agents on another machine that you want to see clock in and chat: `agentctl agent create NAME --runtime remote` (needs `control.listen`), then `agentctl agent enroll NAME` and `agentctl join ...` on the other machine. Like `none`, `agent start` and `agent stop` do not apply. The agent's status comes from its heartbeats: `working`, `idle` or `silent`. Full walkthrough and threat model: [remote agents](remote-agents.md#enrolling-a-remote-agent).
+
 ## The credentials folder
 
 Every time credentials are issued, agentctl writes them to `.agentctl/agents/<agent-id>/credentials/` (mode 0700, files 0600):

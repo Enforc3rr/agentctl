@@ -1,12 +1,12 @@
 # Remote agents: the TLS listener
 
-`agentctl serve` listens on a Unix socket, which only processes on your machine can reach. The network listener is an opt-in second door, over TCP with TLS 1.3, so agents in Docker containers (today) and on other machines (next) can clock in and chat. It is off unless you ask for it.
+`agentctl serve` listens on a Unix socket, which only processes on your machine can reach. The network listener is an opt-in second door, over TCP with TLS 1.3, so agents in Docker containers and on other machines can clock in and chat. It is off unless you ask for it.
 
 This is part 1 of Phase 3 (plan [0021](plans/0021-network-listener.md)):
 
 - **#21, this page:** the listener, certificates, pinning, Docker agents that clock in and chat.
 - **#22:** managed agents (Claude Code, Codex, BYOK) inside Docker.
-- **#23:** enrolling agents on other machines with one-time join tokens.
+- **#23, [enrolling agents on other machines](#enrolling-a-remote-agent) with one-time join tokens** (plan [0023](plans/0023-remote-enrolment.md)).
 
 ## Turn it on
 
@@ -71,12 +71,75 @@ Without `control.listen` a docker agent is unchanged and `agent start` prints on
 
 On Linux the container reaches the host through the Docker bridge gateway address, not through `127.0.0.1`. The listener must therefore bind that address or all interfaces (`:7443`, not `127.0.0.1:7443`). Find the address with `docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}'` (and the same for any custom network the agent uses); binding that one address, for example `--listen 172.17.0.1:7443`, avoids exposing the port elsewhere. `agent start` warns when `control.listen` is loopback-only. Then firewall the port (below).
 
+## Enrolling a remote agent
+
+An agent on a machine agentctl does not manage has runtime `remote`. It never sees your workspace. It gets a control token by exchanging a one-time join token over the TLS listener, and from then on it clocks in and chats like any other agent.
+
+Walkthrough. On the operator machine (where `serve` runs):
+
+```sh
+agentctl config set control.listen :7443                    # once; a remote agent cannot be created without it
+agentctl config set control.tls_hosts '[hub.example.com]'   # the name the remote machine will dial; goes into the certificate
+agentctl serve                                              # keep it running
+agentctl agent create builder --runtime remote
+agentctl agent enroll builder                               # --ttl 15m (default, max 24h), --url tls://host:port
+```
+
+`enroll` prints one command (the notes go to stderr, so stdout is just the command; `--json` prints the URL, token, fingerprint and expiry as fields instead):
+
+```
+AGENTCTL_JOIN_TOKEN=3f9c...e1 agentctl join tls://hub.example.com:7443 --ca-sha256 15:a3:...
+```
+
+The token is in the environment, not in the arguments, so `ps` on the remote machine does not show it. It is still in that shell's history: start the line with a space if your shell ignores space-prefixed commands (`HISTCONTROL=ignorespace` in bash), or use `agentctl join --token-file FILE` or `--token-stdin`. `--token TOKEN` still works but prints a warning. If the agent already has a control token, `enroll` refuses unless you pass `--force` (or `--yes`), because the join replaces that token and cuts the live agent off.
+
+The URL is `--url`, else the first `control.tls_hosts` name (or the listen host, if it names one address) with the listen port. The fingerprint is that of the CA (the one in `control.tls_ca` if you bring your own certificate). On the remote machine, which needs only the `agentctl` binary:
+
+```sh
+AGENTCTL_JOIN_TOKEN=3f9c...e1 agentctl join tls://hub.example.com:7443 --ca-sha256 15:a3:...     # or --ca control-ca.pem
+set -a; . ~/.config/agentctl/agents/builder/agent.env; set +a
+agentctl heartbeat --state working --task "building"
+agentctl inbox --wait 25s        # and: agentctl reply "done"
+```
+
+`join` writes three files into `--dir` (default: your user config folder, `agentctl/agents/<agent name>`; created 0700): `control-token`, `control-ca.pem` (the pinned CA, public) and `agent.env`, all 0600 (an existing folder is tightened to 0700). The token file is written first (temp file, then rename), so a later failure never loses it with `AGENTCTL_CONTROL_URL`, `AGENTCTL_CONTROL_CA` and `AGENTCTL_AGENT_TOKEN_FILE`. It refuses to overwrite an existing `control-token` unless you pass `--force`. When the folder is only known from the join answer (no `--dir`) and a token is already there, the join has already used up the join token, so the new control token is kept beside it as `control-token.new` rather than lost (the old token no longer works; move the new file over it. A later successful join removes the leftover). From the operator machine, `agentctl chat builder` works as for any agent (chat stays on the local socket), and `agent list` shows runtime `remote` with its clock-in state: `working`, `idle`, or `silent` when heartbeats stop, with the usual `agent.silent` and `agent.back` audit entries. A remote agent counts as `running` once it has joined; before that it is `created`, and after a revoke `stopped`. `agent start` and `agent stop` do not apply to it (they say so); use `enroll` and `revoke`. In the TUI, `e` on a remote agent shows a fresh join command.
+
+### What a join token is
+
+- 256 random bits; only its SHA-256 is stored, in `.agentctl/control-tokens.json` next to the control tokens (same lock and atomic write; the file is now format version 3, and an older `agentctl` refuses it instead of wiping it).
+- Single use, expires (`--ttl`, default 15 minutes), and bound to the agent it was issued for. One unused join token per agent: a new `enroll` voids the earlier one.
+- Expired, used, unknown, voided and misdirected tokens all get the same answer, `invalid or expired join token`. It is a pre-auth request, so each failure counts in the failed-auth throttle of the listener, like a wrong token.
+- `join` is served only on the network listener; the Unix socket refuses it.
+- Joining an agent that already has a control token replaces it: the old token stops working at once (`agent.join` says `replaced the agent's existing control token`). Use this to recover a lost token file. If you only want to cut access, use `revoke`.
+- Audit: `agent.enroll` (agent and lifetime, never the token) and `agent.join` (the remote address, and whether it replaced a token). If the `agent.join` entry cannot be written, the join is refused and the agent's previous token state is restored (the join token is spent; enrol again).
+
+### Rotation and revoke
+
+`agentctl refresh` and `agent rotate-token` cannot write the file on a machine they do not control. For a remote agent they start a rotation: a new token T2 is minted once, at that moment. Its hash goes into `control-tokens.json` (as `next`, valid for the grace period, `clock_in.token_grace`, default 10 minutes) and its plaintext into a 0600 file in `.agentctl/rotations/`, so a `serve` restart does not lose it. Then:
+
+- A request made with the current token T1 that says it can store a token (heartbeat, inbox, reply, the managed-agent supervisor: any client that keeps its token in `AGENTCTL_AGENT_TOKEN_FILE`) is answered with T2, and the client writes it atomically to that file. A lost answer or a crash before the write changes nothing: the next request with T1 gets the same T2 again. Serve never mints on a request.
+- The first request that uses T2 makes it the current token and ends T1 at once, with no further grace. The grace period only covers the time before the agent picks T2 up. T2's file is deleted then, on revoke, and when the grace period ends.
+- If the grace period ends and T2 was never used, the rotation is abandoned: T2 is discarded and T1 stays current (run the rotation again, or revoke).
+- `can_rotate` in the request is only a hint from the client; nothing depends on it for safety.
+
+Rotation does not evict a thief who already holds the current token. Whoever uses T2 first wins, and a thief that replays T1 gets the same T2 as the agent. If a token leaked, use `agentctl agent revoke NAME`, then `agent enroll` and `join` again: that cuts every holder off and gives only the new agent a token.
+
+`agentctl agent revoke NAME` removes the control token (old hashes and a pending rotation too) and any unused join token of an agent of any runtime and clears its heartbeat; its next request is refused. It is audited as `agent.revoke`. It does not stop a running local agent and does not revoke cloud credentials already issued to it (they expire on their own).
+
+### Threat model for enrolment
+
+- The join token is a bearer secret until used: whoever presents it first becomes the agent. Keep its lifetime short, send the command over a channel you trust, and use it right away; `--ttl` bounds the exposure, and `revoke` voids it. Anyone who can read the command (shell history, chat logs) can use it until it expires or is used, so prefer a short `--ttl`, and check `agent.join` in the audit log (it shows the source address) after you expect the join.
+- The CA fingerprint is what stops a man in the middle: the client sends the join token only to a server whose certificate chains to the pinned CA, and the control token comes back over that same connection. The fingerprint is not secret, but it needs integrity: it must reach the remote machine from you, not from the network path the join will use. An attacker who can rewrite your message (both the host and the fingerprint) can impersonate the server and capture the join token. The command printed by `enroll` has both, so send it as one message over a channel you trust, and if the channel is weak, read the fingerprint back over a second one (`agentctl serve ca --fingerprint` shows it).
+- A failed pin means nothing was sent: the client verifies the server certificate before it writes the token.
+- A guessed join token is infeasible (256 bits) and guessing is throttled. A token that is not 64 hex digits is refused before any file is read.
+- After the join the remote machine holds a control token with the same power as any agent token (see below): it can only clock in and read and write its own conversation. It does not get cloud credentials from this feature (see the follow-up in the plan).
+
 ## What the network listener serves
 
-- Only agent requests: heartbeat, send (reply), chat.delta, recv (inbox). Operator requests (`chat.send`, `chat.history`) are refused there, even with a valid operator token. Chat from the operator, the TUI and `agentctl chat` use the local socket, so they need to run on the machine that runs `serve`.
+- Agent requests: heartbeat, send (reply), chat.delta, recv (inbox), plus the one pre-auth request `join` (above). Operator requests (`chat.send`, `chat.history`) are refused there, even with a valid operator token. Chat from the operator, the TUI and `agentctl chat` use the local socket, so they need to run on the machine that runs `serve`.
 - The same per-agent tokens, so an agent can only read and write its own conversation; the same 2 second pre-auth deadline, 64 KiB line limit and long-poll slot limits.
 - Its own connection cap: 32 network connections, separate from the socket's 64, so nobody on the network can use up the slots of local agents and `agentctl chat`. One source may also hold at most 8 connections that have not authenticated yet (2 once it is blocked).
-- Failed-auth throttling per source: 10 failures within a minute block the source for a minute. A failure is a wrong token, an operator request, bad JSON, a failed TLS handshake, a pre-auth timeout, or a hang-up before authenticating. A source is an IPv4 address (IPv4-mapped IPv6 counts as IPv4) or an IPv6 /64. The table of sources is bounded; when it is full the oldest idle entry is evicted, so new sources are still tracked and expired entries are pruned on a timer.
+- Failed-auth throttling per source: 10 failures within a minute block the source for a minute. A failure is a wrong token, a refused join, an operator request, bad JSON, a failed TLS handshake, a pre-auth timeout, or a hang-up before authenticating. A source is an IPv4 address (IPv4-mapped IPv6 counts as IPv4) or an IPv6 /64. The table of sources is bounded; when it is full the oldest idle entry is evicted, so new sources are still tracked and expired entries are pruned on a timer.
 - A blocked source is not cut off. It still gets one short (1 second), single-request connection at a time, and a valid token on that connection works normally. Only unauthenticated attempts are limited, because on Docker Desktop and behind any NAT every container shares one source address: refusing connections by address would let one compromised container lock out all the others and the host. A request with a valid token is never refused by the throttle.
 - Nothing is audited per attempt (that would let a scanner fill your audit log); `serve` prints one line to stderr when a source gets blocked. Tokens are never logged.
 

@@ -193,6 +193,12 @@ func (a *App) CreateAgent(o CreateAgentOpts) (*model.Agent, error) {
 	if _, err := runtime.Get(o.Runtime.Type); err != nil {
 		return nil, err
 	}
+	if o.Runtime.Type == "remote" && (o.Runtime.Image != "" || len(o.Runtime.Command) > 0 || o.Runtime.Workdir != "") {
+		return nil, errors.New("a remote agent runs on another machine: --image, --cmd and --workdir do not apply")
+	}
+	if o.Runtime.Type == "remote" && control.ListenPort(a.WS.LiveControl().Listen) == 0 {
+		return nil, errors.New("a remote agent joins over the network listener, and none is configured on this machine: run `agentctl config set control.listen :7443`, restart `agentctl serve`, then create the agent (see docs/remote-agents.md)")
+	}
 	if o.Runtime.Type == "docker" && o.Runtime.Image == "" {
 		o.Runtime.Image = a.WS.Config.Runtime.DockerImage
 	}
@@ -223,6 +229,9 @@ func (a *App) RefreshStatus(st *model.State) {
 		}
 		if s, err := rt.Status(ag); err == nil {
 			ag.Status = s
+		}
+		if ag.Runtime.Type == "remote" && a.ControlTokens().Has(ag.ID) {
+			ag.Status = model.StatusRunning // joined: its heartbeats say working, idle or silent
 		}
 	}
 }
@@ -1135,7 +1144,10 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 	// Managed agents: check what they need before anything is issued.
 	var mgdEnv map[string]string
 	if st0, err := a.Load(); err == nil {
-		if cur, err := st0.Agent(ref); err == nil && cur.Managed != nil {
+		if cur, err := st0.Agent(ref); err == nil && cur.Runtime.Type == "remote" {
+			_, err := runtime.Remote{}.Start(runtime.Spec{})
+			return nil, err // before anything is issued
+		} else if err == nil && cur.Managed != nil {
 			if mgdEnv, err = agentrun.Preflight(cur.Kind, *cur.Managed, st0.Secrets); err != nil {
 				return nil, err
 			}

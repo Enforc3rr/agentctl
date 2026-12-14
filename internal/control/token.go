@@ -56,7 +56,9 @@ const maxOld = 5
 // tokensVersion is the format of control-tokens.json. Version 1 (no version
 // field) was a bare map of agent id to hash; binaries from before rotation
 // cannot read version 2 and would start the file over, revoking every token.
-const tokensVersion = 2
+// Version 3 adds join tokens and the rotation flags of remote agents; a
+// version 2 binary refuses it (ErrNewerTokens) instead of wiping it.
+const tokensVersion = 3
 
 // ErrNewerTokens means control-tokens.json was written by a newer agentctl.
 var ErrNewerTokens = errors.New("control-tokens.json was written by a newer agentctl; upgrade this binary")
@@ -75,6 +77,22 @@ type oldHash struct {
 type tokenRec struct {
 	Hash string    `json:"hash"`
 	Old  []oldHash `json:"old,omitempty"`
+	// Next is a rotation of a remote agent in progress: the hash of the new
+	// token T2, minted once when the rotation was requested. Its plaintext is
+	// in a 0600 file (Tokens.PendingDir) until the first request that uses
+	// it, which makes it the current token and ends the old one at once.
+	Next *nextRec `json:"next,omitempty"`
+}
+
+type nextRec struct {
+	Hash    string    `json:"hash"`
+	Expires time.Time `json:"expires"` // the grace period: the rotation is abandoned after it
+}
+
+// joinRec is an unused join token: the hash and when it stops working.
+type joinRec struct {
+	Hash    string    `json:"hash"`
+	Expires time.Time `json:"expires"`
 }
 
 func (r *tokenRec) UnmarshalJSON(b []byte) error {
@@ -95,6 +113,7 @@ func (r *tokenRec) UnmarshalJSON(b []byte) error {
 type tokensFile struct {
 	Version int                 `json:"version"`
 	Agents  map[string]tokenRec `json:"agents"`
+	Joins   map[string]joinRec  `json:"joins,omitempty"`
 }
 
 // Tokens is the per-machine map of agent id to token hashes.
@@ -103,7 +122,10 @@ type Tokens struct {
 	// Lock, if set, serialises writers across processes.
 	Lock func() (func(), error)
 	Now  func() time.Time // injectable clock; nil means time.Now
-	mu   sync.Mutex
+	// PendingDir holds the plaintext of tokens handed out by a rotation of a
+	// remote agent until they are first used (one file per agent, 0600).
+	PendingDir string
+	mu         sync.Mutex
 }
 
 func (t *Tokens) now() time.Time {
@@ -113,12 +135,12 @@ func (t *Tokens) now() time.Time {
 	return time.Now()
 }
 
-func (t *Tokens) load() (map[string]tokenRec, error) {
-	m := map[string]tokenRec{}
+func (t *Tokens) load() (*tokensFile, error) {
+	f := &tokensFile{Agents: map[string]tokenRec{}, Joins: map[string]joinRec{}}
 	data, err := os.ReadFile(t.Path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return m, nil
+			return f, nil
 		}
 		return nil, err
 	}
@@ -126,42 +148,122 @@ func (t *Tokens) load() (map[string]tokenRec, error) {
 	if err := json.Unmarshal(data, &probe); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", t.Path, err)
 	}
-	if _, ok := probe["version"]; ok {
-		var f tokensFile
-		if err := json.Unmarshal(data, &f); err != nil {
-			return nil, fmt.Errorf("parse %s: %w", t.Path, err)
-		}
-		if f.Version > tokensVersion {
+	if rawV, ok := probe["version"]; ok {
+		// The version comes first: a newer file may have any other shape, and
+		// a file whose version cannot be read is not ours to rewrite.
+		var v int
+		if err := json.Unmarshal(rawV, &v); err != nil || v > tokensVersion {
 			return nil, ErrNewerTokens
 		}
-		if f.Agents != nil {
-			m = f.Agents
+		var g tokensFile
+		if err := json.Unmarshal(data, &g); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", t.Path, err)
 		}
-		return m, nil
+		if g.Agents != nil {
+			f.Agents = g.Agents
+		}
+		if g.Joins != nil {
+			f.Joins = g.Joins
+		}
+		return f, nil
 	}
+	m := map[string]tokenRec{}
 	if err := json.Unmarshal(data, &m); err != nil { // version 1
 		return nil, fmt.Errorf("parse %s: %w", t.Path, err)
 	}
-	if m == nil { // the file held `null`
-		m = map[string]tokenRec{}
+	if m != nil { // the file may have held `null`
+		f.Agents = m
 	}
-	return m, nil
+	return f, nil
 }
 
 // Tx is a locked view of the token map, valid inside Tokens.Do.
 type Tx struct {
 	t *Tokens
 	m map[string]tokenRec
+	j map[string]joinRec
 }
 
 // Has reports whether the agent has a token entry.
 func (x *Tx) Has(agentID string) bool { _, ok := x.m[agentID]; return ok }
 
 // Set records tok as the only valid token of agentID.
-func (x *Tx) Set(agentID, tok string) { x.m[agentID] = tokenRec{Hash: HashToken(tok)} }
+func (x *Tx) Set(agentID, tok string) {
+	x.m[agentID] = tokenRec{Hash: HashToken(tok)}
+	x.t.dropPending(agentID)
+}
 
-// Remove revokes the agent's token, old hashes included.
-func (x *Tx) Remove(agentID string) { delete(x.m, agentID) }
+// Remove revokes the agent's token, old hashes and join token included.
+func (x *Tx) Remove(agentID string) {
+	delete(x.m, agentID)
+	delete(x.j, agentID)
+	x.t.dropPending(agentID)
+}
+
+// SetJoin records tok as the only unused join token of agentID, valid until
+// expires. An earlier unused join token of the agent stops working.
+func (x *Tx) SetJoin(agentID, tok string, expires time.Time) {
+	x.j[agentID] = joinRec{Hash: HashToken(tok), Expires: expires.UTC()}
+}
+
+// HasJoin reports whether the agent has an unused, unexpired join token.
+func (x *Tx) HasJoin(agentID string) bool {
+	j, ok := x.j[agentID]
+	return ok && j.Expires.After(x.t.now())
+}
+
+// MarkRotate starts a rotation of a remote agent's token: it mints the new
+// token T2 once, keeps its plaintext in the pending file and its hash as
+// Next, valid for grace. The current token stays current until T2 is first
+// used; requests with the current token are handed the same T2 until then.
+// Calling it again replaces an unused T2. It never creates an entry.
+func (x *Tx) MarkRotate(agentID string, grace time.Duration) error {
+	r, ok := x.m[agentID]
+	if !ok || r.Hash == "" {
+		return ErrNoToken
+	}
+	if x.t.PendingDir == "" {
+		return errors.New("no folder for pending token rotations")
+	}
+	tok, err := NewToken()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(x.t.PendingDir, 0o700); err != nil {
+		return err
+	}
+	if err := WriteFileAtomic(x.t.pendingPath(agentID), []byte(tok+"\n"), 0o600); err != nil {
+		return err
+	}
+	r.Next = &nextRec{Hash: HashToken(tok), Expires: x.t.now().Add(grace).UTC()}
+	x.m[agentID] = r
+	return nil
+}
+
+func (t *Tokens) pendingPath(agentID string) string {
+	return filepath.Join(t.PendingDir, agentID+".pending")
+}
+
+func (t *Tokens) dropPending(agentID string) {
+	if t.PendingDir != "" {
+		_ = os.Remove(t.pendingPath(agentID))
+	}
+}
+
+// validTokenFormat reports whether s looks like a token from NewToken (64
+// lower-case hex digits). Join tokens and rotated tokens are checked against
+// it before any work is done for them.
+func validTokenFormat(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
 
 // Rotate makes tok the current token of an agent that already has one. The
 // previous hash stays valid for grace, as an expiry stored with it. It never
@@ -182,6 +284,10 @@ func (x *Tx) Rotate(agentID, tok string, grace time.Duration) error {
 	return nil
 }
 
+// ErrBadJoin is the one answer to an expired, used, unknown or misdirected
+// join token, so the answer does not say which it was.
+var ErrBadJoin = errors.New("invalid or expired join token")
+
 // Do runs fn with the token map under the in-process and cross-process locks
 // and saves the result if fn returns nil. Start, stop, revoke and rotation
 // all go through it, so fn can write the agent's token file and the hash as
@@ -196,22 +302,102 @@ func (t *Tokens) Do(fn func(*Tx) error) error {
 		}
 		defer unlock()
 	}
-	m, err := t.load()
+	f, err := t.load()
 	if errors.Is(err, ErrNewerTokens) {
 		return err // never wipe a file we cannot read
 	}
 	if err != nil {
-		m = map[string]tokenRec{} // garbage: start over; every old token stops working
+		f = &tokensFile{Agents: map[string]tokenRec{}, Joins: map[string]joinRec{}} // garbage: start over; every old token stops working
 	}
-	if err := fn(&Tx{t: t, m: m}); err != nil {
+	if err := fn(&Tx{t: t, m: f.Agents, j: f.Joins}); err != nil {
 		return err
 	}
-	t.prune(m)
-	data, err := json.MarshalIndent(tokensFile{Version: tokensVersion, Agents: m}, "", "  ")
+	t.prune(f.Agents)
+	t.pruneJoins(f.Joins)
+	f.Version = tokensVersion
+	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err
 	}
 	return WriteFileAtomic(t.Path, data, 0o600)
+}
+
+func (t *Tokens) pruneJoins(j map[string]joinRec) {
+	now := t.now()
+	for id, r := range j {
+		if !r.Expires.After(now) {
+			delete(j, id)
+		}
+	}
+}
+
+// Join exchanges a join token for a new control token in one step: under the
+// lock it finds the unused, unexpired join token (comparing every stored hash
+// in constant time), calls check with the agent id (which may refuse, for an
+// agent that is gone or not remote, and returns its name), deletes the join
+// token, and makes a fresh control token the agent's only one. replaced says
+// the agent already had a control token, which is now revoked. Nothing is
+// saved unless everything succeeds. A bad token gives ErrBadJoin whatever the
+// reason.
+func (t *Tokens) Join(joinTok string, check func(agentID string) (name string, err error)) (agentID, name, newTok string, replaced bool, err error) {
+	agentID, name, newTok, replaced, _, err = t.JoinUndo(joinTok, check)
+	return
+}
+
+// JoinUndo is Join that also returns undo, which puts the agent's previous
+// token state back (or removes the new entry if there was none) if the new
+// token is still the current one. The join token stays spent. Serve calls it
+// when the audit entry cannot be written.
+func (t *Tokens) JoinUndo(joinTok string, check func(agentID string) (name string, err error)) (agentID, name, newTok string, replaced bool, undo func() error, err error) {
+	// Malformed tokens never reach the lock or the disk.
+	if !validTokenFormat(joinTok) {
+		return "", "", "", false, nil, ErrBadJoin
+	}
+	h := []byte(HashToken(joinTok))
+	var prev tokenRec
+	err = t.Do(func(x *Tx) error {
+		now := t.now()
+		found := ""
+		match := 0
+		for id, j := range x.j {
+			if subtle.ConstantTimeCompare(h, []byte(j.Hash)) == 1 && j.Expires.After(now) {
+				found, match = id, 1
+			}
+		}
+		if match != 1 {
+			return ErrBadJoin
+		}
+		var cerr error
+		if name, cerr = check(found); cerr != nil {
+			return ErrBadJoin
+		}
+		tok, terr := NewToken()
+		if terr != nil {
+			return terr
+		}
+		delete(x.j, found)
+		prev, replaced = x.m[found]
+		x.Set(found, tok)
+		agentID, newTok = found, tok
+		return nil
+	})
+	if err != nil {
+		return "", "", "", false, nil, err
+	}
+	had, id, nt := replaced, agentID, newTok
+	undo = func() error {
+		return t.Do(func(x *Tx) error {
+			if cur, ok := x.m[id]; ok && cur.Hash == HashToken(nt) {
+				if had {
+					x.m[id] = prev
+				} else {
+					delete(x.m, id)
+				}
+			}
+			return nil
+		})
+	}
+	return agentID, name, newTok, replaced, undo, nil
 }
 
 // prune drops old hashes whose grace period is over.
@@ -225,6 +411,10 @@ func (t *Tokens) prune(m map[string]tokenRec) {
 			}
 		}
 		r.Old = keep
+		if r.Next != nil && !r.Next.Expires.After(now) {
+			r.Next = nil // the grace period ended without T2 being used: abandoned
+			t.dropPending(id)
+		}
 		m[id] = r
 	}
 }
@@ -236,6 +426,16 @@ func (t *Tokens) Prune() error {
 		return nil
 	}
 	return t.Do(func(*Tx) error { return nil })
+}
+
+// Has reports whether the agent has a control token (no lock: a read).
+func (t *Tokens) Has(agentID string) bool {
+	f, err := t.load()
+	if err != nil {
+		return false
+	}
+	r, ok := f.Agents[agentID]
+	return ok && r.Hash != ""
 }
 
 // Set records tok as the only valid token of agentID.
@@ -251,32 +451,94 @@ func (t *Tokens) Remove(agentID string) error {
 // Verify returns the agent a token belongs to. Hashes are compared in
 // constant time; an old hash counts only until its expiry.
 func (t *Tokens) Verify(tok string) (string, bool) {
+	id, ok, _ := t.verify(tok)
+	return id, ok
+}
+
+// tokenKind says which of an agent's tokens a request used.
+type tokenKind int
+
+const (
+	kindCurrent tokenKind = iota
+	kindOld               // rotated out, inside its grace period
+	kindNext              // the new token of a rotation in progress
+)
+
+func (t *Tokens) verify(tok string) (string, bool, tokenKind) {
 	if tok == "" {
-		return "", false
+		return "", false, kindCurrent
 	}
-	m, err := t.load()
+	f, err := t.load()
 	if err != nil {
-		return "", false
+		return "", false, kindCurrent
 	}
 	now := t.now()
 	h := []byte(HashToken(tok))
 	var found string
+	kind := kindCurrent
 	ok := 0
-	check := func(id, stored string) {
+	check := func(id, stored string, k tokenKind) {
 		if subtle.ConstantTimeCompare(h, []byte(stored)) == 1 {
-			found = id
+			found, kind = id, k
 			ok = 1
 		}
 	}
-	for id, r := range m {
-		check(id, r.Hash)
+	for id, r := range f.Agents {
+		check(id, r.Hash, kindCurrent)
 		for _, o := range r.Old {
 			if o.Expires.After(now) {
-				check(id, o.Hash)
+				check(id, o.Hash, kindOld)
 			}
 		}
+		if r.Next != nil && r.Next.Expires.After(now) {
+			check(id, r.Next.Hash, kindNext)
+		}
 	}
-	return found, ok == 1
+	if ok != 1 {
+		return "", false, kindCurrent
+	}
+	return found, true, kind
+}
+
+// Promote makes the new token of a rotation the current one, if tok is it
+// and its rotation is still open. The previous token and every older one
+// stop working at once: the grace period only covers the time before the
+// agent picked the new token up.
+func (t *Tokens) Promote(agentID, tok string) error {
+	h := HashToken(tok)
+	return t.Do(func(x *Tx) error {
+		r, ok := x.m[agentID]
+		if !ok || r.Next == nil || !r.Next.Expires.After(x.t.now()) || subtle.ConstantTimeCompare([]byte(h), []byte(r.Next.Hash)) != 1 {
+			return nil
+		}
+		x.m[agentID] = tokenRec{Hash: r.Next.Hash}
+		x.t.dropPending(agentID)
+		return nil
+	})
+}
+
+// PendingFor returns the new token of an open rotation to the holder of the
+// agent's current token, the same one every time until it is used. It reads
+// and never mints, and never answers a rotated-out token. "" means nothing
+// to hand out.
+func (t *Tokens) PendingFor(agentID, tok string) string {
+	f, err := t.load()
+	if err != nil {
+		return ""
+	}
+	r, ok := f.Agents[agentID]
+	if !ok || r.Next == nil || !r.Next.Expires.After(t.now()) || subtle.ConstantTimeCompare([]byte(HashToken(tok)), []byte(r.Hash)) != 1 {
+		return ""
+	}
+	b, err := os.ReadFile(t.pendingPath(agentID))
+	if err != nil {
+		return ""
+	}
+	pt := strings.TrimSpace(string(b))
+	if subtle.ConstantTimeCompare([]byte(HashToken(pt)), []byte(r.Next.Hash)) != 1 {
+		return ""
+	}
+	return pt
 }
 
 // AgentToken returns the calling agent's token. The token file

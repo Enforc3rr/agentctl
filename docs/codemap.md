@@ -12,8 +12,10 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `agent` | `internal/cli/agents.go` (agentCmd) |
 | `agent create` | `internal/cli/agents.go` (agentCreateCmd) |
 | `agent delete` | `internal/cli/agents.go` (agentDeleteCmd) |
+| `agent enroll` | `internal/cli/agents.go` (agentEnrollCmd) |
 | `agent list` | `internal/cli/agents.go` (agentListCmd) |
 | `agent logs` | `internal/cli/agents.go` (agentLogsCmd) |
+| `agent revoke` | `internal/cli/agents.go` (agentRevokeCmd) |
 | `agent rotate-token` | `internal/cli/agents.go` (agentRotateTokenCmd) |
 | `agent show` | `internal/cli/agents.go` (agentShowCmd) |
 | `agent start` | `internal/cli/agents.go` (agentStartCmd) |
@@ -33,6 +35,7 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `heartbeat` | `internal/cli/serve.go` (heartbeatCmd) |
 | `inbox` | `internal/cli/chat.go` (inboxCmd) |
 | `init` | `internal/cli/misc.go` (initCmd) |
+| `join` | `internal/cli/join.go` (joinCmd) |
 | `keygen` | `internal/cli/misc.go` (keygenCmd) |
 | `launch` | `internal/cli/managed.go` (launchCmd) |
 | `module` | `internal/cli/misc.go` (moduleCmd) |
@@ -135,6 +138,7 @@ Package control is the clock-in channel between agents and `agentctl serve`: per
   - var `ErrUnauthorized` - ErrUnauthorized is the server's answer to an unknown or revoked token.
   - func `Send` - Send sends one request to the control URL (unix:// or tls://) and returns the response.
   - func `Do` - Do sends req (which carries its own token) and returns the answer.
+  - func `DoPinned` - DoPinned is Do with the trust for a tls:// URL given by pin instead of the environment (`agentctl j…
 - `server.go`
   - const `MaxLine` - MaxLine is the longest request line the server accepts.
   - type `Request` - Request is one request line.
@@ -201,6 +205,7 @@ Package control is the clock-in channel between agents and `agentctl serve`: per
   - func `ParseURL` - ParseURL parses unix:///path or tls://host[:port].
   - type `Pin` - Pin is the client's trust for a tls:// URL: the certificates from a PEM file (normally the CA) and/…
   - func `PinFromEnv` - PinFromEnv reads AGENTCTL_CONTROL_CA and AGENTCTL_CONTROL_CA_SHA256.
+  - func `NewPin` - NewPin builds a pin from a PEM file path and/or a fingerprint (either may be empty, not both).
   - method `(Pin).TLSConfig` - TLSConfig is the client config for host: TLS 1.3 only, no system roots, the server's chain verified…
   - func `CheckListenAddr` - CheckListenAddr validates a --listen / control.listen value (host:port or :port; port 0 is allowed…
   - func `ListenPort` - ListenPort returns the port of a listen address, or 0 when it is unusable for agents (empty or port…
@@ -219,13 +224,22 @@ Package control is the clock-in channel between agents and `agentctl serve`: per
   - type `Tx` - Tx is a locked view of the token map, valid inside Tokens.Do.
   - method `(*Tx).Has` - Has reports whether the agent has a token entry.
   - method `(*Tx).Set` - Set records tok as the only valid token of agentID.
-  - method `(*Tx).Remove` - Remove revokes the agent's token, old hashes included.
+  - method `(*Tx).Remove` - Remove revokes the agent's token, old hashes and join token included.
+  - method `(*Tx).SetJoin` - SetJoin records tok as the only unused join token of agentID, valid until expires.
+  - method `(*Tx).HasJoin` - HasJoin reports whether the agent has an unused, unexpired join token.
+  - method `(*Tx).MarkRotate` - MarkRotate starts a rotation of a remote agent's token: it mints the new token T2 once, keeps its p…
   - method `(*Tx).Rotate` - Rotate makes tok the current token of an agent that already has one.
+  - var `ErrBadJoin` - ErrBadJoin is the one answer to an expired, used, unknown or misdirected join token, so the answer…
   - method `(*Tokens).Do` - Do runs fn with the token map under the in-process and cross-process locks and saves the result if…
+  - method `(*Tokens).Join` - Join exchanges a join token for a new control token in one step: under the lock it finds the unused…
+  - method `(*Tokens).JoinUndo` - JoinUndo is Join that also returns undo, which puts the agent's previous token state back (or remov…
   - method `(*Tokens).Prune` - Prune rewrites the file without expired old hashes (serve calls it at start; Verify already ignores…
+  - method `(*Tokens).Has` - Has reports whether the agent has a control token (no lock: a read).
   - method `(*Tokens).Set` - Set records tok as the only valid token of agentID.
   - method `(*Tokens).Remove` - Remove revokes the agent's token, old hashes included.
   - method `(*Tokens).Verify` - Verify returns the agent a token belongs to.
+  - method `(*Tokens).Promote` - Promote makes the new token of a rotation the current one, if tok is it and its rotation is still o…
+  - method `(*Tokens).PendingFor` - PendingFor returns the new token of an open rotation to the holder of the agent's current token, th…
   - func `AgentToken` - AgentToken returns the calling agent's token.
   - func `WriteFileAtomic` - WriteFileAtomic writes data to a temp file in the same folder, syncs it, renames it over path and s…
   - func `CheckSocketPath` - CheckSocketPath returns a clear error if path is too long for a Unix socket.
@@ -448,6 +462,14 @@ Imports: `internal/model`
   - method `(None).Stop`
   - method `(None).Status`
   - method `(None).Logs`
+  - type `Remote` - Remote is an agent on another machine that enrols with `agentctl agent enroll` and clocks in over t…
+  - method `(Remote).Name`
+  - method `(Remote).Available`
+  - method `(Remote).CredDir`
+  - method `(Remote).Start`
+  - method `(Remote).Stop`
+  - method `(Remote).Status`
+  - method `(Remote).Logs`
   - func `AgentBaseEnv` - AgentBaseEnv filters the operator's environment (KEY=VALUE pairs) down to an allowlist, so agents n…
 
 ### `github.com/Enforc3rr/agentctl/internal/workspace`
@@ -562,6 +584,15 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - method `(*App).RotateToken` - RotateToken issues a new control token to a running local agent.
   - method `(*App).RotateAgentToken` - RotateAgentToken rotates one agent's token by name and audits it.
   - method `(*App).CheckSilence` - CheckSilence logs agent.silent and agent.back for running agents that stopped or resumed clocking i…
+- `enroll.go`
+  - const `DefaultJoinTTL` - Join-token lifetime limits.
+  - const `MaxJoinTTL` - Join-token lifetime limits.
+  - type `Enrolment` - Enrolment is what `agentctl agent enroll` prints.
+  - func `ShellQuote` - ShellQuote quotes s for a POSIX shell only if it needs it.
+  - method `(*App).Enroll` - Enroll issues a one-time join token for a remote agent.
+  - method `(*App).RevokeAgent` - RevokeAgent removes an agent's control token, old tokens and join token, whatever its runtime, and…
+  - method `(*App).JoinCheck` - JoinCheck is the check inside the join transaction: the agent must still exist and be remote.
+  - method `(*App).RecordJoin` - RecordJoin writes the agent.join audit entry: where the join came from and whether it replaced an e…
 - `interrupt.go`
   - func `SetInterruptHold` - SetInterruptHold turns the hold on or off.
   - func `Interrupted` - Interrupted reports whether an interrupt arrived during a guarded operation.
