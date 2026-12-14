@@ -35,4 +35,4 @@ Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a
 | [#18](https://github.com/Enforc3rr/agentctl/pull/18) | [rotate agent control tokens and audit agents going silent](0018-token-rotation-and-silence-audit.md) | merged (27f02d0, 2026-12-14) |
 | [#19](https://github.com/Enforc3rr/agentctl/pull/19) | [stream agent replies into chat as they are written](0019-streaming-replies.md) | merged (ff84cb8, 2026-12-14) |
 | [#20](https://github.com/Enforc3rr/agentctl/pull/20) | [Make the project easy for agents to pick up](0020-agent-onboarding.md) | merged (2026-12-14) |
-| [#21](https://github.com/Enforc3rr/agentctl/pull/21) | [opt-in TLS network listener for `agentctl serve`](0021-network-listener.md) | in progress |
+| [#21](https://github.com/Enforc3rr/agentctl/pull/21) | [opt-in TLS network listener for `agentctl serve`](0021-network-listener.md) | merged (2026-12-14) |

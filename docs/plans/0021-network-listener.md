@@ -1,7 +1,7 @@
 # 0021: opt-in TLS network listener for `agentctl serve`
 
 - **PR:** #21 (branch `tls-listener`)
-- **Status:** in progress
+- **Status:** merged (2026-12-14)
 - **Area:** `internal/control` (tls, tlsclient, throttle, server, client), `internal/app/control.go`, `internal/runtime/runtime.go`, `internal/workspace/workspace.go`, `internal/cli/serve.go`, `internal/cli/doctor.go`, `internal/cli/misc.go`, `test/e2e.sh`, `docs/remote-agents.md`, `docs/clock-in.md`, `docs/chat.md`, `docs/team-and-security.md`, `docs/architecture.md`, `docs/roadmap.md`
 
 ## Goal
