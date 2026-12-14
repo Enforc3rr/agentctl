@@ -143,6 +143,8 @@ func (m *Model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			_, err := m.app.StartAgent(name)
 			return err
 		}))
+	case "e":
+		m.enrollModal(ag.Name)
 	case "x":
 		name := ag.Name
 		return m, m.startBusy("stopping "+name+"…", opCmd("Stopped "+name+".", func() error { return m.app.StopAgent(name) }))
@@ -369,5 +371,5 @@ func (m *Model) detailView() (string, string) {
 	for _, l := range lines[m.detail.offset:end] {
 		b.WriteString(l + "\n")
 	}
-	return b.String(), hints("tab", "module", "↑/↓", "role", "b", "bind", "u", "unbind", "c", "chat", "s/x", "start/stop", "r", "refresh", "esc", "back")
+	return b.String(), hints("tab", "module", "↑/↓", "role", "b", "bind", "u", "unbind", "c", "chat", "s/x", "start/stop", "e", "enroll", "r", "refresh", "esc", "back")
 }

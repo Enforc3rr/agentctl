@@ -42,7 +42,7 @@ Shipped: `agentctl chat AGENT` (interactive, or `-m` with `--wait` for scripts),
 
 Follow-ups:
 
-- TCP with TLS, so Docker agents can chat: done in Phase 3 part 1 (below); remote machines follow in part 3.
+- TCP with TLS, so Docker agents can chat: done in Phase 3 part 1 (below); remote machines: done in part 3.
 - Unread-reply marker in the agents list and the TUI.
 - A better Claude Code bridge: streaming replies, a per-conversation session id instead of `--continue`, and tool approvals from the chat.
 - Time-based retention for conversation files (size is bounded by rotation); optional encryption at rest.

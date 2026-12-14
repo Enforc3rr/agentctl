@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 )
 
@@ -29,12 +31,29 @@ func Send(rawURL, token string, req Request, timeout time.Duration) error {
 // Cancelling ctx abandons the call. A "no" from the server is an error
 // wrapping ErrRejected.
 func Do(ctx context.Context, rawURL string, req Request, timeout time.Duration) (Response, error) {
+	return DoPinned(ctx, rawURL, req, timeout, PinFromEnv)
+}
+
+// DoPinned is Do with the trust for a tls:// URL given by pin instead of the
+// environment (`agentctl join` has no environment yet).
+func DoPinned(ctx context.Context, rawURL string, req Request, timeout time.Duration, pin func() (Pin, error)) (Response, error) {
 	var resp Response
 	ep, err := ParseURL(rawURL)
 	if err != nil {
 		return resp, err
 	}
-	c, err := dial(ctx, ep, timeout, PinFromEnv)
+	// An agent that keeps its token in a file can take a rotated token: say
+	// so only when the file holds the token being sent, so the new one
+	// replaces exactly that.
+	rotFile := ""
+	if req.Token != "" && req.Operator == "" && req.Join == "" {
+		if f := os.Getenv(TokenFileEnv); f != "" {
+			if b, err := os.ReadFile(f); err == nil && strings.TrimSpace(string(b)) == req.Token {
+				rotFile, req.CanRotate = f, true
+			}
+		}
+	}
+	c, err := dial(ctx, ep, timeout, pin)
 	if err != nil {
 		return resp, err
 	}
@@ -54,6 +73,9 @@ func Do(ctx context.Context, rawURL string, req Request, timeout time.Duration) 
 	if err := json.Unmarshal(line, &resp); err != nil {
 		return resp, fmt.Errorf("bad answer from agentctl serve: %w", err)
 	}
+	if resp.Rotate != "" && rotFile != "" {
+		storeRotated(rotFile, req.Token, resp.Rotate)
+	}
 	if !resp.OK {
 		if resp.Error == ErrUnauthorized.Error() {
 			return resp, fmt.Errorf("%w: %w", ErrRejected, ErrUnauthorized)
@@ -61,6 +83,25 @@ func Do(ctx context.Context, rawURL string, req Request, timeout time.Duration) 
 		return resp, fmt.Errorf("%w: %s", ErrRejected, resp.Error)
 	}
 	return resp, nil
+}
+
+// storeRotated replaces the token file with the rotated token, atomically
+// (the writer rotation uses everywhere), unless the file no longer holds the
+// token that was sent: then another process already stored a newer one. A
+// failure leaves the old token in place, which serve keeps accepting for the
+// grace period and hands the rotation out again for.
+func storeRotated(file, sent, rotated string) {
+	b, err := os.ReadFile(file)
+	if err == nil && strings.TrimSpace(string(b)) != sent {
+		return
+	}
+	mode := os.FileMode(0o600)
+	if fi, err := os.Stat(file); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	if err := WriteFileAtomic(file, []byte(rotated+"\n"), mode); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not store the rotated control token in %s (the old one keeps working for a while): %v\n", file, err)
+	}
 }
 
 func ctxErr(ctx context.Context, err error) error {

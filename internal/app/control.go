@@ -275,6 +275,15 @@ func (a *App) RotateToken(ag *model.Agent, grace time.Duration) (rotated bool, e
 			return err
 		}
 		cur, err := st.Agent(ag.ID)
+		if err == nil && cur.Runtime.Type == "remote" {
+			// The remote token file is not ours to write: serve hands the new
+			// token out with the agent's next request.
+			if !x.Has(cur.ID) {
+				return nil
+			}
+			rotated = true
+			return x.MarkRotate(cur.ID)
+		}
 		if err != nil || (cur.Runtime.Type != "local" && cur.Runtime.Type != "" && cur.Runtime.Type != "docker") {
 			return nil
 		}
@@ -319,7 +328,11 @@ func (a *App) auditRotations(names []string, grace time.Duration) error {
 	}
 	return a.WS.Update(func(st *model.State) error {
 		for _, n := range names {
-			st.Log(a.Actor(), "agent.token.rotate", n, "old token valid for "+grace.String())
+			detail := "old token valid for " + grace.String()
+			if ag, err := st.Agent(n); err == nil && ag.Runtime.Type == "remote" {
+				detail = "queued: delivered with the agent's next request, then the old token is valid for " + grace.String()
+			}
+			st.Log(a.Actor(), "agent.token.rotate", n, detail)
 		}
 		return nil
 	})

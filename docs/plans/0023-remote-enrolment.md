@@ -1,7 +1,7 @@
 # 0023: Remote agent enrolment with one-time join tokens
 
 - **PR:** #23 (branch `remote-enroll`)
-- **Status:** in progress
+- **Status:** in progress (implementation done, awaiting review)
 - **Area:** `internal/control` (tokens, server, client), `internal/app` (enrol, revoke, rotation), `internal/runtime` (remote, minimal), `internal/model`, `internal/cli`, `internal/tui`, `docs/remote-agents.md`, `docs/clock-in.md`
 
 ## Goal
@@ -21,17 +21,17 @@ Part 3 of Phase 3. An agent on a machine agentctl does not manage registers with
 
 ## Items
 
-- [ ] 1. Plan committed (this file)
-- [ ] 2. `control`: token file v3 (joins, pending, awaiting), `Tx.SetJoin`, `Tokens.Join`, `VerifyEx`, `Deliver`
-- [ ] 3. `control`: server `join` request, `Rotate` delivery, throttle on failed joins, Unix socket refusal
-- [ ] 4. `control`: `DoPinned`, client-side rotation write in `Do`
-- [ ] 5. `runtime.Remote`, model validation, `RefreshStatus`, create refusal without listener
-- [ ] 6. `app`: Enroll, join hook and audit, RevokeAgent, RotateToken for remote
-- [ ] 7. CLI: `agent enroll`, `agent revoke`, `join`, start/stop messages, rotate-token message
-- [ ] 8. TUI modal and detail
-- [ ] 9. Tests (unit, TLS, integration with the real binary)
-- [ ] 10. Docs, `make codemap`, reference regeneration
-- [ ] 11. Verification and report
+- [x] 1. Plan committed (this file)
+- [x] 2. `control`: token file v3 (joins, pending, awaiting), `Tx.SetJoin`, `Tokens.Join`, `VerifyEx`, `Deliver`
+- [x] 3. `control`: server `join` request, `Rotate` delivery, throttle on failed joins, Unix socket refusal
+- [x] 4. `control`: `DoPinned`, client-side rotation write in `Do`
+- [x] 5. `runtime.Remote`, model validation, `RefreshStatus`, create refusal without listener
+- [x] 6. `app`: Enroll, join hook and audit, RevokeAgent, RotateToken for remote
+- [x] 7. CLI: `agent enroll`, `agent revoke`, `join`, start/stop messages, rotate-token message
+- [x] 8. TUI modal and detail
+- [x] 9. Tests (unit, TLS, integration with the real binary)
+- [x] 10. Docs, `make codemap`, reference regeneration
+- [x] 11. Verification and report
 
 ## Out of scope
 
@@ -39,14 +39,40 @@ Delivering cloud credentials to remote agents over the control channel (serve is
 
 ## Review and fixes
 
-(filled in as findings arrive)
+Self-review while building (an external review has not happened yet; add its findings here).
+
+1. **Lock order.** `StopAgent` takes the workspace lock and then `control.lock` (through `revokeControl`). If the join audit were written inside the token transaction it would take them the other way round and could deadlock with `agent stop`. Fix: the join transaction (`Tokens.Join`) only reads state (`JoinCheck`); the `agent.join` entry is written after it commits. `Enroll` and `RevokeAgent` use the existing order (workspace, then control).
+2. **Audit failure after the token was issued.** Failure scenario: disk full, join succeeds, no `agent.join` entry exists, a control token is live. Fix: fail closed. `Server.join` removes the token again and answers `join failed: could not record it`; the join token is already spent, so the operator enrols again. Test: `audit failure undoes the join`.
+3. **Crash between the rotation answer and the file write.** Failure scenario: serve rotated, the answer was lost or the agent died before `WriteFileAtomic`; the agent keeps its old token, which dies at the end of the grace period, and the new token exists only in a lost answer (serve stores only hashes). Fix: `awaiting` flag. While it is set, a request with an old token inside its grace makes serve rotate again and re-deliver, so the agent recovers any time before the grace ends. Test: `TestRotationCrashBeforeFileWriteRecovers`.
+4. **Rotation sent to a client that cannot store it.** Failure scenario: a custom agent that reads only `AGENTCTL_AGENT_TOKEN` gets a rotation it throws away, then is locked out when the grace ends. Fix: serve hands a rotation out only when the request says `can_rotate`, which the client sets only when `AGENTCTL_AGENT_TOKEN_FILE` holds exactly the token it sent. A pending rotation just waits. Test: `TestRotationNotHandedToClientsThatCannotStoreIt`.
+5. **Client overwrote a newer token.** Failure scenario: two requests in flight (heartbeat and long-poll recv of the supervisor) both receive rotations; the slower one would write an older token over a newer one. Fix: `storeRotated` writes only if the file still holds the token that was sent. The leftover case (file holds an old token inside its grace) recovers through finding 3. Known cost: a burst of concurrent requests during a rotation can produce one or two extra rotations; they stay inside the grace period and the `old` list is capped at 5.
+6. **Server-supplied name used as a path.** Failure scenario: a hostile or buggy server answers a join with the name `../../.ssh` and `join` writes into the default folder. Fix: `model.ValidName` on the name before it becomes a folder.
+7. **Join token spent, then the existing token file blocks the write.** Failure scenario: `agentctl join` without `--dir` finds the folder only after the exchange; refusing then loses the new control token. Fix: with `--dir` the check runs before connecting; without it the new token is kept as `control-token.new` and the error says so.
+8. **Token file format.** Version 3 adds `joins`, `pending`, `awaiting`. A version 2 binary refuses the file (`ErrNewerTokens`) rather than starting over. `control_test.go` still covers refusing newer versions; `TestJoinTokenLifecycle` covers reading a version 2 file.
+9. **State validation could brick the workspace.** `validateRuntime` runs when state is loaded, and I made it reject a remote agent with an image or command. `CreateAgent` did not check, so it could have saved a state that then failed to load. Fix: `CreateAgent` rejects those flags first. Test: `TestRemoteRuntimeValidation`.
+10. **Test race (found by `-race`).** Running `serve` in-process while another goroutine calls `NewRoot` races on cobra's global flag variables; a TCP dial gives the detector no ordering. The test now waits for serve's stderr line (read under the buffer's lock).
 
 ## Verification
 
-(filled in at the end)
+Tests added:
+
+- `internal/control/join_test.go`: join token lifecycle (issue, expiry, single use, re-enrol voids the earlier token, one constant error for empty, unknown, used, expired, misdirected tokens, only the hash stored, revoke drops it, expired joins pruned, version 2 file read); join over real TLS with a PEM pin and a fingerprint pin; wrong CA rejected (PEM and fingerprint) without spending the token; join refused on the Unix socket without spending the token; failed joins counted by the throttle (block, one summary line, a valid join still works from a blocked source); audit failure undoes the join; the audit gets the remote address and `replaced`; rotation delivered on the next request (heartbeat, recv, send), old token honoured during grace and dead after, crash before the file write recovers, no rotation for clients without a token file, `MarkRotate` needs an entry.
+- `internal/app/enroll_test.go`: remote-runtime validation, start/stop messages, enrol (URL, command, fingerprint, audit has no token), join and `agent.join` audit incl. replaced, status running after join and stopped after revoke, rotation queued and audited, revoke for any runtime, refusals.
+- `internal/model/runtime_validate_test.go`: remote cases.
+- `internal/cli/join_test.go`: flag checks, files and modes (0600 token), refusal to overwrite and `--force`, fingerprint pin keeps the CA PEM, default folder by agent name and `control-token.new`, wrong CA and bad token leave the join token unspent.
+- `internal/cli/remote_e2e_test.go`: the real binary end to end (init, serve --listen, create remote, enrol, join in a temp dir with no workspace env, heartbeat, `chat -m hi` answered with `agentctl reply` from the remote side, rotate and heartbeat again, revoke, heartbeat fails, audit entries and no join token in the audit).
+
+Commands run: `gofmt -l .` (clean), `go vet ./...` with GOOS linux, windows and darwin, `go test -race ./...` (all packages pass), `make lint`, `make codemap-check`, `go run ./docs/gen docs/reference`.
+
+Smoke by hand with the built binary (`bin/agentctl`, scratch workspace, serve killed by PID): init, `config set control.listen 127.0.0.1:17543`, `agent create rem --runtime remote`, serve, `agent enroll`, `join` from an `env -i` shell in another folder, heartbeat (list shows `running`, `working 0s ago`, runtime `remote`), `rotate-token` (queued message), heartbeat twice (token file changed, still works), a replayed join token (`invalid or expired join token`), `agent revoke`, heartbeat (`unauthorized`), and the audit log shows enroll, join, clockin, rotate (queued) and revoke.
+
+Not verified: the TUI enrol modal and the `e` key (compiles, existing TUI tests pass, no new TUI test and not driven in a terminal); Windows and macOS runtime (vet only; the end-to-end test and `agent.env` need a POSIX shell and are skipped on Windows; the read-only-folder write failure case is skipped when running as root); a real second machine and a non-loopback network (everything ran over 127.0.0.1); `join` against a bring-your-own certificate (`control.tls_cert`).
 
 ## Follow-ups
 
 - Audit an entry when a rotation is delivered (`agent.token.rotate.delivered`), not only when it is queued.
 - Cloud credentials for remote agents (above).
 - Join over a configured source-address allowlist.
+- Avoid the extra rotations that concurrent requests can cause during a rotation (see review item 5), for example by delivering to only one request at a time.
+- `agentctl doctor` could report remote agents that joined but never clocked in.
+- TUI: a test for the enrol modal.

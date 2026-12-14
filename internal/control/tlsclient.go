@@ -67,24 +67,44 @@ func ParseURL(raw string) (Endpoint, error) {
 type Pin struct {
 	CAs         []*x509.Certificate
 	Fingerprint string // normalised hex, "" if not set
+	// Verified, if set, is called with the server's chain once it passed the
+	// pin (`agentctl join` keeps the pinned CA this way).
+	Verified func(chain []*x509.Certificate)
 }
 
 // PinFromEnv reads AGENTCTL_CONTROL_CA and AGENTCTL_CONTROL_CA_SHA256.
 func PinFromEnv() (Pin, error) {
-	var p Pin
-	if f := os.Getenv(CAEnv); f != "" {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			return p, fmt.Errorf("cannot read %s: %w", CAEnv, err)
-		}
-		if p.CAs, err = parsePEMCerts(b); err != nil {
+	p, err := NewPin(os.Getenv(CAEnv), os.Getenv(CAPinEnv))
+	if errors.Is(err, ErrNoPin) {
+		return p, err
+	}
+	if err != nil {
+		// name the variable the bad value came from
+		if os.Getenv(CAEnv) != "" && strings.Contains(err.Error(), "CA file") {
 			return p, fmt.Errorf("%s: %w", CAEnv, err)
 		}
+		return p, fmt.Errorf("%s: %w", CAPinEnv, err)
 	}
-	if fp := os.Getenv(CAPinEnv); fp != "" {
-		p.Fingerprint = normFingerprint(fp)
+	return p, nil
+}
+
+// NewPin builds a pin from a PEM file path and/or a fingerprint (either may
+// be empty, not both).
+func NewPin(caFile, fingerprint string) (Pin, error) {
+	var p Pin
+	if caFile != "" {
+		b, err := os.ReadFile(caFile)
+		if err != nil {
+			return p, fmt.Errorf("cannot read the CA file: %w", err)
+		}
+		if p.CAs, err = parsePEMCerts(b); err != nil {
+			return p, fmt.Errorf("CA file %s: %w", caFile, err)
+		}
+	}
+	if fingerprint != "" {
+		p.Fingerprint = normFingerprint(fingerprint)
 		if len(p.Fingerprint) != 64 || strings.Trim(p.Fingerprint, "0123456789abcdef") != "" {
-			return p, fmt.Errorf("%s is not a SHA-256 fingerprint (64 hex digits)", CAPinEnv)
+			return p, errors.New("not a SHA-256 fingerprint (64 hex digits)")
 		}
 	}
 	if len(p.CAs) == 0 && p.Fingerprint == "" {
@@ -153,6 +173,9 @@ func (p Pin) verify(raw [][]byte, host string, now time.Time) error {
 	})
 	if err != nil {
 		return fmt.Errorf("tls: the server's certificate is not valid for %s from the pinned CA: %w", host, err)
+	}
+	if p.Verified != nil {
+		p.Verified(chain)
 	}
 	return nil
 }

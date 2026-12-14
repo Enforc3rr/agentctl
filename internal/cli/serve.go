@@ -30,7 +30,8 @@ Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.
 
 With --listen ADDR (or control.listen in agentctl.yaml) it also listens on a
 TCP port with TLS 1.3, for agents in Docker containers and on other machines.
-The listener serves agent requests only (heartbeat, inbox, reply); the
+The listener serves agent requests only (heartbeat, inbox, reply) and the
+one-time join of remote agents ('agentctl agent enroll', 'agentctl join'); the
 operator (chat, TUI) stays on the local socket. The certificate comes from a
 private CA that serve creates in .agentctl/tls, or from --tls-cert and
 --tls-key. Clients pin the CA: 'agentctl serve ca' prints it.
@@ -55,6 +56,9 @@ See docs/remote-agents.md.`,
 				return err
 			})
 			srv.Lock = a.ServeLock
+			srv.JoinCheck = a.JoinCheck
+			srv.JoinAudit = a.RecordJoin
+			srv.Grace = func() time.Duration { return a.WS.LiveClockIn().GraceDuration() }
 			if a.WS.IgnoredControl() {
 				fmt.Fprintln(cmd.ErrOrStderr(), "warning: agentctl.yaml has a `control` section; it is ignored because opening a port is a per-machine decision. Use `agentctl config set control.listen ADDR` or `serve --listen` on this machine.")
 			}

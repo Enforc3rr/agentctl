@@ -23,7 +23,7 @@ func agentsAlias() *cobra.Command {
 
 func agentCmd() *cobra.Command {
 	c := &cobra.Command{Use: "agent", Short: "Create, inspect, start, stop and delete agents"}
-	c.AddCommand(agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentRotateTokenCmd(), agentLogsCmd())
+	c.AddCommand(agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentEnrollCmd(), agentRevokeCmd(), agentRotateTokenCmd(), agentLogsCmd())
 	return c
 }
 
@@ -95,6 +95,7 @@ func agentCreateCmd() *cobra.Command {
 		Example: `  agentctl agent create reviewer --kind claude-code --runtime docker --image node:22 --cmd "npx,@anthropic-ai/claude-code"
   agentctl agent create indexer --runtime local --cmd "python3,indexer.py"
   agentctl agent create ci-bot --runtime none     # runs elsewhere, only fetches credentials
+  agentctl agent create builder --runtime remote  # runs on another machine: then agent enroll (see docs/remote-agents.md)
   agentctl agent create coder --kind codex --access edit --task "fix the tests"   # managed: agentctl runs it (see launch)
   agentctl agent create summarizer -- python3 -c "print('a, b')"   # command after -- keeps commas and quotes`,
 		Args: cobra.MinimumNArgs(1),
@@ -147,7 +148,7 @@ func agentCreateCmd() *cobra.Command {
 		},
 	}
 	c.Flags().StringVar(&kind, "kind", model.KindCustom, "agent kind: claude-code, codex, byok, custom, process, or any label (codex and byok, or any of --provider/--model/--task/--access/--arg, make a managed agent)")
-	c.Flags().StringVar(&rt, "runtime", "", "sandbox: local, docker or none (default from agentctl.yaml)")
+	c.Flags().StringVar(&rt, "runtime", "", "sandbox: local, docker, none or remote (default from agentctl.yaml; remote needs control.listen)")
 	c.Flags().StringVar(&image, "image", "", "container image for the docker runtime")
 	c.Flags().StringSliceVar(&command, "cmd", nil, "command and args, comma-separated")
 	c.Flags().StringVar(&workdir, "workdir", "", "working directory")
@@ -361,7 +362,7 @@ func orAbort(err error) error {
 func agentStartCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "start NAME",
-		Short: "Issue fresh credentials and start the agent in its sandbox",
+		Short: "Issue fresh credentials and start the agent in its sandbox (not for remote agents)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := openApp(cmd)
@@ -410,7 +411,9 @@ control-token file in its credentials folder. Agents that read the file on each
 request (agentctl heartbeat, inbox and reply, the managed-agent supervisor, the
 examples) switch over without a restart. The old token keeps working for
 --grace (default clock_in.token_grace, else 10m), then stops. 'agentctl refresh' does this for every
-running agent. A stopped agent has no token to rotate.`,
+running agent. A remote agent's file is not ours to write: the rotation is queued and
+agentctl serve hands the new token to the agent with its next request, which
+stores it in its token file. A stopped agent has no token to rotate.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := openApp(cmd)
@@ -425,7 +428,13 @@ running agent. A stopped agent has no token to rotate.`,
 				return err
 			}
 			if !ok {
-				return fmt.Errorf("%s is not running as a local agent, so it has no control token to rotate", args[0])
+				return fmt.Errorf("%s has no control token to rotate (it is not running as a local or docker agent, or a remote agent that has not joined yet)", args[0])
+			}
+			if st, err := a.Load(); err == nil {
+				if ag, err := st.Agent(args[0]); err == nil && ag.Runtime.Type == "remote" {
+					fmt.Fprintf(cmd.OutOrStdout(), "Queued a rotation of the control token of %s: `agentctl serve` hands the new token to the agent with its next request, and the old one then works for %s.\n", args[0], grace)
+					return nil
+				}
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Rotated the control token of %s; the old one works for %s.\n", args[0], grace)
 			return nil
@@ -462,6 +471,72 @@ func agentLogsCmd() *cobra.Command {
 				return err
 			}
 			return rt.Logs(ag, dir, cmd.OutOrStdout())
+		},
+	}
+}
+
+func agentEnrollCmd() *cobra.Command {
+	var ttl time.Duration
+	var url string
+	c := &cobra.Command{
+		Use:   "enroll NAME",
+		Short: "Issue a one-time join command for a remote agent",
+		Long: `Makes a one-time join token for an agent with runtime remote (create it with
+'agentctl agent create NAME --runtime remote') and prints the command to run on
+the remote machine: 'agentctl join tls://HOST:PORT --token ... --ca-sha256 ...'.
+Only the token's hash is stored here. It works once, for this agent only, until
+--ttl passes (default 15m, at most 24h); enrolling again voids the earlier
+unused token. The join replaces any control token the agent already has. The
+command goes to stdout and the notes to stderr, so it can be piped or copied.
+Send the command over a channel you trust: whoever uses it first becomes the
+agent. 'agentctl serve' must run with a network listener (control.listen).`,
+		Example: `  agentctl agent enroll builder
+  agentctl agent enroll builder --ttl 1h --url tls://build-hub.example.com:7443
+  agentctl agent enroll builder --json`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			e, err := a.Enroll(args[0], ttl, url)
+			if err != nil {
+				return err
+			}
+			if g.json {
+				return printJSON(cmd.OutOrStdout(), e)
+			}
+			fmt.Fprintf(cmd.ErrOrStderr(), "Join command for %s, good for one use until %s. Run it on the remote machine:\n", e.Agent, e.Expires.Local().Format(time.RFC3339))
+			fmt.Fprintln(cmd.OutOrStdout(), e.Command)
+			fmt.Fprintln(cmd.ErrOrStderr(), "Send it over a channel you trust, and check the CA fingerprint ("+e.Fingerprint+") with the person on the other side. `agentctl serve` must be running with a network listener.")
+			return nil
+		},
+	}
+	c.Flags().DurationVar(&ttl, "ttl", app.DefaultJoinTTL, "how long the join token works (at most 24h)")
+	c.Flags().StringVar(&url, "url", "", "where the remote machine reaches serve, tls://host[:port] (default: control.tls_hosts or the listen address)")
+	return c
+}
+
+func agentRevokeCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "revoke NAME",
+		Short: "Cut an agent's access to agentctl serve now",
+		Long: `Removes the agent's control token (the old tokens of a rotation too) and any
+unused join token, whatever its runtime, and clears its heartbeat. Its next
+request is refused. A running local agent is not stopped (use 'agent stop'), a
+remote agent can be enrolled again with 'agent enroll'. Cloud credentials
+already issued to it stay valid until they expire. Audited as agent.revoke.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			if err := a.RevokeAgent(args[0]); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Revoked the control token and any join token of %s.\n", args[0])
+			return nil
 		},
 	}
 }

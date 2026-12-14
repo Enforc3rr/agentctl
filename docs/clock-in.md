@@ -87,7 +87,9 @@ Rotation takes the same per-workspace lock (`control.lock`) as start, stop and r
 
 **Custom agents must read the token file.** `refresh` rotates by default. Agents pick the new token up without a restart only if they read the file (`AGENTCTL_AGENT_TOKEN_FILE`, or `control-token` in `AGENTCTL_CREDENTIALS_DIR`) on every request. `agentctl heartbeat/inbox/reply`, the managed-agent supervisor and the chat examples do. A client that only reads `AGENTCTL_AGENT_TOKEN` keeps the token it started with and is rejected once the grace period ends (`heartbeat --every` then exits on `unauthorized`). `refresh` says so when it rotates; pass `agentctl refresh --no-rotate` to leave tokens alone. An empty or unreadable token file is an error: clients do not fall back to the environment copy, which is stale after a rotation. A stopped agent has no token, so `rotate-token` says so and `refresh` skips it. Docker agents get a token (and so rotation) when the network listener is on: see [remote agents](remote-agents.md).
 
-Format note: `control-tokens.json` now has a `version` field (2). Binaries from before rotation cannot read it and would start the file over, which revokes every token, so upgrade every `agentctl` on the machine together. This binary refuses to load a file with a newer version instead of overwriting it.
+**Remote agents** cannot have their token file rewritten by the operator, so rotation is delivered with the agent's next request instead (see [remote agents](remote-agents.md#rotation-and-revoke)): `refresh` and `rotate-token` queue it, the audit entry says `queued`, and the old token works for the grace period counted from delivery. `agentctl agent revoke NAME` removes an agent's token for any runtime.
+
+Format note: `control-tokens.json` has a `version` field (now 3: join tokens and queued rotations were added; 2 added rotation). Binaries from before rotation cannot read it and would start the file over, which revokes every token, so upgrade every `agentctl` on the machine together. This binary refuses to load a file with a newer version instead of overwriting it.
 
 ## Silence
 

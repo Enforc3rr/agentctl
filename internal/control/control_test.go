@@ -834,7 +834,7 @@ func TestTokensFileVersions(t *testing.T) {
 	if id, ok := tk.Verify("legacy"); !ok || id != "ag" {
 		t.Fatal("version 1 file not read")
 	}
-	_ = tk.Set("other", "x") // rewrites as version 2
+	_ = tk.Set("other", "x") // rewrites as the current version
 	if _, ok := tk.Verify("legacy"); !ok {
 		t.Fatal("upgrade lost a token")
 	}

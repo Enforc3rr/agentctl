@@ -126,6 +126,8 @@ An agent clocks in with `agentctl heartbeat` (`cli.heartbeatCmd` -> `control.Sen
 
 Token issue happens in `App.issueControlToken` at start: `control.NewToken`, then inside `Tokens.Do` (under `control.lock`) write `credentials/control-token` with `control.WriteFileAtomic` and `Tx.Set(agentID, token)`, which stores only the SHA-256. Docker agents get a token only when `control.listen` is set: the token file and `control-ca.pem` go into the mounted credentials folder, with `AGENTCTL_CONTROL_URL=tls://host.docker.internal:PORT` (see `docs/remote-agents.md`).
 
+Remote agents (runtime `remote`) get their token differently: `App.Enroll` stores a one-time join hash with `Tx.SetJoin`; `agentctl join` sends the pre-auth `join` request over the TLS listener, and `Tokens.Join` consumes the join token and installs the control token in one `Do` call. Rotation for them is `Tx.MarkRotate` (queued) then `Tokens.Deliver` on the agent's next request; `control.Do` stores the rotated token with `WriteFileAtomic`.
+
 ### chat and streaming
 
 Operator side (`cli.chatCmd`, `cli.inboxCmd`, `cli.replyCmd`, `tui/chat.go`): every call is `App.ChatCall(ctx, control.Request{Type: ...}, wait)`, which reads the operator token file (missing means `ErrServeDown`), checks the socket path and calls `control.Do`.

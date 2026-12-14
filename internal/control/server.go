@@ -56,6 +56,16 @@ type Request struct {
 	Live   bool   `json:"live,omitempty"`
 	Seq    int    `json:"seq,omitempty"`
 
+	// Join is a one-time join token (type "join", network listener only; it
+	// is the request's only credential). CanRotate says the client can store
+	// a rotated token (it holds its token in the file AGENTCTL_AGENT_TOKEN_FILE
+	// names); serve hands out a pending rotation only to such a client.
+	Join      string `json:"join,omitempty"`
+	CanRotate bool   `json:"can_rotate,omitempty"`
+
+	// Remote is the peer address of the connection (not part of the wire format).
+	Remote string `json:"-"`
+
 	Raw json.RawMessage `json:"-"`
 	// Ctx ends when the server shuts down or the client hangs up; handlers
 	// that wait must watch it.
@@ -76,6 +86,11 @@ type Response struct {
 	Reset bool `json:"reset,omitempty"`
 	// Stream is the reply in progress, in answer to a Live chat.history.
 	Stream *StreamInfo `json:"stream,omitempty"`
+	// Token and Agent answer a join: the new control token and the agent's
+	// name. Rotate carries a rotated control token for the caller to store.
+	Token  string `json:"token,omitempty"`
+	Agent  string `json:"agent,omitempty"`
+	Rotate string `json:"rotate,omitempty"`
 }
 
 // Handler serves one authenticated request for agentID.
@@ -102,6 +117,16 @@ type Server struct {
 	// agent requests: operator requests are refused on it, and failed
 	// authentication is throttled per remote IP. Serve closes it.
 	Remote net.Listener
+	// JoinCheck, if set, runs inside the join transaction: it refuses an
+	// agent that is gone or is not a remote agent, and returns its name.
+	JoinCheck func(agentID string) (name string, err error)
+	// JoinAudit, if set, records a completed join (from is the remote
+	// address; replaced says an existing control token was revoked). If it
+	// fails the join is undone and refused.
+	JoinAudit func(agentID, name, from string, replaced bool) error
+	// Grace is how long a rotated-out token keeps working after a rotation
+	// is delivered (default DefaultGrace).
+	Grace func() time.Duration
 	// Logf, if set, receives one summary line when an IP is blocked. It never
 	// gets tokens or request contents.
 	Logf func(format string, args ...any)
@@ -398,7 +423,7 @@ func (s *Server) handle(c net.Conn, remote, restricted bool, ip string) {
 			return // EOF, timeout or oversized: drop the connection
 		}
 		_ = c.SetWriteDeadline(time.Now().Add(d))
-		p := s.prepare(line, remote)
+		p := s.prepare(line, remote, c.RemoteAddr().String())
 		resp, ok := p.resp, p.ok
 		if p.call != nil {
 			resp = s.run(c, p, d)
@@ -515,12 +540,16 @@ type prepared struct {
 func isLong(typ string) bool { return typ == "recv" || typ == "chat.history" }
 
 // prepare authenticates one line.
-func (s *Server) prepare(line []byte, remote bool) prepared {
+func (s *Server) prepare(line []byte, remote bool, from string) prepared {
 	var req Request
 	if err := json.Unmarshal(line, &req); err != nil {
 		return prepared{resp: Response{Error: "invalid JSON"}}
 	}
 	req.Raw = append(json.RawMessage(nil), line...)
+	req.Remote = from
+	if req.Type == "join" {
+		return s.join(&req, remote)
+	}
 	long := isLong(req.Type)
 	var wait time.Duration
 	if long {
@@ -538,7 +567,7 @@ func (s *Server) prepare(line []byte, remote bool) prepared {
 		}
 		return prepared{call: func(ctx context.Context) Response { req.Ctx = ctx; return oh(&req) }, long: long, wait: wait, ok: true}
 	}
-	id, ok := s.Tokens.Verify(req.Token)
+	id, ok, need := s.Tokens.verify(req.Token)
 	if !ok {
 		return prepared{resp: Response{Error: ErrUnauthorized.Error()}}
 	}
@@ -546,7 +575,55 @@ func (s *Server) prepare(line []byte, remote bool) prepared {
 	if h == nil {
 		return prepared{resp: Response{Error: "unknown request type"}, agent: id, ok: true}
 	}
-	return prepared{call: func(ctx context.Context) Response { req.Ctx = ctx; return h(id, &req) }, long: long, wait: wait, agent: id, ok: true}
+	return prepared{call: func(ctx context.Context) Response {
+		req.Ctx = ctx
+		rotate := ""
+		if need == needConfirm || (need == needDeliver && req.CanRotate) {
+			rotate, _ = s.Tokens.Deliver(id, req.Token, s.grace())
+		}
+		resp := h(id, &req)
+		resp.Rotate = rotate
+		return resp
+	}, long: long, wait: wait, agent: id, ok: true}
+}
+
+func (s *Server) grace() time.Duration {
+	if s.Grace != nil {
+		if g := s.Grace(); g > 0 {
+			return g
+		}
+	}
+	return DefaultGrace
+}
+
+// join answers the pre-auth join request. Every refusal is the same
+// answer, and a refusal counts as a failed authentication.
+func (s *Server) join(req *Request, remote bool) prepared {
+	if !remote {
+		return prepared{resp: Response{Error: "join is only served on the network listener"}}
+	}
+	bad := prepared{resp: Response{Error: ErrBadJoin.Error()}}
+	check := s.JoinCheck
+	if check == nil {
+		check = func(string) (string, error) { return "", nil }
+	}
+	id, name, tok, replaced, err := s.Tokens.Join(req.Join, check)
+	if err != nil {
+		if !errors.Is(err, ErrBadJoin) && s.Logf != nil {
+			s.Logf("agentctl serve: join failed: %v", err) // never carries the token
+		}
+		return bad
+	}
+	if s.JoinAudit != nil {
+		if err := s.JoinAudit(id, name, req.Remote, replaced); err != nil {
+			_ = s.Tokens.Remove(id) // no audit entry, no token
+			if s.Logf != nil {
+				s.Logf("agentctl serve: join of %s refused, could not write the audit entry: %v", name, err)
+			}
+			return prepared{resp: Response{Error: "join failed: could not record it; ask the operator to enrol again"}}
+		}
+	}
+	return prepared{resp: Response{OK: true, Token: tok, Agent: name}, ok: true}
 }
 
 // noteFailure counts a failed authentication from c's IP and logs one line

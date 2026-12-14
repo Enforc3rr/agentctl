@@ -7,7 +7,9 @@ control-token file in its credentials folder. Agents that read the file on each
 request (agentctl heartbeat, inbox and reply, the managed-agent supervisor, the
 examples) switch over without a restart. The old token keeps working for
 --grace (default clock_in.token_grace, else 10m), then stops. 'agentctl refresh' does this for every
-running agent. A stopped agent has no token to rotate.
+running agent. A remote agent's file is not ours to write: the rotation is queued and
+agentctl serve hands the new token to the agent with its next request, which
+stores it in its token file. A stopped agent has no token to rotate.
 
 ```
 agentctl agent rotate-token NAME [flags]
