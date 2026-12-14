@@ -135,7 +135,7 @@ Pick a module with `↑` `↓` and `enter`. The full permission list loads once 
 
 | Screen | Key (agents screen) | What it does | CLI |
 |---|---|---|---|
-| Team | `T` | members, your name and public key to send to a teammate; `a` add (name, key), `x` remove (confirm) | `team list/add/remove`, `whoami` |
+| Team | `T` | members, your name and public key to send to a teammate; `a` add (name, key), `x` remove (confirm; removing yourself asks you to type your name, and is refused if you are the last member) | `team list/add/remove`, `whoami` |
 | Secrets | `K` | names only; `n` new and `s` replace (masked field, never shown again), `x` remove (confirm) | `secret list/set/remove` |
 | Doctor | `H` | every check with its fix hint | `doctor` |
 | Sync | `Y` | drift of every binding; `a` apply one (shows the plan, confirm); `e` remove expired bindings (confirm) | `sync`, `sync --check`, `expire` |

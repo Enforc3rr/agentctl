@@ -158,10 +158,12 @@ from git history, so rotate any secrets they could see (agentctl secret set).`,
 			if err != nil {
 				return err
 			}
-			secrets, self, err := a.TeamRemove(args[0])
-			if self {
-				fmt.Fprintln(cmd.ErrOrStderr(), "note: you removed yourself; you will lose access now.")
+			for _, r := range a.TeamList() {
+				if r.Name == args[0] && a.IsSelf(r) && len(a.TeamList()) > 1 {
+					fmt.Fprintln(cmd.ErrOrStderr(), "note: you are removing yourself; you will lose access after this.")
+				}
 			}
+			secrets, _, err := a.TeamRemove(args[0])
 			if err != nil {
 				return err
 			}

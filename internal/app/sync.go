@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
@@ -94,9 +95,30 @@ func (a *App) SyncCheck(role, agent string) ([]DriftRow, error) {
 	return rows, nil
 }
 
-// SyncApply re-applies one binding so the cloud matches the role's spec.
-// Expired bindings are refused (they belong to expire).
-func (a *App) SyncApply(agent, role string) error {
+// PlanChangedError is returned by SyncApply when the plan differs from the
+// one the user approved; Changes is the new plan, to show before applying.
+type PlanChangedError struct{ Changes []module.Change }
+
+func (e *PlanChangedError) Error() string {
+	return "the plan changed since you looked at it: review the new plan"
+}
+
+func realChanges(ch []module.Change) []module.Change {
+	out := []module.Change{}
+	for _, c := range ch {
+		if HasRealChanges([]module.Change{c}) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// SyncApply re-applies one binding so the cloud matches the role's spec, but
+// only if the plan is still the one the user approved (approved, as shown by
+// CheckBinding). If it differs it applies nothing and returns a
+// *PlanChangedError with the new plan. Expired bindings are refused (they
+// belong to expire).
+func (a *App) SyncApply(agent, role string, approved []module.Change) error {
 	st, err := a.Load()
 	if err != nil {
 		return err
@@ -113,6 +135,14 @@ func (a *App) SyncApply(agent, role string) error {
 		if b.RoleID == r.ID && b.Expired(time.Now()) {
 			return fmt.Errorf("%s/%s is expired: run expire", agent, role)
 		}
+	}
+	plan, err := a.PlanBind(agent, role, "")
+	if err != nil {
+		return err
+	}
+	now := realChanges(plan)
+	if !reflect.DeepEqual(now, realChanges(approved)) {
+		return &PlanChangedError{Changes: now}
 	}
 	_, err = a.Bind(agent, role, "")
 	return err

@@ -221,8 +221,9 @@ func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.quit(true)
 	}
 	if m.modal != nil {
-		closed, cmd := m.modal.update(k)
-		if closed {
+		cur := m.modal
+		closed, cmd := cur.update(k)
+		if closed && m.modal == cur { // an option may have opened another modal
 			m.modal = nil
 		}
 		return m, cmd

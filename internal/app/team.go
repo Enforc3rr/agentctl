@@ -2,9 +2,6 @@ package app
 
 import (
 	"fmt"
-	"strings"
-
-	"filippo.io/age"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/workspace"
@@ -15,15 +12,9 @@ func (a *App) TeamList() []workspace.Recipient {
 	return append([]workspace.Recipient(nil), a.WS.Config.Recipients...)
 }
 
-// TeamAdd adds a member and re-encrypts the state to them.
+// TeamAdd adds a member and re-encrypts the state to them. The caller
+// validates the key (the CLI and the TUI form each do).
 func (a *App) TeamAdd(name, key string) error {
-	name, key = strings.TrimSpace(name), strings.TrimSpace(key)
-	if name == "" {
-		return fmt.Errorf("a name is required")
-	}
-	if _, err := age.ParseX25519Recipient(key); err != nil {
-		return fmt.Errorf("not an age public key: %w", err)
-	}
 	return a.WS.UpdateConfigState(func(cfg *workspace.Config, st *model.State) error {
 		for _, r := range cfg.Recipients {
 			if r.Name == name || r.Key == key {
@@ -35,6 +26,9 @@ func (a *App) TeamAdd(name, key string) error {
 		return nil
 	})
 }
+
+// IsSelf reports whether the member is you (your public key).
+func (a *App) IsSelf(r workspace.Recipient) bool { return r.Key == a.WS.PublicKey() }
 
 // TeamRemove removes a member and re-encrypts without them. It returns the
 // secret names they could read (to rotate) and whether it was you.

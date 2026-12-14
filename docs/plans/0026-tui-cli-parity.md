@@ -83,6 +83,16 @@ Settings and launch (#25), the AI assistant (#27). Whole-spec role edits from a 
 - `registry_test.go` used key `D` for its dummy screen and expected the exact help sections; both collided with new screens. The dummy now uses a backtick, the section check only requires the built-in order as a prefix, and `TestHelpViewUnchanged` stops at the "More" section.
 - Deviation from the table: `role bind/unbind` from the agent screen already existed; the roles screen got `b`. `CheckAddedPermissions` is a new app function (the CLI keeps its own copy of the check for now: follow-up).
 
+Review of the pushed PR:
+
+- **Blocker: `usageLines` crashed on a never-used permission.** It formatted `row.LastUsed` before checking it for nil. Now it checks first; `TestUsageLinesNeverUsed` covers it.
+- **Blocker: removing yourself from the team.** Scenario: pressing `x` then `y` on your own row re-encrypted the state without your key and locked you out. Now it is refused when you are the last member, and otherwise opens a form that explains the loss and needs your name typed exactly (`TestTeamRemoveYourselfNeedsYourName`; last-member refusal in `TestTeamScreen`).
+- **Sync apply applied a fresh plan, not the approved one.** `app.SyncApply` now takes the approved plan, re-plans, and applies nothing if the real changes differ; it returns `*PlanChangedError` with the new plan and the TUI shows it in a new confirm modal (`TestSyncApplyReplansWhenPlanChanged`, `TestSyncCheckAndApply`).
+- **"Refresh all" rotates tokens**, so it now asks first (`TestRefreshAllAsksFirst`).
+- **Palette role actions used a stale roles cursor.** They now use the selected row only when the roles screen is current, otherwise they ask which role (`TestPaletteRoleActionsPickTheRoleNow`).
+- A modal opened by an option of another modal (the pickers) was closed again by the key handler; `onKey` now closes only the modal that handled the key.
+- **CLI `team add` and `team remove` restored to main's behaviour and text.** `TeamAdd` no longer trims or checks the name (the key check stays in the CLI, before opening the workspace, as on main); the "note: you are removing yourself; you will lose access after this." line prints before the removal again. The stricter key check lives only in the TUI form.
+
 ## Verification
 
 See the final report of the PR; gates run: gofmt, go vet for linux/windows/darwin, `go test -race ./...` twice, codemap, lint, reference.

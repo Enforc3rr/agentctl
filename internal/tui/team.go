@@ -1,9 +1,12 @@
 package tui
 
 import (
+	"filippo.io/age"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/Enforc3rr/agentctl/internal/workspace"
 )
 
 // Team: who can decrypt the workspace (agentctl team list/add/remove, whoami).
@@ -18,6 +21,10 @@ func (m *Model) teamAddForm() {
 	id := scrTeam
 	f.submit = func() tea.Cmd {
 		name, key := f.value(0), f.value(1)
+		if _, err := age.ParseX25519Recipient(key); err != nil {
+			f.err = "not an age public key: " + err.Error()
+			return nil
+		}
 		f.busy = true
 		return m.startBusy("adding "+name+"…", func() tea.Msg {
 			err := m.app.TeamAdd(name, key)
@@ -27,25 +34,56 @@ func (m *Model) teamAddForm() {
 	m.form = f
 }
 
+// teamRemove removes a member. Removing yourself needs its own, explicit
+// confirmation (type your name): you lose access to the state at once.
 func teamRemoveModal(m *Model, d any) tea.Cmd {
-	name := d.(string)
-	m.confirmModal("Remove "+name+"?", []string{
+	r := d.(workspace.Recipient)
+	if m.app.IsSelf(r) {
+		if len(m.app.TeamList()) < 2 {
+			m.setFlash(false, "you are the last member: add someone else first, or the state could never be read again")
+			return nil
+		}
+		m.teamSelfRemoveForm(r.Name)
+		return nil
+	}
+	m.confirmModal("Remove "+r.Name+"?", []string{
 		"The state is re-encrypted without them. They can still read old copies",
 		"from git history, so rotate any secrets they could see.",
-	}, "remove", func() tea.Cmd {
-		return m.startBusy("removing "+name+"…", func() tea.Msg {
-			secrets, self, err := m.app.TeamRemove(name)
-			text := "Removed " + name + "."
-			if len(secrets) > 0 {
-				text += " Rotate secrets they could read: " + strings.Join(secrets, ", ")
-			}
-			if self {
-				text += " You removed yourself: you lose access now."
-			}
-			return listOpMsg{scrTeam, text, err}
-		})
-	})
+	}, "remove", func() tea.Cmd { return m.teamRemove(r.Name) })
 	return nil
+}
+
+func (m *Model) teamRemove(name string) tea.Cmd {
+	return m.startBusy("removing "+name+"…", func() tea.Msg {
+		secrets, self, err := m.app.TeamRemove(name)
+		text := "Removed " + name + "."
+		if len(secrets) > 0 {
+			text += " Rotate secrets they could read: " + strings.Join(secrets, ", ")
+		}
+		if self {
+			text += " You removed yourself: you lose access now."
+		}
+		return listOpMsg{scrTeam, text, err}
+	})
+}
+
+func (m *Model) teamSelfRemoveForm(name string) {
+	f := newForm("Remove YOURSELF from the team?")
+	f.intro = []string{
+		"This is you (" + name + "). The state is re-encrypted without your key:",
+		"you will NOT be able to open this workspace afterwards, unless a teammate adds you again.",
+		"Type your name to confirm, or esc to cancel.",
+	}
+	f.add("your name", name, "must match exactly: "+name, true)
+	f.submit = func() tea.Cmd {
+		if f.value(0) != name {
+			f.err = "that is not your name (" + name + "): nothing was removed"
+			return nil
+		}
+		m.form = nil
+		return m.teamRemove(name)
+	}
+	m.form = f
 }
 
 func init() {
@@ -69,7 +107,7 @@ func init() {
 					you = "(you)"
 				}
 				res.rows = append(res.rows, []string{r.Name, r.Key, you})
-				res.data = append(res.data, r.Name)
+				res.data = append(res.data, r)
 			}
 			return res, nil
 		},

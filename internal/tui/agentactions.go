@@ -98,6 +98,16 @@ func init() {
 		})
 	})
 	registerAction(Action{Name: "Agents: refresh credentials of all running agents", Group: "Agents", Run: func(m *Model) tea.Cmd {
+		m.confirmModal("Refresh all running agents?", []string{
+			"Re-issues the credential files of every running agent and rotates the control token",
+			"of each local one (the old token works for the grace period).",
+		}, "refresh", func() tea.Cmd { return m.refreshAll() })
+		return nil
+	}})
+}
+
+func (m *Model) refreshAll() tea.Cmd {
+	{
 		return m.startBusy("refreshing running agents…", func() tea.Msg {
 			res, rotated, err := m.app.RefreshRunning(true)
 			if err != nil {
@@ -115,7 +125,10 @@ func init() {
 			}
 			return opMsg{fmt.Sprintf("Refreshed %d running agent(s); rotated %d token(s).", len(res), len(rotated)), nil}
 		})
-	}})
+	}
+}
+
+func init() {
 	registerAction(Action{Name: "Agent: new", Group: "Agents", Key: "n", Run: func(m *Model) tea.Cmd { m.screen = scrAgents; m.newAgentForm(); return nil }})
 	agentAction("Agent: start", "Agents", "s", func(m *Model, name string) tea.Cmd {
 		return m.startBusy("starting "+name+"…", opCmd("Started "+name+".", func() error { _, err := m.app.StartAgent(name); return err }))
@@ -190,9 +203,9 @@ func usageLines(reps []app.UsageReport) []string {
 			out = append(out, "  "+dimStyle.Render(r.Message))
 		}
 		for _, row := range r.Rows {
-			state := "used " + row.LastUsed.Local().Format("2006-01-02")
-			if row.LastUsed == nil {
-				state = "never used"
+			state := "never used"
+			if row.LastUsed != nil {
+				state = "used " + row.LastUsed.Local().Format("2006-01-02")
 			}
 			line := "  " + pad(row.Permission, 44) + " " + state
 			if row.Unused {

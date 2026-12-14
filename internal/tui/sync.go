@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/module"
 )
 
 // Sync: does the cloud still match each role's spec (agentctl sync --check),
@@ -28,18 +30,34 @@ func syncApplyModal(m *Model, d any) tea.Cmd {
 		m.setFlash(false, "%s / %s could not be checked: %s", row.Agent, row.Role, row.Error)
 		return nil
 	}
+	m.syncConfirm(title, row.Agent, row.Role, row.Changes, row.Status == app.DriftIncomplete)
+	return nil
+}
+
+// syncConfirm shows a plan and applies it only if it is still the plan when
+// the user says yes; if it changed meanwhile, the new plan is shown instead.
+func (m *Model) syncConfirm(title, agent, role string, plan []module.Change, incomplete bool) {
 	body := []string{"Changes:"}
-	body = append(body, planLines(row.Changes)...)
-	if row.Status == app.DriftIncomplete {
+	body = append(body, planLines(plan)...)
+	if incomplete {
 		body = append(body, "An earlier apply failed partway: this finishes it.")
 	}
 	body = append(body, "", "Apply these changes?")
 	m.confirmModal(title, body, "apply", func() tea.Cmd {
-		return m.listOp(scrSync, "syncing…", fmt.Sprintf("Synced %s / %s.", row.Agent, row.Role), func() error {
-			return m.app.SyncApply(row.Agent, row.Role)
+		return m.startBusy("syncing…", func() tea.Msg {
+			err := m.app.SyncApply(agent, role, plan)
+			var pc *app.PlanChangedError
+			if errors.As(err, &pc) {
+				return syncReplanMsg{title, agent, role, pc.Changes}
+			}
+			return listOpMsg{scrSync, fmt.Sprintf("Synced %s / %s.", agent, role), err}
 		})
 	})
-	return nil
+}
+
+type syncReplanMsg struct {
+	title, agent, role string
+	plan               []module.Change
 }
 
 // expireModal lists the bindings whose time is up and, after a yes, removes
@@ -118,6 +136,15 @@ func init() {
 				st = errStyle
 			}
 			return func(s string) string { return st.Render(s) }
+		},
+		msg: func(m *Model, msg tea.Msg) (tea.Cmd, bool) {
+			if r, ok := msg.(syncReplanMsg); ok {
+				m.busy = ""
+				m.setFlash(false, "The plan changed since you looked at it: review it again.")
+				m.syncConfirm(r.title, r.agent, r.role, r.plan, false)
+				return nil, true
+			}
+			return nil, false
 		},
 		actions: []listAction{
 			{key: "a", label: "apply", run: syncApplyModal},

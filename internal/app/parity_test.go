@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"filippo.io/age"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/module"
 )
 
 func TestTeamAddRemove(t *testing.T) {
@@ -19,12 +21,6 @@ func TestTeamAddRemove(t *testing.T) {
 	}
 	if err := a.TeamAdd("bob", id.Recipient().String()); err == nil || !strings.Contains(err.Error(), "already") {
 		t.Errorf("duplicate: %v", err)
-	}
-	if err := a.TeamAdd("eve", "not-a-key"); err == nil || !strings.Contains(err.Error(), "age public key") {
-		t.Errorf("bad key: %v", err)
-	}
-	if err := a.TeamAdd(" ", id.Recipient().String()); err == nil {
-		t.Error("empty name accepted")
 	}
 	if n := len(a.TeamList()); n != 2 {
 		t.Fatalf("members = %d", n)
@@ -120,10 +116,16 @@ func TestSyncCheckAndApply(t *testing.T) {
 	if _, err := a.SyncCheck("nope", ""); err == nil {
 		t.Error("a mistyped role passed")
 	}
-	if err := a.SyncApply("b1", "zr"); err != nil {
+	if err := a.SyncApply("b1", "zr", rows[0].Changes); err != nil {
 		t.Errorf("apply: %v", err)
 	}
-	if err := a.SyncApply("b1", "missing"); err == nil {
+	// a plan that no longer matches is not applied; the new plan comes back
+	stale := []module.Change{{Op: "create", Resource: "something-else"}}
+	var pc *PlanChangedError
+	if err := a.SyncApply("b1", "zr", stale); !errors.As(err, &pc) {
+		t.Errorf("stale plan: %v", err)
+	}
+	if err := a.SyncApply("b1", "missing", nil); err == nil {
 		t.Error("applied a missing role")
 	}
 }

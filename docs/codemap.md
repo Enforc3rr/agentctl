@@ -700,10 +700,13 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - func `HasRealChanges` - HasRealChanges reports whether a plan does anything (not only noop/keep).
   - method `(*App).CheckBinding` - CheckBinding plans one binding without applying or saving anything.
   - method `(*App).SyncCheck` - SyncCheck reports drift for every binding matching the (optional) role and agent names.
-  - method `(*App).SyncApply` - SyncApply re-applies one binding so the cloud matches the role's spec.
+  - type `PlanChangedError` - PlanChangedError is returned by SyncApply when the plan differs from the one the user approved; Cha…
+  - method `(*PlanChangedError).Error`
+  - method `(*App).SyncApply` - SyncApply re-applies one binding so the cloud matches the role's spec, but only if the plan is stil…
 - `team.go`
   - method `(*App).TeamList` - TeamList returns the members who can decrypt the workspace.
   - method `(*App).TeamAdd` - TeamAdd adds a member and re-encrypts the state to them.
+  - method `(*App).IsSelf` - IsSelf reports whether the member is you (your public key).
   - method `(*App).TeamRemove` - TeamRemove removes a member and re-encrypts without them.
 - `trust.go`
   - method `(*App).TrustModule` - TrustModule marks a workspace plugin as safe to run on this machine.

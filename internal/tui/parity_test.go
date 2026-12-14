@@ -11,6 +11,7 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/module"
 )
 
 func TestFuzzyScore(t *testing.T) {
@@ -104,9 +105,40 @@ func TestTeamScreen(t *testing.T) {
 	if len(a.TeamList()) != 1 {
 		t.Fatalf("members = %v", a.TeamList())
 	}
-	// the last member cannot be removed
-	press(t, m, "x", "y")
-	wantIn(t, m.View(), "last member")
+	// removing yourself: refused as the last member
+	press(t, m, "x")
+	wantIn(t, m.View(), "you are the last member")
+	if m.modal != nil || m.form != nil {
+		t.Fatal("a dialog opened for the last member")
+	}
+}
+
+func TestTeamRemoveYourselfNeedsYourName(t *testing.T) {
+	a := setup(t)
+	id, _ := age.GenerateX25519Identity()
+	if err := a.TeamAdd("bob", id.Recipient().String()); err != nil {
+		t.Fatal(err)
+	}
+	m := start(t, a)
+	press(t, m, "T")
+	press(t, m, "x") // the first row is you (tester)
+	wantIn(t, m.View(), "Remove YOURSELF", "NOT be able to open", "tester")
+	press(t, m, "y") // not a confirmation: the letters go into the field
+	press(t, m, "ctrl+s")
+	wantIn(t, m.View(), "not your name")
+	if len(a.TeamList()) != 2 {
+		t.Fatal("removed on a wrong name")
+	}
+	press(t, m, "esc")
+	if len(a.TeamList()) != 2 {
+		t.Fatal("esc removed")
+	}
+	press(t, m, "x")
+	typeText(t, m, "tester")
+	press(t, m, "ctrl+s")
+	if got := a.TeamList(); len(got) != 1 || got[0].Name != "bob" {
+		t.Fatalf("members = %v", got)
+	}
 }
 
 func TestSecretsScreenMasksValues(t *testing.T) {
@@ -396,5 +428,70 @@ func TestAgentActionsFromPalette(t *testing.T) {
 	wantIn(t, m.View(), "Wrote credentials")
 	if strings.Contains(m.View(), "AGENTCTL_AGENT_TOKEN=") {
 		t.Fatal("credential values on screen")
+	}
+}
+
+func TestUsageLinesNeverUsed(t *testing.T) {
+	used := time.Now().Add(-time.Hour)
+	lines := usageLines([]app.UsageReport{{Module: "echo", Role: "r", Rows: []app.UsageRow{
+		{Permission: "echo:never", Unused: true},
+		{Permission: "echo:used", LastUsed: &used},
+	}}})
+	out := strings.Join(lines, "\n")
+	wantIn(t, out, "echo:never", "never used", "echo:used", "used "+used.Local().Format("2006-01-02"))
+}
+
+func TestRefreshAllAsksFirst(t *testing.T) {
+	a := setup(t)
+	m := start(t, a)
+	press(t, m, ":")
+	typeText(t, m, "refresh cred")
+	press(t, m, "enter")
+	wantIn(t, m.View(), "Refresh all running agents?", "rotates")
+	press(t, m, "n")
+	if m.busy != "" {
+		t.Fatal("cancel refreshed")
+	}
+	press(t, m, ":")
+	typeText(t, m, "refresh cred")
+	press(t, m, "enter", "y")
+	wantIn(t, m.View(), "Refreshed 0 running agent(s)")
+}
+
+func TestPaletteRoleActionsPickTheRoleNow(t *testing.T) {
+	a := setup(t)
+	mustRole(t, a, "echo-one", "echo:read")
+	mustRole(t, a, "echo-two", "echo:read")
+	m := start(t, a)
+	press(t, m, "R", "down") // cursor on echo-two ... then leave the screen
+	press(t, m, "esc", ":")
+	typeText(t, m, "role: delete")
+	press(t, m, "enter")
+	wantIn(t, m.View(), "Which role?", "echo-one", "echo-two") // asked, not guessed
+	press(t, m, "enter")                                       // picks echo-one
+	wantIn(t, m.View(), "Delete role echo-one?")
+	press(t, m, "n")
+	// on the roles screen the selected row is used
+	press(t, m, "R", "down", ":")
+	typeText(t, m, "role: delete")
+	press(t, m, "enter")
+	wantIn(t, m.View(), "Delete role echo-two?")
+}
+
+func TestSyncApplyReplansWhenPlanChanged(t *testing.T) {
+	a := setup(t)
+	mustAgent(t, a, "alpha-agent", "none")
+	mustRole(t, a, "echo-read", "echo:read")
+	if _, err := a.Bind("alpha-agent", "echo-read", ""); err != nil {
+		t.Fatal(err)
+	}
+	m := start(t, a)
+	press(t, m, "Y")
+	// a stale plan stands in for "the cloud changed after the user looked"
+	m.syncConfirm("Sync", "alpha-agent", "echo-read", []module.Change{{Op: "create", Resource: "stale"}}, false)
+	press(t, m, "y")
+	wantIn(t, m.View(), "plan changed", "Apply these changes?")
+	if m.modal == nil {
+		t.Fatal("no new plan modal")
 	}
 }

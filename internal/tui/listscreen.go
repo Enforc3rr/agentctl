@@ -61,6 +61,8 @@ type listScreen struct {
 	styleRow func(row []string) func(string) string
 	// detail returns lines shown under the table for the selected row.
 	detail func(d any) []string
+	// msg handles the screen's own messages (optional).
+	msg func(m *Model, msg tea.Msg) (tea.Cmd, bool)
 }
 
 func (s *listScreen) st(m *Model) *listState {
@@ -88,6 +90,11 @@ func (s *listScreen) reload(m *Model) tea.Cmd {
 }
 
 func (s *listScreen) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
+	if s.msg != nil {
+		if cmd, ok := s.msg(m, msg); ok {
+			return cmd, true
+		}
+	}
 	switch msg := msg.(type) {
 	case listLoaded:
 		if msg.id != s.id {

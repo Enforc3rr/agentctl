@@ -147,16 +147,30 @@ func (m *Model) rolesExtraKey(k string) bool {
 	return true
 }
 
+// withRole runs fn with the role the roles screen has selected right now, or,
+// from any other screen, asks which role (the roles cursor may be stale).
+func (m *Model) withRole(fn func(role string) tea.Cmd) tea.Cmd {
+	if m.screen == scrRoles {
+		if r := m.selectedRole(); r != "" {
+			return fn(r)
+		}
+	}
+	if m.st == nil || len(m.st.Roles) == 0 {
+		m.setFlash(false, "no roles yet: press n on the roles screen to create one")
+		return nil
+	}
+	var names []string
+	for _, r := range m.st.Roles {
+		names = append(names, r.Name)
+	}
+	m.pickModal("Which role?", nil, names, fn)
+	return nil
+}
+
 func init() {
 	roleAction := func(name, key string, fn func(m *Model, role string)) {
 		registerAction(Action{Name: name, Group: "Roles", Key: "R, " + key, Run: func(m *Model) tea.Cmd {
-			cmd := m.open(scrRoles)
-			if r := m.selectedRole(); r != "" {
-				fn(m, r)
-			} else {
-				m.setFlash(false, "no roles yet: press n to create one")
-			}
-			return cmd
+			return m.withRole(func(role string) tea.Cmd { fn(m, role); return nil })
 		}})
 	}
 	roleAction("Role: edit permissions (add and remove)", "e", func(m *Model, r string) { m.roleEditForm(r) })
