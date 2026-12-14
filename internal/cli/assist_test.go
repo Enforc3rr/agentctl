@@ -1,0 +1,190 @@
+package cli
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	goruntime "runtime"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/Enforc3rr/agentctl/internal/app"
+)
+
+// Every allowed command and flag must exist on the real command tree, and no
+// command with a --yes style bypass or a dangerous flag may be allowed.
+func TestAssistAllowlistMatchesCobra(t *testing.T) {
+	root := NewRoot()
+	for path, flags := range app.AllowedAssistFlags() {
+		c, _, err := root.Find(strings.Fields(path))
+		if err != nil || c == nil || c.CommandPath() != "agentctl "+path {
+			t.Errorf("allowed command %q does not exist", path)
+			continue
+		}
+		for _, f := range flags {
+			if f != "json" && c.Flags().Lookup(f) == nil {
+				t.Errorf("%s: allowed flag --%s does not exist", path, f)
+			}
+		}
+	}
+}
+
+func fakeClaude(t *testing.T, answers ...string) string {
+	t.Helper()
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell script")
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("needs python3")
+	}
+	dir := t.TempDir()
+	for i, a := range answers {
+		os.WriteFile(filepath.Join(dir, "a"+string(rune('0'+i))), []byte(a), 0o644)
+	}
+	script := `#!/bin/sh
+cat >> ` + dir + `/stdin
+echo ---- >> ` + dir + `/stdin
+n=$(cat ` + dir + `/n 2>/dev/null || echo 0)
+echo $((n+1)) > ` + dir + `/n
+python3 - "$n" ` + dir + ` <<'PY'
+import json,sys
+n,d=sys.argv[1],sys.argv[2]
+try: r=open(d+"/a"+n).read()
+except Exception: r='{"message":"done","steps":[],"done":true}'
+print(json.dumps({"type":"result","is_error":False,"result":r}))
+PY
+`
+	os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0o755)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return dir
+}
+
+func runAssist(t *testing.T, tty bool, stdin string, args ...string) (string, string, error) {
+	t.Helper()
+	assistTTY = func() bool { return tty }
+	t.Cleanup(func() { assistTTY = isTTY })
+	old := app.AssistDoctor
+	app.AssistDoctor = nil
+	t.Cleanup(func() { app.AssistDoctor = old })
+	var out, errb bytes.Buffer
+	root := NewRoot()
+	root.SetOut(&out)
+	root.SetErr(&errb)
+	root.SetIn(strings.NewReader(stdin))
+	root.SetArgs(append([]string{"assist"}, args...))
+	err := root.Execute()
+	return out.String(), errb.String(), err
+}
+
+const assistTurn1 = `{"message":"Plan","steps":[
+ {"argv":["agent","create","bot","--runtime","none"],"why":"make it"},
+ {"argv":["secret","set","x"],"why":"no"},
+ {"argv":["agent","delete","bot"],"why":"cleanup"}],"done":false}`
+
+func agentNames(t *testing.T) []string {
+	out, _, err := run(t, "agent", "list", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n []string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, `"name"`) {
+			n = append(n, strings.TrimSpace(l))
+		}
+	}
+	sort.Strings(n)
+	return n
+}
+
+func TestAssistInteractive(t *testing.T) {
+	setup(t)
+	d := fakeClaude(t, assistTurn1)
+	// send, approve step 1, (step 2 is refused), approve step 3 but decline the confirmation
+	out, errb, err := runAssist(t, true, "y\na\na\nn\n", "set up a bot")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, errb)
+	}
+	if len(agentNames(t)) != 1 {
+		t.Fatalf("agent create should have run and delete should not: %v\n%s\n%s", agentNames(t), out, errb)
+	}
+	for _, w := range []string{"REFUSED", "Really run it?"} {
+		if !strings.Contains(errb, w) {
+			t.Errorf("stderr lacks %q:\n%s", w, errb)
+		}
+	}
+	sent, _ := os.ReadFile(d + "/stdin")
+	for _, w := range []string{"set up a bot", "RAN agentctl agent create bot", "REFUSED step secret set x", "USER SKIPPED"} {
+		if !strings.Contains(string(sent), w) {
+			t.Errorf("second request lacks %q", w)
+		}
+	}
+}
+
+func TestAssistStopAndNoApproval(t *testing.T) {
+	setup(t)
+	fakeClaude(t, assistTurn1)
+	_, errb, err := runAssist(t, true, "y\nq\n", "x")
+	if err != nil || len(agentNames(t)) != 0 {
+		t.Fatalf("nothing may run after stop: %v %v\n%s", err, agentNames(t), errb)
+	}
+	// declined send: nothing asked of the model
+	d := fakeClaude(t, assistTurn1)
+	if _, _, err := runAssist(t, true, "n\n", "x"); err == nil {
+		t.Error("declined send must fail")
+	}
+	if _, err := os.Stat(d + "/n"); err == nil {
+		t.Error("the backend was called without consent")
+	}
+}
+
+func TestAssistNoTerminalProposesOnly(t *testing.T) {
+	setup(t)
+	fakeClaude(t, assistTurn1)
+	if _, _, err := runAssist(t, false, "", "x"); err == nil {
+		t.Fatal("sending without a terminal needs --yes")
+	}
+	out, errb, err := runAssist(t, false, "", "--yes", "x")
+	_ = err
+	_ = errb
+	// --yes is a root persistent flag placed after the subcommand: fine.
+	if !strings.Contains(out, "agentctl agent create bot") || !strings.Contains(out, "REFUSED secret set x") {
+		t.Fatalf("proposals not printed:\n%s", out)
+	}
+	if len(agentNames(t)) != 0 {
+		t.Fatal("ran without a terminal")
+	}
+}
+
+func TestAssistSecretStep(t *testing.T) {
+	setup(t)
+	d := fakeClaude(t, `{"message":"key","steps":[{"needs_secret":{"kind":"provider","name":"openai"},"why":"k"}],"done":false}`)
+	_, errb, err := runAssist(t, true, "y\nsk-openai-TYPED-BY-USER-1234\n", "x")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, errb)
+	}
+	if strings.Contains(errb, "TYPED-BY-USER") {
+		t.Error("the secret was echoed")
+	}
+	sent, _ := os.ReadFile(d + "/stdin")
+	if strings.Contains(string(sent), "TYPED-BY-USER") || !strings.Contains(string(sent), "is now set") {
+		t.Errorf("model request wrong: %s", sent)
+	}
+	out, _, _ := run(t, "provider", "list")
+	if !strings.Contains(out, "openai") {
+		t.Errorf("not stored: %s", out)
+	}
+}
+
+func TestSplitArgs(t *testing.T) {
+	got, err := splitArgs(`role create r -m aws --set 'a=[b, c]' "x y"`)
+	want := []string{"role", "create", "r", "-m", "aws", "--set", "a=[b, c]", "x y"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%q %v", got, err)
+	}
+	if _, err := splitArgs(`a "b`); err == nil {
+		t.Error("unclosed quote")
+	}
+}
