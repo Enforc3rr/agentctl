@@ -29,6 +29,7 @@ func fakeDocker(t *testing.T) (argsFile, envCopy string) {
 	script := `#!/bin/sh
 case "$1" in
 version) echo 1 ;;
+image) echo ` + goruntime.GOARCH + ` ;;
 rm) rm -f "$0.up" ;;
 inspect) if [ -f "$0.up" ]; then echo running; else echo "Error: No such object" >&2; exit 1; fi ;;
 run)

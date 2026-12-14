@@ -35,6 +35,31 @@ type Spec struct {
 	// HostGateway makes a docker container resolve host.docker.internal to
 	// the host (an --add-host on Linux; Docker Desktop already does).
 	HostGateway bool
+	// Managed, if set, runs a managed agent's supervisor in the container (see
+	// ManagedMounts). Docker only.
+	Managed *ManagedMounts
+}
+
+// Container paths for managed agents in docker.
+const (
+	ContainerBinary    = "/opt/agentctl/agentctl"
+	ContainerWorkdir   = "/work"
+	containerAgentRoot = "/agentctl/agents"
+	// StopTimeout is how long `docker stop` waits for the supervisor to
+	// finish (its SIGTERM handling) before killing the container.
+	StopTimeout = 10
+)
+
+// ContainerAgentDir is where a managed agent's folder is mounted.
+func ContainerAgentDir(agentID string) string { return containerAgentRoot + "/" + agentID }
+
+// ManagedMounts describes what a managed agent's container may see: its own
+// folder (read-write), the credentials folder (read-only), the agentctl binary
+// (read-only) and, if it is outside the agent folder, the working folder.
+type ManagedMounts struct {
+	Binary  string // host path of a Linux agentctl for the container's architecture
+	Workdir string // host working folder to mount at ContainerWorkdir; "" when it is inside AgentDir
+	User    string // "uid:gid" to run as; "" for the image's user
 }
 
 // Runtime is a sandbox backend.
@@ -55,7 +80,7 @@ func Get(name string) (Runtime, error) {
 	case "local", "":
 		return Local{}, nil
 	case "docker":
-		return Docker{Bin: dockerBin()}, nil
+		return Docker{Bin: DockerBin()}, nil
 	case "none":
 		return None{}, nil
 	case "remote":
@@ -64,7 +89,8 @@ func Get(name string) (Runtime, error) {
 	return nil, fmt.Errorf("unknown runtime %q (use local, docker, none or remote)", name)
 }
 
-func dockerBin() string {
+// DockerBin is the docker CLI ($AGENTCTL_DOCKER or "docker").
+func DockerBin() string {
 	if b := os.Getenv("AGENTCTL_DOCKER"); b != "" {
 		return b
 	}
@@ -293,8 +319,33 @@ func dockerRunArgs(s Spec, name, credDir, envFile, goos string) (args []string, 
 		"--label", "agentctl.agent=" + a.ID,
 		"--label", "agentctl.name=" + a.Name,
 		"--restart", "unless-stopped",
-		"-v", credDir + ":" + ContainerCredDir + ":ro",
 	}
+	if m := s.Managed; m != nil {
+		cdir := ContainerAgentDir(a.ID)
+		if m.User != "" {
+			args = append(args, "--user", m.User)
+		}
+		args = append(args, "--security-opt", "no-new-privileges")
+		for _, mt := range [][3]string{
+			{s.AgentDir, cdir, "rw"},
+			{credDir, cdir + "/credentials", "ro"}, // keep the rw agent mount from exposing credentials for writing
+			{m.Binary, ContainerBinary, "ro"},
+		} {
+			a, err := mountArg(mt[0], mt[1], mt[2])
+			if err != nil {
+				return nil, "", err
+			}
+			args = append(args, a...)
+		}
+		if m.Workdir != "" {
+			a, err := mountArg(m.Workdir, ContainerWorkdir, "rw")
+			if err != nil {
+				return nil, "", err
+			}
+			args = append(args, a...)
+		}
+	}
+	args = append(args, "-v", credDir+":"+ContainerCredDir+":ro")
 	if s.HostGateway && goos == "linux" {
 		args = append(args, "--add-host", "host.docker.internal:host-gateway")
 	}
@@ -321,14 +372,39 @@ func dockerRunArgs(s Spec, name, credDir, envFile, goos string) (args []string, 
 	return args, buf.String(), nil
 }
 
+// mountArg is a `-v` pair. The syntax cannot carry a colon in the host path.
+func mountArg(src, dst, mode string) ([]string, error) {
+	if strings.Contains(strings.TrimPrefix(src, filepath.VolumeName(src)), ":") {
+		return nil, fmt.Errorf("cannot mount %s into a container: the path contains a colon", src)
+	}
+	return []string{"-v", src + ":" + dst + ":" + mode}, nil
+}
+
 func (d Docker) Stop(a *model.Agent) error {
 	if a.Runtime.Handle == "" {
 		return nil
+	}
+	// A graceful stop first, so a managed agent's supervisor handles SIGTERM.
+	if _, err := d.run("stop", "-t", strconv.Itoa(StopTimeout), a.Runtime.Handle); err != nil && !noSuch(err) {
+		return err
 	}
 	if _, err := d.run("rm", "-f", a.Runtime.Handle); err != nil && !noSuch(err) {
 		return err
 	}
 	return nil
+}
+
+// ImageArch is the CPU architecture (amd64, arm64) of an image, falling back
+// to the daemon's when the image is not pulled yet.
+func (d Docker) ImageArch(image string) (string, error) {
+	if out, err := d.run("image", "inspect", "--format", "{{.Architecture}}", image); err == nil && out != "" {
+		return out, nil
+	}
+	out, err := d.run("version", "--format", "{{.Server.Arch}}")
+	if err != nil || out == "" {
+		return "", fmt.Errorf("cannot tell the container architecture: %v", err)
+	}
+	return out, nil
 }
 
 func (d Docker) Status(a *model.Agent) (string, error) {

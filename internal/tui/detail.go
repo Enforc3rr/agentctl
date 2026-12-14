@@ -285,7 +285,7 @@ func (m *Model) detailView() (string, string) {
 		if mg.Model != "" {
 			info += ", " + mg.Model
 		}
-		info += fmt.Sprintf(") · runtime %s · created %s by %s", ag.Runtime.Type, ag.CreatedAt.Format("2006-01-02"), ag.CreatedBy)
+		info += fmt.Sprintf(") · runtime %s · created %s by %s", rt, ag.CreatedAt.Format("2006-01-02"), ag.CreatedBy)
 	}
 	b.WriteString(dimStyle.Render(trunc(info, m.width)) + "\n")
 	if ag.Description != "" {

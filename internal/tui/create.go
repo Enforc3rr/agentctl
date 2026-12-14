@@ -73,7 +73,7 @@ func (m *Model) newAgentForm() {
 	f.add("workdir", "", "working directory for the command", false)
 	f.add("kind", model.KindCustom, "claude-code, custom, process or any label", false)
 	f.add("description", "", "", false)
-	f.addChoice("managed", "no: you run the agent yourself; or let agentctl launch and supervise Claude Code, Codex or a BYOK agent (needs the local runtime and no command)",
+	f.addChoice("managed", "no: you run the agent yourself; or let agentctl launch and supervise Claude Code, Codex or a BYOK agent (no command; the docker runtime also needs the control.listen setting, and an --image for claude-code and codex)",
 		"no", model.KindClaudeCode, model.KindCodex, model.KindBYOK)
 	f.addChoice("access", "managed only: the agent's own tools. read: read-only; edit: may change files; full: no restrictions",
 		model.AccessEdit, model.AccessRead, model.AccessFull)

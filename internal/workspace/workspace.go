@@ -45,6 +45,9 @@ type Recipient struct {
 type RuntimeConfig struct {
 	Default     string `yaml:"default,omitempty" json:"default,omitempty"`           // local | docker
 	DockerImage string `yaml:"docker_image,omitempty" json:"docker_image,omitempty"` // default image for docker agents
+	// AgentctlBinary is a Linux agentctl for managed agents in docker
+	// (otherwise this binary or a cached release is used).
+	AgentctlBinary string `yaml:"agentctl_binary,omitempty" json:"agentctl_binary,omitempty"`
 }
 
 // ClockInConfig holds clock-in (heartbeat) settings.
