@@ -23,7 +23,7 @@ func agentsAlias() *cobra.Command {
 
 func agentCmd() *cobra.Command {
 	c := &cobra.Command{Use: "agent", Short: "Create, inspect, start, stop and delete agents"}
-	c.AddCommand(agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentLogsCmd())
+	c.AddCommand(agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentRotateTokenCmd(), agentLogsCmd())
 	return c
 }
 
@@ -398,6 +398,41 @@ func agentStopCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func agentRotateTokenCmd() *cobra.Command {
+	var grace time.Duration
+	c := &cobra.Command{
+		Use:   "rotate-token NAME",
+		Short: "Issue a new control token to a running agent",
+		Long: `Makes a new control token for a running local agent and writes it to the
+control-token file in its credentials folder. Agents that read the file on each
+request (agentctl heartbeat, inbox and reply, the managed-agent supervisor, the
+examples) switch over without a restart. The old token keeps working for
+--grace (default 10m), then stops. 'agentctl refresh' does this for every
+running agent. A stopped agent has no token to rotate.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			if grace <= 0 {
+				grace = control.DefaultGrace
+			}
+			ok, err := a.RotateAgentToken(args[0], grace)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("%s is not running as a local agent, so it has no control token to rotate", args[0])
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Rotated the control token of %s; the old one works for %s.\n", args[0], grace)
+			return nil
+		},
+	}
+	c.Flags().DurationVar(&grace, "grace", control.DefaultGrace, "how long the old token keeps working")
+	return c
 }
 
 func agentLogsCmd() *cobra.Command {

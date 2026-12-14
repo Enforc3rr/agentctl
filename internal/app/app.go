@@ -26,8 +26,9 @@ import (
 
 // App is an opened workspace.
 type App struct {
-	WS  *workspace.Workspace
-	Ctx context.Context
+	WS    *workspace.Workspace
+	Ctx   context.Context
+	Clock func() time.Time // injectable clock for tokens and silence; nil means time.Now
 
 	mu      sync.Mutex
 	plugins map[string]pluginEntry // trusted plugins by path, so their info is asked once
@@ -1288,7 +1289,8 @@ func (a *App) StopAgent(ref string) error {
 	})
 }
 
-// RefreshRunning re-issues credentials for every running agent.
+// RefreshRunning re-issues credentials for every running agent and rotates
+// the control token of each local one.
 func (a *App) RefreshRunning() (map[string]error, error) {
 	st, err := a.Load()
 	if err != nil {
@@ -1296,6 +1298,7 @@ func (a *App) RefreshRunning() (map[string]error, error) {
 	}
 	a.RefreshStatus(st)
 	out := map[string]error{}
+	var rotated []string
 	for _, ag := range st.Agents {
 		if ag.Status != model.StatusRunning {
 			continue
@@ -1307,9 +1310,17 @@ func (a *App) RefreshRunning() (map[string]error, error) {
 		if err == nil {
 			_, err = a.WriteCredentials(ag, is)
 		}
+		if err == nil {
+			ok, rerr := a.RotateToken(ag, 0)
+			if rerr != nil {
+				err = fmt.Errorf("rotating the control token: %w", rerr)
+			} else if ok {
+				rotated = append(rotated, ag.Name)
+			}
+		}
 		out[ag.Name] = err
 	}
-	return out, nil
+	return out, a.auditRotations(rotated, 0)
 }
 
 // sameSpec compares specs as JSON, so a plugin's answer (where numbers come

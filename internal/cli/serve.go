@@ -60,6 +60,23 @@ Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.`,
 			srv.EnableChat(a.ChatStore(), control.HashToken(opTok), a.ResolveAgentID)
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+			if err := a.ControlTokens().Prune(); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not drop expired tokens: %v\n", err)
+			}
+			go func() {
+				t := time.NewTicker(a.WS.HeartbeatInterval())
+				defer t.Stop()
+				for {
+					if err := a.CheckSilence(); err != nil {
+						fmt.Fprintf(cmd.ErrOrStderr(), "warning: silence check failed (will retry): %v\n", err)
+					}
+					select {
+					case <-ctx.Done():
+						return
+					case <-t.C:
+					}
+				}
+			}()
 			fmt.Fprintf(cmd.ErrOrStderr(), "agentctl serve: listening on %s\n", srv.Socket)
 			return srv.Serve(ctx, ln)
 		},
@@ -73,7 +90,7 @@ func heartbeatCmd() *cobra.Command {
 		Use:   "heartbeat",
 		Short: "Clock in from inside an agent (needs agentctl serve running)",
 		Long: `Sends a heartbeat to 'agentctl serve'. Run it from an agent started by agentctl:
-it reads AGENTCTL_CONTROL_URL and the agent's token (the control-token file in
+it reads AGENTCTL_CONTROL_URL and the agent's token (the file in AGENTCTL_AGENT_TOKEN_FILE, or the control-token file in
 AGENTCTL_CREDENTIALS_DIR, else AGENTCTL_AGENT_TOKEN). With --every it keeps
 sending until killed. It never needs the workspace or the state.`,
 		Example: `  agentctl heartbeat --state working --task "indexing repo"
@@ -135,11 +152,19 @@ sending until killed. It never needs the workspace or the state.`,
 	return c
 }
 
-// agentToken prefers the token file, which stays current if the token is
-// rotated, over the environment copy made at start.
+// agentToken reads the token file on every call, so a rotated token is
+// picked up without a restart: AGENTCTL_AGENT_TOKEN_FILE, else the
+// control-token file in AGENTCTL_CREDENTIALS_DIR. The environment copy made
+// at start is only the fallback when there is no file.
 func agentToken() string {
-	if dir := os.Getenv("AGENTCTL_CREDENTIALS_DIR"); dir != "" {
-		if b, err := os.ReadFile(filepath.Join(dir, control.TokenFile)); err == nil {
+	path := os.Getenv(control.TokenFileEnv)
+	if path == "" {
+		if dir := os.Getenv("AGENTCTL_CREDENTIALS_DIR"); dir != "" {
+			path = filepath.Join(dir, control.TokenFile)
+		}
+	}
+	if path != "" {
+		if b, err := os.ReadFile(path); err == nil {
 			if t := strings.TrimSpace(string(b)); t != "" {
 				return t
 			}

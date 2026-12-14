@@ -221,3 +221,22 @@ func TestHeartbeatEveryKeepsGoingUnlessUnauthorized(t *testing.T) {
 		t.Fatalf("wrong token with --every: %v", err)
 	}
 }
+
+func TestAgentTokenFollowsRotation(t *testing.T) {
+	cred := t.TempDir()
+	file := filepath.Join(cred, control.TokenFile)
+	t.Setenv("AGENTCTL_AGENT_TOKEN", "env-token")
+	t.Setenv(control.TokenFileEnv, file)
+	t.Setenv("AGENTCTL_CREDENTIALS_DIR", "")
+	if got := agentToken(); got != "env-token" {
+		t.Fatalf("no file: %q", got)
+	}
+	_ = os.WriteFile(file, []byte("one\n"), 0o600)
+	if got := agentToken(); got != "one" {
+		t.Fatalf("file: %q", got)
+	}
+	_ = os.WriteFile(file, []byte("two\n"), 0o600) // a rotation
+	if got := agentToken(); got != "two" {
+		t.Fatalf("after rotation: %q", got)
+	}
+}

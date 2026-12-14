@@ -57,7 +57,7 @@ Reference clients, all short and meant to be copied:
 
 Newline-delimited JSON over the Unix socket, one request and one response per line, as for heartbeats.
 
-Agent requests carry the agent's token in `token`. The conversation is the one of the agent the token belongs to; a request cannot name another.
+Agent requests carry the agent's token in `token`. The token can be rotated while the agent runs (`agentctl refresh`, `agentctl agent rotate-token`; see [clock-in](clock-in.md)): read it from the file in `AGENTCTL_AGENT_TOKEN_FILE` on every request instead of caching it, and use `AGENTCTL_AGENT_TOKEN` only when there is no file. The old token still works for 10 minutes after a rotation. The conversation is the one of the agent the token belongs to; a request cannot name another.
 
 ```
 -> {"type":"recv","token":"...","after":"12","wait":"25s"}

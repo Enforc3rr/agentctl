@@ -20,13 +20,22 @@ func (a *App) ControlTokens() *control.Tokens {
 	return &control.Tokens{
 		Path: a.WS.LocalPath("control-tokens.json"),
 		Lock: func() (func(), error) { return a.WS.LocalLock("control.lock") },
+		Now:  a.now,
 	}
+}
+
+func (a *App) now() time.Time {
+	if a.Clock != nil {
+		return a.Clock()
+	}
+	return time.Now()
 }
 
 // HeartbeatStore is the per-machine store of last heartbeats.
 func (a *App) HeartbeatStore() *control.Store {
 	return &control.Store{
 		Path: a.WS.LocalPath("heartbeats.json"),
+		Now:  a.now,
 		Lock: func() (func(), error) { return a.WS.LocalLock("control.lock") },
 		Keep: func() map[string]bool {
 			st, err := a.Load()
@@ -95,6 +104,7 @@ func (a *App) issueControlToken(ag *model.Agent, credDir string) (map[string]str
 	}
 	return map[string]string{
 		"AGENTCTL_AGENT_TOKEN": tok,
+		control.TokenFileEnv:   filepath.Join(credDir, control.TokenFile),
 		"AGENTCTL_CONTROL_URL": control.URL(sock),
 	}, nil
 }
@@ -139,4 +149,122 @@ func (a *App) RecordFirstClockIn(agentID string) error {
 		st.Log("agent:"+ag.Name, "agent.clockin", ag.Name, "first heartbeat on "+host)
 		return nil
 	})
+}
+
+// RotateToken issues a new control token to a running local agent. The new
+// token is in the agent's token file at once; the old one keeps working for
+// grace (control.DefaultGrace if zero). It returns false, with no error, for
+// an agent that has no token to rotate (stopped, or not a local runtime).
+func (a *App) RotateToken(ag *model.Agent, grace time.Duration) (bool, error) {
+	if ag.Status != model.StatusRunning || (ag.Runtime.Type != "local" && ag.Runtime.Type != "") {
+		return false, nil
+	}
+	if grace <= 0 {
+		grace = control.DefaultGrace
+	}
+	tokFile := filepath.Join(a.WS.LocalPath("agents", ag.ID, "credentials"), control.TokenFile)
+	if _, err := os.Stat(filepath.Dir(tokFile)); err != nil {
+		return false, nil
+	}
+	tok, err := control.NewToken()
+	if err != nil {
+		return false, err
+	}
+	// Hash first, file second: if the file write fails the agent still holds
+	// the old token, which stays valid for the grace period.
+	if err := a.ControlTokens().Rotate(ag.ID, tok, grace); err != nil {
+		return false, err
+	}
+	if err := writeAtomic(tokFile, []byte(tok+"\n"), 0o600); err != nil {
+		return false, fmt.Errorf("new token issued but not written (the old one works for %s): %w", grace, err)
+	}
+	return true, nil
+}
+
+// auditRotations logs agent.token.rotate for each name in one update. The
+// token is never part of the entry.
+func (a *App) auditRotations(names []string, grace time.Duration) error {
+	if len(names) == 0 {
+		return nil
+	}
+	if grace <= 0 {
+		grace = control.DefaultGrace
+	}
+	return a.WS.Update(func(st *model.State) error {
+		for _, n := range names {
+			st.Log(a.Actor(), "agent.token.rotate", n, "old token valid for "+grace.String())
+		}
+		return nil
+	})
+}
+
+// RotateAgentToken rotates one agent's token by name and audits it. The
+// bool is false when the agent has no token to rotate.
+func (a *App) RotateAgentToken(ref string, grace time.Duration) (bool, error) {
+	st, err := a.Load()
+	if err != nil {
+		return false, err
+	}
+	ag, err := st.Agent(ref)
+	if err != nil {
+		return false, err
+	}
+	a.RefreshStatus(st)
+	ok, err := a.RotateToken(ag, grace)
+	if err != nil || !ok {
+		return false, err
+	}
+	return true, a.auditRotations([]string{ag.Name}, grace)
+}
+
+// CheckSilence logs agent.silent and agent.back for running agents that
+// stopped or resumed clocking in, once per silence episode. Episodes are kept
+// in .agentctl/silence.json so a serve restart does not repeat them.
+//
+// Like RecordFirstClockIn it re-opens the workspace before writing, so serve
+// never encrypts the state to a stale recipient list; all agents go into
+// one update.
+func (a *App) CheckSilence() error {
+	st, err := a.Load()
+	if err != nil {
+		return err
+	}
+	a.RefreshStatus(st)
+	hbs, err := a.HeartbeatStore().All()
+	if err != nil {
+		return err
+	}
+	running := map[string]bool{}
+	names := map[string]string{}
+	for _, ag := range st.Agents {
+		names[ag.ID] = ag.Name
+		running[ag.ID] = ag.Status == model.StatusRunning
+	}
+	store := &control.SilenceStore{Path: a.WS.LocalPath("silence.json")}
+	ev, next := control.DetectSilence(hbs, running, store.Load(), a.now(), a.WS.HeartbeatInterval())
+	if len(ev) > 0 {
+		ws, err := workspace.Open(a.WS.Dir)
+		if err != nil {
+			return err
+		}
+		ws.OnWarn = func(m string) { fmt.Fprintln(os.Stderr, m) }
+		err = ws.Update(func(st *model.State) error {
+			for _, e := range ev {
+				ag, err := st.Agent(e.AgentID)
+				if err != nil {
+					continue // deleted meanwhile
+				}
+				if e.Back {
+					st.Log("agentctl serve", "agent.back", ag.Name, "clocked in again after "+control.Age(e.Silent)+" of silence")
+				} else {
+					st.Log("agentctl serve", "agent.silent", ag.Name, "no heartbeat since "+e.Since.UTC().Format(time.RFC3339))
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err // episodes unchanged: the next check retries
+		}
+	}
+	return store.Save(next)
 }

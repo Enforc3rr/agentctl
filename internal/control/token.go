@@ -16,10 +16,14 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
 // TokenFile is the credentials-folder file that holds an agent's control token.
 const TokenFile = "control-token"
+
+// TokenFileEnv names the env var that holds the path of the token file.
+const TokenFileEnv = "AGENTCTL_AGENT_TOKEN_FILE"
 
 // maxSocketPath is a safe limit for a Unix socket path: macOS allows 103
 // bytes, Linux 107.
@@ -40,16 +44,64 @@ func HashToken(tok string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// Tokens is the per-machine map of agent id to token hash.
+// DefaultGrace is how long a rotated-out token keeps working.
+const DefaultGrace = 10 * time.Minute
+
+// oldHash is a replaced token hash that still verifies until Expires.
+type oldHash struct {
+	Hash    string    `json:"hash"`
+	Expires time.Time `json:"expires"`
+}
+
+// tokenRec is one agent's entry: the current hash and rotated-out hashes in
+// their grace period. On disk it is a bare string (the format before
+// rotation existed) when there are no old hashes, else an object.
+type tokenRec struct {
+	Hash string    `json:"hash"`
+	Old  []oldHash `json:"old,omitempty"`
+}
+
+func (r tokenRec) MarshalJSON() ([]byte, error) {
+	if len(r.Old) == 0 {
+		return json.Marshal(r.Hash)
+	}
+	type plain tokenRec
+	return json.Marshal(plain(r))
+}
+
+func (r *tokenRec) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		*r = tokenRec{Hash: s}
+		return nil
+	}
+	type plain tokenRec
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*r = tokenRec(p)
+	return nil
+}
+
+// Tokens is the per-machine map of agent id to token hashes.
 type Tokens struct {
 	Path string
 	// Lock, if set, serialises writers across processes.
 	Lock func() (func(), error)
+	Now  func() time.Time // injectable clock; nil means time.Now
 	mu   sync.Mutex
 }
 
-func (t *Tokens) load() (map[string]string, error) {
-	m := map[string]string{}
+func (t *Tokens) now() time.Time {
+	if t.Now != nil {
+		return t.Now()
+	}
+	return time.Now()
+}
+
+func (t *Tokens) load() (map[string]tokenRec, error) {
+	m := map[string]tokenRec{}
 	data, err := os.ReadFile(t.Path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -61,12 +113,12 @@ func (t *Tokens) load() (map[string]string, error) {
 		return nil, fmt.Errorf("parse %s: %w", t.Path, err)
 	}
 	if m == nil { // the file held `null`
-		m = map[string]string{}
+		m = map[string]tokenRec{}
 	}
 	return m, nil
 }
 
-func (t *Tokens) update(fn func(map[string]string)) error {
+func (t *Tokens) update(fn func(map[string]tokenRec)) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.Lock != nil {
@@ -78,9 +130,10 @@ func (t *Tokens) update(fn func(map[string]string)) error {
 	}
 	m, err := t.load()
 	if err != nil {
-		m = map[string]string{} // empty or garbage: start over; every old token stops working
+		m = map[string]tokenRec{} // empty or garbage: start over; every old token stops working
 	}
 	fn(m)
+	t.prune(m)
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
@@ -88,19 +141,57 @@ func (t *Tokens) update(fn func(map[string]string)) error {
 	return atomicWrite(t.Path, data, 0o600)
 }
 
+// prune drops old hashes whose grace period is over.
+func (t *Tokens) prune(m map[string]tokenRec) {
+	now := t.now()
+	for id, r := range m {
+		keep := r.Old[:0:0]
+		for _, o := range r.Old {
+			if o.Expires.After(now) {
+				keep = append(keep, o)
+			}
+		}
+		r.Old = keep
+		m[id] = r
+	}
+}
+
+// Prune rewrites the file without expired old hashes (serve calls it at
+// start; Verify already ignores them).
+func (t *Tokens) Prune() error {
+	if _, err := os.Stat(t.Path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return t.update(func(map[string]tokenRec) {})
+}
+
 // Set records tok as the only valid token of agentID.
 func (t *Tokens) Set(agentID, tok string) error {
 	h := HashToken(tok)
-	return t.update(func(m map[string]string) { m[agentID] = h })
+	return t.update(func(m map[string]tokenRec) { m[agentID] = tokenRec{Hash: h} })
 }
 
-// Remove revokes the agent's token.
+// Rotate makes tok the current token of agentID. The previous hash stays
+// valid for grace, as an expiry stored with it.
+func (t *Tokens) Rotate(agentID, tok string, grace time.Duration) error {
+	h := HashToken(tok)
+	return t.update(func(m map[string]tokenRec) {
+		r := m[agentID]
+		if r.Hash != "" && grace > 0 {
+			r.Old = append(r.Old, oldHash{Hash: r.Hash, Expires: t.now().Add(grace).UTC()})
+		}
+		r.Hash = h
+		m[agentID] = r
+	})
+}
+
+// Remove revokes the agent's token, old hashes included.
 func (t *Tokens) Remove(agentID string) error {
-	return t.update(func(m map[string]string) { delete(m, agentID) })
+	return t.update(func(m map[string]tokenRec) { delete(m, agentID) })
 }
 
 // Verify returns the agent a token belongs to. Hashes are compared in
-// constant time.
+// constant time; an old hash counts only until its expiry.
 func (t *Tokens) Verify(tok string) (string, bool) {
 	if tok == "" {
 		return "", false
@@ -109,13 +200,22 @@ func (t *Tokens) Verify(tok string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	now := t.now()
 	h := []byte(HashToken(tok))
 	var found string
 	ok := 0
-	for id, stored := range m {
+	check := func(id, stored string) {
 		if subtle.ConstantTimeCompare(h, []byte(stored)) == 1 {
 			found = id
 			ok = 1
+		}
+	}
+	for id, r := range m {
+		check(id, r.Hash)
+		for _, o := range r.Old {
+			if o.Expires.After(now) {
+				check(id, o.Hash)
+			}
 		}
 	}
 	return found, ok == 1
