@@ -298,11 +298,21 @@ func TestDriverKillsChildAndGrandchildOnCancel(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Turn did not return after cancel")
 	}
-	for i := 0; i < 100 && !(gone(pid) && gone(gpid)); i++ {
-		time.Sleep(50 * time.Millisecond)
+	// Decide once per process (see TestRunCommandTimeoutKillsGrandchild).
+	cg, gg := false, false
+	for i := 0; i < 100 && !(cg && gg); i++ {
+		if !cg {
+			cg = gone(pid)
+		}
+		if !gg {
+			gg = gone(gpid)
+		}
+		if !(cg && gg) {
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
-	if !gone(pid) || !gone(gpid) {
-		t.Fatalf("child %d gone=%v, grandchild %d gone=%v", pid, gone(pid), gpid, gone(gpid))
+	if !cg || !gg {
+		t.Fatalf("child %d gone=%v, grandchild %d gone=%v", pid, cg, gpid, gg)
 	}
 }
 

@@ -45,6 +45,8 @@ Reviewed by a cold-start agent that cloned the branch and used only the docs (se
 - "NNNN is the PR number" was circular before a PR exists: docs now give the draft-PR route and the next-free-number route.
 - CI `plan` job accepted any plan edit (even an old plan) and required plans for test-only changes: it now triggers only on non-test `*.go` files and requires `docs/plans/<PR number, 4 digits>-*.md`, naming the expected file on failure. Logic checked on six file lists.
 - The scaffold did not create the strict fake the docs require, and left `codemap-check` stale: `tools/newmodule` now writes `internal/fakes/NAME.go` plus a test, and its next steps say how to wire it into `cmd/fakecloud` and end with `make codemap`.
+- CI on Windows: the new scaffold tests failed on CRLF checkouts (template drift check and a gofmt check that also scanned copied repo files). Templates are now normalised to LF when read, the drift test ignores line endings, and the gofmt check covers only scaffolded files.
+- CI on Ubuntu: `TestRunCommandTimeoutKillsGrandchild` (from #15) failed once in 1s with "grandchild survived". The test helper `gone` checked twice; a process being torn down read as gone (zombie) and then as alive. Both process-exit tests now decide once per process inside the wait loop. Test-only change; the code under test was correct.
 - Commit ids in plan review sections that are not on `main` did not resolve in a fresh clone: 22 ids across 14 plans are now marked "(PR branch commit)".
 
 ## Verification
