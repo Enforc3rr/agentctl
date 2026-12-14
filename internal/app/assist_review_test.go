@@ -306,3 +306,43 @@ func TestReviewIdleTurnsEndTheSession(t *testing.T) {
 		}
 	}
 }
+
+// User decision, 2026-12-14: codex is opt-in with a warning.
+func TestCodexIsOptIn(t *testing.T) {
+	a, _ := assistApp(t)
+	t.Setenv("PATH", t.TempDir())
+	fakeBin(t, "codex", "exit 0\n")
+	st := mustLoad(t, a)
+	// auto never picks codex: with a provider key it takes the key, without one it fails
+	be, err := NewAssistBackend(AssistBackendOpts{FileAccessOK: true}, st)
+	if err != nil || be.Name() == "codex" {
+		t.Fatalf("auto picked %v %v", be, err)
+	}
+	if be, err := NewAssistBackend(AssistBackendOpts{FileAccessOK: true}, model.New()); err == nil {
+		t.Fatalf("auto picked %v with only codex installed", be.Name())
+	}
+	// explicit codex without the confirmation is refused, with the warning
+	_, err = NewAssistBackend(AssistBackendOpts{Name: "codex"}, st)
+	if err == nil || !strings.Contains(err.Error(), "can still read any file") {
+		t.Fatalf("codex without confirmation: %v", err)
+	}
+	if be, err := NewAssistBackend(AssistBackendOpts{Name: "codex", FileAccessOK: true}, st); err != nil || be.Name() != "codex" {
+		t.Fatalf("confirmed: %v %v", be, err)
+	}
+}
+
+func TestCodexEnvIsAllowListed(t *testing.T) {
+	for _, k := range []string{"AWS_ACCESS_KEY_ID", "GITHUB_TOKEN", "AGENTCTL_IDENTITY", "ANTHROPIC_API_KEY"} {
+		t.Setenv(k, "leak")
+	}
+	t.Setenv("OPENAI_API_KEY", "login-ok")
+	env := strings.Join(codexEnv(), "\n")
+	for _, k := range []string{"AWS_ACCESS_KEY_ID", "GITHUB_TOKEN", "AGENTCTL_IDENTITY", "ANTHROPIC_API_KEY"} {
+		if strings.Contains(env, k) {
+			t.Errorf("%s reaches codex", k)
+		}
+	}
+	if !strings.Contains(env, "PATH=") || !strings.Contains(env, "OPENAI_API_KEY=login-ok") {
+		t.Errorf("env: %s", env)
+	}
+}

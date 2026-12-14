@@ -330,7 +330,7 @@ while [ $# -gt 0 ]; do [ "$1" = "--output-last-message" ] && out="$2"; shift; do
 cat >/dev/null
 printf '%s' '{"message":"from codex","steps":[],"done":true}' > "$out"
 `)
-	be, err := NewAssistBackend(AssistBackendOpts{}, mustLoad(t, a))
+	be, err := NewAssistBackend(AssistBackendOpts{Name: "codex", FileAccessOK: true}, mustLoad(t, a))
 	if err != nil || be.Name() != "codex" {
 		t.Fatalf("%v %v", be, err)
 	}

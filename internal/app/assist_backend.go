@@ -38,7 +38,14 @@ type AssistBackendOpts struct {
 	Name    string // auto, claude, codex, anthropic, openai, openrouter
 	Model   string
 	BaseURL string
+	// FileAccessOK says the user accepted AssistCodexWarning for this
+	// session. codex is never chosen by auto and never used without it.
+	FileAccessOK bool
 }
+
+// AssistCodexWarning is shown before codex is used, and needs an explicit yes
+// every session (user decision, 2026-12-14).
+const AssistCodexWarning = "Codex's read-only sandbox can still read any file your user can (your agentctl identity, ~/.aws, ~/.ssh) and send it to OpenAI if something in the workspace tricks it. Claude and the API-key backends cannot read files."
 
 // NewAssistBackend picks a backend. auto takes the first available: the claude
 // CLI, the codex CLI, then a provider key in the state (anthropic, openai,
@@ -52,8 +59,6 @@ func NewAssistBackend(o AssistBackendOpts, st *model.State) (AssistBackend, erro
 		switch {
 		case have("claude"):
 			name = BackendClaude
-		case have("codex"):
-			name = BackendCodex
 		default:
 			for _, p := range model.Providers {
 				if st != nil && st.Secrets[model.ProviderSecret(p)] != "" && (p == model.ProviderAnthropic || o.Model != "") {
@@ -75,6 +80,9 @@ func NewAssistBackend(o AssistBackendOpts, st *model.State) (AssistBackend, erro
 	case BackendCodex:
 		if !have("codex") {
 			return nil, errors.New("the codex CLI is not on PATH")
+		}
+		if !o.FileAccessOK {
+			return nil, errors.New("codex can read your files: " + AssistCodexWarning + " It is only used when you confirm (interactive) or pass --allow-file-access (no terminal)")
 		}
 		return cliBackend{name: name, model: o.Model}, nil
 	}
@@ -139,7 +147,9 @@ func claudeAssistArgs(modelName string) []string {
 // claudeEnv is the whole environment of the claude process: PATH and HOME,
 // locale and temp dir, proxy and CA settings, and the variables claude uses to
 // log in. Nothing else (AWS_*, GITHUB_TOKEN, AGENTCTL_*, ...) is passed.
-func claudeEnv() []string {
+func claudeEnv() []string { return claudeEnvFiltered(func(string) bool { return true }) }
+
+func claudeEnvFiltered(ok func(string) bool) []string {
 	keep := map[string]bool{"PATH": true, "HOME": true, "USER": true, "LANG": true, "LC_ALL": true, "TERM": true, "TMPDIR": true,
 		"XDG_CONFIG_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true, "XDG_CACHE_HOME": true,
 		"HTTPS_PROXY": true, "HTTP_PROXY": true, "NO_PROXY": true, "https_proxy": true, "http_proxy": true, "no_proxy": true,
@@ -149,7 +159,7 @@ func claudeEnv() []string {
 	var out []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if keep[k] {
+		if keep[k] && ok(k) {
 			out = append(out, kv)
 		}
 	}
@@ -188,6 +198,8 @@ func (b cliBackend) Ask(ctx context.Context, system, prompt string) (string, err
 	cmd.Env = cleanEnv()
 	if b.name == BackendClaude {
 		cmd.Env = claudeEnv()
+	} else {
+		cmd.Env = codexEnv()
 	}
 	cmd.Stdin = strings.NewReader(full)
 	cmd.WaitDelay = 5 * time.Second
@@ -218,6 +230,22 @@ func (b cliBackend) Ask(ctx context.Context, system, prompt string) (string, err
 		return "", fmt.Errorf("codex wrote no answer: %v", err)
 	}
 	return strings.TrimSpace(string(t)), nil
+}
+
+// codexEnv is the allow-listed environment of the codex process: like
+// claudeEnv, with the OpenAI login variables instead of Anthropic's.
+func codexEnv() []string {
+	keep := map[string]bool{"OPENAI_API_KEY": true, "OPENAI_BASE_URL": true, "CODEX_HOME": true}
+	var out []string
+	for _, kv := range claudeEnvFiltered(func(k string) bool { return !strings.HasPrefix(k, "ANTHROPIC_") && !strings.HasPrefix(k, "CLAUDE_") }) {
+		out = append(out, kv)
+	}
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); keep[k] {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // cleanEnv is the environment for a backend CLI: the login and PATH it needs,

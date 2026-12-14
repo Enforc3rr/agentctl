@@ -20,8 +20,12 @@ import (
 const scrAssist screen = "assist"
 
 // assistBackendFn picks the backend; tests replace it.
-var assistBackendFn = func(st *model.State) (app.AssistBackend, error) {
-	return app.NewAssistBackend(app.AssistBackendOpts{}, st)
+var assistBackendFn = func(st *model.State, codex bool) (app.AssistBackend, error) {
+	if codex {
+		// the user accepted app.AssistCodexWarning for this request
+		return app.NewAssistBackend(app.AssistBackendOpts{Name: app.BackendCodex, FileAccessOK: true}, st)
+	}
+	return app.NewAssistBackend(app.AssistBackendOpts{}, st) // auto never picks codex
 }
 
 type assistPhase int
@@ -51,6 +55,7 @@ type assistState struct {
 	log      []string
 	err      string
 	seq      int
+	codex    bool // the user chose codex and accepted the file-access warning
 }
 
 type (
@@ -284,6 +289,18 @@ func (assistScreen) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.scroll++
 		case "enter":
 			return m, m.assistAsk()
+		case "b":
+			if a.codex {
+				a.codex = false
+				return m, m.assistPrepare(a.sess.Request)
+			}
+			m.modal = &modal{
+				title:  "Use Codex?",
+				body:   wrapLines("WARNING: "+app.AssistCodexWarning, max(30, m.width-12)),
+				opts:   []option{{"r", "use codex anyway", func() tea.Cmd { a.codex = true; return m.assistPrepare(a.sess.Request) }}, {"n", "cancel", nil}},
+				cursor: 1,
+			}
+			return m, nil
 		case "esc":
 			a.phase = apCompose
 			return m, a.in.Focus()
@@ -373,13 +390,13 @@ func (assistScreen) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) assistPrepare(req string) tea.Cmd {
 	a := m.assist()
 	seq := a.seq
-	app0 := m.app
+	app0, codex := m.app, a.codex
 	return m.startBusy("preparing the request…", func() tea.Msg {
 		st, err := app0.Load()
 		if err != nil {
 			return assistReadyMsg{seq: seq, err: err}
 		}
-		be, err := assistBackendFn(st)
+		be, err := assistBackendFn(st, codex)
 		if err != nil {
 			return assistReadyMsg{seq: seq, err: err}
 		}
@@ -435,7 +452,7 @@ func (assistScreen) View(m *Model) (string, string) {
 		} else {
 			b.WriteString(dimStyle.Render("tab shows exactly what is sent.") + "\n")
 		}
-		foot = hints("enter", "send", "tab", "show/hide what is sent", "↑/↓", "scroll", "esc", "edit request")
+		foot = hints("enter", "send", "tab", "show/hide what is sent", "b", "switch to/from codex", "↑/↓", "scroll", "esc", "edit request")
 	default:
 		b.WriteString(titleStyle.Render("Assistant ("+a.backend+")") + dimStyle.Render(fmt.Sprintf("   %d/%d steps approved", approved(a), app.AssistMaxSteps)) + "\n\n")
 		keep := max(3, m.bodyHeight()-9)

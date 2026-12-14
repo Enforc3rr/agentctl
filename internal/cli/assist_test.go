@@ -267,3 +267,55 @@ func TestAssistRiskyPromptNamesTheGrant(t *testing.T) {
 		t.Errorf("generic text instead of a specific one:\n%s", errb)
 	}
 }
+
+func fakeCodex(t *testing.T) {
+	t.Helper()
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell script")
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "codex"), []byte(`#!/bin/sh
+out=""
+while [ $# -gt 0 ]; do [ "$1" = "--output-last-message" ] && out="$2"; shift; done
+cat >/dev/null
+printf '%s' '{"message":"from codex","steps":[],"done":true}' > "$out"
+`), 0o755)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestAssistCodexOptIn(t *testing.T) {
+	setup(t)
+	fakeCodex(t)
+	// auto does not pick it (no claude here either, no provider key)
+	t.Setenv("PATH", filepath.Dir(mustLook(t, "codex")))
+	if _, _, err := runAssist(t, false, "", "--yes", "x"); err == nil {
+		t.Fatal("auto used codex")
+	}
+	// no terminal, no flag: refused
+	_, _, err := runAssist(t, false, "", "--yes", "--backend", "codex", "x")
+	if err == nil || !strings.Contains(err.Error(), "can still read any file") {
+		t.Fatalf("codex without --allow-file-access: %v", err)
+	}
+	// the flag works without a terminal
+	out, errb, err := runAssist(t, false, "", "--yes", "--backend", "codex", "--allow-file-access", "x")
+	if err != nil || !strings.Contains(out, "from codex") {
+		t.Fatalf("%v\n%s\n%s", err, out, errb)
+	}
+	// with a terminal: warning, and only an explicit yes counts (the flag does not)
+	_, errb, err = runAssist(t, true, "n\n", "--backend", "codex", "--allow-file-access", "x")
+	if err == nil || !strings.Contains(errb, "WARNING") || !strings.Contains(errb, "~/.ssh") {
+		t.Fatalf("%v\n%s", err, errb)
+	}
+	out, errb, err = runAssist(t, true, "y\ny\n", "--backend", "codex", "x")
+	if err != nil || !strings.Contains(out, "from codex") || !strings.Contains(errb, "WARNING") {
+		t.Fatalf("%v\n%s\n%s", err, out, errb)
+	}
+}
+
+func mustLook(t *testing.T, name string) string {
+	p, err := exec.LookPath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}

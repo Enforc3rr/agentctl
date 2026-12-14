@@ -78,6 +78,7 @@ var assistTTY = isTTY
 
 func assistCmd() *cobra.Command {
 	var backend, modelName string
+	var allowFiles bool
 	var showCtx bool
 	c := &cobra.Command{
 		Use:   "assist [PROMPT...]",
@@ -97,6 +98,7 @@ type it at a hidden prompt.
 
 Backends: --backend auto (default) uses the claude CLI, then the codex CLI,
 then a stored provider key (anthropic, openai, openrouter); name one to force it.
+Codex is never chosen automatically: --backend codex shows a warning (its sandbox can read your files) and needs a yes every session, or --allow-file-access without a terminal.
 Without a terminal the assistant only prints its proposals (needs --yes to send)
 and runs nothing. At most 20 steps per session.`,
 		Example: `  agentctl assist "set up AWS for my deploy bot with S3 read access"
@@ -111,12 +113,25 @@ and runs nothing. At most 20 steps per session.`,
 			if err != nil {
 				return err
 			}
-			be, err := app.NewAssistBackend(app.AssistBackendOpts{Name: backend, Model: modelName}, st)
+			interactive := assistTTY()
+			in := bufio.NewReader(cmd.InOrStdin())
+			ok := false
+			if backend == app.BackendCodex {
+				if interactive {
+					// an explicit yes every session, whatever the flag says
+					fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: %s\nUse codex anyway? [y/N] ", app.AssistCodexWarning)
+					if !yes(readLine(in)) {
+						return errors.New("codex not confirmed")
+					}
+					ok = true
+				} else {
+					ok = allowFiles
+				}
+			}
+			be, err := app.NewAssistBackend(app.AssistBackendOpts{Name: backend, Model: modelName, FileAccessOK: ok}, st)
 			if err != nil {
 				return err
 			}
-			interactive := assistTTY()
-			in := bufio.NewReader(cmd.InOrStdin())
 			w, ew := cmd.OutOrStdout(), cmd.ErrOrStderr()
 			request := strings.TrimSpace(strings.Join(args, " "))
 			if request == "" {
@@ -155,6 +170,7 @@ and runs nothing. At most 20 steps per session.`,
 	}
 	c.Flags().StringVar(&backend, "backend", "auto", "auto, claude, codex, anthropic, openai or openrouter")
 	c.Flags().StringVar(&modelName, "model", "", "model name (anthropic defaults to claude-opus-5-5; openai and openrouter need one)")
+	c.Flags().BoolVar(&allowFiles, "allow-file-access", false, "without a terminal: accept that --backend codex can read your files (with a terminal you are asked every time)")
 	c.Flags().BoolVar(&showCtx, "show-context", false, "print everything that is sent before sending it")
 	return c
 }

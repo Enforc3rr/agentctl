@@ -54,7 +54,7 @@ func assistSetup(t *testing.T, b *tuiScripted) (*Model, *[][]string) {
 		return "ok " + strings.Join(argv, " "), nil
 	}
 	app.AssistDoctor = nil
-	assistBackendFn = func(*model.State) (app.AssistBackend, error) { return b, nil }
+	assistBackendFn = func(*model.State, bool) (app.AssistBackend, error) { return b, nil }
 	t.Cleanup(func() { app.AssistRunner, assistBackendFn, app.AssistDoctor = oldR, oldB, oldD })
 	m := start(t, a)
 	press(t, m, "A")
@@ -166,7 +166,7 @@ func TestAssistTUIErrors(t *testing.T) {
 		t.Fatal("ran")
 	}
 	// no backend at all: the message stays on the request screen
-	assistBackendFn = func(*model.State) (app.AssistBackend, error) {
+	assistBackendFn = func(*model.State, bool) (app.AssistBackend, error) {
 		return nil, errors.New("no assistant backend is available")
 	}
 	press(t, m, "enter", "A")
@@ -257,5 +257,34 @@ func TestAssistTUIReplacingASecretNeedsItsOwnConfirmation(t *testing.T) {
 	}
 	if len(b.sent) != 2 || !strings.Contains(b.sent[1], "USER KEPT") {
 		t.Fatalf("the model was not told: %d", len(b.sent))
+	}
+}
+
+func TestAssistTUICodexIsOptInWithWarning(t *testing.T) {
+	b := &tuiScripted{}
+	m, _ := assistSetup(t, b)
+	var asked []bool
+	assistBackendFn = func(_ *model.State, codex bool) (app.AssistBackend, error) {
+		asked = append(asked, codex)
+		return b, nil
+	}
+	typeText(t, m, "x")
+	press(t, m, "enter") // review with the automatic backend
+	if len(asked) != 1 || asked[0] {
+		t.Fatalf("the automatic choice used codex: %v", asked)
+	}
+	press(t, m, "b")
+	wantIn(t, m.View(), "Use Codex?", "can still read any file", "~/.ssh")
+	press(t, m, "enter") // enter is cancel, not accept
+	if len(asked) != 1 {
+		t.Fatalf("codex chosen without an explicit yes: %v", asked)
+	}
+	press(t, m, "b", "r")
+	if len(asked) != 2 || !asked[1] {
+		t.Fatalf("accepting did not select codex: %v", asked)
+	}
+	press(t, m, "b") // back to automatic
+	if len(asked) != 3 || asked[2] {
+		t.Fatalf("switching back: %v", asked)
 	}
 }

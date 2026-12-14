@@ -17,6 +17,7 @@ type it at a hidden prompt.
 
 Backends: --backend auto (default) uses the claude CLI, then the codex CLI,
 then a stored provider key (anthropic, openai, openrouter); name one to force it.
+Codex is never chosen automatically: --backend codex shows a warning (its sandbox can read your files) and needs a yes every session, or --allow-file-access without a terminal.
 Without a terminal the assistant only prints its proposals (needs --yes to send)
 and runs nothing. At most 20 steps per session.
 
@@ -35,9 +36,10 @@ agentctl assist [PROMPT...] [flags]
 ## Flags
 
 ```
-      --backend string   auto, claude, codex, anthropic, openai or openrouter (default "auto")
-      --model string     model name (anthropic defaults to claude-opus-5-5; openai and openrouter need one)
-      --show-context     print everything that is sent before sending it
+      --allow-file-access   without a terminal: accept that --backend codex can read your files (with a terminal you are asked every time)
+      --backend string      auto, claude, codex, anthropic, openai or openrouter (default "auto")
+      --model string        model name (anthropic defaults to claude-opus-5-5; openai and openrouter need one)
+      --show-context        print everything that is sent before sending it
 ```
 
 ## Global flags

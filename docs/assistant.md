@@ -25,14 +25,18 @@ The system rules, your request, and a redacted view of the workspace: `agentctl.
 
 ## Backends
 
-`--backend auto` (default) takes the first of: the `claude` CLI, the `codex` CLI, a stored provider key (anthropic, then openai or openrouter with `--model`).
+`--backend auto` (default) takes the first of: the `claude` CLI, a stored provider key (anthropic, then openai or openrouter with `--model`). It never picks codex.
 
 | Backend | How it is called |
 |---|---|
 | `claude` | `claude -p --output-format json --setting-sources "" --tools "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --disable-slash-commands --permission-mode dontAsk --no-session-persistence`, prompt on stdin, empty temp directory, an environment of only PATH, HOME, locale, proxy and CA settings and the Anthropic login variables (nothing else) |
-| `codex` (under review: its read-only sandbox may still let codex read files on this machine, so do not use it on a machine with secrets until this is settled) | `codex exec --skip-git-repo-check --sandbox read-only --ephemeral --output-last-message FILE -`, same directory and environment. These flags are unverified: codex was not installed when this was written |
+| `codex` (opt-in) | `codex exec --skip-git-repo-check --sandbox read-only --ephemeral --output-last-message FILE -`, empty temp directory, the same kind of allow-listed environment (PATH, HOME, locale, proxy and CA, `OPENAI_API_KEY`, `CODEX_HOME`). The flags are unverified: codex was not installed when this was written |
 | `anthropic`, `openai`, `openrouter` | the provider API with the stored key, no tools; anthropic defaults to `claude-opus-5-5` |
 
 ## Without a terminal
 
 `agentctl assist --yes "..."` prints the proposals (and what the allowlist says about each) and runs nothing.
+
+## Codex needs a warning and a yes
+
+Codex's read-only sandbox can still read any file your user can (your agentctl identity, `~/.aws`, `~/.ssh`) and send it to OpenAI if something in the workspace tricks it. Claude and the API-key backends cannot read files. So codex is never chosen automatically. `--backend codex` (CLI) or `b` on the review screen (TUI) shows that warning and needs an explicit yes every session. Without a terminal, `--backend codex` fails unless `--allow-file-access` is also given.
