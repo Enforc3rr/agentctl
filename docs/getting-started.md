@@ -2,6 +2,8 @@
 
 This guide sets up a workspace, creates two agents, gives them GitHub, GCP and Kubernetes roles, starts one, and walks through deleting and replacing an agent. It uses `fakecloud`, a small server bundled with agentctl that imitates the GCP, GitHub and Kubernetes APIs, so you can follow along without real accounts. Every output below is from a real run.
 
+> **Prefer a terminal UI?** Run `agentctl` in an empty folder: a first-run wizard creates the workspace and identity, then **Settings** (`S`) configures modules, provider API keys, the network listener and general options with forms, and **Launch** (`L`) creates and starts a Claude Code, Codex or BYOK agent. See [tui.md](tui.md). The steps below do the same with commands, which is what scripts and CI use.
+
 ## 1. Build
 
 ```sh

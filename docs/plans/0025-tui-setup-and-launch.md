@@ -1,7 +1,7 @@
 # TUI: settings and launch screens
 
 - **PR:** #25 (branch `tui-setup`)
-- **Status:** in progress
+- **Status:** ready for review
 - **Area:** `internal/app` (new `configset.go`, `providers.go`, `modcheck.go`, `launch.go`, `network.go`), `internal/cli` (config, provider, launch, doctor now call app), `internal/tui` (new `settings*.go`, `launch.go`, masked form field), `docs/tui.md`, `docs/getting-started.md`
 
 ## Goal
@@ -34,13 +34,15 @@ The maintainer asked: "Why is agentctl not a TUI? Currently I have to manually c
 
 ## Items
 
-- [ ] 0. This plan.
-- [ ] 1. app: `ConfigSet`, provider key functions, `CheckModule`, `ModuleForm`, `NetworkInfo`; CLI refactored onto them; tests.
-- [ ] 2. app: `Launch`, `ExpandWorkdir`; `launch` command refactored; tests.
-- [ ] 3. Masked form field; settings screen and the four sections; tests.
-- [ ] 4. Launch screen; tests.
-- [ ] 5. Wizard checklist enabled; docs/tui.md, docs/getting-started.md, docs/codemap.md, reference.
-- [ ] 6. tmux walkthrough and gates.
+- [x] 0. This plan.
+- [x] 1. app: `ConfigSet`, provider key functions, `CheckModule`, `ModuleForm`, `NetworkInfo`; CLI refactored onto them; tests.
+- [x] 2. app: `Launch`, `ExpandWorkdir`; `launch` command refactored; tests.
+- [x] 3. Masked form field; settings screen and the four sections; tests.
+- [x] 4. Launch screen; tests.
+- [x] 5. Wizard checklist enabled; docs/tui.md, docs/getting-started.md, docs/codemap.md, reference.
+- [x] 6. tmux walkthrough and gates.
+
+Deviations from the first design: the four settings sections are separate registered screens (`settings-modules`, ...) rather than sub-states, because `q` is handled before a screen sees it; `esc` steps back to the menu, `q` goes home. Launch is one form (all fields visible, byok-only ones noted) rather than a multi-step wizard; the checks that need another screen (missing key, Docker listener, full access) happen on submit. `modal.cancel` (esc hook) and `form` fields `secret`, `multi`, `hintFn` were added for this. The shared `setPath` moved to `app.SetPath` (role specs use it too). Built-in modules carry no config defaults in `Info()`, so the form shows the example as placeholder, not a default.
 
 ## Out of scope
 
@@ -48,12 +50,17 @@ Role create/edit, team, sync, audit filters (#26); the AI assistant (#27).
 
 ## Review and fixes
 
-(none yet)
+- The first pass of the launch-with-missing-key test showed the key form reopening itself: after the key was saved the launch form re-submitted against the stale `m.st` (refreshed only by the next `loadCmd`), saw the key as missing and asked again. The continuation now reloads the state first.
+- The help-view test pinned the exact list of help sections; it now only pins the built-in ones, because other PRs add sections.
 
 ## Verification
 
-(to fill in)
+- New tests: `internal/app/settings_test.go` (ConfigSet keys and errors, module settings round trip, CheckModule ok and fail, provider keys, ExpandWorkdir, Network, Launch checks), `internal/tui/settings_test.go` (menu, masked provider key, module form and check with fix hint, network with a bad and a good address, serve restart offer, general with a bad interval, launch with a role and plan, declined plan, validation errors, inline missing key, Docker without listener, full-access warning). The CLI tests for `config`, `provider`, `launch` and `doctor` pass unchanged.
+- Gates: `gofmt -l .` empty; `go vet ./...` for linux, windows and darwin; `go test -race -count=1 ./...` twice; `make codemap` and `make codemap-check`; `make lint`; `go run ./docs/gen docs/reference` produced no diff (no command or flag changed).
+- tmux walkthrough: see the PR report.
 
 ## Follow-ups
 
-(to fill in)
+- Module forms show raw YAML for lists and maps (AWS `accounts`); a structured editor for them would be nicer.
+- The launch form does not yet offer `--arg`, `--base-url` or `--image` (use the command).
+- Role create/edit, team, sync and audit filters are #26; the AI setup assistant is #27.

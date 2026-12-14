@@ -68,10 +68,10 @@ func settingsSections() []settingsSection {
 
 type settingsMenu struct{}
 
-func (settingsMenu) ID() screen          { return scrSettings }
-func (settingsMenu) Title(*Model) string { return "settings" }
+func (settingsMenu) ID() screen            { return scrSettings }
+func (settingsMenu) Title(*Model) string   { return "settings" }
 func (settingsMenu) Init(m *Model) tea.Cmd { return nil }
-func (settingsMenu) Keys() []OpenKey { return []OpenKey{{Key: "S"}} }
+func (settingsMenu) Keys() []OpenKey       { return []OpenKey{{Key: "S"}} }
 func (settingsMenu) Help() []HelpRow {
 	return []HelpRow{
 		{"Agents", "S", "settings: modules, API keys, network, general"},
