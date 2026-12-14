@@ -1,7 +1,7 @@
 # AI setup assistant (TUI and agentctl assist)
 
 - **PR:** #27 (branch `ai-assist`)
-- **Status:** in progress
+- **Status:** ready for review
 - **Area:** `internal/app` (new `assist*.go`), `internal/agentrun` (one-shot ask), `internal/cli` (`assist`), `internal/tui` (`assist.go`), `docs/assistant.md`, `docs/tui.md`
 
 ## Goal
@@ -34,15 +34,15 @@ The maintainer wants Claude Code, Codex or a model of their own to help set agen
 ## Items
 
 - [x] 0. This plan.
-- [ ] 1. `agentrun.Ask`: one-shot provider call without tools (omit `tools` when empty).
-- [ ] 2. Allowlist and validator (`assist_allow.go`) with tests, including a test that every listed flag exists on the real cobra command.
-- [ ] 3. Redaction and context builder (`assist_context.go`), `Preview`.
-- [ ] 4. Backends (claude, codex, BYOK) and auto-pick.
-- [ ] 5. Session loop: parse proposals, check, approve/skip/edit/stop, feed back, limits, audit, secret steps.
-- [ ] 6. `cli`: `agentctl assist`, runner/doctor registration, regenerate reference.
-- [ ] 7. TUI screen `A`, tests with key messages.
-- [ ] 8. `docs/assistant.md`, `docs/tui.md`, codemap, index row.
-- [ ] 9. tmux walkthrough with a fake `claude` and the gates.
+- [x] 1. `agentrun.Ask`: one-shot provider call without tools (omit `tools` when empty).
+- [x] 2. Allowlist and validator (`assist_allow.go`) with tests, including a test that every listed flag exists on the real cobra command.
+- [x] 3. Redaction and context builder (`assist_context.go`), `Preview`.
+- [x] 4. Backends (claude, codex, BYOK) and auto-pick.
+- [x] 5. Session loop: parse proposals, check, approve/skip/edit/stop, feed back, limits, audit, secret steps.
+- [x] 6. `cli`: `agentctl assist`, runner/doctor registration, regenerate reference.
+- [x] 7. TUI screen `A`, tests with key messages.
+- [x] 8. `docs/assistant.md`, `docs/tui.md`, codemap, index row.
+- [x] 9. tmux walkthrough with a fake `claude` and the gates.
 
 ## Out of scope
 
@@ -50,11 +50,15 @@ Letting the model run anything on its own, tool use or MCP for the model, stream
 
 ## Review and fixes
 
-(filled in after review)
+- A secret in an argument was first replaced by `[redacted]` before checking, so it would have passed the allowlist. Fixed: the raw answer is checked, only the redacted text is kept in history (`TestAssistSessionFlow`).
+- The assistant help rows broke the registry's pinned help test, so the screen has no `?` rows; keys are in `docs/tui.md` and the footer.
 
 ## Verification
 
-(filled in at the end)
+- Tests: allowlist (allowed, refused, secrets in args, risk, flags exist on the real cobra commands), session (nothing runs unapproved, refused steps cannot be executed, request bodies contain no secrets, audit), httptest anthropic request body, fake `claude` and `codex` scripts on a temp PATH (args, stdin, env, cwd), CLI interactive/no-terminal/secret flows, TUI key-driven happy, skip/edit/stop, error and masked-secret paths. No real LLM or CLI is called.
+- Gates: gofmt, vet on linux/windows/darwin, `make lint`, codemap, reference regenerated, `go test -race ./...`.
+- tmux walkthrough with a fake `claude`, temp identity: `A`, request, send, `y` created the agent, the refused `secret set` was shown, `assist.run` is in the audit log.
+- Not verified: the codex flags (codex not installed), real claude output (flags checked with `claude --help` only), real provider calls.
 
 ## Follow-ups
 

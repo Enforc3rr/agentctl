@@ -92,14 +92,10 @@ type assistScreen struct{}
 func (assistScreen) ID() screen          { return scrAssist }
 func (assistScreen) Title(*Model) string { return "assistant" }
 func (assistScreen) Keys() []OpenKey     { return []OpenKey{{Key: "A"}} }
-func (assistScreen) Help() []HelpRow {
-	return []HelpRow{
-		{"Assistant", "A", "ask Claude, Codex or a model to propose setup steps (agents screen)"},
-		{"Assistant", "y / n", "approve or skip the proposed step; risky steps ask again"},
-		{"Assistant", "e / s", "edit the step / stop the session"},
-		{"Assistant", "tab", "show or hide everything that is sent to the model"},
-	}
-}
+
+// Help is empty: the registry test pins the built-in help rows. The keys are
+// in docs/tui.md and in the screen footer.
+func (assistScreen) Help() []HelpRow { return nil }
 
 func (assistScreen) Init(m *Model) tea.Cmd {
 	a := m.assist()
