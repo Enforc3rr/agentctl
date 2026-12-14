@@ -1,9 +1,8 @@
-package cli
+package app
 
 import (
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -14,9 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/spf13/cobra"
-
-	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
@@ -25,146 +21,99 @@ import (
 
 // Doctor statuses. info and skip never affect the exit code.
 const (
-	docOK   = "ok"
-	docWarn = "warn"
-	docFail = "fail"
-	docInfo = "info"
-	docSkip = "skip"
+	DocOK   = "ok"
+	DocWarn = "warn"
+	DocFail = "fail"
+	DocInfo = "info"
+	DocSkip = "skip"
 )
 
-// probeTimeout bounds every network or process probe.
-const probeTimeout = app.ProbeTimeout
 
-// checkResult is one line of `agentctl doctor`.
-type checkResult struct {
+// CheckResult is one line of `agentctl doctor`.
+type CheckResult struct {
 	Check   string `json:"check"`
 	Status  string `json:"status"`
 	Message string `json:"message"`
 	Hint    string `json:"hint,omitempty"`
 }
 
-func doctorCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "doctor",
-		Short: "Check your identity, workspace, modules and runtimes",
-		Long: `Prints one line per check: ok, warn or fail, with a hint on how to fix each
-warn or fail. Module checks make one cheap authenticated read per module that
-is configured or used by a role (AWS: STS GetCallerIdentity; GCP: read the
-project's IAM policy; GitHub: GET /app; Kubernetes: a SelfSubjectAccessReview),
-10 seconds at most, all at once. Untrusted
-workspace plugins are reported, never run. Secrets are never printed.
-
-Exit code: 0 if nothing failed (warnings are fine), 1 if any check failed.`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx := cmd.Context()
-			if ctx == nil {
-				ctx = context.Background()
-			}
-			res := runDoctor(ctx)
-			w := cmd.OutOrStdout()
-			if g.json {
-				if err := printJSON(w, res); err != nil {
-					return err
-				}
-			} else {
-				printDoctor(w, res)
-			}
-			for _, r := range res {
-				if r.Status == docFail {
-					return &ExitError{Code: 1}
-				}
-			}
-			return nil
-		},
-	}
-}
-
-func printDoctor(w io.Writer, res []checkResult) {
-	dim := os.Getenv("NO_COLOR") == "" && isTTY()
-	for _, r := range res {
-		line := fmt.Sprintf("%-5s %-18s %s", r.Status, r.Check, r.Message)
-		if dim && (r.Status == docSkip || r.Status == docInfo) {
-			line = "\x1b[2m" + line + "\x1b[0m"
-		}
-		fmt.Fprintln(w, line)
-		if r.Hint != "" {
-			fmt.Fprintf(w, "%-5s %-18s fix: %s\n", "", "", r.Hint)
-		}
-	}
-}
-
-func runDoctor(ctx context.Context) []checkResult {
-	var res []checkResult
+// RunDoctor runs every check (identity, workspace, modules, runtimes, listener)
+// and returns one result per line. version is shown in the last line.
+func RunDoctor(ctx context.Context, version string) []CheckResult {
+	var res []CheckResult
 	res = append(res, checkIdentity()...)
 	a, st := openForDoctor(ctx, &res)
+	if a != nil {
+		a.Version = version
+	}
 	if a != nil && st != nil {
 		res = append(res, checkState(a, st)...)
 		res = append(res, checkModules(ctx, a, st)...)
 		res = append(res, checkRuntimes(ctx, st)...)
-		res = append(res, checkListener(a, time.Now())...)
+		res = append(res, CheckListener(a, time.Now())...)
 		res = append(res, checkManagedTools(a, st)...)
 	}
-	res = append(res, checkResult{Check: "version", Status: docInfo, Message: fmt.Sprintf("agentctl %s, state format %d", Version, model.StateVersion)})
+	res = append(res, CheckResult{Check: "version", Status: DocInfo, Message: fmt.Sprintf("agentctl %s, state format %d", version, model.StateVersion)})
 	return res
 }
 
 // ---------- network listener ----------
 
-// checkListener reports the opt-in TLS listener: its address, the server
+// CheckListener reports the opt-in TLS listener: its address, the server
 // certificate's names and expiry, and the CA fingerprint remote clients pin.
-func checkListener(a *app.App, now time.Time) []checkResult {
+// CheckListener reports the opt-in TLS listener.
+func CheckListener(a *App, now time.Time) []CheckResult {
 	cfg := a.WS.LiveControl()
-	var out []checkResult
+	var out []CheckResult
 	if a.WS.IgnoredControl() {
-		out = append(out, checkResult{Check: "listener", Status: docWarn, Message: "agentctl.yaml has a `control` section, which is ignored (opening a port is per machine)", Hint: "remove it and use `agentctl config set control.listen ADDR`"})
+		out = append(out, CheckResult{Check: "listener", Status: DocWarn, Message: "agentctl.yaml has a `control` section, which is ignored (opening a port is per machine)", Hint: "remove it and use `agentctl config set control.listen ADDR`"})
 	}
 	if cfg.Listen == "" {
-		return append(out, checkResult{Check: "listener", Status: docInfo, Message: "no network listener (docker and remote agents cannot clock in or chat)", Hint: "optional: agentctl config set control.listen :7443 (see docs/remote-agents.md)"})
+		return append(out, CheckResult{Check: "listener", Status: DocInfo, Message: "no network listener (docker and remote agents cannot clock in or chat)", Hint: "optional: agentctl config set control.listen :7443 (see docs/remote-agents.md)"})
 	}
 	if err := control.CheckListenAddr(cfg.Listen); err != nil {
-		return append(out, checkResult{Check: "listener", Status: docFail, Message: "control.listen: " + err.Error(), Hint: "agentctl config set control.listen :7443"})
+		return append(out, CheckResult{Check: "listener", Status: DocFail, Message: "control.listen: " + err.Error(), Hint: "agentctl config set control.listen :7443"})
 	}
 	if control.Unspecified(cfg.Listen) {
-		out = append(out, checkResult{Check: "listener", Status: docWarn, Message: cfg.Listen + " listens on every network interface", Hint: "firewall the port to the docker bridge and the machines that need it, or bind one address (docs/remote-agents.md)"})
+		out = append(out, CheckResult{Check: "listener", Status: DocWarn, Message: cfg.Listen + " listens on every network interface", Hint: "firewall the port to the docker bridge and the machines that need it, or bind one address (docs/remote-agents.md)"})
 	}
 	if cfg.TLSCert != "" {
 		_, caPEM, err := control.StaticCertificate(cfg.TLSCert, cfg.TLSKey, cfg.TLSCA)
 		if err != nil {
-			return append(out, checkResult{Check: "listener", Status: docFail, Message: "bring-your-own certificate: " + err.Error(), Hint: "set control.tls_cert, control.tls_key and control.tls_ca (the CA that signed it)"})
+			return append(out, CheckResult{Check: "listener", Status: DocFail, Message: "bring-your-own certificate: " + err.Error(), Hint: "set control.tls_cert, control.tls_key and control.tls_ca (the CA that signed it)"})
 		}
 		cas, _ := control.ParseCerts(caPEM)
 		leaf, _ := control.ParseCerts(mustRead(cfg.TLSCert))
-		st, msg := docOK, "expires "+leaf[0].NotAfter.Format("2006-01-02")
+		st, msg := DocOK, "expires "+leaf[0].NotAfter.Format("2006-01-02")
 		if now.After(leaf[0].NotAfter.Add(-control.RenewBefore)) {
-			st, msg = docWarn, msg+" (agentctl does not renew your certificate)"
+			st, msg = DocWarn, msg+" (agentctl does not renew your certificate)"
 		}
-		return append(out, checkResult{Check: "listener", Status: docOK, Message: fmt.Sprintf("%s, your certificate, CA sha256:%s", cfg.Listen, control.Fingerprint(cas[0]))},
-			checkResult{Check: "listener cert", Status: st, Message: msg + "; names: " + strings.Join(append(append([]string{}, leaf[0].DNSNames...), ipStrings(leaf[0].IPAddresses)...), ", ")})
+		return append(out, CheckResult{Check: "listener", Status: DocOK, Message: fmt.Sprintf("%s, your certificate, CA sha256:%s", cfg.Listen, control.Fingerprint(cas[0]))},
+			CheckResult{Check: "listener cert", Status: st, Message: msg + "; names: " + strings.Join(append(append([]string{}, leaf[0].DNSNames...), ipStrings(leaf[0].IPAddresses)...), ", ")})
 	}
 	cs := a.CertStore()
 	cs.Now = func() time.Time { return now }
 	info, err := cs.Info()
 	if err != nil {
-		return append(out, checkResult{Check: "listener", Status: docInfo, Message: "listening on " + cfg.Listen + " when serve runs; the certificate is created on first start of `agentctl serve`"})
+		return append(out, CheckResult{Check: "listener", Status: DocInfo, Message: "listening on " + cfg.Listen + " when serve runs; the certificate is created on first start of `agentctl serve`"})
 	}
 	msg := fmt.Sprintf("%s, CA sha256:%s", cfg.Listen, info.Fingerprint)
-	out = append(out, checkResult{Check: "listener", Status: docOK, Message: msg})
+	out = append(out, CheckResult{Check: "listener", Status: DocOK, Message: msg})
 	switch {
 	case info.Server == nil:
-		out = append(out, checkResult{Check: "listener cert", Status: docInfo, Message: "not created yet; `agentctl serve` creates it"})
+		out = append(out, CheckResult{Check: "listener cert", Status: DocInfo, Message: "not created yet; `agentctl serve` creates it"})
 	case now.After(info.Server.NotAfter):
-		out = append(out, checkResult{Check: "listener cert", Status: docWarn, Message: "expired " + info.Server.NotAfter.Format("2006-01-02") + "; names: " + strings.Join(info.SANs, ", "), Hint: "restart `agentctl serve`: it renews the certificate"})
+		out = append(out, CheckResult{Check: "listener cert", Status: DocWarn, Message: "expired " + info.Server.NotAfter.Format("2006-01-02") + "; names: " + strings.Join(info.SANs, ", "), Hint: "restart `agentctl serve`: it renews the certificate"})
 	case info.NeedsRenewal:
-		out = append(out, checkResult{Check: "listener cert", Status: docWarn, Message: "expires " + info.Server.NotAfter.Format("2006-01-02") + " (inside the 30-day renewal window); names: " + strings.Join(info.SANs, ", "), Hint: "a running `agentctl serve` renews it on the next connection; start serve if it is not running"})
+		out = append(out, CheckResult{Check: "listener cert", Status: DocWarn, Message: "expires " + info.Server.NotAfter.Format("2006-01-02") + " (inside the 30-day renewal window); names: " + strings.Join(info.SANs, ", "), Hint: "a running `agentctl serve` renews it on the next connection; start serve if it is not running"})
 	default:
-		out = append(out, checkResult{Check: "listener cert", Status: docOK, Message: "expires " + info.Server.NotAfter.Format("2006-01-02") + "; names: " + strings.Join(info.SANs, ", ")})
+		out = append(out, CheckResult{Check: "listener cert", Status: DocOK, Message: "expires " + info.Server.NotAfter.Format("2006-01-02") + "; names: " + strings.Join(info.SANs, ", ")})
 	}
 	if info.Server != nil && info.SANsOutOfDate {
-		out = append(out, checkResult{Check: "listener cert", Status: docInfo, Message: "names differ from control.tls_hosts; serve regenerates the certificate when it starts (wanted: " + strings.Join(info.WantSANs, ", ") + ")"})
+		out = append(out, CheckResult{Check: "listener cert", Status: DocInfo, Message: "names differ from control.tls_hosts; serve regenerates the certificate when it starts (wanted: " + strings.Join(info.WantSANs, ", ") + ")"})
 	}
 	if left := info.CA.NotAfter.Sub(now); left < control.CAWarnBefore {
-		out = append(out, checkResult{Check: "listener ca", Status: docWarn, Message: "the CA expires " + info.CA.NotAfter.Format("2006-01-02"), Hint: "replace .agentctl/tls and re-pin the new CA on every remote machine"})
+		out = append(out, CheckResult{Check: "listener ca", Status: DocWarn, Message: "the CA expires " + info.CA.NotAfter.Format("2006-01-02"), Hint: "replace .agentctl/tls and re-pin the new CA on every remote machine"})
 	}
 	return out
 }
@@ -181,31 +130,31 @@ func ipStrings(ips []net.IP) []string {
 
 // ---------- identity ----------
 
-func checkIdentity() []checkResult {
-	var out []checkResult
+func checkIdentity() []CheckResult {
+	var out []CheckResult
 	if strings.TrimSpace(os.Getenv("AGENTCTL_IDENTITY")) == "" {
 		p, err := workspace.IdentityPath()
 		if err != nil {
-			return []checkResult{{Check: "identity", Status: docFail, Message: err.Error()}}
+			return []CheckResult{{Check: "identity", Status: DocFail, Message: err.Error()}}
 		}
 		fi, err := os.Stat(p)
 		if err != nil {
-			return []checkResult{{Check: "identity", Status: docFail, Message: "no identity file at " + p, Hint: "run `agentctl keygen`, or set AGENTCTL_IDENTITY_FILE or AGENTCTL_IDENTITY"}}
+			return []CheckResult{{Check: "identity", Status: DocFail, Message: "no identity file at " + p, Hint: "run `agentctl keygen`, or set AGENTCTL_IDENTITY_FILE or AGENTCTL_IDENTITY"}}
 		}
 		if goruntime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
-			out = append(out, checkResult{Check: "identity", Status: docWarn, Message: fmt.Sprintf("%s is readable by others (mode %04o)", p, fi.Mode().Perm()), Hint: "chmod 600 " + p})
+			out = append(out, CheckResult{Check: "identity", Status: DocWarn, Message: fmt.Sprintf("%s is readable by others (mode %04o)", p, fi.Mode().Perm()), Hint: "chmod 600 " + p})
 		}
 	}
 	id, err := workspace.LoadIdentity()
 	if err != nil {
-		return append(out, checkResult{Check: "identity", Status: docFail, Message: err.Error(), Hint: "restore your identity file, or run `agentctl keygen` for a new one and ask a teammate to `agentctl team add` it"})
+		return append(out, CheckResult{Check: "identity", Status: DocFail, Message: err.Error(), Hint: "restore your identity file, or run `agentctl keygen` for a new one and ask a teammate to `agentctl team add` it"})
 	}
 	src := "AGENTCTL_IDENTITY"
 	if strings.TrimSpace(os.Getenv("AGENTCTL_IDENTITY")) == "" {
 		src, _ = workspace.IdentityPath()
 	}
 	if len(out) == 0 {
-		out = append(out, checkResult{Check: "identity", Status: docOK, Message: fmt.Sprintf("%s (key %s)", src, id.Recipient())})
+		out = append(out, CheckResult{Check: "identity", Status: DocOK, Message: fmt.Sprintf("%s (key %s)", src, id.Recipient())})
 	}
 	return out
 }
@@ -214,19 +163,19 @@ func checkIdentity() []checkResult {
 
 // openForDoctor opens the workspace and loads the state, appending a result
 // on failure. It returns nils when later checks cannot run.
-func openForDoctor(ctx context.Context, res *[]checkResult) (*app.App, *model.State) {
+func openForDoctor(ctx context.Context, res *[]CheckResult) (*App, *model.State) {
 	for _, r := range *res {
-		if r.Check == "identity" && r.Status == docFail {
+		if r.Check == "identity" && r.Status == DocFail {
 			return nil, nil
 		}
 	}
-	a, err := app.Open(ctx)
+	a, err := Open(ctx)
 	if err != nil {
 		hint := ""
 		if strings.Contains(err.Error(), "no agentctl workspace") {
 			hint = "run from your workspace folder, set AGENTCTL_WORKSPACE, or run `agentctl init`"
 		}
-		*res = append(*res, checkResult{Check: "workspace", Status: docFail, Message: err.Error(), Hint: hint})
+		*res = append(*res, CheckResult{Check: "workspace", Status: DocFail, Message: err.Error(), Hint: hint})
 		return nil, nil
 	}
 	var warns []string
@@ -234,28 +183,28 @@ func openForDoctor(ctx context.Context, res *[]checkResult) (*app.App, *model.St
 	st, err := a.Load()
 	if err != nil {
 		hint := "check the error above; if your key is not a recipient, ask a teammate to run `agentctl team add`"
-		*res = append(*res, checkResult{Check: "workspace", Status: docFail, Message: err.Error(), Hint: hint})
+		*res = append(*res, CheckResult{Check: "workspace", Status: DocFail, Message: err.Error(), Hint: hint})
 		return a, nil
 	}
 	for _, m := range warns {
-		*res = append(*res, checkResult{Check: "integrity", Status: docWarn, Message: m, Hint: "review the git history of the state and config files"})
+		*res = append(*res, CheckResult{Check: "integrity", Status: DocWarn, Message: m, Hint: "review the git history of the state and config files"})
 	}
 	return a, st
 }
 
-func checkState(a *app.App, st *model.State) []checkResult {
+func checkState(a *App, st *model.State) []CheckResult {
 	ws := a.WS
-	out := []checkResult{{Check: "workspace", Status: docOK, Message: fmt.Sprintf("%s (%s): %d agent(s), %d role(s), %d binding(s)", ws.Config.Name, ws.Dir, len(st.Agents), len(st.Roles), len(st.Bindings))}}
+	out := []CheckResult{{Check: "workspace", Status: DocOK, Message: fmt.Sprintf("%s (%s): %d agent(s), %d role(s), %d binding(s)", ws.Config.Name, ws.Dir, len(st.Agents), len(st.Roles), len(st.Bindings))}}
 	pk := ws.PublicKey()
 	member := false
 	for _, r := range ws.Config.Recipients {
 		member = member || r.Key == pk
 	}
 	if !member {
-		out = append(out, checkResult{Check: "recipient", Status: docWarn, Message: "your key is not in the recipients of agentctl.yaml, so the next save would lock you out", Hint: "ask a teammate to run `agentctl team add NAME " + pk + "`"})
+		out = append(out, CheckResult{Check: "recipient", Status: DocWarn, Message: "your key is not in the recipients of agentctl.yaml, so the next save would lock you out", Hint: "ask a teammate to run `agentctl team add NAME " + pk + "`"})
 	}
 	if repo, ok := gitRoot(ws.Dir); ok && !ignoresLocalDir(ws.Dir, repo) {
-		out = append(out, checkResult{Check: "gitignore", Status: docWarn, Message: workspace.LocalDir + "/ is not in .gitignore (it holds per-machine data and credentials)", Hint: "echo '" + workspace.LocalDir + "/' >> " + filepath.Join(ws.Dir, ".gitignore")})
+		out = append(out, CheckResult{Check: "gitignore", Status: DocWarn, Message: workspace.LocalDir + "/ is not in .gitignore (it holds per-machine data and credentials)", Hint: "echo '" + workspace.LocalDir + "/' >> " + filepath.Join(ws.Dir, ".gitignore")})
 	}
 	now := time.Now()
 	var expired, incomplete int
@@ -268,13 +217,13 @@ func checkState(a *app.App, st *model.State) []checkResult {
 		}
 	}
 	if expired > 0 {
-		out = append(out, checkResult{Check: "bindings", Status: docWarn, Message: fmt.Sprintf("%d expired binding(s) still hold cloud access", expired), Hint: "agentctl expire"})
+		out = append(out, CheckResult{Check: "bindings", Status: DocWarn, Message: fmt.Sprintf("%d expired binding(s) still hold cloud access", expired), Hint: "agentctl expire"})
 	}
 	if incomplete > 0 {
-		out = append(out, checkResult{Check: "bindings", Status: docWarn, Message: fmt.Sprintf("%d incomplete binding(s): an apply failed partway", incomplete), Hint: "agentctl bind AGENT ROLE again (see `agentctl sync --check`)"})
+		out = append(out, CheckResult{Check: "bindings", Status: DocWarn, Message: fmt.Sprintf("%d incomplete binding(s): an apply failed partway", incomplete), Hint: "agentctl bind AGENT ROLE again (see `agentctl sync --check`)"})
 	}
 	if len(st.Orphans) > 0 {
-		out = append(out, checkResult{Check: "orphans", Status: docWarn, Message: fmt.Sprintf("%d orphaned cloud resource(s) kept after unbind", len(st.Orphans)), Hint: "agentctl orphan list"})
+		out = append(out, CheckResult{Check: "orphans", Status: DocWarn, Message: fmt.Sprintf("%d orphaned cloud resource(s) kept after unbind", len(st.Orphans)), Hint: "agentctl orphan list"})
 	}
 	return out
 }
@@ -314,8 +263,8 @@ func ignoresLocalDir(wsDir, repo string) bool {
 // ---------- modules ----------
 
 // checkModules probes every configured or used built-in module and every discovered
-// plugin, concurrently, each bounded by probeTimeout.
-func checkModules(ctx context.Context, a *app.App, st *model.State) []checkResult {
+// plugin, concurrently, each bounded by ProbeTimeout.
+func checkModules(ctx context.Context, a *App, st *model.State) []CheckResult {
 	type job struct {
 		name string
 		m    module.Module
@@ -339,7 +288,7 @@ func checkModules(ctx context.Context, a *app.App, st *model.State) []checkResul
 	for _, m := range a.Plugins() {
 		jobs = append(jobs, job{m.(interface{ Name() string }).Name(), m})
 	}
-	results := make([]checkResult, len(jobs))
+	results := make([]CheckResult, len(jobs))
 	var wg sync.WaitGroup
 	for i, j := range jobs {
 		wg.Add(1)
@@ -351,20 +300,20 @@ func checkModules(ctx context.Context, a *app.App, st *model.State) []checkResul
 	wg.Wait()
 	if len(skipped) > 0 {
 		sort.Strings(skipped)
-		results = append(results, checkResult{Check: "modules", Status: docSkip, Message: "not configured: " + strings.Join(skipped, ", ")})
+		results = append(results, CheckResult{Check: "modules", Status: DocSkip, Message: "not configured: " + strings.Join(skipped, ", ")})
 	}
 	return results
 }
 
-func probeModule(ctx context.Context, a *app.App, st *model.State, name string, m module.Module) checkResult {
+func probeModule(ctx context.Context, a *App, st *model.State, name string, m module.Module) CheckResult {
 	c := a.CheckModule(ctx, st, name, m)
-	return checkResult{Check: "module " + name, Status: c.Status, Message: c.Message, Hint: c.Hint}
+	return CheckResult{Check: "module " + name, Status: c.Status, Message: c.Message, Hint: c.Hint}
 }
 
 // ---------- runtimes ----------
 
-func checkRuntimes(ctx context.Context, st *model.State) []checkResult {
-	var out []checkResult
+func checkRuntimes(ctx context.Context, st *model.State) []CheckResult {
+	var out []CheckResult
 	dockerAgents := 0
 	for _, ag := range st.Agents {
 		switch ag.Runtime.Type {
@@ -372,12 +321,12 @@ func checkRuntimes(ctx context.Context, st *model.State) []checkResult {
 			dockerAgents++
 		case "local":
 			if msg := missingCommand(ag); msg != "" {
-				out = append(out, checkResult{Check: "runtime " + ag.Name, Status: docWarn, Message: msg, Hint: "install it, put it on PATH, or fix the agent's command"})
+				out = append(out, CheckResult{Check: "runtime " + ag.Name, Status: DocWarn, Message: msg, Hint: "install it, put it on PATH, or fix the agent's command"})
 			}
 		}
 	}
 	if dockerAgents == 0 {
-		return append(out, checkResult{Check: "runtime docker", Status: docInfo, Message: "no agent uses the docker runtime"})
+		return append(out, CheckResult{Check: "runtime docker", Status: DocInfo, Message: "no agent uses the docker runtime"})
 	}
 	return append(out, checkDocker(ctx, dockerAgents))
 }
@@ -403,19 +352,74 @@ func missingCommand(ag *model.Agent) string {
 	return ""
 }
 
-func checkDocker(ctx context.Context, n int) checkResult {
-	r := checkResult{Check: "runtime docker"}
+func checkDocker(ctx context.Context, n int) CheckResult {
+	r := CheckResult{Check: "runtime docker"}
 	if _, err := exec.LookPath("docker"); err != nil {
-		r.Status, r.Message, r.Hint = docFail, fmt.Sprintf("%d agent(s) use docker but the docker CLI is not on PATH", n), "install Docker, or switch the agents to the local runtime"
+		r.Status, r.Message, r.Hint = DocFail, fmt.Sprintf("%d agent(s) use docker but the docker CLI is not on PATH", n), "install Docker, or switch the agents to the local runtime"
 		return r
 	}
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "docker", "version", "--format", "{{.Server.Version}}").Output()
 	if err != nil {
-		r.Status, r.Message, r.Hint = docFail, "docker daemon is not reachable", "start Docker (or check DOCKER_HOST)"
+		r.Status, r.Message, r.Hint = DocFail, "docker daemon is not reachable", "start Docker (or check DOCKER_HOST)"
 		return r
 	}
-	r.Status, r.Message = docOK, "docker daemon "+strings.TrimSpace(string(out))
+	r.Status, r.Message = DocOK, "docker daemon "+strings.TrimSpace(string(out))
 	return r
+}
+
+// ---------- doctor ----------
+
+func checkManagedTools(a *App, st *model.State) []CheckResult {
+	var out []CheckResult
+	n, nDocker := 0, 0
+	for _, ag := range st.Agents {
+		if ag.Managed != nil {
+			n++
+			if ag.Runtime.Type == "docker" {
+				nDocker++
+			}
+		}
+	}
+	if nDocker > 0 {
+		r := CheckResult{Check: "managed docker", Status: DocOK}
+		src := a.BinaryInfo()
+		switch {
+		case control.ListenPort(a.WS.LiveControl().Listen) == 0:
+			r.Status, r.Message, r.Hint = DocFail, fmt.Sprintf("%d managed agent(s) use docker but control.listen is not set", nDocker), "agentctl config set control.listen :7443"
+		case src == "":
+			r.Status, r.Message, r.Hint = DocFail, "this is a development build on a non-Linux host: no Linux agentctl for the containers", "pass --agentctl-binary PATH or set runtime.agentctl_binary"
+		default:
+			r.Message = fmt.Sprintf("%d managed agent(s); agentctl in the container: %s", nDocker, src)
+		}
+		out = append(out, r)
+	}
+	if stale := a.StaleSecrets(st); len(stale) > 0 {
+		out = append(out, CheckResult{Check: "managed secrets", Status: DocWarn, Message: fmt.Sprintf("leftover provider-key folder(s) for %s (a crash or reboot skipped the cleanup)", strings.Join(stale, ", ")), Hint: "run `agentctl agent stop NAME` or `agentctl agent start NAME`; either removes it"})
+	}
+	for _, bin := range []string{"claude", "codex"} {
+		if p, err := exec.LookPath(bin); err == nil {
+			out = append(out, CheckResult{Check: "managed " + bin, Status: DocOK, Message: p})
+		} else {
+			out = append(out, CheckResult{Check: "managed " + bin, Status: DocInfo, Message: bin + " is not on PATH (needed for " + bin + " managed agents)"})
+		}
+	}
+	var set, unset []string
+	for _, p := range model.Providers {
+		if _, ok := st.Secrets[model.ProviderSecret(p)]; ok {
+			set = append(set, p)
+		} else {
+			unset = append(unset, p)
+		}
+	}
+	msg := fmt.Sprintf("keys set: %s; not set: %s (%d managed agent(s))", orNone(set), orNone(unset), n)
+	return append(out, CheckResult{Check: "provider keys", Status: DocInfo, Message: msg})
+}
+
+func orNone(s []string) string {
+	if len(s) == 0 {
+		return "none"
+	}
+	return strings.Join(s, ", ")
 }
