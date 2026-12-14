@@ -105,7 +105,7 @@ func (s *Store) update(fn func(map[string]Heartbeat)) error {
 	if err != nil {
 		return err
 	}
-	return atomicWrite(s.Path, data, 0o600)
+	return WriteFileAtomic(s.Path, data, 0o600)
 }
 
 // Record stores a heartbeat. It reports whether the agent's first clock-in

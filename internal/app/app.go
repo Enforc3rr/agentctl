@@ -29,6 +29,10 @@ type App struct {
 	WS    *workspace.Workspace
 	Ctx   context.Context
 	Clock func() time.Time // injectable clock for tokens and silence; nil means time.Now
+	// ServeStart is when `agentctl serve` started (zero elsewhere); silence is
+	// measured from no earlier than this.
+	ServeStart   time.Time
+	silenceRetry time.Time // CheckSilence does nothing before this
 
 	mu      sync.Mutex
 	plugins map[string]pluginEntry // trusted plugins by path, so their info is asked once
@@ -1116,23 +1120,7 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 
 // writeAtomic replaces path so a running agent never reads a half-written file.
 func writeAtomic(path string, data []byte, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return control.WriteFileAtomic(path, data, mode)
 }
 
 // StartAgent issues credentials, writes them, and starts the agent's sandbox.
@@ -1289,12 +1277,13 @@ func (a *App) StopAgent(ref string) error {
 	})
 }
 
-// RefreshRunning re-issues credentials for every running agent and rotates
-// the control token of each local one.
-func (a *App) RefreshRunning() (map[string]error, error) {
+// RefreshRunning re-issues credentials for every running agent and, if
+// rotate is set, rotates the control token of each local one. It returns the
+// per-agent result and the names whose token was rotated.
+func (a *App) RefreshRunning(rotate bool) (map[string]error, []string, error) {
 	st, err := a.Load()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	a.RefreshStatus(st)
 	out := map[string]error{}
@@ -1310,17 +1299,21 @@ func (a *App) RefreshRunning() (map[string]error, error) {
 		if err == nil {
 			_, err = a.WriteCredentials(ag, is)
 		}
-		if err == nil {
+		if err == nil && rotate {
 			ok, rerr := a.RotateToken(ag, 0)
+			if ok {
+				rotated = append(rotated, ag.Name) // audited even if a later step failed
+			}
 			if rerr != nil {
 				err = fmt.Errorf("rotating the control token: %w", rerr)
-			} else if ok {
-				rotated = append(rotated, ag.Name)
 			}
 		}
 		out[ag.Name] = err
 	}
-	return out, a.auditRotations(rotated, 0)
+	if aerr := a.auditRotations(rotated, 0); aerr != nil {
+		fmt.Fprintf(os.Stderr, "warning: rotated %d token(s) but could not write the audit entry: %v\n", len(rotated), aerr)
+	}
+	return out, rotated, nil
 }
 
 // sameSpec compares specs as JSON, so a plugin's answer (where numbers come

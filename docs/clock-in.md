@@ -40,7 +40,7 @@ agentctl agents
 | Variable | Meaning |
 |---|---|
 | `AGENTCTL_CONTROL_URL` | `unix:///abs/path/control.sock` |
-| `AGENTCTL_AGENT_TOKEN` | the agent's token, as it was at start (a fallback; it goes stale after a rotation) |
+| `AGENTCTL_AGENT_TOKEN` | the agent's token, as it was at start (a fallback for when there is no file; it goes stale after a rotation) |
 | `AGENTCTL_AGENT_TOKEN_FILE` | path of the `control-token` file, which always holds the current token |
 | `AGENTCTL_CREDENTIALS_DIR` | the folder that holds the `control-token` file |
 
@@ -81,13 +81,21 @@ Each run's first heartbeat writes one `agent.clockin` entry (actor `agent:NAME`,
 
 ## Rotating tokens
 
-`agentctl refresh` (every running agent) and `agentctl agent rotate-token NAME [--grace 10m]` issue a new token to each running local agent. The new token is written to the `control-token` file at once (temp file and rename, mode 0600) and works immediately. The old token keeps working for the grace period (default 10 minutes), then stops. The expiry is stored with the old hash in `.agentctl/control-tokens.json`, so a restart of `serve` does not extend it and drops it. Each rotation writes an `agent.token.rotate` audit entry with the agent name and the grace period, never a token; `refresh` batches all agents into one write.
+`agentctl refresh` (every running agent) and `agentctl agent rotate-token NAME [--grace 10m]` issue a new token to each running local agent. The new token is written to the `control-token` file at once (temp file, fsync, rename, mode 0600) and works immediately. The old token keeps working for the grace period, `clock_in.token_grace` in `agentctl.yaml` (default `10m`; `agentctl config set clock_in.token_grace 1h`). The expiry is stored with the old hash in `.agentctl/control-tokens.json`, so a restart of `serve` does not extend it and drops it; at most 5 old hashes are kept per agent. Each rotation writes an `agent.token.rotate` audit entry with the agent name and the grace period, never a token; `refresh` batches all agents into one write, and a rotation is audited even if a later step failed.
 
-Agents pick the new token up without a restart if they read the file on each request: `agentctl heartbeat/inbox/reply`, the managed-agent supervisor and the chat examples all do. A client that only reads `AGENTCTL_AGENT_TOKEN` keeps the token it started with and is rejected once the grace period ends. A stopped agent has no token, so `rotate-token` says so and `refresh` skips it. Docker agents get no token yet, so they are not rotated.
+Rotation takes the same per-workspace lock (`control.lock`) as start, stop and revoke, and does everything inside it: check the agent is running, write the new token file, then store the new hash with the old one and its expiry. It never creates a token for an agent that has none, so a rotation racing `agent stop` cannot leave a valid token behind. If the file cannot be written (on Windows the rename is retried a few times while an agent has the file open) the hash is not changed and the old token stays current.
+
+**Custom agents must read the token file.** `refresh` rotates by default. Agents pick the new token up without a restart only if they read the file (`AGENTCTL_AGENT_TOKEN_FILE`, or `control-token` in `AGENTCTL_CREDENTIALS_DIR`) on every request. `agentctl heartbeat/inbox/reply`, the managed-agent supervisor and the chat examples do. A client that only reads `AGENTCTL_AGENT_TOKEN` keeps the token it started with and is rejected once the grace period ends (`heartbeat --every` then exits on `unauthorized`). `refresh` says so when it rotates; pass `agentctl refresh --no-rotate` to leave tokens alone. An empty or unreadable token file is an error: clients do not fall back to the environment copy, which is stale after a rotation. A stopped agent has no token, so `rotate-token` says so and `refresh` skips it. Docker agents get no token yet, so they are not rotated.
+
+Format note: `control-tokens.json` now has a `version` field (2). Binaries from before rotation cannot read it and would start the file over, which revokes every token, so upgrade every `agentctl` on the machine together. This binary refuses to load a file with a newer version instead of overwriting it.
 
 ## Silence
 
-While `serve` runs, it checks every `clock_in.interval`. A running agent that has clocked in and whose last heartbeat is older than three times the interval (the same rule as the `silent` column) gets one `agent.silent` entry (actor `agentctl serve`) per silence episode. When it clocks in again it gets `agent.back`, with how long it was silent (from its last heartbeat before the gap to the first one after). Agents that are stopped, deleted or never clocked in are never silent, and a restarted agent starts clean. Open episodes are kept in `.agentctl/silence.json`, so restarting `serve` does not log the same silence twice. Without `serve` running nothing is detected. Like the first clock-in, the audit write re-opens the workspace, and all agents found in one check go into one update; if it fails, the check is retried on the next interval.
+While `serve` runs, it checks every `clock_in.interval` (re-read from `agentctl.yaml` on each check). A running agent that has clocked in and whose last heartbeat is older than three times the interval (the same rule as the `silent` column) gets one `agent.silent` entry (actor `agentctl serve`) per silence episode. When it clocks in again it gets `agent.back`, with how long it was silent (from its last heartbeat before the gap to the first one after). Agents that are stopped, deleted or never clocked in are never silent, and a restarted agent starts clean. In particular an agent that crashes before its first heartbeat is never reported; use `agent list` to spot it.
+
+Heartbeats cannot arrive while `serve` is down, so after a restart silence is measured from the later of the last heartbeat and the moment `serve` started: nothing is declared silent until three intervals after start.
+
+Open episodes are kept in `.agentctl/silence.json`. The file is written with the episode marked pending before the audit entry and settled after it. If `serve` is killed in between, the next start looks for the entry among the newest audit records and only logs it again if it is absent, so a restart does not repeat a silence. If the file cannot be saved, nothing is logged and the check backs off for 5 minutes. Like the first clock-in, the audit write re-opens the workspace, and all agents found in one check go into one update; if it fails, the check is retried on the next interval. Without `serve` running nothing is detected.
 
 ## Security notes
 

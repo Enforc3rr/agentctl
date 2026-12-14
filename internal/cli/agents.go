@@ -409,7 +409,7 @@ func agentRotateTokenCmd() *cobra.Command {
 control-token file in its credentials folder. Agents that read the file on each
 request (agentctl heartbeat, inbox and reply, the managed-agent supervisor, the
 examples) switch over without a restart. The old token keeps working for
---grace (default 10m), then stops. 'agentctl refresh' does this for every
+--grace (default clock_in.token_grace, else 10m), then stops. 'agentctl refresh' does this for every
 running agent. A stopped agent has no token to rotate.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -417,8 +417,8 @@ running agent. A stopped agent has no token to rotate.`,
 			if err != nil {
 				return err
 			}
-			if grace <= 0 {
-				grace = control.DefaultGrace
+			if !cmd.Flags().Changed("grace") {
+				grace = a.WS.LiveClockIn().GraceDuration()
 			}
 			ok, err := a.RotateAgentToken(args[0], grace)
 			if err != nil {
@@ -431,7 +431,7 @@ running agent. A stopped agent has no token to rotate.`,
 			return nil
 		},
 	}
-	c.Flags().DurationVar(&grace, "grace", control.DefaultGrace, "how long the old token keeps working")
+	c.Flags().DurationVar(&grace, "grace", 0, "how long the old token keeps working (default clock_in.token_grace, else 10m)")
 	return c
 }
 

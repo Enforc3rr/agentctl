@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -63,17 +61,17 @@ Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.`,
 			if err := a.ControlTokens().Prune(); err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not drop expired tokens: %v\n", err)
 			}
+			a.ServeStart = time.Now()
 			go func() {
-				t := time.NewTicker(a.WS.HeartbeatInterval())
-				defer t.Stop()
 				for {
 					if err := a.CheckSilence(); err != nil {
 						fmt.Fprintf(cmd.ErrOrStderr(), "warning: silence check failed (will retry): %v\n", err)
 					}
+					// the interval is read afresh, so `config set clock_in.interval` applies
 					select {
 					case <-ctx.Done():
 						return
-					case <-t.C:
+					case <-time.After(a.WS.LiveClockIn().IntervalDuration()):
 					}
 				}
 			}()
@@ -105,7 +103,10 @@ sending until killed. It never needs the workspace or the state.`,
 				return errors.New("AGENTCTL_CONTROL_URL is not set: heartbeat only works inside an agent started by `agentctl agent start` (local runtime)")
 			}
 			send := func() error {
-				tok := agentToken()
+				tok, err := agentToken()
+				if err != nil {
+					return err
+				}
 				if tok == "" {
 					return errors.New("no control token: AGENTCTL_AGENT_TOKEN is not set and there is no control-token file in AGENTCTL_CREDENTIALS_DIR")
 				}
@@ -152,23 +153,9 @@ sending until killed. It never needs the workspace or the state.`,
 	return c
 }
 
-// agentToken reads the token file on every call, so a rotated token is
-// picked up without a restart: AGENTCTL_AGENT_TOKEN_FILE, else the
-// control-token file in AGENTCTL_CREDENTIALS_DIR. The environment copy made
-// at start is only the fallback when there is no file.
-func agentToken() string {
-	path := os.Getenv(control.TokenFileEnv)
-	if path == "" {
-		if dir := os.Getenv("AGENTCTL_CREDENTIALS_DIR"); dir != "" {
-			path = filepath.Join(dir, control.TokenFile)
-		}
-	}
-	if path != "" {
-		if b, err := os.ReadFile(path); err == nil {
-			if t := strings.TrimSpace(string(b)); t != "" {
-				return t
-			}
-		}
-	}
-	return os.Getenv("AGENTCTL_AGENT_TOKEN")
-}
+// agentToken is control.AgentToken for the agent-side commands.
+func agentToken() (string, error) { return control.AgentToken() }
+
+// agentTokenOrEmpty is for the supervisor: a token problem becomes an empty
+// token, which the server rejects and the supervisor reports.
+func agentTokenOrEmpty() string { t, _ := control.AgentToken(); return t }

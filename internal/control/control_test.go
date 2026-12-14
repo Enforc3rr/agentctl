@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -797,5 +798,53 @@ func TestChatHalfClose(t *testing.T) {
 	line, err := bufio.NewReader(c).ReadBytes('\n')
 	if err != nil || !strings.Contains(string(line), `"ok":true`) {
 		t.Fatalf("half-closed client got %q %v", line, err)
+	}
+}
+
+func TestTokensRotateRules(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	tk := &Tokens{Path: filepath.Join(dir, "t.json"), Now: func() time.Time { return now }}
+	if err := tk.Do(func(x *Tx) error { return x.Rotate("ag", "tok", time.Minute) }); !errors.Is(err, ErrNoToken) {
+		t.Fatalf("rotate without an entry: %v", err)
+	}
+	if _, ok := tk.Verify("tok"); ok {
+		t.Fatal("a refused rotation created an entry")
+	}
+	_ = tk.Set("ag", "t0")
+	for i := 1; i <= 8; i++ {
+		if err := tk.Do(func(x *Tx) error { return x.Rotate("ag", fmt.Sprint("t", i), time.Hour) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := tk.Verify("t0"); ok {
+		t.Fatal("oldest hash should have been dropped by the cap")
+	}
+	if _, ok := tk.Verify("t3"); !ok {
+		t.Fatal("recent old hash should work")
+	}
+}
+
+func TestTokensFileVersions(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "t.json")
+	// the version 1 format (bare map) still loads
+	_ = os.WriteFile(path, []byte(`{"ag":"`+HashToken("legacy")+`"}`), 0o600)
+	tk := &Tokens{Path: path}
+	if id, ok := tk.Verify("legacy"); !ok || id != "ag" {
+		t.Fatal("version 1 file not read")
+	}
+	_ = tk.Set("other", "x") // rewrites as version 2
+	if _, ok := tk.Verify("legacy"); !ok {
+		t.Fatal("upgrade lost a token")
+	}
+	// a newer version is refused, not wiped
+	newer := `{"version":99,"agents":{"ag":{"hash":"h"}}}`
+	_ = os.WriteFile(path, []byte(newer), 0o600)
+	if err := tk.Set("z", "z"); !errors.Is(err, ErrNewerTokens) {
+		t.Fatalf("newer version: %v", err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != newer {
+		t.Fatal("a newer file was overwritten")
 	}
 }
