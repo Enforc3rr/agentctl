@@ -196,6 +196,12 @@ func (a *App) CreateAgent(o CreateAgentOpts) (*model.Agent, error) {
 				return nil, err
 			}
 			o.Runtime.Image = img
+			if err := checkImageName(img); err != nil {
+				return nil, err
+			}
+			if control.ListenPort(a.WS.LiveControl().Listen) == 0 {
+				return nil, errors.New("managed agents in docker need the network listener: run `agentctl config set control.listen :7443` first (see docs/remote-agents.md)")
+			}
 		}
 	}
 	if o.Runtime.Type == "" {
@@ -1177,7 +1183,7 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 					return nil, err
 				}
 				a.notice("agentctl in the container: " + src + " " + bin)
-				mounts = &runtime.ManagedMounts{Binary: bin, User: containerUser()}
+				mounts = &runtime.ManagedMounts{Binary: bin, ReadOnly: a.readOnlyRoot(cur.Kind)}
 			}
 		}
 	}
@@ -1201,6 +1207,7 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 	if st, _ := rt.Status(ag); st == model.StatusRunning {
 		return nil, fmt.Errorf("agent %s is already running", ag.Name)
 	}
+	a.removeSecret(ag.ID) // leftovers of a crash or reboot
 	env := map[string]string{}
 	for k, v := range is.Env {
 		env[k] = v
@@ -1223,11 +1230,32 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 			return nil, err
 		}
 		if mounts != nil {
-			if err := writeKeyFile(filepath.Join(agentDir, "credentials"), mgdKey); err != nil {
+			user, uid, gid := containerUser(mounts.Workdir)
+			if mounts.Workdir == "" {
+				user, uid, gid = containerUser(agentDir)
+			}
+			mounts.User = user
+			if uid >= 0 && uid != os.Getuid() {
+				// A root operator: hand the container user what it must write.
+				if err := chownTree(agentDir, uid, gid, "credentials"); err != nil {
+					a.startCleanup(ag.ID, agentDir)
+					return nil, fmt.Errorf("give the agent folder to the container user: %w", err)
+				}
+				if mounts.Workdir != "" {
+					if u, _, _ := fileOwner(mounts.Workdir); u != uid {
+						if err := os.Lchown(mounts.Workdir, uid, gid); err != nil {
+							a.startCleanup(ag.ID, agentDir)
+							return nil, err
+						}
+						a.notice(fmt.Sprintf("note: the working folder %s now belongs to uid %d (the container user)", mounts.Workdir, uid))
+					}
+				}
+			}
+			if mounts.Secret, err = a.writeSecret(ag.ID, mgdKey, uid, gid); err != nil {
 				a.startCleanup(ag.ID, agentDir)
 				return nil, err
 			}
-			env[agentrun.KeyFileEnv] = runtime.ContainerCredDir + "/" + agentrun.KeyFile
+			env[agentrun.KeyFileEnv] = agentrun.SecretMount + "/" + agentrun.KeyFile
 		}
 	}
 	handle, err := rt.Start(runtime.Spec{Agent: startAg, AgentDir: agentDir, Env: env, Managed: mounts,
@@ -1279,11 +1307,19 @@ func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]st
 	if abs, err := filepath.Abs(cp.Runtime.Workdir); err == nil {
 		cp.Runtime.Workdir = abs
 	}
-	if err := checkManagedWorkdir(cp.Runtime.Workdir, def, a.WS.LocalPath()); err != nil {
-		return nil, err
-	}
 	if err := os.MkdirAll(cp.Runtime.Workdir, 0o700); err != nil {
 		return nil, err
+	}
+	// Resolve symlinks (the folder and every parent) before the check, and use
+	// the resolved path from here on, so a link cannot point the agent at the
+	// workspace's tokens after the check.
+	resolved, err := checkManagedWorkdir(cp.Runtime.Workdir, def, a.WS.LocalPath())
+	if err != nil {
+		return nil, err
+	}
+	cp.Runtime.Workdir = resolved
+	if r, err := evalExisting(def); err == nil {
+		def = r
 	}
 	if err := agentrun.WriteLaunch(agentDir, agentrun.Launch{Kind: ag.Kind, Name: ag.Name, Spec: *ag.Managed}); err != nil {
 		return nil, err
@@ -1308,32 +1344,12 @@ func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]st
 	return &cp, nil
 }
 
-// checkManagedWorkdir refuses a working folder that would give the agent's
-// file tools the workspace's per-machine folder (tokens, credentials), by
-// being inside it or containing it. The default folder is the one exception.
-func checkManagedWorkdir(wd, def, local string) error {
-	if wd == def {
-		return nil
-	}
-	if strings.Contains(wd, ",") {
-		return errors.New("the working folder's path must not contain a comma")
-	}
-	within := func(p, root string) bool {
-		r, err := filepath.Rel(root, p)
-		return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
-	}
-	if abs, err := filepath.Abs(local); err == nil {
-		local = abs
-	}
-	if within(wd, local) || within(local, wd) {
-		return fmt.Errorf("working folder %s must not contain or be inside %s (it holds tokens and credentials)", wd, local)
-	}
-	return nil
-}
-
-// StopAgent stops the agent's sandbox and wipes its credential files.
+// StopAgent stops the agent's sandbox and wipes its credential files and its
+// secret folder, also when stopping the sandbox fails (the error is returned
+// after the cleanup, and the agent stays marked as it was).
 func (a *App) StopAgent(ref string) error {
-	return a.WS.Update(func(st *model.State) error {
+	var stopErr error
+	err := a.WS.Update(func(st *model.State) error {
 		ag, err := st.Agent(ref)
 		if err != nil {
 			return err
@@ -1342,15 +1358,19 @@ func (a *App) StopAgent(ref string) error {
 		if err != nil {
 			return err
 		}
-		if err := rt.Stop(ag); err != nil {
-			return err
+		if stopErr = rt.Stop(ag); stopErr == nil {
+			ag.Status = model.StatusStopped
+			st.Log(a.Actor(), "agent.stop", ag.Name, "")
 		}
-		ag.Status = model.StatusStopped
 		_ = os.RemoveAll(a.WS.LocalPath("agents", ag.ID, "credentials"))
+		a.removeSecret(ag.ID)
 		a.revokeControl(ag.ID) // the token file is gone with the credentials folder
-		st.Log(a.Actor(), "agent.stop", ag.Name, "")
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return stopErr
 }
 
 // RefreshRunning re-issues credentials for every running agent and, if

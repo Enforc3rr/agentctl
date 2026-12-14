@@ -674,8 +674,30 @@ func TestDockerKey(t *testing.T) {
 	if k, err := ReadKeyFile(p); err != nil || k != "secret" {
 		t.Fatalf("read: %q %v", k, err)
 	}
+	if _, err := os.Stat(p); err == nil {
+		t.Fatal("the key file must be deleted once read")
+	}
+	if _, err := ReadKeyFile(p); err == nil || !strings.Contains(err.Error(), "agentctl agent start") {
+		t.Fatalf("a second read must fail and say how to restart: %v", err)
+	}
 	os.WriteFile(p, []byte("\n"), 0o600)
 	if _, err := ReadKeyFile(p); err == nil {
 		t.Fatal("empty key file accepted")
+	}
+}
+
+func TestHardenProcessClearsDumpable(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("prctl is Linux only")
+	}
+	if Dumpable() != 1 {
+		t.Skip("the test process is not dumpable to begin with")
+	}
+	t.Cleanup(func() { syscallSetDumpable(1) })
+	if err := HardenProcess(); err != nil {
+		t.Fatal(err)
+	}
+	if got := Dumpable(); got != 0 {
+		t.Fatalf("PR_GET_DUMPABLE = %d after HardenProcess, want 0", got)
 	}
 }

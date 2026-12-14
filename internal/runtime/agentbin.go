@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -100,11 +101,11 @@ func (b BinarySelector) Select(arch string) (path, source string, err error) {
 }
 
 // isStatic reports whether the ELF file has no dynamic loader (PT_INTERP). A
-// file that cannot be read as ELF is not blocked here.
+// file that cannot be parsed as ELF is not static.
 func isStatic(path string) bool {
 	f, err := elf.Open(path)
 	if err != nil {
-		return true
+		return false
 	}
 	defer f.Close()
 	for _, p := range f.Progs {
@@ -143,11 +144,83 @@ const (
 )
 
 // GitHubFetcher downloads a release archive, checks it against the release's
-// checksums.txt (as install.sh does) and caches the binary.
+// checksums.txt (as install.sh does) and caches the binary with its SHA-256.
+// The checksums come from the same release as the archive, so they catch a
+// corrupted or swapped download but are not a signature (see plan 0022).
 type GitHubFetcher struct {
 	Base     string // default ReleaseBase
-	CacheDir string // e.g. the user cache dir
+	CacheDir string // the user's cache folder; never a shared one
 	Client   *http.Client
+}
+
+// allowedHosts are where a release download may redirect to.
+var allowedHosts = map[string]bool{
+	"github.com":                           true,
+	"objects.githubusercontent.com":        true,
+	"release-assets.githubusercontent.com": true,
+}
+
+func (f GitHubFetcher) client(base string) *http.Client {
+	cl := f.Client
+	if cl == nil {
+		cl = &http.Client{Timeout: 5 * time.Minute}
+	}
+	cp := *cl
+	baseHost := ""
+	if u, err := url.Parse(base); err == nil {
+		baseHost = u.Host
+	}
+	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return fmt.Errorf("refusing a redirect from https to %s", req.URL.Scheme)
+		}
+		if h := req.URL.Hostname(); !allowedHosts[h] && req.URL.Host != baseHost {
+			return fmt.Errorf("refusing a redirect to %s (only github.com release hosts are allowed)", h)
+		}
+		return nil
+	}
+	return &cp
+}
+
+// cacheStore makes the cache folder for version and arch, 0700 and owned by
+// the current user, and refuses one that is not.
+func (f GitHubFetcher) cacheStore(ver, goarch string) (string, error) {
+	if f.CacheDir == "" {
+		return "", errors.New("no user cache folder to keep the download in (set AGENTCTL_CACHE_DIR)")
+	}
+	if err := os.MkdirAll(f.CacheDir, 0o700); err != nil {
+		return "", err
+	}
+	if err := trustedPath(f.CacheDir); err != nil {
+		return "", fmt.Errorf("cache folder: %w", err)
+	}
+	dir := f.CacheDir
+	for _, part := range []string{"agentctl-linux", ver, goarch} {
+		dir = filepath.Join(dir, part)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", err
+		}
+		if err := trustedPath(dir); err != nil {
+			return "", fmt.Errorf("cache folder: %w", err)
+		}
+	}
+	return dir, nil
+}
+
+func fileSum(path string) (string, error) {
+	fh, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer fh.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(fh, maxArchive*2)); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // Fetch implements Fetcher.
@@ -156,19 +229,24 @@ func (f GitHubFetcher) Fetch(version, goarch string) (string, error) {
 	if ver == "" || strings.ContainsAny(ver, "/\\ ") || strings.Contains(ver, "..") {
 		return "", fmt.Errorf("bad version %q", version)
 	}
-	dst := filepath.Join(f.CacheDir, "agentctl-linux", ver, goarch, "agentctl")
-	if CheckLinuxBinary(dst, goarch) == nil {
-		return dst, nil
+	store, err := f.cacheStore(ver, goarch)
+	if err != nil {
+		return "", err
+	}
+	dst, sumFile := filepath.Join(store, "agentctl"), filepath.Join(store, "agentctl.sha256")
+	// A cached binary is used only if it still matches the hash stored when it
+	// was verified, is ours and not writable by others.
+	if want, err := os.ReadFile(sumFile); err == nil && trustedPath(dst) == nil && trustedPath(sumFile) == nil {
+		if got, err := fileSum(dst); err == nil && got == strings.TrimSpace(string(want)) && CheckLinuxBinary(dst, goarch) == nil {
+			return dst, nil
+		}
 	}
 	base := f.Base
 	if base == "" {
 		base = ReleaseBase
 	}
 	base += "/v" + ver
-	cl := f.Client
-	if cl == nil {
-		cl = &http.Client{Timeout: 5 * time.Minute}
-	}
+	cl := f.client(base)
 	archive := fmt.Sprintf("agentctl_%s_linux_%s.tar.gz", ver, goarch)
 	sums, err := get(cl, base+"/checksums.txt", maxChecksums)
 	if err != nil {
@@ -196,10 +274,7 @@ func (f GitHubFetcher) Fetch(version, goarch string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", archive, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return "", err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".tmp-*")
+	tmp, err := os.CreateTemp(store, ".tmp-*")
 	if err != nil {
 		return "", err
 	}
@@ -217,7 +292,16 @@ func (f GitHubFetcher) Fetch(version, goarch string) (string, error) {
 	if err := CheckLinuxBinary(tmp.Name(), goarch); err != nil {
 		return "", fmt.Errorf("%s: %w", archive, err)
 	}
+	binSum, err := fileSum(tmp.Name())
+	if err != nil {
+		return "", err
+	}
+	// Hash first, then the binary: a crash in between only costs a re-download.
+	_ = os.Remove(sumFile)
 	if err := os.Rename(tmp.Name(), dst); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(sumFile, []byte(binSum+"\n"), 0o600); err != nil {
 		return "", err
 	}
 	return dst, nil

@@ -80,6 +80,8 @@ func TestManagedDockerByokArgsAndKey(t *testing.T) {
 	for _, w := range []string{
 		"\n" + dir + ":" + cdir + ":rw\n",
 		"\n" + cred + ":" + cdir + "/credentials:ro\n",
+		"\n" + a.WS.LocalPath("secrets", ag.ID) + ":/run/agentctl-secret:rw\n",
+		"\n--restart\nno\n", "\n--cap-drop\nALL\n", "\n--pids-limit\n512\n", "\n--read-only\n--tmpfs\n/tmp\n",
 		"\n" + cred + ":/run/agentctl:ro\n",
 		"\n" + a.AgentctlBinary + ":" + runtime.ContainerBinary + ":ro\n",
 		"\n" + work + ":/work:rw\n",
@@ -91,14 +93,20 @@ func TestManagedDockerByokArgsAndKey(t *testing.T) {
 			t.Errorf("args lack %q:\n%s", w, args)
 		}
 	}
-	if goruntime.GOOS == "linux" && !strings.Contains(args, "\n--user\n"+itoa(os.Getuid())+":"+itoa(os.Getgid())+"\n") {
-		t.Errorf("no --user on linux:\n%s", args)
+	if goruntime.GOOS == "linux" {
+		want := itoa(os.Getuid()) + ":" + itoa(os.Getgid())
+		if os.Getuid() == 0 {
+			want = "65532:65532" // a root operator never gets a root container
+		}
+		if !strings.Contains(args, "\n--user\n"+want+"\n") {
+			t.Errorf("want --user %s on linux:\n%s", want, args)
+		}
 	}
 	// nothing else from the host: every -v source is one of the expected paths
 	for _, l := range strings.Split(string(argsB), "\n") {
 		if strings.Contains(l, ":/") && !strings.HasPrefix(l, "--") {
 			src, _, _ := strings.Cut(l, ":")
-			if src != dir && src != cred && src != a.AgentctlBinary && src != work && src != "host.docker.internal" {
+			if src != dir && src != cred && src != a.AgentctlBinary && src != work && src != a.WS.LocalPath("secrets", ag.ID) && src != "host.docker.internal" {
 				t.Errorf("unexpected mount %q", l)
 			}
 		}
@@ -107,7 +115,7 @@ func TestManagedDockerByokArgsAndKey(t *testing.T) {
 	if strings.Contains(args, testKey) || strings.Contains(string(envB), testKey) {
 		t.Fatal("provider key leaked into docker args or env")
 	}
-	for _, w := range []string{"AGENTCTL_LLM_KEY_FILE=/run/agentctl/llm-key\n", "AGENTCTL_AGENT_DIR=" + cdir + "\n", "HOME=" + cdir + "/home\n"} {
+	for _, w := range []string{"AGENTCTL_LLM_KEY_FILE=/run/agentctl-secret/llm-key\n", "AGENTCTL_AGENT_DIR=" + cdir + "\n", "HOME=" + cdir + "/home\n"} {
 		if !strings.Contains(string(envB), w) {
 			t.Errorf("env lacks %q:\n%s", w, envB)
 		}
@@ -115,7 +123,10 @@ func TestManagedDockerByokArgsAndKey(t *testing.T) {
 	if strings.Contains(string(envB), "AGENTCTL_LLM_API_KEY") || strings.Contains(string(envB), "AGENTCTL_AGENT_TOKEN=") {
 		t.Errorf("env has a secret variable:\n%s", envB)
 	}
-	keyPath := filepath.Join(cred, agentrun.KeyFile)
+	if _, err := os.Stat(filepath.Join(cred, agentrun.KeyFile)); err == nil {
+		t.Fatal("the key must not be in the credentials folder")
+	}
+	keyPath := filepath.Join(a.WS.LocalPath("secrets", ag.ID), agentrun.KeyFile)
 	if b, err := os.ReadFile(keyPath); err != nil || strings.TrimSpace(string(b)) != testKey {
 		t.Fatalf("key file: %q %v", b, err)
 	}
@@ -127,6 +138,10 @@ func TestManagedDockerByokArgsAndKey(t *testing.T) {
 	if started.Runtime.Handle == "" {
 		t.Error("no container handle")
 	}
+	// The secret folder holds nothing but the key.
+	if ents, _ := os.ReadDir(filepath.Dir(keyPath)); len(ents) != 1 {
+		t.Errorf("secret folder has %d entries", len(ents))
+	}
 	// A refresh keeps the key file; stop removes it with the credentials.
 	if _, _, err := a.RefreshRunning(false); err != nil {
 		t.Fatal(err)
@@ -137,8 +152,8 @@ func TestManagedDockerByokArgsAndKey(t *testing.T) {
 	if err := a.StopAgent("bk"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(keyPath); err == nil {
-		t.Fatal("key file left after stop")
+	if _, err := os.Stat(filepath.Dir(keyPath)); err == nil {
+		t.Fatal("secret folder left after stop")
 	}
 	if _, err := os.Stat(filepath.Join(cred, control.TokenFile)); err == nil {
 		t.Fatal("token file left after stop")
@@ -210,10 +225,11 @@ func TestManagedDockerValidation(t *testing.T) {
 	ag, _ := a.Load()
 	cur, _ := ag.Agent("bk")
 	dir, _ := a.WS.AgentDir(cur.ID)
-	for _, f := range []string{control.TokenFile, agentrun.KeyFile} {
-		if _, err := os.Stat(filepath.Join(dir, "credentials", f)); err == nil {
-			t.Errorf("%s left after a refused start", f)
-		}
+	if _, err := os.Stat(filepath.Join(dir, "credentials", control.TokenFile)); err == nil {
+		t.Error("token left after a refused start")
+	}
+	if _, err := os.Stat(a.secretDir(cur.ID)); err == nil {
+		t.Error("secret folder left after a refused start")
 	}
 	// local agents must not be given an image
 	if _, err := a.CreateAgent(CreateAgentOpts{Name: "l", Kind: model.KindBYOK, Runtime: model.Runtime{Image: "x"}, Managed: &model.ManagedSpec{Provider: "openai", Model: "m"}}); err == nil {
@@ -239,5 +255,156 @@ func TestManagedDockerBinaryErrors(t *testing.T) {
 	a.WS.Config.Runtime.AgentctlBinary = filepath.Join(t.TempDir(), "missing")
 	if _, err := a.StartAgent("bk"); err == nil || !strings.Contains(err.Error(), "runtime.agentctl_binary") {
 		t.Fatalf("missing configured binary: %v", err)
+	}
+}
+
+func TestManagedWorkdirSymlinks(t *testing.T) {
+	a, _, _ := dockerManagedApp(t)
+	local := a.WS.LocalPath()
+	os.MkdirAll(filepath.Join(local, "agents", "ag_other"), 0o700)
+	tmp := t.TempDir()
+	link := func(name, target string) string {
+		p := filepath.Join(tmp, name)
+		if err := os.Symlink(target, p); err != nil {
+			t.Skip("no symlinks")
+		}
+		return p
+	}
+	def := filepath.Join(local, "agents", "ag_me", "work")
+	for name, wd := range map[string]string{
+		"link to .agentctl":      link("l1", local),
+		"link to another agent":  link("l2", filepath.Join(local, "agents", "ag_other")),
+		"inside a linked parent": filepath.Join(link("l3", local), "agents"),
+		"link to the home":       link("l4", os.Getenv("HOME")),
+		"link to the identity":   link("l5", filepath.Dir(os.Getenv("AGENTCTL_IDENTITY_FILE"))),
+		"missing under a link":   filepath.Join(link("l6", local), "new", "deeper"),
+	} {
+		if _, err := checkManagedWorkdir(wd, def, local); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// a folder inside the home folder is fine, and the resolved path is returned
+	real := filepath.Join(tmp, "real")
+	os.MkdirAll(real, 0o700)
+	got, err := checkManagedWorkdir(link("ok", real), def, local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, _ := filepath.EvalSymlinks(real); got != want {
+		t.Fatalf("resolved = %s, want %s", got, want)
+	}
+	// the default folder replaced by a link out of the agent folder
+	os.MkdirAll(filepath.Dir(def), 0o700)
+	if err := os.Symlink(tmp, def); err == nil {
+		if _, err := checkManagedWorkdir(def, def, local); err == nil {
+			t.Error("a default folder linked outside the agent folder was accepted")
+		}
+	}
+}
+
+func TestManagedDockerMountsResolvedWorkdir(t *testing.T) {
+	a, argsFile, _ := dockerManagedApp(t)
+	setKey(t, a, "openai")
+	real := t.TempDir()
+	lnk := filepath.Join(t.TempDir(), "lnk")
+	if err := os.Symlink(real, lnk); err != nil {
+		t.Skip("no symlinks")
+	}
+	if _, err := a.CreateAgent(CreateAgentOpts{Name: "bk", Kind: model.KindBYOK, Runtime: model.Runtime{Type: "docker", Workdir: lnk}, Managed: &model.ManagedSpec{Provider: "openai", Model: "m"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.StartAgent("bk"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.StopAgent("bk") })
+	args, _ := os.ReadFile(argsFile)
+	r, _ := filepath.EvalSymlinks(real)
+	if !strings.Contains(string(args), "\n"+r+":/work:rw\n") || strings.Contains(string(args), lnk) {
+		t.Fatalf("the resolved path must be mounted:\n%s", args)
+	}
+}
+
+func TestStopCleansUpWhenDockerStopFails(t *testing.T) {
+	a, _, _ := dockerManagedApp(t)
+	setKey(t, a, "openai")
+	ag, err := a.CreateAgent(CreateAgentOpts{Name: "bk", Kind: model.KindBYOK, Runtime: model.Runtime{Type: "docker"}, Managed: &model.ManagedSpec{Provider: "openai", Model: "m"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.StartAgent("bk"); err != nil {
+		t.Fatal(err)
+	}
+	// a docker whose stop and rm fail
+	bin := filepath.Join(t.TempDir(), "docker")
+	os.WriteFile(bin, []byte("#!/bin/sh\necho boom >&2\nexit 1\n"), 0o755)
+	t.Setenv("AGENTCTL_DOCKER", bin)
+	dir, _ := a.WS.AgentDir(ag.ID)
+	if err := a.StopAgent("bk"); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("stop error = %v", err)
+	}
+	if _, err := os.Stat(a.secretDir(ag.ID)); err == nil {
+		t.Error("secret folder left after a failed stop")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "credentials")); err == nil {
+		t.Error("credentials left after a failed stop")
+	}
+	st, _ := a.Load()
+	if cur, _ := st.Agent("bk"); cur.Status != model.StatusRunning {
+		t.Errorf("a failed stop must not mark the agent stopped: %s", cur.Status)
+	}
+}
+
+func TestStaleSecretRemovedOnStartAndReported(t *testing.T) {
+	a, _, _ := dockerManagedApp(t)
+	setKey(t, a, "openai")
+	ag, _ := a.CreateAgent(CreateAgentOpts{Name: "bk", Kind: model.KindBYOK, Runtime: model.Runtime{Type: "docker"}, Managed: &model.ManagedSpec{Provider: "openai", Model: "m"}})
+	stale := a.secretDir(ag.ID)
+	os.MkdirAll(stale, 0o700)
+	os.WriteFile(filepath.Join(stale, "old"), []byte("old"), 0o600)
+	st, _ := a.Load()
+	if got := a.StaleSecrets(st); len(got) != 1 || got[0] != ag.ID {
+		t.Fatalf("stale = %v", got)
+	}
+	if _, err := a.StartAgent("bk"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.StopAgent("bk") })
+	if _, err := os.Stat(filepath.Join(stale, "old")); err == nil {
+		t.Error("the leftover survived a start")
+	}
+	st, _ = a.Load()
+	if got := a.StaleSecrets(st); len(got) != 0 {
+		t.Fatalf("a running agent's folder reported stale: %v", got)
+	}
+}
+
+func TestAgentDirSymlinksAreNotFollowedOnStopAndDelete(t *testing.T) {
+	a, _, _ := dockerManagedApp(t)
+	setKey(t, a, "openai")
+	ag, _ := a.CreateAgent(CreateAgentOpts{Name: "bk", Kind: model.KindBYOK, Runtime: model.Runtime{Type: "docker"}, Managed: &model.ManagedSpec{Provider: "openai", Model: "m"}})
+	if _, err := a.StartAgent("bk"); err != nil {
+		t.Fatal(err)
+	}
+	// What a container could plant in its own folder.
+	victim := t.TempDir()
+	os.WriteFile(filepath.Join(victim, "precious"), []byte("x"), 0o600)
+	dir, _ := a.WS.AgentDir(ag.ID)
+	for _, n := range []string{"credentials", "history", "managed.json.bak"} {
+		_ = n
+	}
+	if err := os.Symlink(victim, filepath.Join(dir, "planted")); err != nil {
+		t.Skip("no symlinks")
+	}
+	if err := os.Symlink(victim, filepath.Join(dir, "work", "planted")); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.StopAgent("bk"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DeleteAgent("bk", ModeKeep); err != nil {
+		t.Logf("delete: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(victim, "precious")); err != nil {
+		t.Fatal("stop or delete followed a planted symlink")
 	}
 }

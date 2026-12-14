@@ -319,11 +319,21 @@ func KeyEnv(kind, key string) []string {
 	return nil
 }
 
-// ReadKeyFile reads the key from the file named by AGENTCTL_LLM_KEY_FILE.
+// SecretMount is where the per-start secret folder (nothing but the key file)
+// is mounted in the container.
+const SecretMount = "/run/agentctl-secret"
+
+// ReadKeyFile reads the key from the file named by AGENTCTL_LLM_KEY_FILE and
+// deletes the file at once, so the agent's tools cannot read it later. The
+// key is therefore available once per start: a restarted supervisor must be
+// started again with `agentctl agent start`.
 func ReadKeyFile(path string) (string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("read the provider key file: %w", err)
+		return "", fmt.Errorf("the provider key is not available (it is readable once, at start): restart the agent with `agentctl agent start`: %w", err)
+	}
+	if err := os.Remove(path); err != nil {
+		return "", fmt.Errorf("remove the provider key file after reading it: %w", err)
 	}
 	k := strings.TrimSpace(string(b))
 	if k == "" {

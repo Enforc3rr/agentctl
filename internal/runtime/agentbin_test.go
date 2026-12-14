@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 )
@@ -76,8 +77,11 @@ func TestDynamicExecutableIsNotMounted(t *testing.T) {
 	}
 }
 
+var runtimeArch string
+
 func TestBinarySelection(t *testing.T) {
-	exe := func() (string, error) { return "/usr/bin/agentctl", nil }
+	stat := map[string]string{"amd64": elfFile(t, "amd64"), "arm64": elfFile(t, "arm64")}
+	exe := func() (string, error) { return stat[runtimeArch], nil }
 	good, wrongArch := elfFile(t, "arm64"), elfFile(t, "amd64")
 	notELF := filepath.Join(t.TempDir(), "x")
 	os.WriteFile(notELF, []byte("#!/bin/sh\n"), 0o755)
@@ -91,8 +95,8 @@ func TestBinarySelection(t *testing.T) {
 		wantErr    string
 		fetches    int
 	}{
-		{"linux same arch uses the executable", BinarySelector{HostOS: "linux", HostArch: "amd64", Version: "dev", Executable: exe}, "amd64", "/usr/bin/agentctl", SourceExecutable, "", 0},
-		{"linux dev build still uses the executable", BinarySelector{HostOS: "linux", HostArch: "arm64", Executable: exe}, "arm64", "/usr/bin/agentctl", SourceExecutable, "", 0},
+		{"linux same arch uses the executable", BinarySelector{HostOS: "linux", HostArch: "amd64", Version: "dev", Executable: exe}, "amd64", "@exe", SourceExecutable, "", 0},
+		{"linux dev build still uses the executable", BinarySelector{HostOS: "linux", HostArch: "arm64", Executable: exe}, "arm64", "@exe", SourceExecutable, "", 0},
 		{"override wins over a matching host", BinarySelector{Override: good, HostOS: "linux", HostArch: "arm64", Executable: exe}, "arm64", good, SourceOverride, "", 0},
 		{"override of the wrong arch", BinarySelector{Override: wrongArch, HostOS: "linux", HostArch: "arm64", Executable: exe}, "arm64", "", "", "needs linux/arm64", 0},
 		{"override that is not ELF", BinarySelector{Override: notELF}, "amd64", "", "", "not a Linux executable", 0},
@@ -105,7 +109,11 @@ func TestBinarySelection(t *testing.T) {
 		{"odd architecture", BinarySelector{HostOS: "linux", HostArch: "386", Executable: exe}, "386", "", "", "unsupported container architecture", 0},
 	}
 	for _, c := range cases {
+		runtimeArch = c.sel.HostArch
 		path, src, err := c.sel.Select(c.arch)
+		if c.wantPath == "@exe" {
+			c.wantPath = stat[c.sel.HostArch]
+		}
 		if c.wantErr != "" {
 			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 				t.Errorf("%s: err = %v, want %q", c.name, err, c.wantErr)
@@ -193,5 +201,67 @@ func TestGitHubFetcherRefusals(t *testing.T) {
 	}
 	if _, err := (GitHubFetcher{CacheDir: t.TempDir()}).Fetch("../x", "amd64"); err == nil {
 		t.Error("path in version accepted")
+	}
+}
+
+func TestNotELFIsNotStatic(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x")
+	os.WriteFile(p, []byte("not elf"), 0o755)
+	if isStatic(p) || isStatic(filepath.Join(t.TempDir(), "missing")) {
+		t.Fatal("an unparseable file counted as static")
+	}
+}
+
+func TestCacheIsReverifiedAndTrusted(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("no unix modes")
+	}
+	srv := release(t, "2.0.0", "amd64", elfBytes("amd64"), false)
+	defer srv.Close()
+	cache := filepath.Join(t.TempDir(), "c")
+	f := GitHubFetcher{Base: srv.URL, CacheDir: cache}
+	p, err := f.Fetch("2.0.0", "amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(filepath.Dir(p), "agentctl.sha256")); len(strings.TrimSpace(string(b))) != 64 {
+		t.Fatalf("hash file: %q", b)
+	}
+	// Swap the cached binary for another valid ELF: the stored hash no longer
+	// matches, so it is fetched again instead of mounted.
+	evil := append(elfBytes("amd64"), 'x')
+	os.WriteFile(p, evil, 0o755)
+	if _, err := f.Fetch("2.0.0", "amd64"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(p); bytes.Equal(got, evil) {
+		t.Fatal("a swapped cached binary was kept")
+	}
+	// With the server gone a tampered cache cannot be used at all.
+	os.WriteFile(p, evil, 0o755)
+	srv.Close()
+	if _, err := f.Fetch("2.0.0", "amd64"); err == nil {
+		t.Fatal("tampered cache used offline")
+	}
+	// A group-writable cache folder is refused.
+	os.Chmod(cache, 0o775)
+	if _, err := f.Fetch("2.0.0", "amd64"); err == nil || !strings.Contains(err.Error(), "writable") {
+		t.Fatalf("group-writable cache: %v", err)
+	}
+	if _, err := (GitHubFetcher{}).Fetch("2.0.0", "amd64"); err == nil {
+		t.Fatal("no cache dir accepted")
+	}
+}
+
+func TestRedirectsAreRestricted(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("x")) }))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer srv.Close()
+	_, err := GitHubFetcher{Base: srv.URL, CacheDir: t.TempDir()}.Fetch("1.0.0", "amd64")
+	if err == nil || !strings.Contains(err.Error(), "refusing a redirect") {
+		t.Fatalf("redirect to another host: %v", err)
 	}
 }

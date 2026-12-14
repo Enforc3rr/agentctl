@@ -60,6 +60,9 @@ type ManagedMounts struct {
 	Binary  string // host path of a Linux agentctl for the container's architecture
 	Workdir string // host working folder to mount at ContainerWorkdir; "" when it is inside AgentDir
 	User    string // "uid:gid" to run as; "" for the image's user
+	Secret  string // host folder holding only the provider key file; mounted read-write
+	// ReadOnly makes the root filesystem read-only (tmpfs /tmp).
+	ReadOnly bool
 }
 
 // Runtime is a sandbox backend.
@@ -318,20 +321,35 @@ func dockerRunArgs(s Spec, name, credDir, envFile, goos string) (args []string, 
 	args = []string{"run", "-d", "--name", name,
 		"--label", "agentctl.agent=" + a.ID,
 		"--label", "agentctl.name=" + a.Name,
-		"--restart", "unless-stopped",
+	}
+	if s.Managed == nil {
+		args = append(args, "--restart", "unless-stopped")
+	} else {
+		// No restart: the provider key can be read only once per start.
+		args = append(args, "--restart", "no")
 	}
 	if m := s.Managed; m != nil {
 		cdir := ContainerAgentDir(a.ID)
 		if m.User != "" {
 			args = append(args, "--user", m.User)
 		}
-		args = append(args, "--security-opt", "no-new-privileges")
+		args = append(args, "--security-opt", "no-new-privileges", "--cap-drop", "ALL", "--pids-limit", "512")
+		if m.ReadOnly {
+			args = append(args, "--read-only", "--tmpfs", "/tmp")
+		}
 		for _, mt := range [][3]string{
 			{s.AgentDir, cdir, "rw"},
 			{credDir, cdir + "/credentials", "ro"}, // keep the rw agent mount from exposing credentials for writing
 			{m.Binary, ContainerBinary, "ro"},
 		} {
 			a, err := mountArg(mt[0], mt[1], mt[2])
+			if err != nil {
+				return nil, "", err
+			}
+			args = append(args, a...)
+		}
+		if m.Secret != "" {
+			a, err := mountArg(m.Secret, "/run/agentctl-secret", "rw")
 			if err != nil {
 				return nil, "", err
 			}
@@ -367,7 +385,10 @@ func dockerRunArgs(s Spec, name, credDir, envFile, goos string) (args []string, 
 		}
 		buf.WriteString(kv + "\n")
 	}
-	args = append(args, "--env-file", envFile, a.Runtime.Image)
+	if a.Runtime.Image == "" || strings.HasPrefix(a.Runtime.Image, "-") || strings.ContainsAny(a.Runtime.Image, " \t\r\n") {
+		return nil, "", fmt.Errorf("image %q is not a valid image name", a.Runtime.Image)
+	}
+	args = append(args, "--env-file", envFile, "--", a.Runtime.Image)
 	args = append(args, a.Runtime.Command...)
 	return args, buf.String(), nil
 }
@@ -385,13 +406,15 @@ func (d Docker) Stop(a *model.Agent) error {
 		return nil
 	}
 	// A graceful stop first, so a managed agent's supervisor handles SIGTERM.
+	// The removal is tried even when the stop failed.
+	var errs []error
 	if _, err := d.run("stop", "-t", strconv.Itoa(StopTimeout), a.Runtime.Handle); err != nil && !noSuch(err) {
-		return err
+		errs = append(errs, err)
 	}
 	if _, err := d.run("rm", "-f", a.Runtime.Handle); err != nil && !noSuch(err) {
-		return err
+		errs = append(errs, err)
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // ImageArch is the CPU architecture (amd64, arm64) of an image, falling back

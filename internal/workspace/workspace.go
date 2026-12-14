@@ -48,6 +48,9 @@ type RuntimeConfig struct {
 	// AgentctlBinary is a Linux agentctl for managed agents in docker
 	// (otherwise this binary or a cached release is used).
 	AgentctlBinary string `yaml:"agentctl_binary,omitempty" json:"agentctl_binary,omitempty"`
+	// ReadOnlyRoot sets --read-only for managed containers (default: byok yes,
+	// claude-code and codex no).
+	ReadOnlyRoot *bool `yaml:"read_only_root,omitempty" json:"read_only_root,omitempty"`
 }
 
 // ClockInConfig holds clock-in (heartbeat) settings.

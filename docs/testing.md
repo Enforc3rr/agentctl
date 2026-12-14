@@ -68,7 +68,7 @@ make e2e           # builds bin/agentctl and bin/fakecloud, then runs test/e2e.s
 8. non-interactive safety (commands that would prompt fail cleanly without a terminal)
 9. TUI (rendered in a pseudo-terminal)
 10. network listener: a docker agent over TLS (skips when containers cannot reach the host)
-11. a managed byok agent in Docker: chat through the TLS listener against `test/fakellm`, which runs inside the container (the image's entrypoint starts it on `127.0.0.1`, so the "https except loopback" base-URL rule is untouched); also checks the key is absent from `docker inspect` and the env, the mounts, rotation and cleanup (skips the same way)
+11. a managed byok agent in Docker: chat through the TLS listener against `test/fakellm`, which runs inside the container (the image's entrypoint starts it on `127.0.0.1`, so the "https except loopback" base-URL rule is untouched); also checks the key is absent from `docker inspect`, the env and the mounts (the secret file is deleted once read), that only the three allowed host paths plus the secret folder are mounted, rotation and cleanup (skips the same way)
 
 Options:
 

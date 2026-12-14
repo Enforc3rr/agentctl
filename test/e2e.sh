@@ -897,15 +897,22 @@ WRAP
 	# The key is only in a file in the credentials mount, never in docker's view of the container.
 	hasnt "$(docker inspect "$cid")" "$key" "docker inspect does not show the provider key"
 	hasnt "$(docker exec "$cid" env)" "$key" "the container env does not hold the provider key"
-	has "$(docker exec "$cid" cat /run/agentctl/llm-key)" "$key" "the key file is in the credentials mount"
-	has "$(docker exec "$cid" sh -c 'ls /run/agentctl; ls /agentctl/agents/*')" "llm-key" "agent folder is mounted"
+	# The supervisor reads the key file once and deletes it, so the agent's tools find nothing.
+	[ -z "$(docker exec "$cid" ls /run/agentctl-secret)" ] || fail "the key file is still in the secret mount"
+	ok "the key file was deleted after the supervisor read it"
+	hasnt "$(docker exec "$cid" sh -c 'ls /run/agentctl; ls /agentctl/agents/*')" "llm-key" "the key is not in the credentials or the agent folder"
+	has "$(docker exec "$cid" sh -c 'ls /agentctl/agents/*')" "managed.json" "agent folder is mounted"
+	has "$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.PidsLimit}}' "$cid")" "no true 512" "no restart policy, read-only root, pids limit"
 	# Mounts: only the agent folder, credentials and the binary.
+	local agid
+	agid=$(docker inspect --format '{{index .Config.Labels "agentctl.agent"}}' "$cid")
 	for m in $(docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}' "$cid"); do
 		case "$m" in
-		"$WS" | "$WS/.agentctl" | "$WS/state.age" | "$WS/agentctl.yaml" | "$HOME" | "$AGENTCTL_IDENTITY_FILE" | "$WORK") fail "container mounts $m" ;;
+		"$WS/.agentctl/agents/$agid" | "$WS/.agentctl/agents/$agid/credentials" | "$WS/.agentctl/secrets/$agid" | "$WORK/agentctl-linux-$arch") ;;
+		*) fail "container mounts $m, which is not one of the allowed paths" ;;
 		esac
 	done
-	ok "only the agent folder, its credentials and the binary are mounted"
+	ok "only the agent folder, its credentials, its secret folder and the binary are mounted"
 	if ! docker exec "$cid" sh -c "nc -z -w 3 host.docker.internal $port" >/dev/null 2>&1; then
 		echo "    SKIP: the container cannot reach the host on port $port (set AGENTCTL_E2E_HOSTNET=1 here; CI reaches it)"
 		ac agent stop e2e-dk >/dev/null
@@ -923,8 +930,8 @@ WRAP
 	ac agent stop e2e-dk >/dev/null
 	[ -z "$(docker ps -aq --filter label=agentctl.name=e2e-dk)" ] || fail "container left behind after stop"
 	ok "stop removed the container"
-	[ -z "$(find "$WS/.agentctl" -name llm-key 2>/dev/null)" ] || fail "key file left after stop"
-	ok "stop removed the key file"
+	[ -z "$(find "$WS/.agentctl" -name llm-key 2>/dev/null)" ] && [ ! -d "$WS/.agentctl/secrets/$agid" ] || fail "key file or secret folder left after stop"
+	ok "stop removed the secret folder"
 	ac agent delete e2e-dk --delete-resources -y >/dev/null
 	kill "$spid" 2>/dev/null || true
 	trap - EXIT

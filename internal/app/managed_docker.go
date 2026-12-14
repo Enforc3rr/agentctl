@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 
 	"github.com/Enforc3rr/agentctl/internal/agentrun"
 	"github.com/Enforc3rr/agentctl/internal/control"
@@ -66,7 +67,7 @@ func (a *App) agentBinary(d runtime.Docker, image string) (path, source string, 
 func (a *App) binarySelector() runtime.BinarySelector {
 	f := a.Fetcher
 	if f == nil {
-		f = runtime.GitHubFetcher{CacheDir: userCacheDir()}
+		f = runtime.GitHubFetcher{CacheDir: downloadCacheDir()}
 	}
 	over := a.AgentctlBinary
 	if over == "" {
@@ -90,25 +91,111 @@ func (a *App) BinaryInfo() string {
 	return "cached release " + sel.Version + " (downloaded and verified on first use)"
 }
 
+// fallbackUID is the non-root user containers run as when the operator is
+// root and the working folder is root's too.
+const fallbackUID = 65532
+
 // containerUser is the uid:gid containers run as, on Linux only, so files in
-// the working folder stay owned by the operator. Elsewhere Docker Desktop maps
-// ownership and the image's user is used.
-func containerUser() string {
+// the working folder stay owned by the operator. A root operator never gets a
+// root container: the owner of the working folder is used, or 65532. Elsewhere
+// Docker Desktop maps ownership and the image's user is used.
+func containerUser(workdir string) (user string, uid, gid int) {
 	if goruntime.GOOS != "linux" {
-		return ""
+		return "", -1, -1
 	}
-	return fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
+	uid, gid = os.Getuid(), os.Getgid()
+	if uid == 0 {
+		uid, gid = fallbackUID, fallbackUID
+		if u, g, ok := fileOwner(workdir); ok && u != 0 {
+			uid, gid = u, g
+		}
+	}
+	return fmt.Sprintf("%d:%d", uid, gid), uid, gid
 }
 
-// writeKeyFile puts the provider key in the credentials folder (0600) for the
-// supervisor in the container to read.
-func writeKeyFile(credDir, key string) error {
-	return control.WriteFileAtomic(filepath.Join(credDir, agentrun.KeyFile), []byte(key+"\n"), 0o600)
+// secretDir is the per-start folder that holds only the provider key. It is
+// outside the agent folder, which the container mounts read-write.
+func (a *App) secretDir(agentID string) string { return a.WS.LocalPath("secrets", agentID) }
+
+// writeSecret makes a fresh private folder with the key (0600) in it, owned by
+// the container user when that is not the operator.
+func (a *App) writeSecret(agentID, key string, uid, gid int) (string, error) {
+	dir := a.secretDir(agentID)
+	if err := os.RemoveAll(dir); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	f := filepath.Join(dir, agentrun.KeyFile)
+	if err := control.WriteFileAtomic(f, []byte(key+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	if uid >= 0 && uid != os.Getuid() {
+		for _, p := range []string{dir, f} {
+			if err := os.Lchown(p, uid, gid); err != nil {
+				return "", fmt.Errorf("give the secret folder to the container user: %w", err)
+			}
+		}
+	}
+	return dir, nil
+}
+
+// removeSecret deletes the agent's secret folder (RemoveAll does not follow links).
+func (a *App) removeSecret(agentID string) { _ = os.RemoveAll(a.secretDir(agentID)) }
+
+// StaleSecrets lists agents whose secret folder is left over: the agent is not
+// running (a crash or reboot skipped the cleanup of `agent stop`).
+func (a *App) StaleSecrets(st *model.State) []string {
+	ents, err := os.ReadDir(a.WS.LocalPath("secrets"))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range ents {
+		if ag, err := st.Agent(e.Name()); err != nil || ag.Status != model.StatusRunning {
+			out = append(out, e.Name())
+		}
+	}
+	return out
 }
 
 // startCleanup undoes what a failed start left: the token and the key file.
 func (a *App) startCleanup(agentID, agentDir string) {
 	a.revokeControl(agentID)
 	_ = os.Remove(filepath.Join(agentDir, "credentials", control.TokenFile))
-	_ = os.Remove(filepath.Join(agentDir, "credentials", agentrun.KeyFile))
+	a.removeSecret(agentID)
+}
+
+// checkImageName refuses an image that docker could read as an option or that
+// holds whitespace or control characters.
+func checkImageName(img string) error {
+	if img == "" || strings.HasPrefix(img, "-") || strings.ContainsAny(img, " \t\r\n\x00") {
+		return fmt.Errorf("image %q is not a valid image name", img)
+	}
+	return nil
+}
+
+// readOnlyRoot is whether a managed container gets a read-only root
+// filesystem: runtime.read_only_root, else on for byok and off for the npm
+// CLIs, which write outside the folders agentctl mounts.
+func (a *App) readOnlyRoot(kind string) bool {
+	if v := a.WS.Config.Runtime.ReadOnlyRoot; v != nil {
+		return *v
+	}
+	return kind == model.KindBYOK
+}
+
+// downloadCacheDir is the user's cache folder for downloaded binaries:
+// AGENTCTL_CACHE_DIR or the OS user cache folder, never a shared temp folder
+// (empty when there is none, which makes a download fail with a clear error).
+func downloadCacheDir() string {
+	if d := os.Getenv("AGENTCTL_CACHE_DIR"); d != "" {
+		return d
+	}
+	d, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(d, "agentctl")
 }

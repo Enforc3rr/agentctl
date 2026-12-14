@@ -107,7 +107,10 @@ func agentRunCmd() *cobra.Command {
 			_ = os.Unsetenv("AGENTCTL_LLM_API_KEY")
 			env := agentrun.ChildEnv(os.Environ())
 			if kf := os.Getenv(agentrun.KeyFileEnv); kf != "" {
-				// In a container the key is a file in the credentials mount.
+				// In a container the key is a file in a private mount, read once and deleted.
+				if err := agentrun.HardenProcess(); err != nil {
+					log.Printf("warning: could not make the supervisor non-dumpable: %v", err)
+				}
 				if apiKey, err = agentrun.ReadKeyFile(kf); err != nil {
 					return err
 				}
@@ -469,6 +472,9 @@ func checkManagedTools(a *app.App, st *model.State) []checkResult {
 			r.Message = fmt.Sprintf("%d managed agent(s); agentctl in the container: %s", nDocker, src)
 		}
 		out = append(out, r)
+	}
+	if stale := a.StaleSecrets(st); len(stale) > 0 {
+		out = append(out, checkResult{Check: "managed secrets", Status: docWarn, Message: fmt.Sprintf("leftover provider-key folder(s) for %s (a crash or reboot skipped the cleanup)", strings.Join(stale, ", ")), Hint: "run `agentctl agent stop NAME` or `agentctl agent start NAME`; either removes it"})
 	}
 	for _, bin := range []string{"claude", "codex"} {
 		if p, err := exec.LookPath(bin); err == nil {
