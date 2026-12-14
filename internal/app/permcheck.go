@@ -206,3 +206,30 @@ func (u UnknownPermission) Describe() string {
 	}
 	return fmt.Sprintf("unknown permission %q (did you mean %s?)", u.ID, strings.Join(u.Suggestions, ", "))
 }
+
+// CheckAddedPermissions checks the ids that adding them to a role would add
+// against the module's catalogue, like `role add`. Modules whose roles cannot
+// be edited permission by permission are left to EditRolePermissions to refuse.
+func (a *App) CheckAddedPermissions(roleName string, ids []string) ([]UnknownPermission, error) {
+	st, err := a.Load()
+	if err != nil {
+		return nil, err
+	}
+	r, err := st.Role(roleName)
+	if err != nil {
+		return nil, err
+	}
+	m, err := a.Module(r.Module)
+	if err != nil {
+		return nil, err
+	}
+	ed, ok := module.AsPermissionEditor(m)
+	if !ok {
+		return nil, nil
+	}
+	next, err := ed.AddPermissions(r.Spec, ids)
+	if err != nil {
+		return nil, err
+	}
+	return a.CheckNewPermissions(r.Module, r.Spec, next)
+}

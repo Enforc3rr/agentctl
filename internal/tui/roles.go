@@ -49,12 +49,14 @@ func (m *Model) rolesKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.newWhoForm()
 	case "r":
 		return m, loadCmd(m.app)
+	default:
+		m.rolesExtraKey(k.String())
 	}
 	return m, nil
 }
 
 func (m *Model) rolesView() (string, string) {
-	foot := hints("↑/↓", "move", "enter", "spec", "w", "who has…", "n", "new role", "esc", "back")
+	foot := hints("↑/↓", "move", "enter", "spec", "w", "who has…", "n", "new role", "e", "edit perms", "d", "delete", "b", "bind", "esc", "back")
 	if m.st == nil {
 		return "loading…", foot
 	}
@@ -151,6 +153,7 @@ func init() {
 			{"Roles", "n", "new role: pick a module, fill the form (permissions are checked against the catalogue)"},
 			{"Roles", "enter", "show the spec and bound agents"},
 			{"Roles", "w", "who has a permission: roles and agents that hold it"},
+			{"Roles", "e / d / b", "edit permissions (add, remove) / delete (confirm) / bind to an agent"},
 		},
 		MsgFn: func(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 			var cmd tea.Cmd
@@ -159,6 +162,13 @@ func init() {
 				_, cmd = m.onRoleModules(msg)
 			case roleCheckMsg:
 				_, cmd = m.onRoleCheck(msg)
+			case roleEditMsg:
+				cmd = m.onRoleEdit(msg)
+			case formDoneMsg:
+				if msg.id != scrRoles {
+					return nil, false
+				}
+				cmd = m.onFormDone(msg)
 			case roleCreatedMsg:
 				_, cmd = m.onRoleCreated(msg)
 			default:
