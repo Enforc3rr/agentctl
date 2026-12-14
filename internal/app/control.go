@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -65,7 +66,13 @@ func (a *App) ServeLock() (func(), error) {
 	if !ok {
 		return nil, errors.New("another `agentctl serve` is already running for this workspace")
 	}
-	return unlock, nil
+	// The pid is for status displays only; the lock is the truth.
+	pidFile := a.WS.LocalPath(servePIDFile)
+	_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	return func() {
+		_ = os.Remove(pidFile)
+		unlock()
+	}, nil
 }
 
 // revokeControl removes an agent's token and heartbeat. Failures are

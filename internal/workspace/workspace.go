@@ -89,6 +89,31 @@ func (w *Workspace) LiveClockIn() ClockInConfig {
 	return w.Config.ClockIn
 }
 
+// TUIConfig holds settings of the terminal UI.
+type TUIConfig struct {
+	// Serve is the policy for the control server while the TUI is open:
+	// auto (start it in the TUI process when none runs, ask on quit if agents
+	// run), off (never start it), background (start it, and on quit hand it
+	// to a detached `agentctl serve` without asking when agents run).
+	Serve string `yaml:"serve,omitempty" json:"serve,omitempty"`
+}
+
+// TUI serve policies.
+const (
+	ServeAuto       = "auto"
+	ServeOff        = "off"
+	ServeBackground = "background"
+)
+
+// ServePolicy is tui.serve with the default (auto) applied.
+func (c TUIConfig) ServePolicy() string {
+	switch c.Serve {
+	case ServeOff, ServeBackground:
+		return c.Serve
+	}
+	return ServeAuto
+}
+
 // ControlConfig holds the opt-in network listener of `agentctl serve`.
 //
 // It is a per-machine decision, so it lives in .agentctl/control.json (never
@@ -168,6 +193,7 @@ type Config struct {
 	Runtime    RuntimeConfig             `yaml:"runtime,omitempty" json:"runtime"`
 	ClockIn    ClockInConfig             `yaml:"clock_in,omitempty" json:"clock_in"`
 	Control    ControlConfig             `yaml:"control,omitempty" json:"control"`
+	TUI        TUIConfig                 `yaml:"tui,omitempty" json:"tui"`
 	Modules    map[string]map[string]any `yaml:"modules,omitempty" json:"modules"`
 }
 

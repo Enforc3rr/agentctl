@@ -48,7 +48,8 @@ type App struct {
 	ContainerUser string
 	Fetcher       runtime.Fetcher
 
-	silenceRetry time.Time // CheckSilence does nothing before this
+	silenceRetry time.Time     // CheckSilence does nothing before this
+	builtin      *BuiltinServe // the in-process serve, if the TUI started one
 
 	mu      sync.Mutex
 	plugins map[string]pluginEntry // trusted plugins by path, so their info is asked once

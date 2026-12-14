@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -19,6 +18,7 @@ import (
 
 func serveCmd() *cobra.Command {
 	var listen, certFile, keyFile, caFile string
+	var waitLock time.Duration
 	var tlsHosts []string
 	c := &cobra.Command{
 		Use:   "serve",
@@ -58,6 +58,9 @@ See docs/remote-agents.md.`,
 			srv.Lock = a.ServeLock
 			srv.JoinCheck = a.JoinCheck
 			srv.JoinAudit = a.RecordJoin
+			if waitLock > 0 {
+				srv.Lock = a.ServeLockWait(waitLock)
+			}
 			if a.WS.IgnoredControl() {
 				fmt.Fprintln(cmd.ErrOrStderr(), "warning: agentctl.yaml has a `control` section; it is ignored because opening a port is a per-machine decision. Use `agentctl config set control.listen ADDR` or `serve --listen` on this machine.")
 			}
@@ -72,7 +75,7 @@ See docs/remote-agents.md.`,
 			var banner string
 			if addr != "" {
 				var tl net.Listener
-				if tl, banner, err = networkListener(a, addr, certFile, keyFile, caFile, tlsHosts); err != nil {
+				if tl, banner, err = app.NetworkListener(a, addr, certFile, keyFile, caFile, tlsHosts); err != nil {
 					return err
 				}
 				srv.Remote = tl
@@ -135,50 +138,10 @@ See docs/remote-agents.md.`,
 	c.Flags().StringVar(&certFile, "tls-cert", "", "use this certificate (PEM) instead of the generated one; needs --tls-key and --tls-ca")
 	c.Flags().StringVar(&keyFile, "tls-key", "", "private key for --tls-cert")
 	c.Flags().StringVar(&caFile, "tls-ca", "", "the CA certificate (PEM) that signed --tls-cert; clients and docker agents pin it")
+	c.Flags().DurationVar(&waitLock, "wait-lock", 0, "wait up to this long for another serve to release the lock (used when the TUI hands its built-in serve over)")
+	_ = c.Flags().MarkHidden("wait-lock")
 	c.AddCommand(serveCACmd())
 	return c
-}
-
-// networkListener opens the TLS listener on addr and returns a one-line
-// description. Without --tls-cert it creates (or renews) the CA and server
-// certificate first, so a problem shows before serve starts.
-func networkListener(a *app.App, addr, certFile, keyFile, caFile string, hosts []string) (net.Listener, string, error) {
-	if err := control.CheckListenAddr(addr); err != nil {
-		return nil, "", fmt.Errorf("--listen: %w", err)
-	}
-	var get func() (*tls.Certificate, error)
-	var desc string
-	switch {
-	case certFile != "" || keyFile != "" || caFile != "":
-		if certFile == "" || keyFile == "" || caFile == "" {
-			return nil, "", errors.New("--tls-cert, --tls-key and --tls-ca go together (clients and docker agents pin the CA that signed the certificate)")
-		}
-		g, caPEM, err := control.StaticCertificate(certFile, keyFile, caFile)
-		if err != nil {
-			return nil, "", err
-		}
-		cas, _ := control.ParseCerts(caPEM)
-		get, desc = g, "your certificate "+certFile+" (not renewed by agentctl), CA sha256:"+control.Fingerprint(cas[0])
-	default:
-		cs := a.CertStore(hosts...)
-		if _, err := cs.Certificate(); err != nil {
-			return nil, "", fmt.Errorf("could not prepare the TLS certificate: %w", err)
-		}
-		info, err := cs.Info()
-		if err != nil {
-			return nil, "", err
-		}
-		get, desc = cs.Certificate, "CA sha256:"+info.Fingerprint+" (print it with `agentctl serve ca`)"
-	}
-	tl, err := tls.Listen("tcp", addr, control.ServerConfig(get))
-	if err != nil {
-		return nil, "", err
-	}
-	line := "agentctl serve: listening on tls://" + tl.Addr().String() + " (TLS 1.3, agent requests only), " + desc
-	if control.Unspecified(addr) {
-		line += "\nwarning: " + addr + " listens on every network interface. Restrict who can reach this port with a firewall (docs/remote-agents.md), or bind one address, e.g. the docker bridge address."
-	}
-	return tl, line, nil
 }
 
 func serveCACmd() *cobra.Command {
