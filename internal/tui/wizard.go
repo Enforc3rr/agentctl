@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -232,6 +233,7 @@ func (m *Model) wizardForm(dir string) {
 	img.in.SetValue("alpine:3")
 	f.submit = func() tea.Cmd {
 		o := app.NewWorkspaceOpts{Dir: f.value(0), Name: f.value(1), Member: f.value(2), Runtime: f.value(3), Image: f.value(4)}
+		o.Dir = expandHome(o.Dir)
 		if abs, err := filepath.Abs(o.Dir); err == nil {
 			o.Dir = abs
 		}
@@ -441,6 +443,11 @@ func (m *Model) ctx() context.Context {
 func (m *Model) adopt(a *app.App, next screen) tea.Cmd {
 	m.app = a
 	hookWarnings(a)
+	if m.serveAuto { // the log goes to the workspace now that it exists
+		if os.MkdirAll(a.WS.LocalPath(), 0o700) == nil {
+			m.logRestore = append(m.logRestore, quietStderr(a.WS.LocalPath("tui.log")))
+		}
+	}
 	m.setup = false
 	m.st, m.loadErr = nil, nil
 	cmds := []tea.Cmd{m.open(next), loadCmd(a), tickCmd()}
@@ -448,4 +455,14 @@ func (m *Model) adopt(a *app.App, next screen) tea.Cmd {
 		cmds = append(cmds, serveStartCmd(a))
 	}
 	return tea.Batch(cmds...)
+}
+
+// expandHome turns a leading ~ into the home folder.
+func expandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "~"+string(filepath.Separator)) {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[1:])
+		}
+	}
+	return p
 }

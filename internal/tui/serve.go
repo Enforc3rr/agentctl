@@ -1,10 +1,11 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
-	"log"
 	"os"
 
+	"filippo.io/age"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
@@ -30,7 +31,8 @@ type warnMsg string
 var tuiLogf = func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) }
 
 // serveStartCmd starts the built-in serve unless the policy is off or one
-// already runs.
+// already runs. A workspace this identity cannot read starts nothing (the
+// not-a-member screen explains).
 func serveStartCmd(a *app.App) tea.Cmd {
 	return func() tea.Msg {
 		if a.WS.Config.TUI.ServePolicy() == workspace.ServeOff {
@@ -40,15 +42,24 @@ func serveStartCmd(a *app.App) tea.Cmd {
 			return serveMsg{st: st}
 		}
 		_, err := a.StartBuiltinServe(tuiLogf)
+		var nim *age.NoIdentityMatchError
+		if errors.As(err, &nim) {
+			err = nil
+		}
 		return serveMsg{st: a.ServeState(), err: err}
 	}
 }
 
-// serveStatusCmd refreshes the status line; it does nothing unless the
+// serveStatusCmd refreshes the status line every few seconds and, when no
+// serve runs any more (the TUI that had it quit, or it crashed), starts the
+// built-in one again under the same policy. It does nothing unless the
 // program manages serve (Run sets serveAuto).
-func serveStatusCmd(a *app.App, auto bool) tea.Cmd {
+func serveStatusCmd(a *app.App, auto, canStart bool) tea.Cmd {
 	if !auto {
 		return nil
+	}
+	if canStart && a.WS.Config.TUI.ServePolicy() != workspace.ServeOff && a.ServeState().Mode == "off" {
+		return serveStartCmd(a)
 	}
 	return func() tea.Msg { return serveMsg{st: a.ServeState()} }
 }
@@ -88,10 +99,10 @@ func (m *Model) runningAgents() int {
 
 const quitTitle = "Agents are still running"
 
-// quit leaves the TUI. With a built-in serve and running agents it asks
+// quit leaves the TUI. With a built-in serve and running agents, q asks
 // whether to stop serve or keep it running in the background (the policy
-// background keeps it without asking). Ctrl+c while that question is open
-// quits and stops it.
+// background keeps it without asking). force (ctrl+c) never asks: it quits and
+// stops serve, or hands it over under the background policy.
 func (m *Model) quit(force bool) (tea.Model, tea.Cmd) {
 	if m.app == nil || !m.app.HasBuiltinServe() {
 		return m, tea.Quit
@@ -105,6 +116,9 @@ func (m *Model) quit(force bool) (tea.Model, tea.Cmd) {
 	}
 	if m.app.WS.Config.TUI.ServePolicy() == workspace.ServeBackground {
 		m.handover = true
+		return m, tea.Quit
+	}
+	if force { // ctrl+c: quit now, without the question; serve stops
 		return m, tea.Quit
 	}
 	m.form, m.help = nil, false
@@ -156,22 +170,36 @@ func Run(a *app.App) error { return runModel(New(a)) }
 // (or no identity for it), so it shows the welcome wizard.
 func RunSetup(info app.SetupInfo) error { return runModel(NewSetup(info)) }
 
-func runModel(m *Model) error {
+func runModel(m *Model) (err error) {
 	m.serveAuto = true
 	path := os.DevNull
 	if m.app != nil {
-		if err := os.MkdirAll(m.app.WS.LocalPath(), 0o700); err == nil {
+		if e := os.MkdirAll(m.app.WS.LocalPath(), 0o700); e == nil {
 			path = m.app.WS.LocalPath("tui.log")
 		}
 	}
-	restore := quietStderr(path)
+	m.logRestore = append(m.logRestore, quietStderr(path))
+	// Deferred, so they also run if the program panics: restore the
+	// terminal's stderr and do not leave an orphaned server behind.
+	defer func() {
+		sink = nil
+		for i := len(m.logRestore) - 1; i >= 0; i-- {
+			m.logRestore[i]()
+		}
+		if m.app != nil && m.app.HasBuiltinServe() && !m.handover {
+			m.app.StopBuiltinServe()
+		}
+	}()
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	sink = func(s string) { p.Send(warnMsg(s)) }
 	hookWarnings(m.app)
 	final, err := p.Run()
-	sink = nil
-	restore()
 	if fm, ok := final.(*Model); ok {
+		// Restore stderr first so the messages below reach the terminal.
+		for i := len(fm.logRestore) - 1; i >= 0; i-- {
+			fm.logRestore[i]()
+		}
+		fm.logRestore = nil
 		finishServe(fm)
 	}
 	return err
@@ -189,9 +217,9 @@ func hookWarnings(a *app.App) {
 	a.Notice = s
 }
 
-// quietStderr sends os.Stderr and the log package to a file while the TUI
-// owns the terminal: a stray write would corrupt the screen. It returns the
-// function that undoes it.
+// quietStderr sends fd 2 (so os.Stderr, the log package, Go runtime panics and
+// child processes) to a file while the TUI owns the terminal: a stray write
+// would corrupt the screen. It returns the function that undoes it.
 func quietStderr(path string) func() {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -200,12 +228,13 @@ func quietStderr(path string) func() {
 			return func() {}
 		}
 	}
-	old := os.Stderr
-	os.Stderr = f
-	log.SetOutput(f)
+	undo, err := redirectStderr(f)
+	if err != nil {
+		f.Close()
+		return func() {}
+	}
 	return func() {
-		os.Stderr = old
-		log.SetOutput(old)
+		undo()
 		f.Close()
 	}
 }

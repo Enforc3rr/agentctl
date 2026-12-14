@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/control"
@@ -59,6 +60,8 @@ type Model struct {
 	serveKnow bool
 	serveErr  string
 	handover  bool // on exit, keep serve running in the background
+	// logRestore undoes the stderr redirects, newest last.
+	logRestore []func()
 
 	detail detailState
 	chat   chatState
@@ -137,7 +140,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.app == nil {
 			return m, tickCmd()
 		}
-		return m, tea.Batch(loadCmd(m.app), tickCmd(), serveStatusCmd(m.app, m.serveAuto))
+		return m, tea.Batch(loadCmd(m.app), tickCmd(), serveStatusCmd(m.app, m.serveAuto, m.screen != scrNotMember))
 	case warnMsg:
 		m.setFlash(false, "%s", string(msg))
 		return m, nil
@@ -276,7 +279,13 @@ func (m *Model) View() string {
 		head = titleStyle.Render("agentctl") + dimStyle.Render("  · ") + m.crumbStyle().Render(crumb)
 	}
 	if m.serveKnow && m.app != nil {
-		head += dimStyle.Render(" · ") + m.serveLine()
+		// The serve status stays visible on narrow terminals: the rest is cut first.
+		right := dimStyle.Render(" · ") + m.serveLine()
+		room := m.width - lipgloss.Width(right)
+		if room < 10 {
+			room = 10
+		}
+		head = trunc(head, room) + right
 	}
 	b.WriteString(trunc(head, m.width) + "\n")
 	switch {

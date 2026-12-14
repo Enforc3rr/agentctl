@@ -89,7 +89,7 @@ func TestRegistryStateOf(t *testing.T) {
 // The help view must keep the text it had before the registry.
 func TestHelpViewUnchanged(t *testing.T) {
 	want := []string{
-		"Agents", "↑/↓ j/k", "enter", "s / x", "n", "d", "/", "r", "R", "c", "a",
+		"Agents", "↑/↓ j/k", "enter", "s / x", "e", "n", "d", "/", "r", "R", "c", "a",
 		"Roles", "n", "enter", "w",
 		"Catalogue", "enter",
 		"Agent", "tab ←/→", "c", "b", "u", "esc",

@@ -68,7 +68,8 @@ func (a *App) ServeLock() (func(), error) {
 	}
 	// The pid is for status displays only; the lock is the truth.
 	pidFile := a.WS.LocalPath(servePIDFile)
-	_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	// pid and start time, so a reused pid is not taken for the server.
+	_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())+" "+procStart(os.Getpid())+"\n"), 0o600)
 	return func() {
 		_ = os.Remove(pidFile)
 		unlock()

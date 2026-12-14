@@ -51,8 +51,70 @@ func TestBuiltinServeStartsWithTheTUI(t *testing.T) {
 	wantIn(t, m.View(), "serve: built-in")
 	// The status line follows reality.
 	a.StopBuiltinServe()
-	drain(t, m, serveStatusCmd(a, true))
+	drain(t, m, serveStatusCmd(a, true, false)) // nothing may start here
 	wantIn(t, m.View(), "serve: off")
+	if a.HasBuiltinServe() {
+		t.Fatal("status check started serve although starting was not allowed")
+	}
+}
+
+// A second TUI shows "running" while the first has serve; when the first
+// quits, the next status check starts the built-in one.
+func TestSecondTUITakesOverServe(t *testing.T) {
+	a := serveApp(t)
+	first := serveModel(t, a)
+	_ = first
+	b := &app.App{WS: a.WS, Ctx: context.Background()}
+	t.Cleanup(b.StopBuiltinServe)
+	m := serveModel(t, b)
+	wantIn(t, m.View(), "serve: running (pid ")
+	a.StopBuiltinServe() // the first TUI quits
+	drain(t, m, serveStatusCmd(b, true, true))
+	if !b.HasBuiltinServe() {
+		t.Fatal("the second TUI did not take over serve")
+	}
+	wantIn(t, m.View(), "serve: built-in")
+}
+
+func TestNoServeInNotMemberWorkspace(t *testing.T) {
+	env := freshEnv(t)
+	t.Setenv("AGENTCTL_IDENTITY_FILE", filepath.Join(env, "mate.txt"))
+	ws, err := workspace.Init(filepath.Join(env, "ws"), "shared", "mate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTCTL_IDENTITY_FILE", filepath.Join(env, "me.txt"))
+	if _, _, err := workspace.EnsureIdentity(); err != nil {
+		t.Fatal(err)
+	}
+	a, err := app.OpenAt(context.Background(), ws.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.StopBuiltinServe)
+	m := start(t, a)
+	m.serveAuto = true
+	drain(t, m, serveStartCmd(a))
+	if a.HasBuiltinServe() {
+		t.Fatal("serve started in a workspace this identity cannot read")
+	}
+	if m.serveErr != "" {
+		t.Fatalf("serveErr = %q", m.serveErr)
+	}
+	drain(t, m, serveStatusCmd(a, true, m.screen != scrNotMember))
+	if a.HasBuiltinServe() {
+		t.Fatal("status check started serve in a not-a-member workspace")
+	}
+}
+
+func TestServeStatusStaysOnNarrowTerminal(t *testing.T) {
+	a := serveApp(t)
+	m := serveModel(t, a)
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 20})
+	first := strings.Split(m.View(), "\n")[0]
+	if !strings.Contains(first, "serve: built-in") {
+		t.Fatalf("header = %q", first)
+	}
 }
 
 func TestServeOffPolicy(t *testing.T) {
@@ -67,12 +129,11 @@ func TestServeOffPolicy(t *testing.T) {
 
 func TestServeRunningElsewhereIsNotStartedTwice(t *testing.T) {
 	a := serveApp(t)
-	unlock, err := a.ServeLock() // another serve process holds the lock
-	if err != nil {
+	if _, err := a.StartBuiltinServe(nil); err != nil { // stands for another serve process
 		t.Fatal(err)
 	}
-	defer unlock()
 	other := &app.App{WS: a.WS, Ctx: context.Background()}
+	t.Cleanup(other.StopBuiltinServe)
 	m := serveModel(t, other)
 	if other.HasBuiltinServe() {
 		t.Fatal("started a second serve")
@@ -139,15 +200,20 @@ func TestQuitKeepRunningChoice(t *testing.T) {
 	}
 }
 
-func TestQuitCtrlCTwiceStops(t *testing.T) {
+func TestCtrlCQuitsWithoutAsking(t *testing.T) {
 	a := serveApp(t)
 	m := serveModel(t, a)
 	m.st.Agents[0].Status = model.StatusRunning
-	if _, cmd := m.Update(key("ctrl+c")); quits(cmd) || m.modal == nil {
-		t.Fatal("first ctrl+c should ask")
+	if _, cmd := m.Update(key("ctrl+c")); !quits(cmd) || m.modal != nil || m.handover {
+		t.Fatal("ctrl+c should quit and stop serve without a question")
+	}
+	// ... and closes the question when it is open.
+	m.Update(key("q"))
+	if m.modal == nil {
+		t.Fatal("q should ask")
 	}
 	if _, cmd := m.Update(key("ctrl+c")); !quits(cmd) || m.handover {
-		t.Fatal("second ctrl+c should quit and stop")
+		t.Fatal("ctrl+c in the question should quit and stop")
 	}
 }
 
@@ -173,15 +239,14 @@ func TestQuitWithoutBuiltinServeJustQuits(t *testing.T) {
 
 func TestQuietStderr(t *testing.T) {
 	path := filepath.Join(shortDir(t), "tui.log")
-	old := os.Stderr
 	restore := quietStderr(path)
 	os.Stderr.WriteString("stray warning\n")
+	// A write straight to descriptor 2 (a child, a runtime panic) is caught too.
+	syscallWrite2(t, "fd2 write\n")
 	restore()
-	if os.Stderr != old {
-		t.Fatal("stderr not restored")
-	}
+	os.Stderr.WriteString("after restore\n")
 	b, _ := os.ReadFile(path)
-	if !strings.Contains(string(b), "stray warning") {
+	if !strings.Contains(string(b), "stray warning") || !strings.Contains(string(b), "fd2 write") || strings.Contains(string(b), "after restore") {
 		t.Fatalf("log = %q", b)
 	}
 }

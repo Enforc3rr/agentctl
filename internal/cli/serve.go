@@ -55,12 +55,16 @@ See docs/remote-agents.md.`,
 				}
 				return err
 			})
-			srv.Lock = a.ServeLock
+			// The lock comes first, before any socket or port is bound, so a
+			// successor started with --wait-lock never meets a bound port.
+			held, err := a.HoldServeLock(waitLock)
+			if err != nil {
+				return err
+			}
+			defer held.Release()
+			srv.Lock = held.ForServer()
 			srv.JoinCheck = a.JoinCheck
 			srv.JoinAudit = a.RecordJoin
-			if waitLock > 0 {
-				srv.Lock = a.ServeLockWait(waitLock)
-			}
 			if a.WS.IgnoredControl() {
 				fmt.Fprintln(cmd.ErrOrStderr(), "warning: agentctl.yaml has a `control` section; it is ignored because opening a port is a per-machine decision. Use `agentctl config set control.listen ADDR` or `serve --listen` on this machine.")
 			}

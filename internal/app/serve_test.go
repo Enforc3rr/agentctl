@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/workspace"
 )
 
 func TestBuiltinServeStartStop(t *testing.T) {
@@ -87,6 +90,21 @@ func TestBuiltinServeRefusedWhenOneRuns(t *testing.T) {
 // in-process server to a detached `agentctl serve`, probing the socket all
 // the time.
 func TestHandOverKeepsSocketAvailable(t *testing.T) {
+	t.Run("socket only", func(t *testing.T) { handOver(t, false) })
+	t.Run("with control.listen", func(t *testing.T) { handOver(t, true) })
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
+}
+
+func handOver(t *testing.T, withListen bool) {
 	if goruntime.GOOS == "windows" {
 		t.Skip("unix only")
 	}
@@ -105,6 +123,13 @@ func TestHandOverKeepsSocketAvailable(t *testing.T) {
 	}
 	if _, err := a.CreateAgent(CreateAgentOpts{Name: "bot", Runtime: model.Runtime{Type: "none"}}); err != nil {
 		t.Fatal(err)
+	}
+	addr := ""
+	if withListen {
+		addr = freeAddr(t)
+		if err := a.WS.UpdateControl(func(c *workspace.ControlConfig) error { c.Listen = addr; return nil }); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := a.StartBuiltinServe(nil); err != nil {
 		t.Fatal(err)
@@ -132,20 +157,24 @@ func TestHandOverKeepsSocketAvailable(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 		t.Logf("probes=%d failed=%d worst gap=%v", probes.Load(), fails.Load(), worst)
-		if worst > 2*time.Second {
+		if worst > 500*time.Millisecond {
 			t.Errorf("socket unavailable for %v during the handover", worst)
 		}
 	}()
 	if err := a.HandOver(exe); err != nil {
 		stop.Store(1)
 		wg.Wait()
-		t.Fatal(err)
+		lg, _ := os.ReadFile(a.WS.LocalPath("serve.log"))
+		t.Fatalf("%v\nserve.log:\n%s", err, lg)
 	}
 	stop.Store(1)
 	wg.Wait()
 	st := a.ServeState()
 	if st.Mode != "running" || st.PID == 0 || st.PID == os.Getpid() {
 		t.Fatalf("after handover: %+v", st)
+	}
+	if withListen && !tcpAnswers(addr) {
+		t.Fatalf("the successor does not listen on %s", addr)
 	}
 	t.Cleanup(func() {
 		if p, err := os.FindProcess(st.PID); err == nil {
@@ -166,4 +195,95 @@ func TestHandOverKeepsSocketAvailable(t *testing.T) {
 func isServerAnswer(err error) bool {
 	s := err.Error()
 	return !strings.Contains(s, "cannot reach")
+}
+
+// The lock comes before any bind: while another serve holds it, a start with
+// control.listen set must leave the port free.
+func TestServeLockTakenBeforeBinding(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("unix sockets")
+	}
+	a := newApp(t)
+	addr := freeAddr(t)
+	if err := a.WS.UpdateControl(func(c *workspace.ControlConfig) error { c.Listen = addr; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	held, err := a.HoldServeLock(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.StartBuiltinServe(nil); err == nil {
+		t.Fatal("started while the lock is held")
+	}
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("the failed start left the port bound: %v", err)
+	}
+	l.Close()
+	// A waiting taker gets the lock once it is released.
+	got := make(chan error, 1)
+	go func() {
+		h, err := a.HoldServeLock(5 * time.Second)
+		if err == nil {
+			h.Release()
+		}
+		got <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	held.Release()
+	if err := <-got; err != nil {
+		t.Fatalf("waiting taker: %v", err)
+	}
+}
+
+func TestServePIDIgnoresStaleAndReused(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("unix sockets")
+	}
+	a := newApp(t)
+	b, err := a.StartBuiltinServe(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Stop()
+	other := &App{WS: a.WS, Ctx: context.Background()}
+	if st := other.ServeState(); st.Mode != "running" || st.PID != os.Getpid() {
+		t.Fatalf("state = %+v", st)
+	}
+	pidFile := a.WS.LocalPath("serve.pid")
+	// A dead pid is not shown.
+	os.WriteFile(pidFile, []byte("999999 1\n"), 0o600)
+	if st := other.ServeState(); st.Mode != "running" || st.PID != 0 {
+		t.Fatalf("dead pid shown: %+v", st)
+	}
+	// A live pid with another start time (a reused pid) is not shown either.
+	if goruntime.GOOS == "linux" {
+		os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())+" 12345\n"), 0o600)
+		if st := other.ServeState(); st.PID != 0 {
+			t.Fatalf("reused pid shown: %+v", st)
+		}
+	}
+}
+
+// ServeState must not take serve.lock: a serve starting at that moment would fail.
+func TestServeStateDoesNotTakeTheLock(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("unix sockets")
+	}
+	a := newApp(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			a.ServeState()
+		}
+	}()
+	for i := 0; i < 50; i++ {
+		h, err := a.HoldServeLock(0)
+		if err != nil {
+			t.Fatalf("lock refused while only probing: %v", err)
+		}
+		h.Release()
+	}
+	<-done
 }

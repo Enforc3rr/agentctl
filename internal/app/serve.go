@@ -42,9 +42,18 @@ func (a *App) StartBuiltinServe(logf func(format string, args ...any)) (*Builtin
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
+	if _, err := a.Load(); err != nil { // like `agentctl serve`: not in a workspace we cannot read
+		return nil, err
+	}
 	if err := os.MkdirAll(a.WS.LocalPath(), 0o700); err != nil {
 		return nil, err
 	}
+	// The lock first, before any socket or port is bound.
+	held, err := a.HoldServeLock(0)
+	if err != nil {
+		return nil, err
+	}
+	defer held.Release()
 	srv := control.NewServer(a.ControlSocket(), a.ControlTokens(), a.HeartbeatStore(), func(id string) error {
 		err := a.RecordFirstClockIn(id)
 		if err != nil {
@@ -52,7 +61,9 @@ func (a *App) StartBuiltinServe(logf func(format string, args ...any)) (*Builtin
 		}
 		return err
 	})
-	srv.Lock = a.ServeLock
+	srv.Lock = held.ForServer()
+	srv.JoinCheck = a.JoinCheck
+	srv.JoinAudit = a.RecordJoin
 	b := &BuiltinServe{a: a, srv: srv, done: make(chan struct{})}
 	// The per-machine listener setting (control.json) applies as in serve.
 	if cc := a.WS.LiveControl(); cc.Listen != "" {
@@ -160,34 +171,78 @@ type ServeStatus struct {
 }
 
 // ServeState says whether a control server runs for this workspace. It
-// checks the serve lock and the socket the way serve's own start-up does.
+// never takes serve.lock (a probe must not make a starting serve fail): it
+// dials the socket, and reads the pid only if that process is alive and has
+// the start time serve recorded, so a stale or reused pid is never shown.
 func (a *App) ServeState() ServeStatus {
 	if a.getBuiltin() != nil {
 		return ServeStatus{Mode: "built-in", PID: os.Getpid()}
 	}
-	held := false
-	if unlock, ok, err := a.WS.TryLocalLock("serve.lock"); err == nil {
-		if ok {
-			unlock()
-		} else {
-			held = true
-		}
+	if control.CheckSocketPath(a.ControlSocket()) != nil {
+		return ServeStatus{Mode: "off"}
 	}
-	if !held {
-		if control.CheckSocketPath(a.ControlSocket()) != nil {
-			return ServeStatus{Mode: "off"}
-		}
-		c, err := net.DialTimeout("unix", a.ControlSocket(), 300*time.Millisecond)
-		if err != nil {
-			return ServeStatus{Mode: "off"}
-		}
-		c.Close()
+	c, err := net.DialTimeout("unix", a.ControlSocket(), 300*time.Millisecond)
+	if err != nil {
+		return ServeStatus{Mode: "off"}
 	}
-	pid := 0
-	if b, err := os.ReadFile(a.WS.LocalPath(servePIDFile)); err == nil {
-		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+	c.Close()
+	return ServeStatus{Mode: "running", PID: a.servePID()}
+}
+
+// servePID is the pid in serve.pid if it still names the process that wrote
+// it, else 0.
+func (a *App) servePID() int {
+	b, err := os.ReadFile(a.WS.LocalPath(servePIDFile))
+	if err != nil {
+		return 0
 	}
-	return ServeStatus{Mode: "running", PID: pid}
+	f := strings.Fields(string(b))
+	if len(f) == 0 {
+		return 0
+	}
+	pid, err := strconv.Atoi(f[0])
+	if err != nil || pid <= 0 || !pidAlive(pid) {
+		return 0
+	}
+	if len(f) > 1 && procStart(pid) != f[1] {
+		return 0
+	}
+	return pid
+}
+
+// HeldServeLock is the serve lock, taken before the server binds anything.
+type HeldServeLock struct {
+	unlock func()
+	passed bool
+}
+
+// HoldServeLock takes the serve lock, waiting up to wait (0: fail at once).
+// Take it before binding the socket or the TLS port, so a successor that is
+// waiting never meets a port that is still bound.
+func (a *App) HoldServeLock(wait time.Duration) (*HeldServeLock, error) {
+	lock := a.ServeLock
+	if wait > 0 {
+		lock = a.ServeLockWait(wait)
+	}
+	unlock, err := lock()
+	if err != nil {
+		return nil, err
+	}
+	return &HeldServeLock{unlock: unlock}, nil
+}
+
+// ForServer returns the function for control.Server.Lock: it hands the held
+// lock to the server (which releases it when it stops or fails to listen).
+func (h *HeldServeLock) ForServer() func() (func(), error) {
+	return func() (func(), error) { h.passed = true; return h.unlock, nil }
+}
+
+// Release gives the lock back unless the server took it over.
+func (h *HeldServeLock) Release() {
+	if !h.passed {
+		h.passed = true
+		h.unlock()
+	}
 }
 
 // ServeLockWait is ServeLock that retries for up to wait before giving up,
@@ -206,17 +261,21 @@ func (a *App) ServeLockWait(wait time.Duration) func() (func(), error) {
 }
 
 // HandOver keeps serving after this process is done with its built-in
-// server: it starts a detached `exe serve` (own session, log in
-// .agentctl/serve.log) that waits for the lock, then stops the in-process
-// server, which releases the lock and the socket, and waits until the new one
-// answers. If the detached one dies at once the built-in server keeps
-// running and an error is returned.
+// server. It starts a detached `exe serve --wait-lock` (own session, log in
+// .agentctl/serve.log). That process takes the serve lock before it binds the
+// socket or the TLS port, so it can sit and wait while this server still
+// holds both. Only when it has not died at once do we stop the built-in
+// server, which releases the lock, the socket and the port; then the
+// successor binds and we wait until its socket (and port, if control.listen
+// is set) answer. If it never does, the error says so: serve is then not
+// running (see serve.log).
 func (a *App) HandOver(exe string) error {
 	b := a.getBuiltin()
 	if b == nil {
 		return errors.New("no built-in serve to hand over")
 	}
-	logFile, err := os.OpenFile(a.WS.LocalPath("serve.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	logPath := a.WS.LocalPath("serve.log")
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
@@ -233,24 +292,45 @@ func (a *App) HandOver(exe string) error {
 	go func() { exited <- cmd.Wait() }()
 	select {
 	case err := <-exited:
-		return fmt.Errorf("the background serve exited at once (%v): see %s", err, a.WS.LocalPath("serve.log"))
+		return fmt.Errorf("the background serve exited at once (%v), so the built-in serve keeps running; see %s", err, logPath)
 	case <-time.After(300 * time.Millisecond):
 	}
-	b.Stop()
-	deadline := time.Now().Add(20 * time.Second)
+	listen := a.WS.LiveControl().Listen
+	b.Stop() // frees the lock, the socket and the port for the successor
+	deadline := time.Now().Add(25 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-exited:
-			return fmt.Errorf("the background serve stopped (%v): see %s", err, a.WS.LocalPath("serve.log"))
+			return fmt.Errorf("the background serve stopped (%v) and serve is no longer running; see %s", err, logPath)
 		default:
 		}
 		if c, err := net.DialTimeout("unix", a.ControlSocket(), 200*time.Millisecond); err == nil {
 			c.Close()
-			return nil
+			if listen == "" || tcpAnswers(listen) {
+				return nil
+			}
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
-	return fmt.Errorf("the background serve did not come up: see %s", a.WS.LocalPath("serve.log"))
+	return fmt.Errorf("the background serve did not come up in time and serve is no longer running; see %s", logPath)
+}
+
+// tcpAnswers reports whether something accepts connections on the listen
+// address (an unspecified host means this machine).
+func tcpAnswers(addr string) bool {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
 }
 
 // NetworkListener opens the TLS listener on addr and returns a one-line

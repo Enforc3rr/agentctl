@@ -533,10 +533,12 @@ Imports: `internal/model`
   - type `Config` - Config is agentctl.yaml.
   - type `Workspace` - Workspace is a loaded workspace.
   - func `IdentityPath` - IdentityPath returns where this user's age identity lives.
+  - var `ErrNoIdentity` - ErrNoIdentity is wrapped by LoadIdentity when this machine has no identity file.
   - func `LoadIdentity` - LoadIdentity reads the user's identity from AGENTCTL_IDENTITY or the identity file.
   - func `EnsureIdentity` - EnsureIdentity loads the identity, creating one if none exists.
   - var `ErrNoWorkspace` - ErrNoWorkspace is what Find returns when no agentctl.yaml is found.
   - func `Find` - Find walks up from start looking for agentctl.yaml.
+  - func `CheckInit` - CheckInit reports why a workspace cannot be created in dir, without changing anything (so a caller…
   - func `Init` - Init creates a workspace in dir with the current user as the only recipient.
   - func `Open` - Open loads the workspace at dir (found with Find) and the user's identity.
   - method `(*Workspace).UpdateConfig` - UpdateConfig edits agentctl.yaml under the workspace lock: it re-reads the file (so a concurrent ed…
@@ -649,8 +651,12 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - method `(*BuiltinServe).Stop` - Stop shuts the server down and waits until the socket and the lock are released.
   - type `ServeStatus` - ServeStatus is what ServeState reports.
   - method `(*App).ServeState` - ServeState says whether a control server runs for this workspace.
+  - type `HeldServeLock` - HeldServeLock is the serve lock, taken before the server binds anything.
+  - method `(*App).HoldServeLock` - HoldServeLock takes the serve lock, waiting up to wait (0: fail at once).
+  - method `(*HeldServeLock).ForServer` - ForServer returns the function for control.Server.Lock: it hands the held lock to the server (which…
+  - method `(*HeldServeLock).Release` - Release gives the lock back unless the server took it over.
   - method `(*App).ServeLockWait` - ServeLockWait is ServeLock that retries for up to wait before giving up, for a serve that takes ove…
-  - method `(*App).HandOver` - HandOver keeps serving after this process is done with its built-in server: it starts a detached `e…
+  - method `(*App).HandOver` - HandOver keeps serving after this process is done with its built-in server.
   - func `NetworkListener` - NetworkListener opens the TLS listener on addr and returns a one-line description.
   - method `(*App).StopBuiltinServe` - StopBuiltinServe stops the in-process server, if any.
 - `setup.go`

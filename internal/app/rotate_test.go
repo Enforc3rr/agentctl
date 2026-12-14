@@ -267,12 +267,13 @@ func TestRotateVsStop(t *testing.T) {
 		}
 		old := tokenOf(t, a, ag)
 		var wg sync.WaitGroup
+		var rotErr, stopErr error
 		wg.Add(2)
-		go func() { defer wg.Done(); _, _ = a.RotateAgentToken("bot", 0) }()
-		go func() { defer wg.Done(); _ = a.StopAgent("bot") }()
+		go func() { defer wg.Done(); _, rotErr = a.RotateAgentToken("bot", 0) }()
+		go func() { defer wg.Done(); stopErr = a.StopAgent("bot") }()
 		wg.Wait()
 		if storeHas(t, a, ag.ID) {
-			t.Fatalf("round %d: a stopped agent kept a hash", i)
+			t.Fatalf("round %d: a stopped agent kept a hash (rotate: %v, stop: %v)", i, rotErr, stopErr)
 		}
 		if _, ok := a.ControlTokens().Verify(old); ok {
 			t.Fatalf("round %d: old token valid after stop", i)

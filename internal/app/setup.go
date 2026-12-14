@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/Enforc3rr/agentctl/internal/workspace"
@@ -30,15 +29,9 @@ func DetectSetup(openErr error, wd string) (SetupInfo, bool) {
 	if errors.Is(openErr, workspace.ErrNoWorkspace) {
 		return SetupInfo{Dir: wd}, true
 	}
-	if dir, err := workspace.Find(wd); err == nil {
-		// Open reads the config before the identity, so if openErr is the
-		// identity's own error the config was fine.
-		if _, ierr := workspace.LoadIdentity(); ierr != nil && ierr.Error() == openErr.Error() {
-			if p, perr := workspace.IdentityPath(); perr == nil {
-				if _, serr := os.Stat(p); errors.Is(serr, os.ErrNotExist) && os.Getenv("AGENTCTL_IDENTITY") == "" {
-					return SetupInfo{Dir: wd, WorkspaceDir: dir}, true
-				}
-			}
+	if errors.Is(openErr, workspace.ErrNoIdentity) {
+		if dir, err := workspace.Find(wd); err == nil {
+			return SetupInfo{Dir: wd, WorkspaceDir: dir}, true
 		}
 	}
 	return SetupInfo{}, false
@@ -70,6 +63,9 @@ func CreateWorkspace(ctx context.Context, o NewWorkspaceOpts) (*NewWorkspaceResu
 	}
 	if o.Runtime != "" && o.Runtime != "local" && o.Runtime != "docker" {
 		return nil, fmt.Errorf("runtime must be local or docker, not %q", o.Runtime)
+	}
+	if err := workspace.CheckInit(o.Dir); err != nil {
+		return nil, err // before the identity: a failed attempt leaves nothing behind
 	}
 	_, created, err := workspace.EnsureIdentity()
 	if err != nil {
