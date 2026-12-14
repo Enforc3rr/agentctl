@@ -18,6 +18,16 @@ type field struct {
 	choices     []string
 	choice      int
 	in          textinput.Model
+	// secret masks the input (API keys): it is never drawn, only bullets.
+	secret bool
+	// multi turns choices into a multi-select: left/right move choice, space
+	// toggles picked[choice].
+	multi  bool
+	picked map[int]bool
+	// hintFn, if set, makes the hint depend on the current value.
+	hintFn func(fl *field) string
+	// onChange runs after ←/→ changed the selected choice.
+	onChange func()
 }
 
 // form is a vertical list of fields shown like a modal. While it is open it
@@ -62,9 +72,49 @@ func (f *form) addChoice(label, hint string, choices ...string) *field {
 	return fl
 }
 
+// addSecret appends a masked text field (an API key). Its value is shown as
+// bullets while typing and is not drawn anywhere else.
+func (f *form) addSecret(label, hint string, required bool) *field {
+	fl := f.add(label, "", hint, required)
+	fl.secret = true
+	fl.in.EchoMode = textinput.EchoPassword
+	fl.in.EchoCharacter = '•'
+	return fl
+}
+
+// addMulti appends a multi-select; value is the picked choices joined by ",".
+func (f *form) addMulti(label, hint string, choices ...string) *field {
+	fl := f.addChoice(label, hint, choices...)
+	fl.multi, fl.picked = true, map[int]bool{}
+	return fl
+}
+
+// setChoice selects the choice named v (if present).
+func (fl *field) setChoice(v string) {
+	for i, c := range fl.choices {
+		if c == v {
+			fl.choice = i
+		}
+	}
+}
+
+// pickedValues are the chosen entries of a multi-select, in order.
+func (fl *field) pickedValues() []string {
+	var out []string
+	for i, c := range fl.choices {
+		if fl.picked[i] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // value is the trimmed text of field i, or the selected choice.
 func (f *form) value(i int) string {
 	fl := f.fields[i]
+	if fl.multi {
+		return strings.Join(fl.pickedValues(), ",")
+	}
 	if len(fl.choices) > 0 {
 		return fl.choices[fl.choice]
 	}
@@ -110,6 +160,11 @@ func (f *form) update(k tea.KeyMsg) (bool, tea.Cmd) {
 			return false, f.trySubmit()
 		}
 		return false, f.setFocus(f.focus + 1)
+	case " ", "space":
+		if fl.multi {
+			fl.picked[fl.choice] = !fl.picked[fl.choice]
+			return false, nil
+		}
 	case "left", "right":
 		if n := len(fl.choices); n > 0 {
 			if k.String() == "right" {
@@ -117,10 +172,13 @@ func (f *form) update(k tea.KeyMsg) (bool, tea.Cmd) {
 			} else {
 				fl.choice = (fl.choice + n - 1) % n
 			}
+			if fl.onChange != nil {
+				fl.onChange()
+			}
 			return false, nil
 		}
 	}
-	if len(fl.choices) > 0 {
+	if len(fl.choices) > 0 || fl.multi {
 		return false, nil
 	}
 	var cmd tea.Cmd
@@ -165,6 +223,9 @@ func (f *form) view(width, height int) string {
 	}
 	b.WriteString("\n")
 	hint := f.fields[f.focus].hint
+	if fn := f.fields[f.focus].hintFn; fn != nil {
+		hint = fn(f.fields[f.focus])
+	}
 	// Chrome: border (2), title, intro, error, blank, hint and its blank.
 	fixed := 4 + len(f.intro)
 	if f.err != "" {
@@ -191,7 +252,9 @@ func (f *form) view(width, height int) string {
 			label += " "
 		}
 		var val string
-		if len(fl.choices) > 0 {
+		if fl.multi {
+			val = multiView(fl, i == f.focus)
+		} else if len(fl.choices) > 0 {
 			val = "< " + fl.choices[fl.choice] + " >"
 		} else {
 			fl.in.Width = w - lw - 10
@@ -213,6 +276,31 @@ func (f *form) view(width, height int) string {
 		b.WriteString("\n" + dimStyle.Render(hint) + "\n")
 	}
 	return modalStyle.Width(w).Render(strings.TrimRight(b.String(), "\n"))
+}
+
+// multiView draws a multi-select on one line: [x] picked, [ ] not, the
+// cursor entry in the accent colour.
+func multiView(fl *field, focused bool) string {
+	if len(fl.choices) == 0 {
+		return dimStyle.Render("(none to choose from)")
+	}
+	var parts []string
+	for i, c := range fl.choices {
+		box := "[ ] "
+		if fl.picked[i] {
+			box = "[x] "
+		}
+		if focused && i == fl.choice {
+			parts = append(parts, selStyle.Render(box+c))
+		} else {
+			parts = append(parts, box+c)
+		}
+	}
+	out := strings.Join(parts, "  ")
+	if focused {
+		out += dimStyle.Render("   (←/→ move, space toggles)")
+	}
+	return out
 }
 
 var formHints = hints("tab", "next", "shift+tab", "prev", "←/→", "choose", "enter", "next / save", "ctrl+s", "save", "esc", "cancel")

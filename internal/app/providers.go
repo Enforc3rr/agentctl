@@ -1,0 +1,106 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/Enforc3rr/agentctl/internal/model"
+)
+
+// ProviderKeyStatus says whether a provider's API key is stored. It never
+// carries any part of the key.
+type ProviderKeyStatus struct {
+	Name  string     `json:"name"`
+	Set   bool       `json:"set"`
+	SetAt *time.Time `json:"set_at,omitempty"`
+}
+
+// ProviderKeys lists every provider with whether its key is set and when it
+// was last set or rotated (from the audit log).
+func (a *App) ProviderKeys() ([]ProviderKeyStatus, error) {
+	st, err := a.Load()
+	if err != nil {
+		return nil, err
+	}
+	return ProviderKeysIn(st), nil
+}
+
+// ProviderKeysIn is ProviderKeys for a state that is already loaded.
+func ProviderKeysIn(st *model.State) []ProviderKeyStatus {
+	var out []ProviderKeyStatus
+	for _, p := range model.Providers {
+		r := ProviderKeyStatus{Name: p}
+		if _, ok := st.Secrets[model.ProviderSecret(p)]; ok {
+			r.Set = true
+			for _, e := range st.Audit { // the last set or rotate
+				if e.Target == p && (e.Action == "provider.set" || e.Action == "provider.rotate") {
+					t := e.Time
+					r.SetAt = &t
+				}
+			}
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// ValidateKey trims an API key and rejects an empty one or one with spaces
+// or control characters.
+func ValidateKey(raw string) (string, error) {
+	key := strings.TrimSpace(raw)
+	if key == "" {
+		return "", errors.New("empty key")
+	}
+	if strings.IndexFunc(key, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
+		return "", errors.New("a key is one word: this one contains spaces or control characters")
+	}
+	return key, nil
+}
+
+func checkProvider(name string) error {
+	if !model.ValidProvider(name) {
+		return fmt.Errorf("unknown provider %q (use %s)", name, strings.Join(model.Providers, ", "))
+	}
+	return nil
+}
+
+// SetProviderKey stores (or rotates) a provider's API key in the encrypted
+// state. The audit entry names the provider only.
+func (a *App) SetProviderKey(name, key string) (rotated bool, err error) {
+	if err := checkProvider(name); err != nil {
+		return false, err
+	}
+	if key, err = ValidateKey(key); err != nil {
+		return false, err
+	}
+	err = a.WS.Update(func(st *model.State) error {
+		sec := model.ProviderSecret(name)
+		_, rotated = st.Secrets[sec]
+		st.Secrets[sec] = key
+		action := "provider.set"
+		if rotated {
+			action = "provider.rotate"
+		}
+		st.Log(a.Actor(), action, name, "")
+		return nil
+	})
+	return rotated, err
+}
+
+// RemoveProviderKey deletes a provider's API key.
+func (a *App) RemoveProviderKey(name string) error {
+	if err := checkProvider(name); err != nil {
+		return err
+	}
+	return a.WS.Update(func(st *model.State) error {
+		sec := model.ProviderSecret(name)
+		if _, ok := st.Secrets[sec]; !ok {
+			return fmt.Errorf("no %s key is stored", name)
+		}
+		delete(st.Secrets, sec)
+		st.Log(a.Actor(), "provider.remove", name, "")
+		return nil
+	})
+}

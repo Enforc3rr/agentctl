@@ -21,6 +21,7 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/module"
 )
 
 // managedFlags are the flags that describe a managed agent, shared by
@@ -171,18 +172,11 @@ file, a log or a command line.`,
 			if err != nil {
 				return err
 			}
-			return a.WS.Update(func(st *model.State) error {
-				sec := model.ProviderSecret(name)
-				_, existed := st.Secrets[sec]
-				st.Secrets[sec] = key
-				action := "provider.set"
-				if existed {
-					action = "provider.rotate"
-				}
-				st.Log(a.Actor(), action, name, "")
-				fmt.Fprintf(cmd.OutOrStdout(), "Stored the %s key.\n", name)
-				return nil
-			})
+			if _, err := a.SetProviderKey(name, key); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Stored the %s key.\n", name)
+			return nil
 		},
 	}
 	set.Flags().BoolVar(&keyStdin, "key-stdin", false, "read the key from stdin (the default when stdin is not a terminal)")
@@ -196,35 +190,20 @@ file, a log or a command line.`,
 			if err != nil {
 				return err
 			}
-			st, err := a.Load()
+			rows, err := a.ProviderKeys()
 			if err != nil {
 				return err
 			}
-			type row struct {
-				Name  string     `json:"name"`
-				Set   bool       `json:"set"`
-				SetAt *time.Time `json:"set_at,omitempty"`
-			}
-			var rows []row
 			var cells [][]string
-			for _, p := range model.Providers {
-				_, ok := st.Secrets[model.ProviderSecret(p)]
-				r := row{Name: p, Set: ok}
+			for _, r := range rows {
 				cell := "not set"
-				if ok {
+				if r.Set {
 					cell = "set"
-					for _, e := range st.Audit { // the last set or rotate
-						if e.Target == p && (e.Action == "provider.set" || e.Action == "provider.rotate") {
-							t := e.Time
-							r.SetAt = &t
-						}
-					}
 					if r.SetAt != nil {
 						cell += " " + r.SetAt.Local().Format("2006-01-02 15:04")
 					}
 				}
-				rows = append(rows, r)
-				cells = append(cells, []string{p, cell})
+				cells = append(cells, []string{r.Name, cell})
 			}
 			if g.json {
 				return printJSON(cmd.OutOrStdout(), rows)
@@ -244,16 +223,11 @@ file, a log or a command line.`,
 			if err != nil {
 				return err
 			}
-			return a.WS.Update(func(st *model.State) error {
-				sec := model.ProviderSecret(args[0])
-				if _, ok := st.Secrets[sec]; !ok {
-					return fmt.Errorf("no %s key is stored", args[0])
-				}
-				delete(st.Secrets, sec)
-				st.Log(a.Actor(), "provider.remove", args[0], "")
-				fmt.Fprintf(cmd.OutOrStdout(), "Removed the %s key.\n", args[0])
-				return nil
-			})
+			if err := a.RemoveProviderKey(args[0]); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Removed the %s key.\n", args[0])
+			return nil
 		},
 	})
 	return c
@@ -288,14 +262,7 @@ func readKey(cmd *cobra.Command, keyStdin bool, fromEnv string) (string, error) 
 			raw = string(b)
 		}
 	}
-	key := strings.TrimSpace(raw)
-	if key == "" {
-		return "", errors.New("empty key")
-	}
-	if strings.IndexFunc(key, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
-		return "", errors.New("a key is one word: this one contains spaces or control characters")
-	}
-	return key, nil
+	return app.ValidateKey(raw)
 }
 
 // warnArgs says on stderr when --arg values can undo the access level.
@@ -352,68 +319,26 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 				}
 			}
 			spec := mf.spec(cmd, kind, true, false)
-			// Everything that can be checked is checked before anything is created.
-			st, err := a.Load()
-			if err != nil {
-				return err
-			}
-			for _, r := range roles {
-				if _, err := st.Role(r); err != nil {
-					return err
-				}
-			}
-			probe := *spec
-			probe.Normalize()
-			if err := model.ValidateManaged(kind, rt, false, &probe); err != nil {
-				return err
-			}
-			if rt != "docker" && image != "" {
-				return errors.New("--image only applies with --runtime docker")
-			}
-			if _, _, err := a.PreflightManaged(kind, rt, image, probe, st.Secrets); err != nil {
-				return err
-			}
-			if _, err := st.Agent(name); err == nil {
-				return fmt.Errorf("agent %q already exists", name)
-			}
 			w, ew := cmd.OutOrStdout(), cmd.ErrOrStderr()
 			warnArgs(ew, spec.ExtraArgs)
-			ag, err := a.CreateAgent(app.CreateAgentOpts{Name: name, Kind: kind, Runtime: model.Runtime{Type: rt, Image: image, Workdir: workdir}, Managed: spec})
+			started, err := a.Launch(app.LaunchOpts{
+				Name: name, Kind: kind, Runtime: rt, Image: image, Workdir: workdir, Roles: roles, Spec: *spec,
+				Progress: func(s string) { fmt.Fprintln(ew, s) },
+				ConfirmBind: func(role string, plan []module.Change) (bool, error) {
+					if !g.json {
+						printChanges(ew, fmt.Sprintf("Plan: bind %s to %s", name, role), plan)
+					}
+					if !hasRealChanges(plan) {
+						return true, nil
+					}
+					return confirm(cmd, "Apply these changes?")
+				},
+			})
+			if errors.Is(err, app.ErrLaunchImage) {
+				return errors.New("--image only applies with --runtime docker")
+			}
 			if err != nil {
 				return err
-			}
-			fmt.Fprintf(ew, "Created agent %s (%s, access %s).\n", ag.Name, kind, ag.Managed.Access)
-			var bound []string
-			stuck := func(step string, err error, next string) error {
-				done := "Created agent " + name
-				if len(bound) > 0 {
-					done += " and bound " + strings.Join(bound, ", ")
-				}
-				return fmt.Errorf("%s failed: %w\n%s; it was not deleted. Next: %s", step, err, done, next)
-			}
-			for i, r := range roles {
-				plan, err := a.PlanBind(name, r, "")
-				if err != nil {
-					return stuck("binding "+r, err, bindNext(name, roles[i:]))
-				}
-				if !g.json {
-					printChanges(ew, fmt.Sprintf("Plan: bind %s to %s", name, r), plan)
-				}
-				if hasRealChanges(plan) {
-					ok, err := confirm(cmd, "Apply these changes?")
-					if err != nil || !ok {
-						return stuck("binding "+r, orAbort(err), bindNext(name, roles[i:]))
-					}
-				}
-				if _, err := a.Bind(name, r, ""); err != nil {
-					return stuck("binding "+r, err, bindNext(name, roles[i:]))
-				}
-				bound = append(bound, r)
-				fmt.Fprintf(ew, "Bound %s to %s.\n", name, r)
-			}
-			started, err := a.StartAgent(name)
-			if err != nil {
-				return stuck("starting", err, "fix that, then `agentctl agent start "+name+"`")
 			}
 			if g.json {
 				return printJSON(w, started)
@@ -437,14 +362,6 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 	c.Flags().StringVar(&cuser, "container-user", "", "UID[:GID] the container runs as (docker; default: you, or a non-root user if you are root)")
 	mf.bind(c)
 	return c
-}
-
-func bindNext(agent string, roles []string) string {
-	var b []string
-	for _, r := range roles {
-		b = append(b, "`agentctl bind "+agent+" "+r+"`")
-	}
-	return strings.Join(b, ", ") + ", then `agentctl agent start " + agent + "`"
 }
 
 // ---------- doctor ----------

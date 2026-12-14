@@ -10,7 +10,7 @@ Outside a workspace, in a terminal, the TUI opens a welcome screen instead of ex
 
 1. **Welcome.** Two lines on what agentctl is, then `enter` creates a workspace in the current folder and `p` in another one. A form asks for the folder, the workspace name, your name in the team list, the default runtime (`local` or `docker`) and the default image (docker only). It does what `agentctl init` does: creates your identity if missing, then `agentctl.yaml` and `state.age`.
 2. **Created.** It shows where your identity lives and warns you to back it up: it decrypts every workspace you belong to, and nobody can recover it for you. Never commit it.
-3. **Next steps.** A checklist: connect a module, add an API key, launch an agent. These screens come in a later release and read "coming soon" until then; the last row goes to the agents screen.
+3. **Next steps.** A checklist: connect a module and add an API key (both open [Settings](#settings)), launch an agent (opens the [launch form](#launch)); the last row goes to the agents screen.
 
 If the folder holds a workspace but this machine has no identity, the wizard offers to create one and then shows the not-a-member screen. If the identity exists but is not one of the workspace's keys (a teammate's workspace), the TUI opens the same screen. It shows your public key and the command for a teammate: `agentctl team add <you> <key>`. Once they commit the change and you pull it, `r` (or the 3 second refresh) lets you in.
 
@@ -53,9 +53,33 @@ The first screen lists every agent with its kind, status, activity, runtime, mod
 | `R` | roles screen |
 | `c` | permission catalogue (`enter` there adds the highlighted permission to a role) |
 | `a` | audit log |
+| `S` | [settings](#settings) |
+| `L` | [launch](#launch) a managed agent |
 | `q` | quit |
 
 Deleting asks every time. If the agent has cloud resources, the dialog shows the plan for each role and offers `d` delete them, `k` keep as orphans, or `c` cancel; the cursor starts on cancel. An agent with nothing in the cloud gets a plain `y` / `n`.
+
+## Settings
+
+`S` on the agents screen opens a menu of four sections; `enter` opens one, `esc` goes back. Every section calls the same functions as the matching command, so the two cannot disagree.
+
+| Section | What it does | Same as |
+|---|---|---|
+| Modules | Lists the built-in modules and installed plugins. `enter` opens a form with one field per config key of that module (taken from the module's own info: the keys and examples `agentctl module info` prints, so plugins work too; required keys are marked, an empty value removes a key, lists and maps are YAML). Saving writes `agentctl.yaml`, then runs the module's check and shows it under the list: green `ok`, or red with a `fix:` hint. `c` re-runs the check. An untrusted plugin is not run: trust it first. | `config set modules.NAME.KEY`, `module info`, `doctor` |
+| Provider API keys | `anthropic`, `openai`, `openrouter` as `set` or `not set`. `s` stores a key in a masked field, `x` removes one after a confirmation. A key is never shown, logged or echoed, before or after saving. | `provider set`, `list`, `remove` |
+| Network listener | `control.listen`, TLS hosts, your own certificate, key and CA paths (per machine, `.agentctl/control.json`), and the CA fingerprint remote machines pin. `serve` binds the port when it starts, so after a change the TUI offers to restart the built-in serve (`y`); with a separate `agentctl serve` it tells you to restart that. | `config set control.*`, `doctor` |
+| General | `runtime.default`, `runtime.docker_image`, `runtime.container_user`, `clock_in.interval`, `clock_in.token_grace`, `tui.serve`. | `config set` |
+
+## Launch
+
+`L` on the agents screen (or the "launch an agent" step of the first-run checklist) opens one form:
+
+- **kind**: `claude-code`, `codex` or `byok`. For `byok` also a **provider** and a **model** (required for `openai` and `openrouter`; `anthropic` defaults to `claude-opus-5-5`).
+- **name**, **access**: `read` (look, don't change), `edit` (may change files in its folder, the default) or `full` (no tool restrictions; the form warns and asks again before launching).
+- **runtime**: `local` or `docker`. Docker needs the network listener; without one the form offers to open the Network settings.
+- **workdir** (`~` is expanded and the folder must exist), an optional first **task**, and **roles** to bind (`←` `→` move, `space` toggles). Each role shows its plan first, as with `agentctl bind`.
+
+If the agent needs a provider key (byok, or any agent in Docker) and none is stored, a masked field asks for it first and then the launch goes on. Submitting runs the same function as `agentctl launch` (`app.Launch`), then opens the new agent. If a step after creation fails (for example a declined plan), the agent is kept and the form names the command to finish with.
 
 ## Agent detail
 

@@ -86,13 +86,23 @@ func TestWizardCreatesWorkspaceAndShowsChecklist(t *testing.T) {
 		t.Fatalf("screen = %v, app = %v", m.screen, m.app)
 	}
 	v = m.View()
-	wantIn(t, v, "Next", "connect a module", "add an API key", "launch an agent", "coming soon", "Go to the agents screen")
-	// Disabled items do not open anything.
+	wantIn(t, v, "Next", "connect a module", "add an API key", "launch an agent", "Go to the agents screen")
+	wantNotIn(t, v, "coming soon")
+	// The items open the settings and launch screens.
 	press(t, m, "enter")
-	if m.screen != scrChecklist || !strings.Contains(m.View(), "coming soon") {
-		t.Fatalf("a disabled item opened a screen: %v", m.screen)
+	if m.screen != scrSettings {
+		t.Fatalf("first item opened %v", m.screen)
 	}
-	press(t, m, "down", "down", "down", "enter")
+	press(t, m, "esc")
+	m.screen = scrChecklist
+	press(t, m, "down", "down", "enter")
+	if m.form == nil || !strings.Contains(m.View(), "Launch an agent") {
+		t.Fatalf("launch item did not open the launch form (screen %v)", m.screen)
+	}
+	press(t, m, "esc")
+	m.screen = scrChecklist
+	wizState(m).cursor = 3
+	press(t, m, "enter")
 	if m.screen != scrAgents {
 		t.Fatalf("screen = %v", m.screen)
 	}
