@@ -118,7 +118,7 @@ func TestBinarySelection(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 				t.Errorf("%s: err = %v, want %q", c.name, err, c.wantErr)
 			}
-		} else if err != nil || path != c.wantPath || src != c.wantSource {
+		} else if err != nil || !samePath(path, c.wantPath) || src != c.wantSource {
 			t.Errorf("%s: got %q %q %v, want %q %q", c.name, path, src, err, c.wantPath, c.wantSource)
 		}
 		if f, ok := c.sel.Fetcher.(*fakeFetcher); ok && f.calls != c.fetches {
@@ -171,7 +171,8 @@ func TestGitHubFetcher(t *testing.T) {
 	if !strings.HasPrefix(p, cache) || CheckLinuxBinary(p, "arm64") != nil {
 		t.Fatalf("fetched %s", p)
 	}
-	if st, _ := os.Stat(p); st.Mode().Perm()&0o111 == 0 {
+	// Windows has no exec bit; the binary only runs inside a Linux container.
+	if st, _ := os.Stat(p); goruntime.GOOS != "windows" && st.Mode().Perm()&0o111 == 0 {
 		t.Error("cached binary is not executable")
 	}
 	// the second call is served from the cache: the server is gone
@@ -264,4 +265,15 @@ func TestRedirectsAreRestricted(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "refusing a redirect") {
 		t.Fatalf("redirect to another host: %v", err)
 	}
+}
+
+// samePath compares paths after resolving links and short names (Windows
+// temp dirs can appear as RUNNER~1 or runneradmin).
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ra, err1 := filepath.EvalSymlinks(a)
+	rb, err2 := filepath.EvalSymlinks(b)
+	return err1 == nil && err2 == nil && ra == rb
 }
