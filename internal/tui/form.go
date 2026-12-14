@@ -65,6 +65,15 @@ func (f *form) add(label, placeholder, hint string, required bool) *field {
 	return fl
 }
 
+// addSecret appends a masked field: what is typed shows as dots. Used for API
+// keys, tokens and passwords, which are never echoed.
+func (f *form) addSecret(label, hint string, required bool) *field {
+	fl := f.add(label, "", hint, required)
+	fl.in.EchoMode = textinput.EchoPassword
+	fl.in.EchoCharacter = '•'
+	return fl
+}
+
 // addChoice appends a field with fixed choices; the first is selected.
 func (f *form) addChoice(label, hint string, choices ...string) *field {
 	fl := f.add(label, "", hint, false)

@@ -243,6 +243,10 @@ func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "?":
 			m.help = true
 			return m, nil
+		case ":", "ctrl+p":
+			if cmd := m.openPalette(); cmd != nil {
+				return m, cmd
+			}
 		case "q":
 			if r, ok := m.cur().(Rooted); m.screen == scrAgents || (ok && r.Root()) {
 				return m.quit(false)
