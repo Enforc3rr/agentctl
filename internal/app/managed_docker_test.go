@@ -62,6 +62,12 @@ func TestManagedDockerByokArgsAndKey(t *testing.T) {
 	if os.Getuid() == 0 {
 		os.Chown(work, 4242, 4242) // a root-owned custom folder would be refused, never chowned
 	}
+	// The workdir is mounted by its resolved path (on macOS /var is a link
+	// to /private/var), so compare against that.
+	workMount, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ag, err := a.CreateAgent(CreateAgentOpts{Name: "bk", Kind: model.KindBYOK, Runtime: model.Runtime{Type: "docker", Workdir: work},
 		Managed: &model.ManagedSpec{Provider: "openai", Model: "m"}})
 	if err != nil {
@@ -87,7 +93,7 @@ func TestManagedDockerByokArgsAndKey(t *testing.T) {
 		"\n--restart\nno\n", "\n--cap-drop\nALL\n", "\n--pids-limit\n512\n", "\n--read-only\n--tmpfs\n/tmp\n",
 		"\n" + cred + ":/run/agentctl:ro\n",
 		"\n" + a.AgentctlBinary + ":" + runtime.ContainerBinary + ":ro\n",
-		"\n" + work + ":/work:rw\n",
+		"\n" + workMount + ":/work:rw\n",
 		"\n-w\n/work\n",
 		"\nno-new-privileges\n",
 		"\nalpine:3\n" + runtime.ContainerBinary + "\nagent-run\n" + ag.ID + "\n",
@@ -109,7 +115,7 @@ func TestManagedDockerByokArgsAndKey(t *testing.T) {
 	for _, l := range strings.Split(string(argsB), "\n") {
 		if strings.Contains(l, ":/") && !strings.HasPrefix(l, "--") {
 			src, _, _ := strings.Cut(l, ":")
-			if src != dir && src != cred && src != a.AgentctlBinary && src != work && src != a.WS.LocalPath("secrets", ag.ID) && src != "host.docker.internal" {
+			if src != dir && src != cred && src != a.AgentctlBinary && src != workMount && src != a.WS.LocalPath("secrets", ag.ID) && src != "host.docker.internal" {
 				t.Errorf("unexpected mount %q", l)
 			}
 		}

@@ -1,7 +1,7 @@
 # 0022: Managed agents in Docker
 
 - **PR:** #22 (branch `docker-managed`)
-- **Status:** in progress
+- **Status:** merged (2026-12-14)
 - **Area:** `internal/runtime` (docker args, agent binary selection and download), `internal/app` (start, preflight, key file), `internal/agentrun` (key file), `internal/model/managed.go`, `internal/cli` (`launch`, `agent start`, `doctor`, `config set`), `internal/tui/detail.go`, `test/e2e.sh`, `docs/managed-agents.md`, `docs/runtimes.md`, `examples/docker`
 
 ## Goal
