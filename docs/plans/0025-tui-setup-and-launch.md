@@ -1,7 +1,7 @@
 # TUI: settings and launch screens
 
 - **PR:** #25 (branch `tui-setup`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-14)
 - **Area:** `internal/app` (new `configset.go`, `providers.go`, `modcheck.go`, `launch.go`, `network.go`), `internal/cli` (config, provider, launch, doctor now call app), `internal/tui` (new `settings*.go`, `launch.go`, masked form field), `docs/tui.md`, `docs/getting-started.md`
 
 ## Goal
