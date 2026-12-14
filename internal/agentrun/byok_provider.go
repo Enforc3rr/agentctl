@@ -334,7 +334,10 @@ func (a *anthropicAPI) chat(ctx context.Context, system string, msgs []msg, tool
 	for _, t := range tools {
 		ts = append(ts, map[string]any{"name": t.Name, "description": t.Description, "input_schema": t.Schema})
 	}
-	body := map[string]any{"model": a.model, "max_tokens": anthropicMaxTokens, "system": system, "messages": ms, "tools": ts}
+	body := map[string]any{"model": a.model, "max_tokens": anthropicMaxTokens, "system": system, "messages": ms}
+	if len(ts) > 0 {
+		body["tools"] = ts
+	}
 	hdr := map[string]string{"x-api-key": a.h.key, "anthropic-version": anthropicVersion}
 	if out != nil {
 		body["stream"] = true
@@ -429,7 +432,10 @@ func (o *openaiAPI) chat(ctx context.Context, system string, msgs []msg, tools [
 		ts = append(ts, map[string]any{"type": "function", "function": map[string]any{"name": t.Name, "description": t.Description, "parameters": t.Schema}})
 	}
 	// No max_tokens: newer OpenAI models reject it.
-	body := map[string]any{"model": o.model, "messages": ms, "tools": ts}
+	body := map[string]any{"model": o.model, "messages": ms}
+	if len(ts) > 0 {
+		body["tools"] = ts
+	}
 	hdr := map[string]string{"Authorization": "Bearer " + o.h.key}
 	if o.openrouter {
 		hdr["X-Title"] = "agentctl"
