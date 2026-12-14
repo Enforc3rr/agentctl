@@ -373,7 +373,7 @@ func (c *Chat) PollLive(ctx context.Context, agent, after, from string, wait tim
 		st = nil
 		changed := false
 		if live != nil {
-			st = c.streamLocked(agent)
+			st = c.liveLocked(agent)
 			changed = live.differs(st)
 		}
 		if len(out) > 0 || reset || changed || timer == nil {
@@ -410,7 +410,9 @@ func (c *Chat) PollLive(ctx context.Context, agent, after, from string, wait tim
 		case <-ch:
 		case <-timer:
 			if live != nil {
-				st = c.Stream(agent)
+				c.mu.Lock()
+				st = c.liveLocked(agent)
+				c.mu.Unlock()
 			}
 			return []Message{}, false, st, nil
 		case <-ctx.Done():

@@ -139,8 +139,19 @@ func TestStreamDoesNotUsePollSlots(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if r, err := e.operator(Request{Type: "chat.history", Agent: "alpha", Live: true, Wait: "50ms", Stream: "", Seq: 0}); err != nil || r.Stream == nil || len(r.Stream.Text) != 30 {
-		t.Fatalf("%+v %v", r, err)
+	// readers see the flood within a wake interval
+	var cur StreamInfo
+	for i := 0; i < 50 && len(cur.Text) < 30; i++ {
+		r, err := e.operator(Request{Type: "chat.history", Agent: "alpha", Live: true, Wait: "1s", Stream: cur.ID, Seq: cur.Seq})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Stream != nil {
+			cur = *r.Stream
+		}
+	}
+	if len(cur.Text) != 30 {
+		t.Fatalf("reader saw %d bytes", len(cur.Text))
 	}
 }
 

@@ -36,6 +36,8 @@ type stream struct {
 	updated time.Time
 	// lastWake and wakeTimer coalesce the wake-ups; expiry is the timer that
 	// drops the stream when it goes quiet.
+	pubSeq    int // what readers see: updated only when they are woken
+	pubText   string
 	lastWake  time.Time
 	wakeTimer *time.Timer
 	expiry    *time.Timer
@@ -113,20 +115,31 @@ func (c *Chat) Delta(agent, id, text string, reset bool) error {
 	s.updated = now
 	c.armExpiry(agent, s)
 	if d := WakeEvery - now.Sub(s.lastWake); d <= 0 {
-		s.lastWake = now
+		if s.wakeTimer != nil { // this wake serves it: do not wake twice
+			s.wakeTimer.Stop()
+			s.wakeTimer = nil
+		}
+		s.publish(now)
 		c.wake(agent)
 	} else if s.wakeTimer == nil {
 		s.wakeTimer = time.AfterFunc(d, func() {
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			if c.streams[agent] == s {
+			if c.streams[agent] == s && s.wakeTimer != nil {
 				s.wakeTimer = nil
-				s.lastWake = c.now()
-				c.wake(agent)
+				if c.now().Sub(s.lastWake) >= WakeEvery { // else a delta already woke them
+					s.publish(c.now())
+					c.wake(agent)
+				}
 			}
 		})
 	}
 	return nil
+}
+
+// publish makes the current text what live readers see.
+func (s *stream) publish(now time.Time) {
+	s.pubSeq, s.pubText, s.lastWake = s.seq, s.text, now
 }
 
 func (s *stream) stop() {
@@ -203,6 +216,21 @@ func (c *Chat) Stream(agent string) *StreamInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.streamLocked(agent)
+}
+
+// streamLocked is the stream as it is now; liveLocked is what live pollers
+// see, which changes at most once per WakeEvery (a poll compares it with its
+// cursor, so a view that changed on every delta would make a flood return
+// every poll at once).
+func (c *Chat) liveLocked(agent string) *StreamInfo {
+	if c.streamLocked(agent) == nil {
+		return nil
+	}
+	s := c.streams[agent]
+	if s.pubText == "" {
+		return nil
+	}
+	return &StreamInfo{ID: s.id, Seq: s.pubSeq, Text: s.pubText}
 }
 
 func (c *Chat) streamLocked(agent string) *StreamInfo {
