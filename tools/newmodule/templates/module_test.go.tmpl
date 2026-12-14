@@ -1,0 +1,215 @@
+package <<.Name>>
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/module"
+)
+
+// fake is a strict in-memory <<.Name>> service: any call a correct module
+// would not make (unknown id, creating twice, empty grants, a write during a
+// dry run) fails the test instead of being tolerated.
+type fake struct {
+	t      *testing.T
+	byName map[string]*principal
+	frozen bool // set during dry runs: writes are bugs
+	writes int
+	seq    int
+}
+
+type principal struct {
+	id     string
+	grants []string
+}
+
+func newFake(t *testing.T) *fake { return &fake{t: t, byName: map[string]*principal{}} }
+
+func (f *fake) write(op string) {
+	f.t.Helper()
+	if f.frozen {
+		f.t.Errorf("fake: %s during a dry run", op)
+	}
+	f.writes++
+}
+
+func (f *fake) byID(id string) (string, *principal) {
+	for n, p := range f.byName {
+		if p.id == id {
+			return n, p
+		}
+	}
+	f.t.Errorf("fake: unknown id %q", id)
+	return "", nil
+}
+
+func (f *fake) Ping() error { return nil }
+
+func (f *fake) Lookup(name string) (string, []string, bool, error) {
+	p, ok := f.byName[name]
+	if !ok {
+		return "", nil, false, nil
+	}
+	return p.id, append([]string(nil), p.grants...), true, nil
+}
+
+func (f *fake) Create(name string, grants []string) (string, error) {
+	f.write("Create")
+	if _, ok := f.byName[name]; ok {
+		f.t.Errorf("fake: Create of existing %q", name)
+	}
+	if len(grants) == 0 {
+		f.t.Errorf("fake: Create %q with no grants", name)
+	}
+	f.seq++
+	id := fmt.Sprintf("id-%d", f.seq)
+	f.byName[name] = &principal{id: id, grants: append([]string(nil), grants...)}
+	return id, nil
+}
+
+func (f *fake) SetGrants(id string, grants []string) error {
+	f.write("SetGrants")
+	if _, p := f.byID(id); p != nil {
+		p.grants = append([]string(nil), grants...)
+	}
+	return nil
+}
+
+func (f *fake) Delete(id string) error {
+	f.write("Delete")
+	if n, p := f.byID(id); p != nil {
+		delete(f.byName, n)
+	}
+	return nil
+}
+
+func (f *fake) Token(id string, ttl time.Duration) (string, time.Time, error) {
+	if _, p := f.byID(id); p == nil {
+		return "", time.Time{}, fmt.Errorf("unknown id %q", id)
+	}
+	if ttl <= 0 || ttl > maxLifetime {
+		f.t.Errorf("fake: bad ttl %v", ttl)
+	}
+	return "tok-" + id, time.Now().Add(ttl), nil
+}
+
+func target(perms ...string) module.Target {
+	list := make([]any, len(perms))
+	for i, p := range perms {
+		list[i] = p
+	}
+	return module.Target{
+		Agent: &model.Agent{ID: "ag_1", Name: "agent-a"},
+		Role:  &model.Role{ID: "ro_1", Name: "reader", Module: "<<.Name>>", Spec: map[string]any{"permissions": list}},
+	}
+}
+
+func TestValidateRole(t *testing.T) {
+	m := &<<.Type>>{}
+	env := &module.Env{Ctx: context.Background()}
+	if err := m.ValidateRole(env, map[string]any{"permissions": []any{"<<.Name>>:read"}}); err != nil {
+		t.Fatalf("good spec rejected: %v", err)
+	}
+	for name, spec := range map[string]map[string]any{
+		"empty":        {},
+		"unknown id":   {"permissions": []any{"<<.Name>>:nope"}},
+		"bad lifetime": {"permissions": []any{"<<.Name>>:read"}, "token_lifetime_seconds": 99999},
+	} {
+		if err := m.ValidateRole(env, spec); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+func TestLifecycle(t *testing.T) {
+	f := newFake(t)
+	m := &<<.Type>>{Client: f}
+	env := &module.Env{Ctx: context.Background(), CacheDir: t.TempDir()}
+	tg := target("<<.Name>>:read")
+
+	// Dry run plans a create and changes nothing.
+	f.frozen = true
+	plan, _, err := m.Bind(env, tg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan[0].Op != "create" || f.writes != 0 || len(f.byName) != 0 {
+		t.Fatalf("dry run: plan %+v, writes %d", plan, f.writes)
+	}
+	f.frozen = false
+
+	// Real bind creates the principal and returns the state.
+	_, state, err := m.Bind(env, tg, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state["id"] == "" || len(f.byName) != 1 {
+		t.Fatalf("state %v, principals %d", state, len(f.byName))
+	}
+	tg.State = state
+
+	// Idempotent: a second bind changes nothing.
+	f.frozen = true
+	plan, _, err = m.Bind(env, tg, false)
+	if err != nil || plan[0].Op != "noop" {
+		t.Fatalf("rebind: %+v %v", plan, err)
+	}
+	f.frozen = false
+
+	// A changed spec updates the grants.
+	tg.Role.Spec["permissions"] = []any{"<<.Name>>:write"}
+	if _, _, err := m.Bind(env, tg, false); err != nil {
+		t.Fatal(err)
+	}
+	eff, err := m.Effective(env, tg)
+	if err != nil || strings.Join(eff, ",") != "<<.Name>>:write" {
+		t.Fatalf("effective %v %v", eff, err)
+	}
+
+	cr, err := m.Credentials(env, tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cr.Env["<<.Upper>>_TOKEN"] != "tok-"+state["id"] || cr.Expires == nil || cr.Files["<<.Name>>-token"] == "" {
+		t.Fatalf("credentials %+v", cr)
+	}
+
+	// Unbind: dry run keeps it, the real one deletes it, a repeat is a noop.
+	f.frozen = true
+	if ch, err := m.Unbind(env, tg, true); err != nil || ch[0].Op != "delete" || len(f.byName) != 1 {
+		t.Fatalf("unbind dry run: %+v %v", ch, err)
+	}
+	f.frozen = false
+	if _, err := m.Unbind(env, tg, false); err != nil || len(f.byName) != 0 {
+		t.Fatalf("unbind: %v, left %d", err, len(f.byName))
+	}
+	if ch, err := m.Unbind(env, tg, false); err != nil || ch[0].Op != "noop" {
+		t.Fatalf("second unbind: %+v %v", ch, err)
+	}
+}
+
+func TestCatalogAndInfo(t *testing.T) {
+	m := &<<.Type>>{}
+	if got := m.Info().Name; got != "<<.Name>>" {
+		t.Fatalf("name %q", got)
+	}
+	all, _ := m.Catalog(nil, "")
+	var ids []string
+	for _, p := range all {
+		ids = append(ids, p.ID)
+	}
+	if !sort.StringsAreSorted(ids) || len(ids) == 0 {
+		t.Fatalf("catalog %v", ids)
+	}
+	if got, _ := m.Catalog(nil, "write"); len(got) != 1 {
+		t.Fatalf("filter: %v", got)
+	}
+	var _ module.Module = m
+	var _ module.Checker = m
+	var _ module.PermissionRefs = m
+}

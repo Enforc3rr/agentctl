@@ -1,5 +1,9 @@
 // Package module defines the provider interface every permission module
-// implements (AWS, GCP, GitHub, Kubernetes, and external plugins).
+// implements (Module: Info, ValidateRole, Catalog, Bind, Unbind, Credentials,
+// Effective), the optional interfaces (Checker, PermissionRefs,
+// PermissionEditor, UsageReporter), the built-in registry (Register, Builtin)
+// and the JSON-protocol bridge to external plugins (External, external.go).
+// It must not import app, cli or any concrete module.
 package module
 
 import (

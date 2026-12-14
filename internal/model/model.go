@@ -1,4 +1,9 @@
-// Package model holds the data agentctl keeps in its encrypted state file.
+// Package model holds the data agentctl keeps in its encrypted state file:
+// State, Agent, Role, Binding, Orphan, AuditEntry and the managed-agent spec
+// (managed.go). Entry points: New, NewID, ValidName, ValidateManaged.
+// It is pure data and validation; it must not do I/O or import other
+// agentctl packages. Changing State fields means a format-version decision
+// (see docs/architecture.md).
 package model
 
 import (

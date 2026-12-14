@@ -49,3 +49,35 @@ jobs:
         run: |
           AGENTCTL_INSTALL_DIR="$RUNNER_TEMP/bin" bash install.sh
           "$RUNNER_TEMP/bin/agentctl" version
+  codemap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: docs/codemap.md is up to date
+        run: go run ./tools/codemap -check
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: a PR that changes Go code needs a plan
+        run: |
+          changed=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          if ! echo "$changed" | grep -q '\.go$'; then
+            echo "No Go files changed: no plan needed."
+            exit 0
+          fi
+          if echo "$changed" | grep -Eq '^docs/plans/[0-9][^/]*\.md$'; then
+            echo "Plan found."
+            exit 0
+          fi
+          echo "::error::This PR changes Go code but adds or modifies no plan in docs/plans/."
+          echo "Add docs/plans/NNNN-short-slug.md (NNNN is this PR's number), starting from docs/plans/TEMPLATE.md."
+          echo "See docs/plans/README.md. Changed Go files:"
+          echo "$changed" | grep '\.go$'
+          exit 1

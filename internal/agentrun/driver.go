@@ -1,7 +1,9 @@
-// Package agentrun runs managed agents: the supervisor that `agentctl
-// agent-run` executes (clock in, receive chat messages, run one turn at a
-// time) and the drivers that know how to run a turn with Claude Code, Codex
-// and, later, a built-in BYOK loop.
+// Package agentrun runs managed agents: the Supervisor that `agentctl agent-run`
+// executes (clock in, receive chat messages, run one turn at a time) and the
+// Drivers that run a turn: Claude Code, Codex and the built-in BYOK loop.
+// Entry points: NewSupervisor, New (driver by kind), Register, Preflight. It
+// must not import app or workspace; it learns everything from Launch files and
+// its environment.
 package agentrun
 
 import (

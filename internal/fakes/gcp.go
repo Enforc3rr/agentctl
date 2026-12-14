@@ -1,6 +1,8 @@
 // Package fakes holds in-memory fakes of the GCP, GitHub and Kubernetes APIs
 // that agentctl's modules call. They are used by unit tests and by the
-// fakecloud binary for end-to-end tests of the real CLI.
+// fakecloud binary for end-to-end tests of the real CLI. They are
+// http.Handlers (NewGCP, NewGitHub, NewKube); production code must not import
+// this package.
 package fakes
 
 import (

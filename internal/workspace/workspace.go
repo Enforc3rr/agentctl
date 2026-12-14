@@ -1,5 +1,9 @@
 // Package workspace finds, loads and saves an agentctl workspace: a folder with
-// agentctl.yaml (plain config, safe to commit) and state.age (the encrypted state).
+// agentctl.yaml (plain config, safe to commit), state.age (the encrypted
+// state) and .agentctl/ (local files and lock files). Entry points: Find, Init,
+// Open; Workspace.Load, Save and Update (the locked read-modify-write), and
+// LocalLock for named lock files. It must not know about modules, agents'
+// behaviour or the terminal.
 package workspace
 
 import (

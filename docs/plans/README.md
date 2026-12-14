@@ -1,0 +1,35 @@
+# Implementation plans
+
+Every pull request has a plan here, named `NNNN-short-slug.md` where `NNNN` is the PR number (`0000` is the Phase 1 foundation that predates PRs). Write the plan before or with the code, keep its checklist current while you work, and finish it in the same PR. CI fails a PR that changes Go code without adding or updating a plan.
+
+Plans are the project's memory: why something was built the way it was, what was considered and rejected, what review found, and what is still open. Read the plans for the area you are about to change before changing it.
+
+Start from [TEMPLATE.md](TEMPLATE.md).
+
+Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a plan are commits on the PR's branch; open the PR's *Commits* tab to see them.
+
+## Index
+
+| PR | Plan | Status |
+|---|---|---|
+| Phase 1 | [Phase 1 foundation](0000-phase1-foundation.md) | merged (a470f03, 2026-12-11) |
+| [#1](https://github.com/Enforc3rr/agentctl/pull/1) | [Permission check and time-boxed bindings](0001-permission-check-and-expiring-bindings.md) | merged (4e7fc25, 2026-12-11) |
+| [#2](https://github.com/Enforc3rr/agentctl/pull/2) | [sync --check drift detection and agentctl doctor](0002-drift-check-and-doctor.md) | merged (0b5e0c7, 2026-12-11) |
+| [#3](https://github.com/Enforc3rr/agentctl/pull/3) | [role add/remove, TUI add-to-role and agentctl unused](0003-role-edit-and-unused.md) | merged (3569384, 2026-12-12) |
+| [#4](https://github.com/Enforc3rr/agentctl/pull/4) | [Plugin capabilities](0004-plugin-capabilities.md) | merged (1ce3ffa, 2026-12-12) |
+| [#5](https://github.com/Enforc3rr/agentctl/pull/5) | [Create agents and roles from the TUI](0005-tui-create-agents-and-roles.md) | merged (e2d67c5, 2026-12-12) |
+| [#6](https://github.com/Enforc3rr/agentctl/pull/6) | [Harden PAT roles, expire by binding id, plugin info timeout, role update --unset](0006-hardening-pat-expire-info-unset.md) | merged (be9a747, 2026-12-12) |
+| [#7](https://github.com/Enforc3rr/agentctl/pull/7) | [role update --set keeps sibling keys; audit records changed keys](0007-role-update-set-merge.md) | merged (53381f1, 2026-12-12) |
+| [#8](https://github.com/Enforc3rr/agentctl/pull/8) | [TUI animations with a reduced-motion switch](0008-tui-animations.md) | merged (23505cf, 2026-12-12) |
+| [#9](https://github.com/Enforc3rr/agentctl/pull/9) | [agentctl who, the permission to roles to agents lookup](0009-who-permission-lookup.md) | merged (44ed3a0, 2026-12-12) |
+| [#10](https://github.com/Enforc3rr/agentctl/pull/10) | [clock-in (agentctl serve, per-agent tokens, heartbeats)](0010-clock-in.md) | merged (562d7b2, 2026-12-12) |
+| [#11](https://github.com/Enforc3rr/agentctl/pull/11) | [bug sweep (creds exit codes, init .gitignore, digit-only ids)](0011-bug-sweep.md) | merged (40c467f, 2026-12-12) |
+| [#12](https://github.com/Enforc3rr/agentctl/pull/12) | [fixes round 2 (identity race, locked config edits, unbind leftovers, GCP lag, Ctrl-C)](0012-fixes-round-2.md) | merged (b485775, 2026-12-12) |
+| [#13](https://github.com/Enforc3rr/agentctl/pull/13) | [chat with agents over the control server](0013-chat.md) | merged (fff4249, 2026-12-12) |
+| [#14](https://github.com/Enforc3rr/agentctl/pull/14) | [managed agents (launch Claude Code and Codex under agentctl)](0014-managed-agents.md) | merged (00e76b2, 2026-12-13) |
+| [#15](https://github.com/Enforc3rr/agentctl/pull/15) | [BYOK agents (built-in agent loop for Anthropic, OpenAI and OpenRouter)](0015-byok-driver.md) | merged (e4e8427, 2026-12-13) |
+| [#16](https://github.com/Enforc3rr/agentctl/pull/16) | [one-line install script](0016-install-script.md) | merged (0f6be98, 2026-12-14) |
+| [#17](https://github.com/Enforc3rr/agentctl/pull/17) | [install.sh time out and retry downloads](0017-install-timeouts.md) | merged (4c6e27e, 2026-12-14) |
+| [#18](https://github.com/Enforc3rr/agentctl/pull/18) | [rotate agent control tokens and audit agents going silent](0018-token-rotation-and-silence-audit.md) | merged (27f02d0, 2026-12-14) |
+| [#19](https://github.com/Enforc3rr/agentctl/pull/19) | [stream agent replies into chat as they are written](0019-streaming-replies.md) | merged (ff84cb8, 2026-12-14) |
+| [#20](https://github.com/Enforc3rr/agentctl/pull/20) | [Make the project easy for agents to pick up](0020-agent-onboarding.md) | in progress |

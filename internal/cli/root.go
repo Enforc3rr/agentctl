@@ -1,4 +1,7 @@
-// Package cli wires the agentctl commands.
+// Package cli wires the agentctl commands with cobra. Entry points: Execute and
+// NewRoot; one file per command group (agents.go, roles.go, serve.go, ...).
+// Commands parse flags, call package app and print results. They must not hold
+// business logic or write state themselves (reads are fine).
 package cli
 
 import (

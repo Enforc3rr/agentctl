@@ -1,6 +1,7 @@
 // Package kubernetes gives each agent a ServiceAccount with a namespaced Role
 // or ClusterRole binding. Credentials are short-lived TokenRequest tokens in a
-// generated kubeconfig.
+// generated kubeconfig. Entry point: Kube (module.Module), registered
+// from init. It must not import anything from agentctl except package module.
 package kubernetes
 
 import (
