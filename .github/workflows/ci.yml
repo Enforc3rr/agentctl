@@ -34,10 +34,14 @@ jobs:
         env:
           AGENTCTL_E2E_LOCALSTACK: "1"
   install-script:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck install.sh
+        if: runner.os == 'Linux'
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod

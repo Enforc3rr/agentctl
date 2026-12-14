@@ -54,8 +54,10 @@ detect_arch() {
 	esac
 }
 
-# Prints the latest release tag, or nothing if there is no release yet.
+# Prints the latest release tag, or nothing if the repo has no release yet.
 # Reads the redirect of /releases/latest, so no API token or rate limit.
+# Fails if GitHub can't be reached, so a network error is never mistaken
+# for "no release".
 latest_tag() {
 	local url=""
 	if have curl; then
@@ -63,8 +65,11 @@ latest_tag() {
 	elif have wget; then
 		url=$(wget -q --https-only --max-redirect=5 -S --spider "https://github.com/$REPO/releases/latest" 2>&1 | awk '/^  Location: /{l=$2} END{print l}') || true
 	fi
+	url=$(printf '%s' "$url" | tr -d '\r')
 	case "$url" in
-	*/releases/tag/*) printf '%s\n' "${url##*/}" | tr -d '\r' ;;
+	*/releases/tag/*) printf '%s\n' "${url##*/}" ;;
+	*/releases | */releases/) ;; # no release yet: GitHub redirects to the list
+	*) return 1 ;;
 	esac
 }
 
@@ -80,7 +85,10 @@ sha256_of() {
 
 pick_dir() {
 	if [ -n "${AGENTCTL_INSTALL_DIR:-}" ]; then
-		echo "$AGENTCTL_INSTALL_DIR"
+		case "$AGENTCTL_INSTALL_DIR" in
+		/*) echo "${AGENTCTL_INSTALL_DIR%/}" ;;
+		*) echo "$PWD/${AGENTCTL_INSTALL_DIR%/}" ;; # go install needs an absolute GOBIN
+		esac
 	elif [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
 		echo /usr/local/bin
 	else
@@ -101,9 +109,9 @@ from_release() { # from_release DIR TAG OS ARCH
 	local archive="agentctl_${ver}_${os}_${arch}.tar.gz"
 	local base="https://github.com/$REPO/releases/download/$tag"
 	local tmp
-	tmp=$(mktemp -d)
-	# shellcheck disable=SC2064 # expand now: tmp is local
-	trap "rm -rf '$tmp'" EXIT
+	tmp=$(mktemp -d 2>/dev/null || mktemp -d -t agentctl) || die "cannot create a temporary directory"
+	TMP_INSTALL=$tmp
+	trap 'rm -rf "$TMP_INSTALL"' EXIT
 
 	say "downloading agentctl $tag for $os/$arch"
 	fetch "$base/$archive" "$tmp/$archive" || die "download failed: $base/$archive"
@@ -116,8 +124,12 @@ from_release() { # from_release DIR TAG OS ARCH
 	[ "$want" = "$got" ] || die "checksum mismatch for $archive (want $want, got $got)"
 
 	tar -xzf "$tmp/$archive" -C "$tmp" agentctl || die "agentctl not found in $archive"
-	install -m 0755 "$tmp/agentctl" "$dir/agentctl" 2>/dev/null || {
-		cp "$tmp/agentctl" "$dir/agentctl" && chmod 0755 "$dir/agentctl"
+	# Copy next to the target, then rename: atomic, and works while an old
+	# agentctl is running (writing over a running binary fails).
+	local part="$dir/.agentctl.part.$$"
+	cp "$tmp/agentctl" "$part" && chmod 0755 "$part" && mv -f "$part" "$dir/agentctl" || {
+		rm -f "$part"
+		die "could not write $dir/agentctl"
 	}
 }
 
@@ -129,10 +141,16 @@ main() {
 	mkdir -p "$dir" || die "cannot create $dir"
 	[ -w "$dir" ] || die "$dir is not writable; set AGENTCTL_INSTALL_DIR to a directory you own"
 
+	tag=""
+	if [ -n "${AGENTCTL_VERSION:-}" ]; then
+		tag="v${AGENTCTL_VERSION#v}" # accept 0.1.0 as well as v0.1.0
+	fi
 	if [ "${AGENTCTL_FROM_SOURCE:-}" = 1 ]; then
-		from_source "$dir" "${AGENTCTL_VERSION:-latest}"
+		from_source "$dir" "${tag:-latest}"
 	else
-		tag="${AGENTCTL_VERSION:-$(latest_tag)}"
+		if [ -z "$tag" ]; then
+			tag=$(latest_tag) || die "could not reach github.com to find the latest release; check your network, or set AGENTCTL_VERSION"
+		fi
 		if [ -n "$tag" ]; then
 			from_release "$dir" "$tag" "$os" "$arch"
 		else
