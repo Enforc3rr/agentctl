@@ -162,7 +162,8 @@ After `unbind` (and once per affected agent after `expire`) agentctl cleans the 
 | | `creds --write` writes the files for the bindings that succeeded and keeps a failed role's previous files; `credentials.env` is rebuilt from the succeeded bindings only. If any binding failed it says so and exits non-zero. |
 | `agentctl run AGENT -- COMMAND...` | run one command with the agent's credentials |
 | `agentctl refresh` | re-issue credential files for running agents (`--every 15m`) |
-| `agentctl serve` | run the control server agents clock in to (Unix socket in `.agentctl/`); see [clock-in](clock-in.md) |
+| `agentctl serve` | run the control server agents clock in to (Unix socket in `.agentctl/`; `--listen ADDR` adds a TLS listener); see [clock-in](clock-in.md) and [remote agents](remote-agents.md) |
+| `agentctl serve ca` | print the CA certificate and fingerprint that remote clients pin |
 | `agentctl heartbeat` | from inside an agent: send a heartbeat (`--state`, `--task`, `--every`) |
 | `agentctl launch NAME --kind claude-code\|codex\|byok` | create, bind `--role`s and start a managed agent; see [managed agents](managed-agents.md) |
 | `agentctl provider set\|list\|remove NAME` | LLM provider keys (anthropic, openai, openrouter) in the encrypted state |
@@ -220,6 +221,7 @@ Exit code `0` unless a check failed (warnings are fine), `1` otherwise. `--json`
 | `AGENTCTL_USER` | your name in a new workspace and the audit log fallback |
 | `AGENTCTL_CACHE_DIR` | cache folder for catalogues |
 | `AGENTCTL_DOCKER` | docker-compatible binary to use (e.g. `podman`) |
+| `AGENTCTL_CONTROL_CA`, `AGENTCTL_CONTROL_CA_SHA256` | inside an agent: the pinned CA (PEM file, or its SHA-256) for a `tls://` control URL; see [remote agents](remote-agents.md) |
 
 ## Regenerating the reference
 

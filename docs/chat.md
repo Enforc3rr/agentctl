@@ -60,7 +60,7 @@ Reference clients, all short and meant to be copied:
 
 ## Protocol
 
-Newline-delimited JSON over the Unix socket, one request and one response per line, as for heartbeats.
+Newline-delimited JSON over the Unix socket (or, for agent requests only, the TLS listener: [remote agents](remote-agents.md)), one request and one response per line, as for heartbeats.
 
 Agent requests carry the agent's token in `token`. The token can be rotated while the agent runs (`agentctl refresh`, `agentctl agent rotate-token`; see [clock-in](clock-in.md)): read it from the file in `AGENTCTL_AGENT_TOKEN_FILE` on every request instead of caching it, and use `AGENTCTL_AGENT_TOKEN` only when there is no file. The old token still works for `clock_in.token_grace` (10 minutes by default) after a rotation; `agentctl refresh --no-rotate` avoids rotating. The conversation is the one of the agent the token belongs to; a request cannot name another.
 
@@ -130,7 +130,7 @@ One file per agent: `.agentctl/chat/<agent-id>.jsonl`, mode 0600 in a 0700 folde
 
 ## Not yet
 
-- Docker and remote agents: they have no control variables yet (see [clock-in](clock-in.md)); chat arrives with TCP and TLS.
+- Docker agents chat over the opt-in TLS listener, with `agentctl inbox` and `reply` from inside the container ([remote agents](remote-agents.md)). The operator side (`agentctl chat`, the TUI) stays on the local socket. Agents on other machines arrive with enrolment (Phase 3 part 3).
 - No attachments, delivery receipts or message editing. Partial replies are shown but not stored: a reply that never gets its final message is lost when the stream expires.
 - Only one rotated generation is kept; there is no time-based retention.
 - No notification in the agents list when an agent has an unread reply.

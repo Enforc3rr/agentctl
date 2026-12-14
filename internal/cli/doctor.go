@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
 	"github.com/Enforc3rr/agentctl/internal/workspace"
@@ -100,10 +101,51 @@ func runDoctor(ctx context.Context) []checkResult {
 		res = append(res, checkState(a, st)...)
 		res = append(res, checkModules(ctx, a, st)...)
 		res = append(res, checkRuntimes(ctx, st)...)
+		res = append(res, checkListener(a, time.Now())...)
 		res = append(res, checkManagedTools(st)...)
 	}
 	res = append(res, checkResult{Check: "version", Status: docInfo, Message: fmt.Sprintf("agentctl %s, state format %d", Version, model.StateVersion)})
 	return res
+}
+
+// ---------- network listener ----------
+
+// checkListener reports the opt-in TLS listener: its address, the server
+// certificate's names and expiry, and the CA fingerprint remote clients pin.
+func checkListener(a *app.App, now time.Time) []checkResult {
+	cfg := a.WS.LiveControl()
+	if cfg.Listen == "" {
+		return []checkResult{{Check: "listener", Status: docInfo, Message: "no network listener (docker and remote agents cannot clock in or chat)", Hint: "optional: agentctl config set control.listen :7443 (see docs/remote-agents.md)"}}
+	}
+	if err := control.CheckListenAddr(cfg.Listen); err != nil {
+		return []checkResult{{Check: "listener", Status: docFail, Message: "control.listen: " + err.Error(), Hint: "agentctl config set control.listen :7443"}}
+	}
+	cs := a.CertStore()
+	cs.Now = func() time.Time { return now }
+	info, err := cs.Info()
+	if err != nil {
+		return []checkResult{{Check: "listener", Status: docInfo, Message: "listening on " + cfg.Listen + " when serve runs; the certificate is created on first start of `agentctl serve`"}}
+	}
+	msg := fmt.Sprintf("%s, CA sha256:%s", cfg.Listen, info.Fingerprint)
+	var out []checkResult
+	out = append(out, checkResult{Check: "listener", Status: docOK, Message: msg})
+	switch {
+	case info.Server == nil:
+		out = append(out, checkResult{Check: "listener cert", Status: docInfo, Message: "not created yet; `agentctl serve` creates it"})
+	case now.After(info.Server.NotAfter):
+		out = append(out, checkResult{Check: "listener cert", Status: docWarn, Message: "expired " + info.Server.NotAfter.Format("2006-01-02") + "; names: " + strings.Join(info.SANs, ", "), Hint: "restart `agentctl serve`: it renews the certificate"})
+	case info.NeedsRenewal:
+		out = append(out, checkResult{Check: "listener cert", Status: docWarn, Message: "expires " + info.Server.NotAfter.Format("2006-01-02") + " (inside the 30-day renewal window); names: " + strings.Join(info.SANs, ", "), Hint: "a running `agentctl serve` renews it on the next connection; start serve if it is not running"})
+	default:
+		out = append(out, checkResult{Check: "listener cert", Status: docOK, Message: "expires " + info.Server.NotAfter.Format("2006-01-02") + "; names: " + strings.Join(info.SANs, ", ")})
+	}
+	if info.Server != nil && info.SANsOutOfDate {
+		out = append(out, checkResult{Check: "listener cert", Status: docInfo, Message: "names differ from control.tls_hosts; serve regenerates the certificate when it starts (wanted: " + strings.Join(info.WantSANs, ", ") + ")"})
+	}
+	if left := info.CA.NotAfter.Sub(now); left < control.CAWarnBefore {
+		out = append(out, checkResult{Check: "listener ca", Status: docWarn, Message: "the CA expires " + info.CA.NotAfter.Format("2006-01-02"), Hint: "replace .agentctl/tls and re-pin the new CA on every remote machine"})
+	}
+	return out
 }
 
 // ---------- identity ----------

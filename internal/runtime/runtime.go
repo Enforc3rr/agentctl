@@ -32,6 +32,9 @@ type Spec struct {
 	Agent    *model.Agent
 	AgentDir string            // per-agent folder (holds credentials/ and agent.log)
 	Env      map[string]string // credentials env, with CredDirVar not yet expanded
+	// HostGateway makes a docker container resolve host.docker.internal to
+	// the host (an --add-host on Linux; Docker Desktop already does).
+	HostGateway bool
 }
 
 // Runtime is a sandbox backend.
@@ -260,11 +263,38 @@ func (d Docker) Start(s Spec) (string, error) {
 	if err := os.MkdirAll(credDir, 0o700); err != nil {
 		return "", err
 	}
-	args := []string{"run", "-d", "--name", name,
+	// Pass env through an env-file so values never show in `ps`.
+	envFile := filepath.Join(s.AgentDir, "docker.env")
+	args, envBody, err := dockerRunArgs(s, name, credDir, envFile, goruntime.GOOS)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(envFile, []byte(envBody), 0o600); err != nil {
+		return "", err
+	}
+	id, err := d.run(args...)
+	_ = os.Remove(envFile) // docker read it at run time; don't leave tokens on disk
+	if err != nil {
+		return "", err
+	}
+	if len(id) > 12 {
+		id = id[:12]
+	}
+	return id, nil
+}
+
+// dockerRunArgs builds the `docker run` arguments and the env-file contents
+// for s. goos is the host OS (--add-host host-gateway is Linux only).
+func dockerRunArgs(s Spec, name, credDir, envFile, goos string) (args []string, envBody string, err error) {
+	a := s.Agent
+	args = []string{"run", "-d", "--name", name,
 		"--label", "agentctl.agent=" + a.ID,
 		"--label", "agentctl.name=" + a.Name,
 		"--restart", "unless-stopped",
 		"-v", credDir + ":" + ContainerCredDir + ":ro",
+	}
+	if s.HostGateway && goos == "linux" {
+		args = append(args, "--add-host", "host.docker.internal:host-gateway")
 	}
 	if a.Runtime.Workdir != "" {
 		args = append(args, "-w", a.Runtime.Workdir)
@@ -276,30 +306,17 @@ func (d Docker) Start(s Spec) (string, error) {
 	for k, v := range ExpandEnv(s.Env, ContainerCredDir) {
 		env[k] = v
 	}
-	// Pass env through an env-file so values never show in `ps`.
-	envFile := filepath.Join(s.AgentDir, "docker.env")
 	var buf strings.Builder
 	for _, kv := range EnvList(env) {
 		if strings.ContainsAny(kv, "\n\r") {
 			k, _, _ := strings.Cut(kv, "=")
-			return "", fmt.Errorf("value of %s contains a newline, which docker env-files cannot carry; use a file-based credential or a runtime other than docker", k)
+			return nil, "", fmt.Errorf("value of %s contains a newline, which docker env-files cannot carry; use a file-based credential or a runtime other than docker", k)
 		}
 		buf.WriteString(kv + "\n")
 	}
-	if err := os.WriteFile(envFile, []byte(buf.String()), 0o600); err != nil {
-		return "", err
-	}
 	args = append(args, "--env-file", envFile, a.Runtime.Image)
 	args = append(args, a.Runtime.Command...)
-	id, err := d.run(args...)
-	_ = os.Remove(envFile) // docker read it at run time; don't leave tokens on disk
-	if err != nil {
-		return "", err
-	}
-	if len(id) > 12 {
-		id = id[:12]
-	}
-	return id, nil
+	return args, buf.String(), nil
 }
 
 func (d Docker) Stop(a *model.Agent) error {

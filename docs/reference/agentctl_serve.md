@@ -7,8 +7,25 @@ mode 0600), records the heartbeats that agents send with 'agentctl heartbeat' an
 carries chat messages between you and your agents ('agentctl chat').
 Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.
 
+With --listen ADDR (or control.listen in agentctl.yaml) it also listens on a
+TCP port with TLS 1.3, for agents in Docker containers and on other machines.
+The listener serves agent requests only (heartbeat, inbox, reply); the
+operator (chat, TUI) stays on the local socket. The certificate comes from a
+private CA that serve creates in .agentctl/tls, or from --tls-cert and
+--tls-key. Clients pin the CA: 'agentctl serve ca' prints it.
+See docs/remote-agents.md.
+
 ```
-agentctl serve
+agentctl serve [flags]
+```
+
+## Flags
+
+```
+      --listen string      also listen on this TCP address with TLS 1.3, e.g. :7443 (default: control.listen, else off)
+      --tls-cert string    use this certificate (PEM, with the CA after it) instead of the generated one
+      --tls-host strings   extra name for the server certificate (repeatable; also control.tls_hosts)
+      --tls-key string     private key for --tls-cert
 ```
 
 ## Global flags
@@ -17,5 +34,9 @@ agentctl serve
       --json   print machine-readable JSON
   -y, --yes    answer yes to confirmations (for scripts)
 ```
+
+## Subcommands
+
+- [`agentctl serve ca`](agentctl_serve_ca.md) Print the CA certificate and fingerprint that remote clients pin
 
 See also: [`agentctl`](agentctl.md)

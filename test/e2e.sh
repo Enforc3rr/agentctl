@@ -787,6 +787,55 @@ print("    ok: TUI showed agents and quit cleanly")
 EOF
 }
 
+# ---------- 10. network listener: a docker agent over TLS ----------
+s10_listener() {
+	if [ "$DOCKER" != 1 ]; then echo "    SKIP: docker not available"; return 0; fi
+	local port cid spid
+	port=$(freeport)
+	ac config set control.listen ":$port" >/dev/null
+	ac agent create agent-tls --kind custom --runtime docker --image alpine:3 --cmd "sleep,600" >/dev/null
+	( cd "$WS" && exec "$BIN" serve ) >"$LOGS/serve-tls.log" 2>&1 &
+	spid=$!
+	trap 'kill "$spid" 2>/dev/null; docker rm -f "$(docker ps -aq --filter label=agentctl.name=agent-tls)" >/dev/null 2>&1' EXIT
+	waitport "$port" || { cat "$LOGS/serve-tls.log"; fail "serve did not listen on $port"; }
+	has "$(cat "$LOGS/serve-tls.log")" "TLS 1.3" "serve announces the TLS listener"
+	ac agent start agent-tls >/dev/null
+	cid=$(docker ps -q --filter label=agentctl.name=agent-tls)
+	[ -n "$cid" ] || fail "agent-tls container not running"
+	env=$(docker exec "$cid" env)
+	has "$env" "AGENTCTL_CONTROL_URL=tls://host.docker.internal:$port" "container gets the tls control URL"
+	has "$env" "AGENTCTL_CONTROL_CA=/run/agentctl/control-ca.pem" "container gets the CA path"
+	has "$env" "AGENTCTL_AGENT_TOKEN_FILE=/run/agentctl/control-token" "container gets the token file path"
+	hasnt "$env" "AGENTCTL_AGENT_TOKEN=" "plain token is not in the container env"
+	# A static build for the container (alpine has no glibc).
+	CGO_ENABLED=0 GOOS=linux go build -o "$WORK/agentctl-linux" ./cmd/agentctl
+	docker cp "$WORK/agentctl-linux" "$cid:/tmp/agentctl" >/dev/null
+	# Some sandboxes (nested docker, strict firewalls) never let a container reach the host.
+	if ! docker exec "$cid" sh -c "nc -z -w 3 host.docker.internal $port" >/dev/null 2>&1; then
+		echo "    SKIP: the container cannot reach the host on port $port (host firewall or sandboxed docker)"
+		ac agent stop agent-tls >/dev/null
+		kill "$spid" 2>/dev/null || true
+		trap - EXIT
+		return 0
+	fi
+	docker exec "$cid" /tmp/agentctl heartbeat --state working --task "e2e over tls" || { cat "$LOGS/serve-tls.log"; fail "heartbeat from the container over tls"; }
+	out=$(ac agents)
+	has "$out" "working" "agent-tls shows its heartbeat"
+	docker exec "$cid" /tmp/agentctl reply "hello from the container" || fail "reply from the container"
+	ac agent rotate-token agent-tls >/dev/null
+	docker exec "$cid" /tmp/agentctl heartbeat --state idle || fail "heartbeat after rotation"
+	# A missing CA file is refused from inside the container.
+	if docker exec -e AGENTCTL_CONTROL_CA=/nonexistent "$cid" /tmp/agentctl heartbeat >/dev/null 2>&1; then fail "heartbeat with a missing CA file succeeded"; fi
+	ok "missing CA file is refused"
+	out=$(ac doctor 2>&1 || true)
+	has "$out" "listener" "doctor reports the listener"
+	ac agent stop agent-tls >/dev/null
+	ac agent delete agent-tls --delete-resources -y >/dev/null
+	[ -z "$(docker ps -aq --filter label=agentctl.name=agent-tls)" ] || fail "agent-tls container left behind"
+	kill "$spid" 2>/dev/null || true
+	trap - EXIT
+}
+
 section "1. workspace and team" s1_team
 section "2. module config" s2_config
 section "3. agents" s3_agents
@@ -796,6 +845,7 @@ section "6. delete, orphans, adopt, purge" s6_lifecycle
 section "7. audit log" s7_audit
 section "8. non-interactive safety" s8_safety
 section "9. TUI" s9_tui
+section "10. network listener (docker agent over TLS)" s10_listener
 
 echo
 echo "== summary"

@@ -80,6 +80,21 @@ func (w *Workspace) LiveClockIn() ClockInConfig {
 	return w.Config.ClockIn
 }
 
+// ControlConfig holds the opt-in network listener of `agentctl serve`.
+type ControlConfig struct {
+	Listen   string   `yaml:"listen,omitempty" json:"listen,omitempty"`       // e.g. ":7443"; empty means no network listener
+	TLSHosts []string `yaml:"tls_hosts,omitempty" json:"tls_hosts,omitempty"` // extra names for the server certificate
+}
+
+// LiveControl re-reads only the control settings from agentctl.yaml, for
+// processes that outlive a config change.
+func (w *Workspace) LiveControl() ControlConfig {
+	if cfg, err := readConfig(w.Dir); err == nil {
+		return cfg.Control
+	}
+	return w.Config.Control
+}
+
 // DefaultHeartbeatInterval is used when clock_in.interval is not set.
 const DefaultHeartbeatInterval = 30 * time.Second
 
@@ -90,6 +105,7 @@ type Config struct {
 	Recipients []Recipient               `yaml:"recipients" json:"recipients"`
 	Runtime    RuntimeConfig             `yaml:"runtime,omitempty" json:"runtime"`
 	ClockIn    ClockInConfig             `yaml:"clock_in,omitempty" json:"clock_in"`
+	Control    ControlConfig             `yaml:"control,omitempty" json:"control"`
 	Modules    map[string]map[string]any `yaml:"modules,omitempty" json:"modules"`
 }
 

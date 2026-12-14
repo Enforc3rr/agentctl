@@ -124,7 +124,7 @@ Function names are exact; `a` is an `*app.App` from `app.Open`.
 
 An agent clocks in with `agentctl heartbeat` (`cli.heartbeatCmd` -> `control.Send` with `Request{Type: "heartbeat"}`): it reads `AGENTCTL_CONTROL_URL` and the token from `AGENTCTL_AGENT_TOKEN_FILE`. The server's `heartbeat` handler calls `Store.Record`; on the agent's first heartbeat it calls the a first-clock-in callback callback, `App.RecordFirstClockIn`, which writes `agent.clockin` to the audit log.
 
-Token issue happens in `App.issueControlToken` at start: `control.NewToken`, then inside `Tokens.Do` (under `control.lock`) write `credentials/control-token` with `control.WriteFileAtomic` and `Tx.Set(agentID, token)`, which stores only the SHA-256. Docker agents get no token yet (the socket is not reachable from a container).
+Token issue happens in `App.issueControlToken` at start: `control.NewToken`, then inside `Tokens.Do` (under `control.lock`) write `credentials/control-token` with `control.WriteFileAtomic` and `Tx.Set(agentID, token)`, which stores only the SHA-256. Docker agents get a token only when `control.listen` is set: the token file and `control-ca.pem` go into the mounted credentials folder, with `AGENTCTL_CONTROL_URL=tls://host.docker.internal:PORT` (see `docs/remote-agents.md`).
 
 ### chat and streaming
 
@@ -202,6 +202,7 @@ In `.agentctl/` (per machine, never committed; created 0700):
 | `chat.lock` | `Workspace.LocalLock("chat.lock")` | guards `chat/` file changes |
 | `serve.lock` | `App.ServeLock` | held for the life of `agentctl serve`; `TryLocalLock` |
 | `control.sock` | `Server.listen` | Unix socket, mode 0600 |
+| `tls/` | `CertStore` | opt-in listener: `ca.pem`, `ca-key.pem` (0600), `server.pem`, `server-key.pem` (0600) |
 | `operator-token` | `control.NewOperatorToken` (serve) | removed when serve exits |
 | `control-tokens.json` | `control.Tokens` (start, stop, rotate, revoke, prune) | SHA-256 hashes only, plus rotated-out hashes with expiry |
 | `heartbeats.json` | `control.Store` (serve on heartbeat; start and stop clear entries) | last state, task, time per agent id |
@@ -243,7 +244,7 @@ Many processes touch one workspace at once: any number of CLI commands, the TUI,
 - **Plugins**: a plugin in `<workspace>/modules/` comes from the shared repo, so it runs only after `agentctl module trust NAME` records its SHA-256 locally (`App.TrustModule`, `trusted-modules.json`); a changed file is untrusted again. Plugins on PATH were installed by the user. A plugin cannot replace a built-in.
 - **Agents get least privilege and short lives**: each binding makes a separate identity per agent and role (named with a `--` separator, which names cannot contain, so pairs never collide); credentials are minted per call and expire (AWS STS, GCP impersonation tokens, GitHub installation tokens, Kubernetes TokenRequest). Binding can be time-boxed (`ExpiresAt`, no credentials after it). Modules refuse to touch resources they do not own (agent-id marker) unless adopted from an `Orphan`.
 - **Agent environment**: `runtime.AgentBaseEnv` passes agents an allowlist of the operator's environment, so they never inherit `AGENTCTL_IDENTITY` or cloud credentials. Credential files and the agent folder are 0600/0700 (docker mounts are the exception, 0755/0644 on the credentials folder only).
-- **Control channel**: a Unix socket with mode 0600 in `.agentctl`; one JSON request per line with a size limit; two separate token kinds (agent, operator), neither valid for the other's methods; tokens are random, stored as SHA-256, compared in constant time, and rotatable with a grace period; the agent id is derived from the token, so an agent can only read and write its own conversation; one bad connection cannot crash the server (`recover` in `Server.handle`).
+- **Control channel**: a Unix socket with mode 0600 in `.agentctl`; one JSON request per line with a size limit; two separate token kinds (agent, operator), neither valid for the other's methods; tokens are random, stored as SHA-256, compared in constant time, and rotatable with a grace period; the agent id is derived from the token, so an agent can only read and write its own conversation; one bad connection cannot crash the server (`recover` in `Server.handle`). The opt-in TLS listener (`Server.Remote`, TLS 1.3, pinned-CA clients) serves only agent handlers, throttles failed auth per IP, and shares the connection cap; operator requests are refused on it.
 - **Managed agents**: the supervisor strips agentctl's own variables from the child environment (`ChildEnv`), takes the LLM key from the environment and unsets it, never puts it on a command line, and refuses a working folder that contains or sits inside `.agentctl` (`checkManagedWorkdir`). Chat text from agents is cleaned (`CleanText`) of control characters and spoofing characters before it is stored or shown.
 - **Audit log**: append-only entries in the state (`State.Log`) for bind, unbind, start, stop, rotate, first clock-in, silence; actor names come from `App.Actor`. Entries never contain tokens.
 

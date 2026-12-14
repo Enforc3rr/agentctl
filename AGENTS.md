@@ -10,7 +10,7 @@ agentctl is a Go CLI and TUI that manages AI agents and their cloud permissions.
 
 - Read [docs/architecture.md](docs/architecture.md) for how the pieces fit and [docs/codemap.md](docs/codemap.md) for a generated map of packages and files (`make codemap` regenerates it, `make codemap-check` verifies it).
 - Read [docs/plans/](docs/plans/README.md) for the area you will change. Plans record why things are built the way they are and what was rejected.
-- The shape: `cmd/agentctl` calls `internal/cli` (cobra) or `internal/tui` (Bubble Tea). Both call `internal/app`, which holds every operation (so CLI and TUI cannot drift). `app` uses `internal/workspace` (find, decrypt, lock, save), `internal/model` (data types), `internal/module` (module interface and plugin protocol), `internal/modules/*` (aws, gcp, github, kubernetes), `internal/runtime` (local, docker, none), `internal/agentrun` and `internal/control` (managed agents and the local control socket for chat).
+- The shape: `cmd/agentctl` calls `internal/cli` (cobra) or `internal/tui` (Bubble Tea). Both call `internal/app`, which holds every operation (so CLI and TUI cannot drift). `app` uses `internal/workspace` (find, decrypt, lock, save), `internal/model` (data types), `internal/module` (module interface and plugin protocol), `internal/modules/*` (aws, gcp, github, kubernetes), `internal/runtime` (local, docker, none), `internal/agentrun` and `internal/control` (managed agents, the local control socket for chat, and the opt-in TLS listener for Docker and remote agents).
 - Put logic in `internal/app`, not in `cli` or `tui`.
 
 ## Setup
@@ -136,6 +136,6 @@ Maintainers tag `vX.Y.Z` on main. `.github/workflows/release.yml` runs gorelease
 - A failing e2e: `AGENTCTL_E2E_KEEP=1 make e2e` keeps the temp folder; logs are under `logs/`.
 - "How is X done?": grep for a sibling feature and copy its tests; see the recipes in [docs/for-agents.md](docs/for-agents.md).
 - Why is it like this: `docs/plans/`, then `git log -S`.
-- Product docs: [docs/concepts.md](docs/concepts.md), [docs/cli.md](docs/cli.md), [docs/tui.md](docs/tui.md), [docs/managed-agents.md](docs/managed-agents.md), [docs/chat.md](docs/chat.md), [docs/team-and-security.md](docs/team-and-security.md).
+- Product docs: [docs/concepts.md](docs/concepts.md), [docs/cli.md](docs/cli.md), [docs/tui.md](docs/tui.md), [docs/managed-agents.md](docs/managed-agents.md), [docs/chat.md](docs/chat.md), [docs/remote-agents.md](docs/remote-agents.md), [docs/team-and-security.md](docs/team-and-security.md).
 - Run `bin/agentctl doctor` in a workspace to check module config.
 - Still stuck: stop and ask a human; do not guess at credentials or touch real clouds.

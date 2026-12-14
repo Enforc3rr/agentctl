@@ -2,8 +2,10 @@ package cli
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -11,17 +13,28 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/control"
 )
 
 func serveCmd() *cobra.Command {
-	return &cobra.Command{
+	var listen, certFile, keyFile string
+	var tlsHosts []string
+	c := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the control server that agents clock in to",
 		Long: `Listens on a Unix socket in the workspace's .agentctl folder (control.sock,
 mode 0600), records the heartbeats that agents send with 'agentctl heartbeat' and
 carries chat messages between you and your agents ('agentctl chat').
-Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.`,
+Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.
+
+With --listen ADDR (or control.listen in agentctl.yaml) it also listens on a
+TCP port with TLS 1.3, for agents in Docker containers and on other machines.
+The listener serves agent requests only (heartbeat, inbox, reply); the
+operator (chat, TUI) stays on the local socket. The certificate comes from a
+private CA that serve creates in .agentctl/tls, or from --tls-cert and
+--tls-key. Clients pin the CA: 'agentctl serve ca' prints it.
+See docs/remote-agents.md.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			a, err := openApp(cmd)
@@ -42,8 +55,26 @@ Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.`,
 				return err
 			})
 			srv.Lock = a.ServeLock
+			addr := listen
+			if addr == "" {
+				addr = a.WS.LiveControl().Listen
+			}
+			var banner string
+			if addr != "" {
+				var tl net.Listener
+				if tl, banner, err = networkListener(a, addr, certFile, keyFile, tlsHosts); err != nil {
+					return err
+				}
+				srv.Remote = tl
+				srv.Logf = func(f string, args ...any) { fmt.Fprintf(cmd.ErrOrStderr(), f+"\n", args...) }
+			} else if certFile != "" || keyFile != "" || len(tlsHosts) > 0 {
+				return errors.New("--tls-cert, --tls-key and --tls-host need --listen (or control.listen in agentctl.yaml)")
+			}
 			ln, err := srv.Listen()
 			if err != nil {
+				if srv.Remote != nil {
+					srv.Remote.Close()
+				}
 				return err
 			}
 			// The operator token lets `agentctl chat` and the TUI talk to
@@ -52,11 +83,18 @@ Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.`,
 			opTok, err := control.NewOperatorToken(a.OperatorTokenPath())
 			if err != nil {
 				ln.Close()
+				if srv.Remote != nil {
+					srv.Remote.Close()
+				}
 				return err
 			}
 			defer os.Remove(a.OperatorTokenPath())
 			srv.EnableChat(a.ChatStore(), control.HashToken(opTok), a.ResolveAgentID)
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			parent := cmd.Context()
+			if parent == nil {
+				parent = context.Background()
+			}
+			ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			if err := a.ControlTokens().Prune(); err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not drop expired tokens: %v\n", err)
@@ -76,9 +114,99 @@ Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.`,
 				}
 			}()
 			fmt.Fprintf(cmd.ErrOrStderr(), "agentctl serve: listening on %s\n", srv.Socket)
+			if banner != "" {
+				fmt.Fprintln(cmd.ErrOrStderr(), banner)
+			}
 			return srv.Serve(ctx, ln)
 		},
 	}
+	c.Flags().StringVar(&listen, "listen", "", "also listen on this TCP address with TLS 1.3, e.g. :7443 (default: control.listen, else off)")
+	c.Flags().StringSliceVar(&tlsHosts, "tls-host", nil, "extra name for the server certificate (repeatable; also control.tls_hosts)")
+	c.Flags().StringVar(&certFile, "tls-cert", "", "use this certificate (PEM, with the CA after it) instead of the generated one")
+	c.Flags().StringVar(&keyFile, "tls-key", "", "private key for --tls-cert")
+	c.AddCommand(serveCACmd())
+	return c
+}
+
+// networkListener opens the TLS listener on addr and returns a one-line
+// description. Without --tls-cert it creates (or renews) the CA and server
+// certificate first, so a problem shows before serve starts.
+func networkListener(a *app.App, addr, certFile, keyFile string, hosts []string) (net.Listener, string, error) {
+	if err := control.CheckListenAddr(addr); err != nil {
+		return nil, "", fmt.Errorf("--listen: %w", err)
+	}
+	var get func() (*tls.Certificate, error)
+	var desc string
+	switch {
+	case certFile != "" || keyFile != "":
+		if certFile == "" || keyFile == "" {
+			return nil, "", errors.New("--tls-cert and --tls-key go together")
+		}
+		g, err := control.StaticCertificate(certFile, keyFile)
+		if err != nil {
+			return nil, "", err
+		}
+		get, desc = g, "certificate "+certFile+" (yours; not renewed by agentctl)"
+	default:
+		cs := a.CertStore(hosts...)
+		if _, err := cs.Certificate(); err != nil {
+			return nil, "", fmt.Errorf("could not prepare the TLS certificate: %w", err)
+		}
+		info, err := cs.Info()
+		if err != nil {
+			return nil, "", err
+		}
+		get, desc = cs.Certificate, "CA sha256:"+info.Fingerprint+" (print it with `agentctl serve ca`)"
+	}
+	tl, err := tls.Listen("tcp", addr, control.ServerConfig(get))
+	if err != nil {
+		return nil, "", err
+	}
+	return tl, "agentctl serve: listening on tls://" + tl.Addr().String() + " (TLS 1.3, agent requests only), " + desc, nil
+}
+
+func serveCACmd() *cobra.Command {
+	var fpOnly bool
+	c := &cobra.Command{
+		Use:   "ca",
+		Short: "Print the CA certificate and fingerprint that remote clients pin",
+		Long: `Creates the private CA in .agentctl/tls if there is none yet, then prints the
+CA certificate (PEM) on stdout and its SHA-256 fingerprint on stderr. Copy the PEM
+to the remote machine and set AGENTCTL_CONTROL_CA to its path, or set
+AGENTCTL_CONTROL_CA_SHA256 to the fingerprint. Only the certificate is printed:
+the CA key never leaves .agentctl/tls. With --fingerprint only the
+fingerprint is printed, on stdout.`,
+		Example: `  agentctl serve ca > control-ca.pem
+  agentctl serve ca --fingerprint`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			if err := os.MkdirAll(a.WS.LocalPath(), 0o700); err != nil {
+				return err
+			}
+			cs := a.CertStore()
+			ca, err := cs.EnsureCA()
+			if err != nil {
+				return err
+			}
+			if fpOnly {
+				fmt.Fprintln(cmd.OutOrStdout(), control.Fingerprint(ca))
+				return nil
+			}
+			pem, err := cs.ReadCAPEM()
+			if err != nil {
+				return err
+			}
+			fmt.Fprint(cmd.OutOrStdout(), string(pem))
+			fmt.Fprintf(cmd.ErrOrStderr(), "SHA-256 fingerprint: %s\n", control.Fingerprint(ca))
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&fpOnly, "fingerprint", false, "print only the SHA-256 fingerprint")
+	return c
 }
 
 func heartbeatCmd() *cobra.Command {
@@ -88,7 +216,8 @@ func heartbeatCmd() *cobra.Command {
 		Use:   "heartbeat",
 		Short: "Clock in from inside an agent (needs agentctl serve running)",
 		Long: `Sends a heartbeat to 'agentctl serve'. Run it from an agent started by agentctl:
-it reads AGENTCTL_CONTROL_URL and the agent's token (the file in AGENTCTL_AGENT_TOKEN_FILE, or the control-token file in
+it reads AGENTCTL_CONTROL_URL (a unix:// socket, or tls://host:port with the CA pinned by
+AGENTCTL_CONTROL_CA or AGENTCTL_CONTROL_CA_SHA256) and the agent's token (the file in AGENTCTL_AGENT_TOKEN_FILE, or the control-token file in
 AGENTCTL_CREDENTIALS_DIR, else AGENTCTL_AGENT_TOKEN). With --every it keeps
 sending until killed. It never needs the workspace or the state.`,
 		Example: `  agentctl heartbeat --state working --task "indexing repo"
@@ -118,7 +247,7 @@ sending until killed. It never needs the workspace or the state.`,
 			// With --every, only a wrong token ends the loop: serve may not be
 			// up yet, or may restart, and the heartbeat resumes when it is back.
 			report := func(err error) error {
-				if errors.Is(err, control.ErrUnauthorized) {
+				if errors.Is(err, control.ErrUnauthorized) || errors.Is(err, control.ErrNoPin) {
 					return err
 				}
 				fmt.Fprintf(cmd.ErrOrStderr(), "%s  heartbeat failed: %v\n", time.Now().Format(time.TimeOnly), err)

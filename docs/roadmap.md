@@ -20,7 +20,7 @@ Phase 2 makes agents report to agentctl and lets you talk to them.
 
 ### Clock-in (heartbeats): done for local agents
 
-Shipped: `agentctl serve` (Unix socket), per-agent tokens, `agentctl heartbeat`, the per-machine heartbeat store, the ACTIVITY column and TUI display, and the first clock-in audit entry. See [clock-in](clock-in.md). Still to do: TCP with TLS for Docker and remote agents, token rotation on `refresh`, and a "went silent" audit event.
+Shipped: `agentctl serve` (Unix socket), per-agent tokens, `agentctl heartbeat`, the per-machine heartbeat store, the ACTIVITY column and TUI display, and the first clock-in audit entry. See [clock-in](clock-in.md). Token rotation on `refresh` and the "went silent" audit event followed in plan 0018; the TLS listener for Docker agents is Phase 3 part 1 below.
 
 Today agentctl knows whether an agent's process or container is up, but not whether the agent is doing anything. In Phase 2 each agent clocks in:
 
@@ -42,11 +42,19 @@ Shipped: `agentctl chat AGENT` (interactive, or `-m` with `--wait` for scripts),
 
 Follow-ups:
 
-- TCP with TLS, so Docker and remote agents can chat (shared with clock-in).
+- TCP with TLS, so Docker agents can chat: done in Phase 3 part 1 (below); remote machines follow in part 3.
 - Unread-reply marker in the agents list and the TUI.
 - A better Claude Code bridge: streaming replies, a per-conversation session id instead of `--continue`, and tool approvals from the chat.
 - Time-based retention for conversation files (size is bounded by rotation); optional encryption at rest.
 - Operator token rotation without restarting `serve`.
+
+## Phase 3: Docker and remote agents
+
+Phase 3 takes agents off the operator's machine, in three pull requests:
+
+1. **#21, the TLS listener (this phase's first part).** `agentctl serve --listen ADDR` (or `control.listen`): TLS 1.3, a private CA under `.agentctl/tls/`, clients that pin the CA, agent requests only on the network, failed-auth throttling, `agentctl serve ca`, a `doctor` check, and docker agents that get a token, the CA and `tls://host.docker.internal:PORT` so they can heartbeat and chat. See [remote agents](remote-agents.md) and plan [0021](plans/0021-network-listener.md).
+2. **#22, managed agents in Docker.** Claude Code, Codex and BYOK agents running inside a container, supervised the same way as local ones, over the listener from #21.
+3. **#23, remote agent enrolment.** One-time join tokens so an agent on another machine can enrol without access to the workspace folder, then clock in and chat over the same listener.
 
 ### Also planned
 

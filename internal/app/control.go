@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"time"
 
@@ -82,17 +83,68 @@ func (a *App) clearHeartbeat(agentID string) {
 	}
 }
 
-// issueControlToken mints a token for a local agent, writes it into the
-// agent's credentials folder and records only its hash. It returns the env
-// vars to give the agent. Docker agents get none yet: the socket is not
-// reachable from a container (see docs/clock-in.md).
+// CertStore is the TLS certificate store of the network listener, in
+// .agentctl/tls. extraHosts (from --tls-host) join control.tls_hosts.
+func (a *App) CertStore(extraHosts ...string) *control.CertStore {
+	hosts := append(append([]string{}, a.WS.LiveControl().TLSHosts...), extraHosts...)
+	return &control.CertStore{
+		Dir:   a.WS.LocalPath("tls"),
+		Hosts: hosts,
+		Now:   a.now,
+		Lock:  func() (func(), error) { return a.WS.LocalLock("tls.lock") },
+	}
+}
+
+// dockerHost is the name a container uses for the host running serve.
+const dockerHost = "host.docker.internal"
+
+// issueControlToken mints a token for an agent, writes it into the agent's
+// credentials folder and records only its hash. It returns the env vars to
+// give the agent.
+//
+// Local agents use the Unix socket. Docker agents get a token only when the
+// network listener is configured (control.listen): the token file and the CA
+// certificate go into the credentials folder, which is mounted at
+// /run/agentctl, and the env points at tls://host.docker.internal:PORT. The
+// plain token is not put in a docker agent's env (docker inspect shows it).
+// Without a listener a docker agent is unchanged, and the operator gets one hint.
 func (a *App) issueControlToken(ag *model.Agent, credDir string) (map[string]string, error) {
-	if ag.Runtime.Type != "local" && ag.Runtime.Type != "" {
+	docker := ag.Runtime.Type == "docker"
+	if !docker && ag.Runtime.Type != "local" && ag.Runtime.Type != "" {
 		return nil, nil
 	}
-	sock := a.ControlSocket()
-	if control.CheckSocketPath(sock) != nil {
-		return nil, nil // path too long for a socket: starting still works, `agentctl serve` explains
+	var env map[string]string
+	fileMode := os.FileMode(0o600)
+	var caPEM []byte
+	if docker {
+		addr := a.WS.LiveControl().Listen
+		port := control.ListenPort(addr)
+		if port == 0 {
+			a.notice("hint: this docker agent cannot clock in or chat. Set `agentctl config set control.listen :7443` to let docker agents reach `agentctl serve` over TLS (see docs/remote-agents.md).")
+			return nil, nil
+		}
+		if control.LoopbackOnly(addr) && goruntime.GOOS == "linux" {
+			a.notice("warning: control.listen is " + addr + ", which a container cannot reach on Linux; listen on :" + fmt.Sprint(port) + " (all interfaces, firewall it) or on the docker0 address")
+		}
+		if _, err := a.CertStore().EnsureCA(); err != nil {
+			return nil, err
+		}
+		var err error
+		if caPEM, err = a.CertStore().ReadCAPEM(); err != nil {
+			return nil, err
+		}
+		fileMode = 0o644 // like other docker credential files: a non-root container must read it
+		env = map[string]string{
+			"AGENTCTL_CONTROL_URL": fmt.Sprintf("tls://%s:%d", dockerHost, port),
+			control.CAEnv:          runtime.ContainerCredDir + "/" + control.CAFile,
+			control.TokenFileEnv:   runtime.ContainerCredDir + "/" + control.TokenFile,
+		}
+	} else {
+		sock := a.ControlSocket()
+		if control.CheckSocketPath(sock) != nil {
+			return nil, nil // path too long for a socket: starting still works, `agentctl serve` explains
+		}
+		env = map[string]string{"AGENTCTL_CONTROL_URL": control.URL(sock)}
 	}
 	tok, err := control.NewToken()
 	if err != nil {
@@ -102,7 +154,12 @@ func (a *App) issueControlToken(ag *model.Agent, credDir string) (map[string]str
 	// and revoke also take: no other writer can interleave between the two.
 	tokFile := filepath.Join(credDir, control.TokenFile)
 	err = a.ControlTokens().Do(func(x *control.Tx) error {
-		if err := control.WriteFileAtomic(tokFile, []byte(tok+"\n"), 0o600); err != nil {
+		if caPEM != nil {
+			if err := control.WriteFileAtomic(filepath.Join(credDir, control.CAFile), caPEM, 0o644); err != nil {
+				return err
+			}
+		}
+		if err := control.WriteFileAtomic(tokFile, []byte(tok+"\n"), fileMode); err != nil {
 			return err
 		}
 		x.Set(ag.ID, tok)
@@ -111,11 +168,17 @@ func (a *App) issueControlToken(ag *model.Agent, credDir string) (map[string]str
 	if err != nil {
 		return nil, err
 	}
-	return map[string]string{
-		"AGENTCTL_AGENT_TOKEN": tok,
-		control.TokenFileEnv:   tokFile,
-		"AGENTCTL_CONTROL_URL": control.URL(sock),
-	}, nil
+	if !docker {
+		env["AGENTCTL_AGENT_TOKEN"] = tok
+		env[control.TokenFileEnv] = tokFile
+	}
+	return env, nil
+}
+
+func (a *App) notice(m string) {
+	if a.Notice != nil {
+		a.Notice(m)
+	}
 }
 
 // Activity returns the clock-in activity of running agents that have sent a
@@ -181,7 +244,7 @@ func (a *App) RotateToken(ag *model.Agent, grace time.Duration) (rotated bool, e
 			return err
 		}
 		cur, err := st.Agent(ag.ID)
-		if err != nil || (cur.Runtime.Type != "local" && cur.Runtime.Type != "") {
+		if err != nil || (cur.Runtime.Type != "local" && cur.Runtime.Type != "" && cur.Runtime.Type != "docker") {
 			return nil
 		}
 		rt, err := runtime.Get(cur.Runtime.Type)
@@ -198,7 +261,11 @@ func (a *App) RotateToken(ag *model.Agent, grace time.Duration) (rotated bool, e
 		if err != nil {
 			return err
 		}
-		if err := control.WriteFileAtomic(tokFile, []byte(tok+"\n"), 0o600); err != nil {
+		mode := os.FileMode(0o600)
+		if cur.Runtime.Type == "docker" {
+			mode = 0o644 // readable by a non-root container user
+		}
+		if err := control.WriteFileAtomic(tokFile, []byte(tok+"\n"), mode); err != nil {
 			return fmt.Errorf("could not write the new token (the old one stays current): %w", err)
 		}
 		rotated = true

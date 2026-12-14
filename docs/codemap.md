@@ -63,6 +63,7 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `secret remove` | `internal/cli/misc.go` (secretCmd) |
 | `secret set` | `internal/cli/misc.go` (secretCmd) |
 | `serve` | `internal/cli/serve.go` (serveCmd) |
+| `serve ca` | `internal/cli/serve.go` (serveCACmd) |
 | `sync` | `internal/cli/misc.go` (syncCmd) |
 | `team` | `internal/cli/misc.go` (teamCmd) |
 | `team add` | `internal/cli/misc.go` (teamCmd) |
@@ -132,7 +133,7 @@ Package control is the clock-in channel between agents and `agentctl serve`: per
 - `client.go`
   - var `ErrRejected` - ErrRejected marks an answer from the server that says no (bad token, bad request), as opposed to no…
   - var `ErrUnauthorized` - ErrUnauthorized is the server's answer to an unknown or revoked token.
-  - func `Send` - Send sends one request over the socket in rawURL and returns the response.
+  - func `Send` - Send sends one request to the control URL (unix:// or tls://) and returns the response.
   - func `Do` - Do sends req (which carries its own token) and returns the answer.
 - `server.go`
   - const `MaxLine` - MaxLine is the longest request line the server accepts.
@@ -143,7 +144,7 @@ Package control is the clock-in channel between agents and `agentctl serve`: per
   - type `Server` - Server is the control server.
   - func `NewServer` - NewServer returns a server with the heartbeat handler.
   - method `(*Server).Listen` - Listen takes the socket: it refuses if another server holds the lock or answers on it, removes a st…
-  - method `(*Server).Serve` - Serve accepts connections until ctx ends, then closes the listener and every open connection and re…
+  - method `(*Server).Serve` - Serve accepts connections until ctx ends, then closes the listener (and Remote) and every open conn…
 - `silence.go`
   - const `PendingSilent` - Pending values of an Episode: the audit entry is about to be (or may have been) written, but is not…
   - const `PendingBack` - Pending values of an Episode: the audit entry is about to be (or may have been) written, but is not…
@@ -176,6 +177,34 @@ Package control is the clock-in channel between agents and `agentctl serve`: per
   - var `ErrBadStream` - ErrBadStream is returned for a missing or malformed stream id.
   - method `(*Chat).Delta` - Delta adds text to the agent's in-progress reply (reset first discards what was there).
   - method `(*Chat).Stream` - Stream returns the agent's in-progress reply, or nil.
+- `tls.go`
+  - const `RenewBefore` - Certificate lifetimes.
+  - const `CAWarnBefore` - Certificate lifetimes.
+  - const `CAFile` - Certificate lifetimes.
+  - var `DefaultTLSHosts` - DefaultTLSHosts are always in the server certificate.
+  - type `CertStore` - CertStore manages the private CA and the server certificate in Dir (the workspace's .agentctl/tls).
+  - method `(*CertStore).CAPath` - CAPath is the CA certificate file.
+  - method `(*CertStore).SANs` - SANs returns the sorted, de-duplicated names the server certificate must hold.
+  - method `(*CertStore).EnsureCA` - EnsureCA creates the CA if it does not exist and returns its certificate.
+  - type `CertInfo` - CertInfo describes the server certificate on disk (for doctor).
+  - method `(*CertStore).Info` - Info reads the CA and server certificate without creating or changing anything.
+  - method `(*CertStore).Certificate` - Certificate returns the server certificate, creating the CA and the certificate if needed and renew…
+  - func `ServerConfig` - ServerConfig is the listener's TLS 1.3 config.
+  - func `StaticCertificate` - StaticCertificate loads a bring-your-own certificate pair.
+  - func `Fingerprint` - Fingerprint is the SHA-256 of a certificate, as lower-case hex with colons.
+  - method `(*CertStore).ReadCAPEM` - ReadCAPEM returns the CA certificate PEM.
+- `tlsclient.go`
+  - const `CAEnv` - Environment variables that pin the CA for tls:// control URLs.
+  - const `CAPinEnv` - Environment variables that pin the CA for tls:// control URLs.
+  - var `ErrNoPin` - ErrNoPin is returned for a tls:// URL when no CA is pinned.
+  - type `Endpoint` - Endpoint is a parsed control URL.
+  - func `ParseURL` - ParseURL parses unix:///path or tls://host[:port].
+  - type `Pin` - Pin is the client's trust for a tls:// URL: the CA certificates from a PEM file and/or the fingerpr…
+  - func `PinFromEnv` - PinFromEnv reads AGENTCTL_CONTROL_CA and AGENTCTL_CONTROL_CA_SHA256.
+  - method `(Pin).TLSConfig` - TLSConfig is the client config for host: TLS 1.3 only, no system roots, the server's chain verified…
+  - func `CheckListenAddr` - CheckListenAddr validates a --listen / control.listen value (host:port or :port; port 0 is allowed…
+  - func `ListenPort` - ListenPort returns the port of a listen address, or 0 when it is unusable for agents (empty or port…
+  - func `LoopbackOnly` - LoopbackOnly reports whether addr binds only the loopback interface.
 - `token.go`
   - const `TokenFile` - TokenFile is the credentials-folder file that holds an agent's control token.
   - const `TokenFileEnv` - TokenFileEnv names the env var that holds the path of the token file.
@@ -436,6 +465,8 @@ Imports: `internal/model`
   - const `DefaultTokenGrace` - DefaultTokenGrace is used when clock_in.token_grace is not set.
   - method `(ClockInConfig).GraceDuration` - GraceDuration is how long a rotated-out control token keeps working.
   - method `(*Workspace).LiveClockIn` - LiveClockIn re-reads only the clock-in settings from agentctl.yaml, for long-running processes; on…
+  - type `ControlConfig` - ControlConfig holds the opt-in network listener of `agentctl serve`.
+  - method `(*Workspace).LiveControl` - LiveControl re-reads only the control settings from agentctl.yaml, for processes that outlive a con…
   - const `DefaultHeartbeatInterval` - DefaultHeartbeatInterval is used when clock_in.interval is not set.
   - type `Config` - Config is agentctl.yaml.
   - type `Workspace` - Workspace is a loaded workspace.
@@ -519,6 +550,7 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - method `(*App).ControlTokens` - ControlTokens is the per-machine store of token hashes.
   - method `(*App).HeartbeatStore` - HeartbeatStore is the per-machine store of last heartbeats.
   - method `(*App).ServeLock` - ServeLock is held by `agentctl serve` for its whole life; it fails at once if another serve holds i…
+  - method `(*App).CertStore` - CertStore is the TLS certificate store of the network listener, in .agentctl/tls.
   - method `(*App).Activity` - Activity returns the clock-in activity of running agents that have sent a heartbeat, keyed by agent…
   - method `(*App).RecordFirstClockIn` - RecordFirstClockIn writes the audit entry for an agent's first heartbeat.
   - method `(*App).RotateToken` - RotateToken issues a new control token to a running local agent.

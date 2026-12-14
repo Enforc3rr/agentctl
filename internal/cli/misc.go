@@ -15,6 +15,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
 	"github.com/Enforc3rr/agentctl/internal/runtime"
@@ -1033,6 +1034,23 @@ func configCmd() *cobra.Command {
 						return fmt.Errorf("clock_in.token_grace must be a duration like 10m or 1h")
 					}
 					cfg.ClockIn.TokenGrace = fmt.Sprint(v)
+				case parts[0] == "control" && len(parts) == 2 && parts[1] == "listen":
+					addr := fmt.Sprint(v)
+					if addr == "<nil>" {
+						addr = ""
+					}
+					if addr != "" {
+						if err := control.CheckListenAddr(addr); err != nil {
+							return fmt.Errorf("control.listen: %w", err)
+						}
+					}
+					cfg.Control.Listen = addr
+				case parts[0] == "control" && len(parts) == 2 && parts[1] == "tls_hosts":
+					hosts, err := toStrings(v)
+					if err != nil {
+						return fmt.Errorf("control.tls_hosts must be a list of names, e.g. '[build.example.com, 10.0.0.5]'")
+					}
+					cfg.Control.TLSHosts = hosts
 				case parts[0] == "name" && len(parts) == 1:
 					cfg.Name = fmt.Sprint(v)
 				case parts[0] == "modules" && len(parts) >= 3:
@@ -1045,7 +1063,7 @@ func configCmd() *cobra.Command {
 						return fmt.Errorf("%s: %w", args[0], err)
 					}
 				default:
-					return fmt.Errorf("unknown key %q (try runtime.default, runtime.docker_image, clock_in.interval, clock_in.token_grace, name, modules.<module>.<key>)", args[0])
+					return fmt.Errorf("unknown key %q (try runtime.default, runtime.docker_image, clock_in.interval, clock_in.token_grace, control.listen, control.tls_hosts, name, modules.<module>.<key>)", args[0])
 				}
 				return nil
 			})
@@ -1102,4 +1120,28 @@ func truncRunes(s string, n int) string {
 		return s
 	}
 	return string(r[:n-3]) + "..."
+}
+
+// toStrings turns a parsed YAML value (a string or a list) into names.
+func toStrings(v any) ([]string, error) {
+	switch x := v.(type) {
+	case nil:
+		return nil, nil
+	case string:
+		if strings.TrimSpace(x) == "" {
+			return nil, nil
+		}
+		return []string{strings.TrimSpace(x)}, nil
+	case []any:
+		var out []string
+		for _, e := range x {
+			s, ok := e.(string)
+			if !ok {
+				return nil, fmt.Errorf("not a string: %v", e)
+			}
+			out = append(out, strings.TrimSpace(s))
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("not a list")
 }
