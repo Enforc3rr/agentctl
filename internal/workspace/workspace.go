@@ -44,7 +44,36 @@ type RuntimeConfig struct {
 
 // ClockInConfig holds clock-in (heartbeat) settings.
 type ClockInConfig struct {
-	Interval string `yaml:"interval,omitempty" json:"interval,omitempty"` // expected heartbeat interval, e.g. 30s
+	Interval   string `yaml:"interval,omitempty" json:"interval,omitempty"`       // expected heartbeat interval, e.g. 30s
+	TokenGrace string `yaml:"token_grace,omitempty" json:"token_grace,omitempty"` // how long a rotated-out control token still works, e.g. 10m
+}
+
+// IntervalDuration is the expected heartbeat interval (default 30s).
+func (c ClockInConfig) IntervalDuration() time.Duration {
+	if d, err := time.ParseDuration(c.Interval); err == nil && d > 0 {
+		return d
+	}
+	return DefaultHeartbeatInterval
+}
+
+// DefaultTokenGrace is used when clock_in.token_grace is not set.
+const DefaultTokenGrace = 10 * time.Minute
+
+// GraceDuration is how long a rotated-out control token keeps working.
+func (c ClockInConfig) GraceDuration() time.Duration {
+	if d, err := time.ParseDuration(c.TokenGrace); err == nil && d > 0 {
+		return d
+	}
+	return DefaultTokenGrace
+}
+
+// LiveClockIn re-reads only the clock-in settings from agentctl.yaml, for
+// long-running processes; on a read error it returns the ones loaded at open.
+func (w *Workspace) LiveClockIn() ClockInConfig {
+	if cfg, err := readConfig(w.Dir); err == nil {
+		return cfg.ClockIn
+	}
+	return w.Config.ClockIn
 }
 
 // DefaultHeartbeatInterval is used when clock_in.interval is not set.
@@ -507,10 +536,7 @@ func (w *Workspace) LocalPath(parts ...string) string {
 
 // HeartbeatInterval is the expected time between an agent's heartbeats.
 func (w *Workspace) HeartbeatInterval() time.Duration {
-	if d, err := time.ParseDuration(w.Config.ClockIn.Interval); err == nil && d > 0 {
-		return d
-	}
-	return DefaultHeartbeatInterval
+	return w.Config.ClockIn.IntervalDuration()
 }
 
 // LocalLock takes an exclusive cross-process lock on a file under .agentctl,

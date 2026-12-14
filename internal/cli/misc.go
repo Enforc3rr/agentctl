@@ -512,13 +512,21 @@ func runCmd() *cobra.Command {
 
 func refreshCmd() *cobra.Command {
 	var every time.Duration
+	var noRotate bool
 	c := &cobra.Command{
 		Use:   "refresh",
 		Short: "Re-issue credential files for all running agents",
 		Long: `Short-lived credentials expire (AWS STS defaults to 1 hour). This rewrites the
 credential files of every running agent. SDKs that read credential files
 (AWS shared credentials, kubeconfig, ...) pick the new ones up. Use --every
-to keep doing it, e.g. agentctl refresh --every 15m.`,
+to keep doing it, e.g. agentctl refresh --every 15m.
+
+It also rotates the control token of every running local agent (see
+'agentctl agent rotate-token'); the old token works for clock_in.token_grace
+(default 10m). Agents must read the token file (AGENTCTL_AGENT_TOKEN_FILE, or
+control-token in AGENTCTL_CREDENTIALS_DIR) on every request: a custom agent
+that only reads AGENTCTL_AGENT_TOKEN stops working after the grace period.
+Pass --no-rotate to leave the tokens alone.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			a, err := openApp(cmd)
@@ -526,7 +534,7 @@ to keep doing it, e.g. agentctl refresh --every 15m.`,
 				return err
 			}
 			for {
-				res, err := a.RefreshRunning()
+				res, rotated, err := a.RefreshRunning(!noRotate)
 				if err != nil {
 					return err
 				}
@@ -547,6 +555,9 @@ to keep doing it, e.g. agentctl refresh --every 15m.`,
 				if len(names) == 0 {
 					fmt.Fprintln(cmd.OutOrStdout(), "No running agents.")
 				}
+				if len(rotated) > 0 {
+					fmt.Fprintf(cmd.OutOrStdout(), "Rotated the control token of %s. Old tokens work for %s; agents must read AGENTCTL_AGENT_TOKEN_FILE (or the control-token file in AGENTCTL_CREDENTIALS_DIR) on each request, because AGENTCTL_AGENT_TOKEN alone stops working after that. Use --no-rotate to skip.\n", strings.Join(rotated, ", "), a.WS.LiveClockIn().GraceDuration())
+				}
 				if every <= 0 {
 					if failed > 0 {
 						return fmt.Errorf("%d agent(s) failed", failed)
@@ -558,6 +569,7 @@ to keep doing it, e.g. agentctl refresh --every 15m.`,
 		},
 	}
 	c.Flags().DurationVar(&every, "every", 0, "repeat at this interval")
+	c.Flags().BoolVar(&noRotate, "no-rotate", false, "do not rotate control tokens")
 	return c
 }
 
@@ -1015,6 +1027,12 @@ func configCmd() *cobra.Command {
 						return fmt.Errorf("clock_in.interval must be a duration like 30s or 1m")
 					}
 					cfg.ClockIn.Interval = fmt.Sprint(v)
+				case parts[0] == "clock_in" && len(parts) == 2 && parts[1] == "token_grace":
+					d, err := time.ParseDuration(fmt.Sprint(v))
+					if err != nil || d <= 0 {
+						return fmt.Errorf("clock_in.token_grace must be a duration like 10m or 1h")
+					}
+					cfg.ClockIn.TokenGrace = fmt.Sprint(v)
 				case parts[0] == "name" && len(parts) == 1:
 					cfg.Name = fmt.Sprint(v)
 				case parts[0] == "modules" && len(parts) >= 3:
@@ -1027,7 +1045,7 @@ func configCmd() *cobra.Command {
 						return fmt.Errorf("%s: %w", args[0], err)
 					}
 				default:
-					return fmt.Errorf("unknown key %q (try runtime.default, runtime.docker_image, clock_in.interval, name, modules.<module>.<key>)", args[0])
+					return fmt.Errorf("unknown key %q (try runtime.default, runtime.docker_image, clock_in.interval, clock_in.token_grace, name, modules.<module>.<key>)", args[0])
 				}
 				return nil
 			})

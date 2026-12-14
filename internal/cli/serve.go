@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -60,6 +58,23 @@ Only one server runs per workspace. Stop it with Ctrl-C or SIGTERM.`,
 			srv.EnableChat(a.ChatStore(), control.HashToken(opTok), a.ResolveAgentID)
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+			if err := a.ControlTokens().Prune(); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not drop expired tokens: %v\n", err)
+			}
+			a.ServeStart = time.Now()
+			go func() {
+				for {
+					if err := a.CheckSilence(); err != nil {
+						fmt.Fprintf(cmd.ErrOrStderr(), "warning: silence check failed (will retry): %v\n", err)
+					}
+					// the interval is read afresh, so `config set clock_in.interval` applies
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(a.WS.LiveClockIn().IntervalDuration()):
+					}
+				}
+			}()
 			fmt.Fprintf(cmd.ErrOrStderr(), "agentctl serve: listening on %s\n", srv.Socket)
 			return srv.Serve(ctx, ln)
 		},
@@ -73,7 +88,7 @@ func heartbeatCmd() *cobra.Command {
 		Use:   "heartbeat",
 		Short: "Clock in from inside an agent (needs agentctl serve running)",
 		Long: `Sends a heartbeat to 'agentctl serve'. Run it from an agent started by agentctl:
-it reads AGENTCTL_CONTROL_URL and the agent's token (the control-token file in
+it reads AGENTCTL_CONTROL_URL and the agent's token (the file in AGENTCTL_AGENT_TOKEN_FILE, or the control-token file in
 AGENTCTL_CREDENTIALS_DIR, else AGENTCTL_AGENT_TOKEN). With --every it keeps
 sending until killed. It never needs the workspace or the state.`,
 		Example: `  agentctl heartbeat --state working --task "indexing repo"
@@ -88,7 +103,10 @@ sending until killed. It never needs the workspace or the state.`,
 				return errors.New("AGENTCTL_CONTROL_URL is not set: heartbeat only works inside an agent started by `agentctl agent start` (local runtime)")
 			}
 			send := func() error {
-				tok := agentToken()
+				tok, err := agentToken()
+				if err != nil {
+					return err
+				}
 				if tok == "" {
 					return errors.New("no control token: AGENTCTL_AGENT_TOKEN is not set and there is no control-token file in AGENTCTL_CREDENTIALS_DIR")
 				}
@@ -135,15 +153,9 @@ sending until killed. It never needs the workspace or the state.`,
 	return c
 }
 
-// agentToken prefers the token file, which stays current if the token is
-// rotated, over the environment copy made at start.
-func agentToken() string {
-	if dir := os.Getenv("AGENTCTL_CREDENTIALS_DIR"); dir != "" {
-		if b, err := os.ReadFile(filepath.Join(dir, control.TokenFile)); err == nil {
-			if t := strings.TrimSpace(string(b)); t != "" {
-				return t
-			}
-		}
-	}
-	return os.Getenv("AGENTCTL_AGENT_TOKEN")
-}
+// agentToken is control.AgentToken for the agent-side commands.
+func agentToken() (string, error) { return control.AgentToken() }
+
+// agentTokenOrEmpty is for the supervisor: a token problem becomes an empty
+// token, which the server rejects and the supervisor reports.
+func agentTokenOrEmpty() string { t, _ := control.AgentToken(); return t }

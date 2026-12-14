@@ -12,7 +12,7 @@ Run it as the agent's command:
     agentctl chat echo-bot -m hello --wait 10s
 
 It reads AGENTCTL_CONTROL_URL (unix:///path/control.sock) and the token from
-$AGENTCTL_CREDENTIALS_DIR/control-token, falling back to AGENTCTL_AGENT_TOKEN.
+$AGENTCTL_AGENT_TOKEN_FILE (else $AGENTCTL_CREDENTIALS_DIR/control-token), falling back to AGENTCTL_AGENT_TOKEN.
 Replace answer() with your own logic.
 """
 import json
@@ -27,10 +27,14 @@ def answer(text):
 
 
 def token():
+    # read on every call: the file changes when the operator rotates the token
+    path = os.environ.get("AGENTCTL_AGENT_TOKEN_FILE")
     d = os.environ.get("AGENTCTL_CREDENTIALS_DIR")
-    if d:
+    if not path and d:
+        path = os.path.join(d, "control-token")
+    if path:
         try:
-            with open(os.path.join(d, "control-token")) as f:
+            with open(path) as f:
                 t = f.read().strip()
                 if t:
                     return t

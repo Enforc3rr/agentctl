@@ -276,7 +276,10 @@ func agentConn() (url, tok string, err error) {
 	if url == "" {
 		return "", "", errors.New("AGENTCTL_CONTROL_URL is not set: this only works inside an agent started by `agentctl agent start` (local runtime)")
 	}
-	tok = agentToken()
+	tok, err = agentToken()
+	if err != nil {
+		return "", "", err
+	}
 	if tok == "" {
 		return "", "", errors.New("no control token: AGENTCTL_AGENT_TOKEN is not set and there is no control-token file in AGENTCTL_CREDENTIALS_DIR")
 	}

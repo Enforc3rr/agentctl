@@ -25,8 +25,13 @@ import (
 func answer(text string) string { return "echo: " + text }
 
 func token() string {
-	if d := os.Getenv("AGENTCTL_CREDENTIALS_DIR"); d != "" {
-		if b, err := os.ReadFile(filepath.Join(d, control.TokenFile)); err == nil {
+	// read on every call: the token file changes when the operator rotates the token
+	path := os.Getenv(control.TokenFileEnv)
+	if d := os.Getenv("AGENTCTL_CREDENTIALS_DIR"); path == "" && d != "" {
+		path = filepath.Join(d, control.TokenFile)
+	}
+	if path != "" {
+		if b, err := os.ReadFile(path); err == nil {
 			if t := strings.TrimSpace(string(b)); t != "" {
 				return t
 			}

@@ -289,7 +289,7 @@ func (c *Chat) rotate(p string, cv *conv) error {
 	if err := os.Rename(p, strings.TrimSuffix(p, ".jsonl")+".1.jsonl"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := atomicWrite(p, out, 0o600); err != nil {
+	if err := WriteFileAtomic(p, out, 0o600); err != nil {
 		return err
 	}
 	cv.msgs, cv.size = append([]Message(nil), keep...), int64(len(out))
@@ -387,7 +387,7 @@ func (c *Chat) setMark(p string, cv *conv, to int) error {
 	if err := c.prepareDir(); err != nil {
 		return err
 	}
-	if err := atomicWrite(markPath(p), []byte(strconv.Itoa(to)+"\n"), 0o600); err != nil {
+	if err := WriteFileAtomic(markPath(p), []byte(strconv.Itoa(to)+"\n"), 0o600); err != nil {
 		return err
 	}
 	cv.mark = to
@@ -428,7 +428,7 @@ func NewOperatorToken(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := atomicWrite(path, []byte(tok+"\n"), 0o600); err != nil {
+	if err := WriteFileAtomic(path, []byte(tok+"\n"), 0o600); err != nil {
 		return "", err
 	}
 	return tok, nil

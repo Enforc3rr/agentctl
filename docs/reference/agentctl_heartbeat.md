@@ -3,7 +3,7 @@
 Clock in from inside an agent (needs agentctl serve running)
 
 Sends a heartbeat to 'agentctl serve'. Run it from an agent started by agentctl:
-it reads AGENTCTL_CONTROL_URL and the agent's token (the control-token file in
+it reads AGENTCTL_CONTROL_URL and the agent's token (the file in AGENTCTL_AGENT_TOKEN_FILE, or the control-token file in
 AGENTCTL_CREDENTIALS_DIR, else AGENTCTL_AGENT_TOKEN). With --every it keeps
 sending until killed. It never needs the workspace or the state.
 

@@ -91,7 +91,7 @@ func agentRunCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := os.Getenv("AGENTCTL_AGENT_DIR")
 			url := os.Getenv("AGENTCTL_CONTROL_URL")
-			if dir == "" || url == "" || agentToken() == "" {
+			if dir == "" || url == "" || agentTokenOrEmpty() == "" {
 				return errors.New("agent-run only works when started by `agentctl agent start` (local runtime, with a control socket)")
 			}
 			if filepath.Base(dir) != args[0] {
@@ -111,7 +111,7 @@ func agentRunCmd() *cobra.Command {
 			}
 			hb, _ := time.ParseDuration(os.Getenv("AGENTCTL_HEARTBEAT_INTERVAL"))
 			sup := agentrun.NewSupervisor(agentrun.Options{
-				URL: url, Token: agentToken, Dir: dir, Driver: drv, Task: l.Spec.Task, Log: lg, Heartbeat: hb,
+				URL: url, Token: agentTokenOrEmpty, Dir: dir, Driver: drv, Task: l.Spec.Task, Log: lg, Heartbeat: hb,
 			})
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()

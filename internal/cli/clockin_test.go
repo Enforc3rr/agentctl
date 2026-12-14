@@ -221,3 +221,41 @@ func TestHeartbeatEveryKeepsGoingUnlessUnauthorized(t *testing.T) {
 		t.Fatalf("wrong token with --every: %v", err)
 	}
 }
+
+func TestAgentTokenFollowsRotation(t *testing.T) {
+	cred := t.TempDir()
+	file := filepath.Join(cred, control.TokenFile)
+	t.Setenv("AGENTCTL_AGENT_TOKEN", "env-token")
+	t.Setenv(control.TokenFileEnv, file)
+	t.Setenv("AGENTCTL_CREDENTIALS_DIR", "")
+	if got, err := agentToken(); err != nil || got != "env-token" {
+		t.Fatalf("no file: %q %v", got, err)
+	}
+	_ = os.WriteFile(file, []byte("one\n"), 0o600)
+	if got, _ := agentToken(); got != "one" {
+		t.Fatalf("file: %q", got)
+	}
+	_ = os.WriteFile(file, []byte("two\n"), 0o600) // a rotation
+	if got, _ := agentToken(); got != "two" {
+		t.Fatalf("after rotation: %q", got)
+	}
+	// the credentials-dir fallback, and the file winning over a stale env
+	t.Setenv(control.TokenFileEnv, "")
+	t.Setenv("AGENTCTL_CREDENTIALS_DIR", cred)
+	if got, _ := agentToken(); got != "two" {
+		t.Fatalf("credentials dir: %q", got)
+	}
+	// an empty file is an error, not a fallback to the stale env copy
+	_ = os.WriteFile(file, nil, 0o600)
+	if got, err := agentToken(); err == nil || got != "" {
+		t.Fatalf("empty file: %q %v", got, err)
+	}
+	// so is an unreadable one
+	_ = os.Remove(file)
+	if err := os.Mkdir(file, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := agentToken(); err == nil || got != "" {
+		t.Fatalf("unreadable file: %q %v", got, err)
+	}
+}
