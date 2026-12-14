@@ -24,10 +24,11 @@ func (a *App) ProviderKeys() ([]ProviderKeyStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	return providerKeys(st), nil
+	return ProviderKeysIn(st), nil
 }
 
-func providerKeys(st *model.State) []ProviderKeyStatus {
+// ProviderKeysIn is ProviderKeys for a state that is already loaded.
+func ProviderKeysIn(st *model.State) []ProviderKeyStatus {
 	var out []ProviderKeyStatus
 	for _, p := range model.Providers {
 		r := ProviderKeyStatus{Name: p}

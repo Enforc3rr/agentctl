@@ -26,6 +26,9 @@ type modal struct {
 	// top is the first visible option of a list; page is the window size of
 	// the last render (for pgup/pgdown).
 	top, page int
+	// cancel, if set, runs when the modal is closed with esc (so a background
+	// job waiting for the answer is not left hanging).
+	cancel func() tea.Cmd
 }
 
 // update handles a key; it returns whether the modal closes and the command to run.
@@ -68,6 +71,9 @@ func (md *modal) update(k tea.KeyMsg) (bool, tea.Cmd) {
 		}
 		return false, nil
 	case "esc", "ctrl+c":
+		if md.cancel != nil {
+			return true, md.cancel()
+		}
 		return true, nil
 	case "enter":
 		return true, md.pick(md.cursor)
