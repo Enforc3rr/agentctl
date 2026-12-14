@@ -28,6 +28,7 @@ agentctl launch NAME --kind claude-code|codex|byok [flags]
       --agentctl-binary string   Linux agentctl binary to run in the container (default: this binary on Linux, else the matching release; config runtime.agentctl_binary)
       --arg stringArray          extra argument for the claude/codex command line (repeatable)
       --base-url string          API address for byok agents (compatible endpoints; https, or http to localhost)
+      --container-user string    UID[:GID] the container runs as (docker; default: you, or a non-root user if you are root)
       --image string             container image for --runtime docker (byok: default is runtime.docker_image; claude-code and codex need one with the CLI, see examples/docker)
       --kind string              claude-code, codex or byok (required)
       --model string             model name (optional for claude-code, codex and byok anthropic; required for byok openai and openrouter)

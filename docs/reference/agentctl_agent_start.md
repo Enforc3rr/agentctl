@@ -10,6 +10,7 @@ agentctl agent start NAME [flags]
 
 ```
       --agentctl-binary launch --help   Linux agentctl binary for a managed agent in docker (default: see launch --help)
+      --container-user string           UID[:GID] a managed agent's container runs as (docker)
 ```
 
 ## Global flags

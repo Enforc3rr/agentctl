@@ -59,6 +59,9 @@ func TestManagedDockerByokArgsAndKey(t *testing.T) {
 	a, argsFile, envFile := dockerManagedApp(t)
 	setKey(t, a, "openai")
 	work := t.TempDir()
+	if os.Getuid() == 0 {
+		os.Chown(work, 4242, 4242) // a root-owned custom folder would be refused, never chowned
+	}
 	ag, err := a.CreateAgent(CreateAgentOpts{Name: "bk", Kind: model.KindBYOK, Runtime: model.Runtime{Type: "docker", Workdir: work},
 		Managed: &model.ManagedSpec{Provider: "openai", Model: "m"}})
 	if err != nil {
@@ -96,7 +99,7 @@ func TestManagedDockerByokArgsAndKey(t *testing.T) {
 	if goruntime.GOOS == "linux" {
 		want := itoa(os.Getuid()) + ":" + itoa(os.Getgid())
 		if os.Getuid() == 0 {
-			want = "65532:65532" // a root operator never gets a root container
+			want = "4242:4242" // a root operator never gets a root container: the folder's owner
 		}
 		if !strings.Contains(args, "\n--user\n"+want+"\n") {
 			t.Errorf("want --user %s on linux:\n%s", want, args)
@@ -306,6 +309,9 @@ func TestManagedDockerMountsResolvedWorkdir(t *testing.T) {
 	a, argsFile, _ := dockerManagedApp(t)
 	setKey(t, a, "openai")
 	real := t.TempDir()
+	if os.Getuid() == 0 {
+		os.Chown(real, 4242, 4242)
+	}
 	lnk := filepath.Join(t.TempDir(), "lnk")
 	if err := os.Symlink(real, lnk); err != nil {
 		t.Skip("no symlinks")
@@ -406,5 +412,37 @@ func TestAgentDirSymlinksAreNotFollowedOnStopAndDelete(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(victim, "precious")); err != nil {
 		t.Fatal("stop or delete followed a planted symlink")
+	}
+}
+
+func TestCustomWorkdirOwnerNeverChanges(t *testing.T) {
+	if goruntime.GOOS != "linux" || os.Getuid() != 0 {
+		t.Skip("needs a root operator on Linux")
+	}
+	a, _, _ := dockerManagedApp(t)
+	setKey(t, a, "openai")
+	wd := t.TempDir() // owned by root
+	if _, err := a.CreateAgent(CreateAgentOpts{Name: "bk", Kind: model.KindBYOK, Runtime: model.Runtime{Type: "docker", Workdir: wd}, Managed: &model.ManagedSpec{Provider: "openai", Model: "m"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cu := range []string{"", "4242:4242"} {
+		a.ContainerUser = cu
+		_, err := a.StartAgent("bk")
+		if err == nil || !strings.Contains(err.Error(), "chown") || !strings.Contains(err.Error(), "--container-user") {
+			t.Fatalf("container user %q: want the refusal message, got %v", cu, err)
+		}
+		if u, _, _ := fileOwner(wd); u != 0 {
+			t.Fatalf("the custom working folder was chowned to %d", u)
+		}
+	}
+	// a workdir already owned by the container user is fine and untouched
+	os.Chown(wd, 4242, 4242)
+	a.ContainerUser = "4242"
+	if _, err := a.StartAgent("bk"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.StopAgent("bk") })
+	if u, _, _ := fileOwner(wd); u != 4242 {
+		t.Fatalf("owner = %d", u)
 	}
 }

@@ -314,7 +314,7 @@ func warnArgs(w io.Writer, args []string) {
 // ---------- launch ----------
 
 func launchCmd() *cobra.Command {
-	var kind, workdir, rt, image, binary string
+	var kind, workdir, rt, image, binary, cuser string
 	var roles []string
 	var mf managedFlags
 	c := &cobra.Command{
@@ -339,7 +339,7 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 			if err != nil {
 				return err
 			}
-			a.AgentctlBinary = binary
+			a.AgentctlBinary, a.ContainerUser = binary, cuser
 			if rt != "local" && rt != "docker" {
 				return fmt.Errorf("--runtime must be local or docker")
 			}
@@ -434,6 +434,7 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 	c.Flags().StringVar(&rt, "runtime", "local", "local, or docker (the agent runs in a container; needs control.listen, see docs/managed-agents.md)")
 	c.Flags().StringVar(&image, "image", "", "container image for --runtime docker (byok: default is runtime.docker_image; claude-code and codex need one with the CLI, see examples/docker)")
 	c.Flags().StringVar(&binary, "agentctl-binary", "", "Linux agentctl binary to run in the container (default: this binary on Linux, else the matching release; config runtime.agentctl_binary)")
+	c.Flags().StringVar(&cuser, "container-user", "", "UID[:GID] the container runs as (docker; default: you, or a non-root user if you are root)")
 	mf.bind(c)
 	return c
 }

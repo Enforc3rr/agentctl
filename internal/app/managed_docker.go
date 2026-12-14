@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 
 	"github.com/Enforc3rr/agentctl/internal/agentrun"
@@ -99,9 +100,29 @@ const fallbackUID = 65532
 // the working folder stay owned by the operator. A root operator never gets a
 // root container: the owner of the working folder is used, or 65532. Elsewhere
 // Docker Desktop maps ownership and the image's user is used.
-func containerUser(workdir string) (user string, uid, gid int) {
+func (a *App) containerUser(custom, agentDir string) (user string, uid, gid int, err error) {
+	workdir := custom
+	if workdir == "" {
+		workdir = agentDir
+	}
 	if goruntime.GOOS != "linux" {
-		return "", -1, -1
+		return "", -1, -1, nil
+	}
+	if o := a.ContainerUser; o == "" {
+		o = a.WS.Config.Runtime.ContainerUser
+		a.ContainerUser = o
+	}
+	if o := a.ContainerUser; o != "" {
+		us, gs, _ := strings.Cut(o, ":")
+		u, e1 := strconv.Atoi(us)
+		g, e2 := u, error(nil)
+		if gs != "" {
+			g, e2 = strconv.Atoi(gs)
+		}
+		if e1 != nil || e2 != nil || u < 1 || g < 0 {
+			return "", 0, 0, fmt.Errorf("--container-user %q: use UID[:GID] with a non-root UID", o)
+		}
+		return fmt.Sprintf("%d:%d", u, g), u, g, nil
 	}
 	uid, gid = os.Getuid(), os.Getgid()
 	if uid == 0 {
@@ -110,7 +131,7 @@ func containerUser(workdir string) (user string, uid, gid int) {
 			uid, gid = u, g
 		}
 	}
-	return fmt.Sprintf("%d:%d", uid, gid), uid, gid
+	return fmt.Sprintf("%d:%d", uid, gid), uid, gid, nil
 }
 
 // secretDir is the per-start folder that holds only the provider key. It is

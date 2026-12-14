@@ -50,7 +50,9 @@ type RuntimeConfig struct {
 	AgentctlBinary string `yaml:"agentctl_binary,omitempty" json:"agentctl_binary,omitempty"`
 	// ReadOnlyRoot sets --read-only for managed containers (default: byok yes,
 	// claude-code and codex no).
-	ReadOnlyRoot *bool `yaml:"read_only_root,omitempty" json:"read_only_root,omitempty"`
+	// ContainerUser is "UID[:GID]" for managed containers (default: the operator, or a non-root user).
+	ContainerUser string `yaml:"container_user,omitempty" json:"container_user,omitempty"`
+	ReadOnlyRoot  *bool  `yaml:"read_only_root,omitempty" json:"read_only_root,omitempty"`
 }
 
 // ClockInConfig holds clock-in (heartbeat) settings.

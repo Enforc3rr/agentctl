@@ -44,7 +44,9 @@ type App struct {
 	// binary they run (flag; the config key is runtime.agentctl_binary).
 	// Fetcher replaces the GitHub download (tests).
 	Version, AgentctlBinary string
-	Fetcher                 runtime.Fetcher
+	// ContainerUser ("UID[:GID]") overrides the user managed containers run as.
+	ContainerUser string
+	Fetcher       runtime.Fetcher
 
 	silenceRetry time.Time // CheckSilence does nothing before this
 
@@ -1230,9 +1232,10 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 			return nil, err
 		}
 		if mounts != nil {
-			user, uid, gid := containerUser(mounts.Workdir)
-			if mounts.Workdir == "" {
-				user, uid, gid = containerUser(agentDir)
+			user, uid, gid, uerr := a.containerUser(mounts.Workdir, agentDir)
+			if uerr != nil {
+				a.startCleanup(ag.ID, agentDir)
+				return nil, uerr
 			}
 			mounts.User = user
 			if uid >= 0 && uid != os.Getuid() {
@@ -1242,12 +1245,10 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 					return nil, fmt.Errorf("give the agent folder to the container user: %w", err)
 				}
 				if mounts.Workdir != "" {
-					if u, _, _ := fileOwner(mounts.Workdir); u != uid {
-						if err := os.Lchown(mounts.Workdir, uid, gid); err != nil {
-							a.startCleanup(ag.ID, agentDir)
-							return nil, err
-						}
-						a.notice(fmt.Sprintf("note: the working folder %s now belongs to uid %d (the container user)", mounts.Workdir, uid))
+					// Never change the ownership of a folder the operator chose.
+					if u, _, ok := fileOwner(mounts.Workdir); ok && u != uid {
+						a.startCleanup(ag.ID, agentDir)
+						return nil, fmt.Errorf("the working folder %s belongs to uid %d, but the container would run as uid %d: run agentctl as a non-root user, or chown %s to %d yourself, or set --container-user to a non-root uid that owns it", mounts.Workdir, u, uid, mounts.Workdir, uid)
 					}
 				}
 			}

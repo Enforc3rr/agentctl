@@ -360,7 +360,7 @@ func orAbort(err error) error {
 }
 
 func agentStartCmd() *cobra.Command {
-	var binary string
+	var binary, cuser string
 	c := &cobra.Command{
 		Use:   "start NAME",
 		Short: "Issue fresh credentials and start the agent in its sandbox (not for remote agents)",
@@ -370,7 +370,7 @@ func agentStartCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			a.AgentctlBinary = binary
+			a.AgentctlBinary, a.ContainerUser = binary, cuser
 			ag, err := a.StartAgent(args[0])
 			if err != nil {
 				return err
@@ -383,6 +383,7 @@ func agentStartCmd() *cobra.Command {
 		},
 	}
 	c.Flags().StringVar(&binary, "agentctl-binary", "", "Linux agentctl binary for a managed agent in docker (default: see `launch --help`)")
+	c.Flags().StringVar(&cuser, "container-user", "", "UID[:GID] a managed agent's container runs as (docker)")
 	return c
 }
 
