@@ -48,6 +48,8 @@ Review of the pushed PR (and the rebase onto main with #23) found:
 
 **TestRotateVsStop ("a stopped agent kept a hash").** It failed twice in my first full-suite runs. I could not reproduce it: 3 full `go test -race ./...` runs, 3 runs of `./internal/...` with `GOMAXPROCS=2` and six CPU hogs, 8 runs of the `internal/app` package under hogs, and 240 rotate-versus-stop rounds under hogs all passed. Reading `RotateToken`, `StopAgent` and `Tokens.Do` shows no interleaving that leaves a hash (Rotate only edits an existing entry and everything runs under `control.lock`), so the only way the entry survives is `Remove` not running: `StopAgent` returning early with an error, or `revokeControl` failing. The test discarded both errors. It now includes the rotate and stop errors in its failure message, so a recurrence names the cause. No product code was changed for it; if it fails again, start from that message.
 
+- CI on macOS: the serve-off reason in the header (`…/ws/.agentctl/control.sock exists and is not a socket`) was cut off by the long macOS temp path, so the user never saw why serve was off. `Model.shortPaths` now shows paths inside the workspace relative to it.
+
 ## Verification
 
 - `gofmt -l .` empty; `go vet ./...` clean for GOOS=linux, windows and darwin; `make lint`; `make codemap-check` (after `make codemap`); `go run ./docs/gen docs/reference` produced no diff.

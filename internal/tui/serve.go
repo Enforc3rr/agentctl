@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"filippo.io/age"
 	tea "github.com/charmbracelet/bubbletea"
@@ -237,4 +239,14 @@ func quietStderr(path string) func() {
 		undo()
 		f.Close()
 	}
+}
+
+// shortPaths makes paths inside the workspace relative, so a status message
+// such as "…/ws/.agentctl/control.sock exists and is not a socket" fits the
+// header (macOS temp and home paths are long).
+func (m *Model) shortPaths(msg string) string {
+	if m.app == nil || m.app.WS == nil || m.app.WS.Dir == "" {
+		return msg
+	}
+	return strings.ReplaceAll(msg, m.app.WS.Dir+string(filepath.Separator), "")
 }

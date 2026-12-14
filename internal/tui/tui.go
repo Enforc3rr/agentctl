@@ -147,7 +147,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case serveMsg:
 		m.serveSt, m.serveKnow = msg.st, true
 		if msg.err != nil {
-			m.serveErr = msg.err.Error()
+			m.serveErr = m.shortPaths(msg.err.Error())
 		} else if msg.st.Mode != "off" {
 			m.serveErr = ""
 		}
