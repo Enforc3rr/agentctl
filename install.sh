@@ -29,9 +29,9 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 fetch() { # fetch URL OUTFILE
 	if have curl; then
-		curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1"
+		curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 --retry 3 -o "$2" "$1"
 	elif have wget; then
-		wget -q --https-only -O "$2" "$1"
+		wget -q --https-only --timeout=30 --tries=3 -O "$2" "$1"
 	else
 		die "need curl or wget"
 	fi
@@ -61,9 +61,9 @@ detect_arch() {
 latest_tag() {
 	local url=""
 	if have curl; then
-		url=$(curl -fsSLI --proto '=https' -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null) || true
+		url=$(curl -fsSLI --proto '=https' --connect-timeout 15 --max-time 60 -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null) || true
 	elif have wget; then
-		url=$(wget -q --https-only --max-redirect=5 -S --spider "https://github.com/$REPO/releases/latest" 2>&1 | awk '/^  Location: /{l=$2} END{print l}') || true
+		url=$(wget -q --https-only --timeout=30 --max-redirect=5 -S --spider "https://github.com/$REPO/releases/latest" 2>&1 | awk '/^  Location: /{l=$2} END{print l}') || true
 	fi
 	url=$(printf '%s' "$url" | tr -d '\r')
 	case "$url" in
