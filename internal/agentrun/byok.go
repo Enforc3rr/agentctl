@@ -111,6 +111,13 @@ func (d *byokDriver) redact(s string) string {
 
 // Turn runs the prompt, then model calls and tools until the model is done.
 func (d *byokDriver) Turn(ctx context.Context, prompt string) (string, error) {
+	return d.TurnStream(ctx, prompt, nil)
+}
+
+// TurnStream is Turn that sends the model's text to st as it arrives (the
+// request then asks the provider to stream). Tool calls are put together
+// and run as usual; only text streams. st nil: no streaming.
+func (d *byokDriver) TurnStream(ctx context.Context, prompt string, st *Streamer) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.load {
@@ -118,7 +125,11 @@ func (d *byokDriver) Turn(ctx context.Context, prompt string) (string, error) {
 	}
 	before := append([]msg(nil), d.hist...)
 	d.hist = append(d.hist, msg{Role: "user", Text: prompt})
-	reply, err := d.loop(ctx)
+	var out *textOut
+	if st != nil {
+		out = newTextOut(d.key, st)
+	}
+	reply, err := d.loop(ctx, out)
 	if err != nil {
 		// Forget the failed turn so history stays a valid conversation.
 		d.hist = before
@@ -128,12 +139,12 @@ func (d *byokDriver) Turn(ctx context.Context, prompt string) (string, error) {
 	return d.redact(reply), nil
 }
 
-func (d *byokDriver) loop(ctx context.Context) (string, error) {
+func (d *byokDriver) loop(ctx context.Context, out *textOut) (string, error) {
 	tools := d.tools.defs()
 	var last string
 	retriedContext := false
 	for step := 1; ; step++ {
-		ans, err := d.prov.chat(ctx, d.system, d.hist, tools)
+		ans, err := d.prov.chat(ctx, d.system, d.hist, tools, out)
 		if err != nil {
 			if isContextLength(err) {
 				if !retriedContext && d.trimHalf() {

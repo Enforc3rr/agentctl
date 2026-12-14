@@ -18,6 +18,9 @@ import (
 // chatWait is how long one long poll is held; tests shorten it.
 var chatWait = 25 * time.Second
 
+// streamCursor marks the end of a reply that is still being written.
+const streamCursor = "▍"
+
 // chatRetry is the pause before polling again after an error (serve down).
 var chatRetry = 2 * time.Second
 
@@ -28,7 +31,9 @@ type (
 		gen   int
 		msgs  []control.Message
 		reset bool // the stored conversation is older than our cursor: msgs is all of it
-		err   error
+		// stream is the reply being written right now (nil: none).
+		stream *control.StreamInfo
+		err    error
 	}
 	chatSentMsg struct {
 		gen int
@@ -44,7 +49,8 @@ type chatState struct {
 	id     string
 	msgs   []control.Message
 	after  string
-	loaded bool // the first poll (the history) has come back
+	stream *control.StreamInfo // the agent's reply in progress, memory only on the server
+	loaded bool                // the first poll (the history) has come back
 	err    string
 	input  textinput.Model
 	cancel context.CancelFunc
@@ -60,7 +66,7 @@ func (m *Model) openChat(name, id string) tea.Cmd {
 	in.Focus()
 	ctx, cancel := context.WithCancel(context.Background())
 	m.chat = chatState{open: true, gen: m.chat.gen + 1, name: name, id: id, input: in, ctx: ctx, cancel: cancel}
-	return chatPollCmd(m.app, ctx, m.chat.gen, id, "", 0)
+	return chatPollCmd(m.app, ctx, m.chat.gen, id, "", 0, nil)
 }
 
 func (m *Model) closeChat() {
@@ -71,9 +77,15 @@ func (m *Model) closeChat() {
 }
 
 // chatPollCmd asks for messages after an id, holding up to wait.
-func chatPollCmd(a *app.App, ctx context.Context, gen int, agent, after string, wait time.Duration) tea.Cmd {
+// seen is the reply in progress the pane already shows: the poll also ends
+// when that changes.
+func chatPollCmd(a *app.App, ctx context.Context, gen int, agent, after string, wait time.Duration, seen *control.StreamInfo) tea.Cmd {
 	return func() tea.Msg {
-		r, err := a.ChatCall(ctx, control.Request{Type: "chat.history", Agent: agent, After: after}, wait)
+		req := control.Request{Type: "chat.history", Agent: agent, After: after, Live: true}
+		if seen != nil {
+			req.Stream, req.Seq = seen.ID, seen.Seq
+		}
+		r, err := a.ChatCall(ctx, req, wait)
 		if err != nil {
 			return chatPollMsg{gen: gen, err: err}
 		}
@@ -81,7 +93,7 @@ func chatPollCmd(a *app.App, ctx context.Context, gen int, agent, after string, 
 		if r.Messages != nil {
 			msgs = *r.Messages
 		}
-		return chatPollMsg{gen: gen, msgs: msgs, reset: r.Reset}
+		return chatPollMsg{gen: gen, msgs: msgs, reset: r.Reset, stream: r.Stream}
 	}
 }
 
@@ -95,7 +107,7 @@ func chatSendCmd(a *app.App, ctx context.Context, gen int, agent, text string) t
 func (m *Model) chatLive(gen int) bool { return m.chat.open && m.chat.gen == gen }
 
 func (m *Model) nextPoll() tea.Cmd {
-	return chatPollCmd(m.app, m.chat.ctx, m.chat.gen, m.chat.id, m.chat.after, chatWait)
+	return chatPollCmd(m.app, m.chat.ctx, m.chat.gen, m.chat.id, m.chat.after, chatWait, m.chat.stream)
 }
 
 func (m *Model) onChatPoll(msg chatPollMsg) (tea.Model, tea.Cmd) {
@@ -126,6 +138,9 @@ func (m *Model) onChatPoll(msg chatPollMsg) (tea.Model, tea.Cmd) {
 			m.chat.after = x.ID
 		}
 	}
+	// The reply in progress is what the server says it is now; the final
+	// message, which arrives in the same answer, ends it.
+	m.chat.stream = msg.stream
 	return m, m.nextPoll()
 }
 
@@ -134,7 +149,7 @@ func (m *Model) onChatRetry(msg chatRetryMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if !m.chat.loaded {
-		return m, chatPollCmd(m.app, m.chat.ctx, m.chat.gen, m.chat.id, "", 0)
+		return m, chatPollCmd(m.app, m.chat.ctx, m.chat.gen, m.chat.id, "", 0, nil)
 	}
 	return m, m.nextPoll()
 }
@@ -202,6 +217,16 @@ func (m *Model) chatView() (string, string) {
 		head := st.Render(who) + dimStyle.Render("  "+x.Time.Local().Format("15:04"))
 		lines = append(lines, head)
 		for _, l := range wrapLines(x.Text, m.width-4) {
+			lines = append(lines, "  "+l)
+		}
+	}
+	if c.stream != nil && c.stream.Text != "" {
+		lines = append(lines, headStyle.Render(c.name)+dimStyle.Render("  writing..."))
+		body := wrapLines(strings.TrimSpace(c.stream.Text), m.width-4)
+		// A plain, still cursor: nothing blinks, so it is the same with
+		// animations off.
+		body[len(body)-1] += dimStyle.Render(streamCursor)
+		for _, l := range body {
 			lines = append(lines, "  "+l)
 		}
 	}

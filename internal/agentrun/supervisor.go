@@ -64,6 +64,8 @@ type Supervisor struct {
 	failed bool // the control server is currently unreachable
 	wake   chan struct{}
 	urlFn  func() string // tests: where the server is right now
+	// deltaFn, if set, replaces the delivery of deltas (tests).
+	deltaFn func(id, text string, reset bool) error
 }
 
 // NewSupervisor returns a supervisor.
@@ -270,7 +272,16 @@ func (s *Supervisor) handle(ctx context.Context, prompt string) {
 	s.setState(control.StateWorking, "working on a message")
 	defer s.setState(control.StateIdle, "waiting for messages")
 	tctx, cancel := context.WithTimeout(ctx, s.o.TurnTimeout)
-	reply, err := s.o.Driver.Turn(tctx, prompt)
+	var reply, streamID string
+	var err error
+	if sd, ok := s.o.Driver.(StreamDriver); ok {
+		st := NewStreamer(s.deltaSender())
+		reply, err = sd.TurnStream(tctx, prompt, st)
+		st.Close() // before the final message, which must come after the last delta
+		streamID = st.ID()
+	} else {
+		reply, err = s.o.Driver.Turn(tctx, prompt)
+	}
 	cancel()
 	if ctx.Err() != nil {
 		s.o.Log.Printf("stopped during a turn")
@@ -280,7 +291,7 @@ func (s *Supervisor) handle(ctx context.Context, prompt string) {
 		s.o.Log.Printf("turn failed: %v", err)
 		reply = "(turn failed; see agent.log)"
 	}
-	s.reply(ctx, FormatReply(reply))
+	s.reply(ctx, FormatReply(reply), streamID)
 }
 
 // FormatReply makes a driver's reply fit the chat: cleaned, never empty, cut
@@ -296,11 +307,11 @@ func FormatReply(r string) string {
 // reply sends text. If it cannot be delivered right away (serve is down), it
 // is spooled to a file in the agent's folder and sent, in order, before any new
 // message is taken (see flushSpool). A reply is never dropped for being late.
-func (s *Supervisor) reply(ctx context.Context, text string) {
+func (s *Supervisor) reply(ctx context.Context, text, streamID string) {
 	if s.spoolLen() == 0 {
 		backoff := 500 * time.Millisecond
 		for i := 0; i < 3 && ctx.Err() == nil; i++ {
-			err := control.Send(s.url(), s.o.Token(), control.Request{Type: "send", Text: text}, 5*time.Second)
+			err := control.Send(s.url(), s.o.Token(), control.Request{Type: "send", Text: text, Stream: streamID}, 5*time.Second)
 			if err == nil {
 				s.note(nil)
 				return

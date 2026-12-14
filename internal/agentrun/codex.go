@@ -30,6 +30,13 @@ func newCodex(c Config) (Driver, error) {
 	return &codexDriver{cfg: c, sess: sessionStore{filepath.Join(c.Dir, "session-id")}, bin: "codex"}, nil
 }
 
+// Streaming: codex is not a StreamDriver. As far as the Codex docs go,
+// `codex exec --json` reports each agent message once, complete, in an
+// item.completed event (there is no incremental text event), so there is
+// nothing to stream. Unverified: codex is not installed here. If a future
+// version emits incremental events, parse them in threadCatcher and add
+// TurnStream.
+//
 // codexArgs builds the command line. The prompt is read from stdin ("-").
 // outFile is where codex writes its last message. sessionID "" starts a new
 // session.

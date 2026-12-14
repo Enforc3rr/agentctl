@@ -67,6 +67,18 @@ The CLI child gets the supervisor's environment without any `AGENTCTL_*` variabl
 
 `agentctl agent start` fails at once, before anything is launched, if the CLI is not on PATH, a byok key is missing, or a byok agent for openai or openrouter has no `--model`.
 
+## Streaming replies
+
+The supervisor streams a driver's reply to the chat while it is written, so `agentctl chat` and the TUI show it growing (see [chat](chat.md#streaming-a-reply-in-progress)). The reply that is stored in the history is still the final message only. Deltas are sent at most about four a second (a delta every 250 ms, with whatever text arrived in between); streaming is best effort and never delays or changes the final message, and if `serve` is down the reply is spooled as before.
+
+| Kind | Streams | How |
+|---|---|---|
+| `claude-code` | yes | `claude -p --output-format stream-json --verbose --include-partial-messages`: the `text_delta` events of the main conversation are streamed (a sub-agent's text and the model's thinking are not); the `result` line gives the final reply and the session id, so resume works as before. The lost-session check reads only claude's own words (stderr, `system` lines and error `result` lines), never the model's text or tool output, so a file that happens to say "session not found" cannot make a turn run twice. Checked against `claude --help` of 2.1.x: `--output-format stream-json` needs `--verbose` with `--print`, and `--include-partial-messages` ("Include partial message chunks as they arrive") works only with `--print` and `stream-json`. When the model uses a tool and then writes again, the shown text starts over, because the reply is the last message. |
+| `byok` | yes | The request sets `stream: true` and the answer is read as server-sent events. Anthropic: `content_block_delta` with `text_delta` (shown) and `input_json_delta` (tool-call arguments, put together), `message_delta` for the stop reason, `message_stop` to end, `error` events. OpenAI-compatible: `choices[0].delta.content` (shown) and `tool_calls` deltas put together by index (the id and name come first, then fragments of the arguments), `finish_reason`, and `data: [DONE]`. A server that ignores `stream` and answers with plain JSON works too. |
+| `codex` | no | As far as the Codex docs go, `codex exec --json` reports each agent message once, complete (an `item.completed` event), not as incremental text, so there is nothing to stream. **Unverified**: codex is not installed on the machine this was built on. |
+
+Only the model's text is streamed; tool calls are put together and run as before. In byok, the key is redacted in what is streamed as in the reply (also when the key is split across two pieces: a tail that could still become the key is held back until the next piece decides). The retry rule is stricter for streams: a failed request is repeated (429, 5xx, a stream cut off or with an overloaded/server error event, up to three times) only if no text of that request has reached the chat yet; after that the turn fails with the provider's message and is not retried, as for any non-retryable error. In particular an Anthropic `overloaded_error` (or any other `error` event) that arrives after text has streamed fails the turn: the operator sees `(turn failed; see agent.log)`. The step cap, refusal and content-filter handling and history persistence are unchanged; a refused or filtered reply replaces what was streamed.
+
 ## BYOK agents
 
 `--kind byok` runs agentctl's own agent loop in the supervisor, with no CLI to install. It needs `--provider` and the matching key (`agentctl provider set PROVIDER`).
