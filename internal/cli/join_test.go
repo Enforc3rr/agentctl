@@ -198,17 +198,24 @@ func TestJoinCommand(t *testing.T) {
 		cfg := t.TempDir()
 		t.Setenv("XDG_CONFIG_HOME", cfg)
 		t.Setenv("HOME", cfg)
+		t.Setenv("AppData", cfg) // Windows
+		// The default folder comes from os.UserConfigDir, which is
+		// ~/Library/Application Support on macOS, not XDG_CONFIG_HOME.
+		base, err := os.UserConfigDir()
+		if err != nil {
+			t.Fatal(err)
+		}
 		url, tok, fp := enrolFields(t)
 		if _, _, err := run(t, "join", url, "--token", tok, "--ca-sha256", fp); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Stat(filepath.Join(cfg, "agentctl", "agents", "rem", "control-token")); err != nil {
+		if _, err := os.Stat(filepath.Join(base, "agentctl", "agents", "rem", "control-token")); err != nil {
 			t.Fatal(err)
 		}
 		// a second join without --force keeps the old file and saves the new token beside it
 		url, tok, fp = enrolFields(t)
-		_, _, err := run(t, "join", url, "--token", tok, "--ca-sha256", fp)
-		newF := filepath.Join(cfg, "agentctl", "agents", "rem", "control-token.new")
+		_, _, err = run(t, "join", url, "--token", tok, "--ca-sha256", fp)
+		newF := filepath.Join(base, "agentctl", "agents", "rem", "control-token.new")
 		if err == nil || !strings.Contains(err.Error(), "control-token.new") {
 			t.Fatalf("err = %v", err)
 		}
