@@ -19,6 +19,7 @@ var AssistRunner func(ctx context.Context, argv []string) (string, error)
 const (
 	AssistMaxSteps   = 20   // approved steps
 	assistMaxTurns   = 25   // model calls
+	assistIdleTurns  = 6    // turns in a row without a runnable step end the session
 	assistTurnSteps  = 8    // steps taken from one answer
 	assistOutputCap  = 4096 // bytes of a step's output fed back
 	assistHistoryCap = 24000
@@ -55,6 +56,7 @@ type AssistSession struct {
 	hist     []assistHist
 	approved int
 	turns    int
+	idle     int
 }
 
 // NewAssistSession starts a session for a request.
@@ -63,7 +65,7 @@ func (a *App) NewAssistSession(b AssistBackend, request string) (*AssistSession,
 	if err != nil {
 		return nil, err
 	}
-	return &AssistSession{App: a, Backend: b, Request: strings.TrimSpace(request), st: st, secrets: secretValues(st)}, nil
+	return &AssistSession{App: a, Backend: b, Request: strings.TrimSpace(request), st: st, secrets: a.secretValues(st)}, nil
 }
 
 // Preview returns what the first request contains, exactly: the system prompt
@@ -111,7 +113,12 @@ type AssistProposal struct {
 
 // AssistSecret is a "needs secret" step: the user types the value, it never
 // goes to the model.
-type AssistSecret struct{ Kind, Name string }
+type AssistSecret struct {
+	Kind, Name string
+	// Exists says a secret of this name is already stored: typing a value
+	// REPLACES it, which needs its own explicit confirmation.
+	Exists bool
+}
 
 // AssistTurn is one answer of the model.
 type AssistTurn struct {
@@ -136,7 +143,18 @@ func (s *AssistSession) Next(ctx context.Context) (*AssistTurn, error) {
 	// Check the raw answer (a secret in an argument must be refused, not
 	// quietly replaced by "[redacted]"); keep only the redacted text.
 	s.hist = append(s.hist, assistHist{"assistant", truncate(Redact(raw, s.secrets), 6000)})
-	return s.parse(raw), nil
+	t := s.parse(raw)
+	runnable := false
+	for _, p := range t.Proposals {
+		runnable = runnable || p.Refused == ""
+	}
+	if runnable || t.Done {
+		s.idle = 0
+	} else if s.idle++; s.idle >= assistIdleTurns {
+		t.Done = true
+		t.Message += fmt.Sprintf("\n(%d answers in a row without a step that can run: session ended)", assistIdleTurns)
+	}
+	return t, nil
 }
 
 func extractJSON(raw string) string {
@@ -167,6 +185,9 @@ func (s *AssistSession) parse(raw string) *AssistTurn {
 		return &AssistTurn{Message: strings.TrimSpace(raw), Done: true}
 	}
 	t := &AssistTurn{Message: r.Message, Done: r.Done}
+	if err := cleanText("the message", r.Message); err != nil {
+		t.Message = "[message hidden: " + err.Error() + "]"
+	}
 	for i, st := range r.Steps {
 		if i >= assistTurnSteps {
 			t.Message += fmt.Sprintf("\n(%d more steps were left out)", len(r.Steps)-i)
@@ -183,7 +204,18 @@ func (s *AssistSession) parse(raw string) *AssistTurn {
 				p.Refused = fmt.Sprintf("needs_secret %s %q is not valid", k, n)
 			}
 			if p.Refused == "" {
-				p.Secret = &AssistSecret{Kind: k, Name: n}
+				sn := n
+				if k == "provider" {
+					sn = model.ProviderSecret(n)
+				}
+				_, exists := s.st.Secrets[sn]
+				if cur, err := s.App.Load(); err == nil {
+					_, exists = cur.Secrets[sn]
+				}
+				p.Secret = &AssistSecret{Kind: k, Name: n, Exists: exists}
+				if err := cleanText("the explanation", st.Why); err != nil {
+					p.Secret, p.Refused = nil, err.Error()
+				}
 			}
 		default:
 			step, err := CheckAssistStep(st.Argv, st.Why, s.secrets)
@@ -194,6 +226,12 @@ func (s *AssistSession) parse(raw string) *AssistTurn {
 			}
 		}
 		if p.Refused != "" {
+			p.Refused = Printable(p.Refused)
+			p.Why = Printable(p.Why)
+			p.Argv = nil
+			for _, a := range st.Argv {
+				p.Argv = append(p.Argv, Printable(a))
+			}
 			s.hist = append(s.hist, assistHist{"agentctl", "REFUSED step " + Redact(strings.Join(st.Argv, " "), s.secrets) + ": " + p.Refused})
 		}
 		t.Proposals = append(t.Proposals, p)
@@ -203,7 +241,7 @@ func (s *AssistSession) parse(raw string) *AssistTurn {
 
 // Note records what happened to a step so the model sees it next turn.
 func (s *AssistSession) Note(text string) {
-	s.hist = append(s.hist, assistHist{"agentctl", truncate(Redact(text, s.secrets), assistOutputCap)})
+	s.hist = append(s.hist, assistHist{"agentctl", truncate(RedactOutput(text, s.secrets), assistOutputCap)})
 }
 
 // Approved is the number of steps run so far.
@@ -220,7 +258,7 @@ func (s *AssistSession) Execute(ctx context.Context, step AssistStep, confirmed 
 	if err != nil {
 		return "", err
 	}
-	s.secrets = secretValues(st)
+	s.secrets = s.App.secretValues(st)
 	chk, err := CheckAssistStep(step.Argv, step.Why, s.secrets)
 	if err != nil {
 		s.Note("REFUSED " + step.Line() + ": " + err.Error())
@@ -239,14 +277,18 @@ func (s *AssistSession) Execute(ctx context.Context, step AssistStep, confirmed 
 	s.approved++
 	line := Redact(chk.Line(), s.secrets)
 	if err := s.App.WS.Update(func(st *model.State) error {
-		st.Log(s.App.Actor(), "assist.run", chk.Argv[0], line)
+		detail := line
+		if chk.Risky {
+			detail += " [confirmed; run with --yes]"
+		}
+		st.Log(s.App.Actor(), "assist.run", chk.Argv[0], detail)
 		return nil
 	}); err != nil {
 		s.approved--
 		return "", fmt.Errorf("cannot write the audit log, step not run: %w", err)
 	}
 	out, runErr := AssistRunner(ctx, argv)
-	out = truncate(Redact(out, s.secrets), assistOutputCap)
+	out = truncate(RedactOutput(out, s.secrets), assistOutputCap)
 	res := "RAN " + line + "\n" + out
 	if runErr != nil {
 		res += "\nFAILED: " + Redact(runErr.Error(), s.secrets)
@@ -256,7 +298,9 @@ func (s *AssistSession) Execute(ctx context.Context, step AssistStep, confirmed 
 }
 
 // SetSecret stores a secret the user typed. The model is only told that it is set.
-func (s *AssistSession) SetSecret(sec AssistSecret, value string) error {
+// replace must be true when a secret of this name exists: the front end has
+// then said, in words, that it will be replaced, and the user confirmed.
+func (s *AssistSession) SetSecret(sec AssistSecret, value string, replace bool) error {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return errors.New("empty value")
@@ -274,6 +318,9 @@ func (s *AssistSession) SetSecret(sec AssistSecret, value string) error {
 	}
 	err := s.App.WS.Update(func(st *model.State) error {
 		if _, ok := st.Secrets[name]; ok {
+			if !replace {
+				return fmt.Errorf("%s %s is already set: replacing it needs its own confirmation", sec.Kind, sec.Name)
+			}
 			action = strings.Replace(action, ".set", ".rotate", 1)
 		}
 		st.Secrets[name] = value
@@ -286,4 +333,54 @@ func (s *AssistSession) SetSecret(sec AssistSecret, value string) error {
 	s.secrets = append([]string{value}, s.secrets...)
 	s.Note(fmt.Sprintf("secret %s %s is now set (the value is not shown to you)", sec.Kind, sec.Name))
 	return nil
+}
+
+// Explain describes what a step would do to this workspace, for the second
+// confirmation: for a bind, the role's spec; for a start, what the agent runs.
+// high says it deserves the red warning.
+func (s *AssistSession) Explain(step AssistStep) (text string, high bool) {
+	st, err := s.App.Load()
+	if err != nil || len(step.Argv) == 0 {
+		return step.Warning, step.High
+	}
+	text, high = step.Warning, step.High
+	var pos []string
+	for _, a := range step.Argv[1:] {
+		if !strings.HasPrefix(a, "-") {
+			pos = append(pos, a)
+		}
+	}
+	switch {
+	case step.Argv[0] == "bind" && len(pos) >= 2:
+		for _, r := range st.Roles {
+			if r.Name == pos[len(pos)-1] {
+				spec := Redact(strings.TrimSpace(redactedYAML(map[string]any{"spec": r.Spec}, s.secrets)), s.secrets)
+				text += fmt.Sprintf("\nRole %s (module %s) grants:\n%s", r.Name, r.Module, spec)
+				if m := highGrant.FindString(spec); m != "" {
+					high = true
+					text += fmt.Sprintf("\nHIGH RISK: this role has administrator or wildcard access (matched %q).", m)
+				}
+			}
+		}
+	case len(step.Argv) > 2 && step.Argv[0] == "agent" && step.Argv[1] == "start" && len(pos) >= 2:
+		for _, ag := range st.Agents {
+			if ag.Name != pos[len(pos)-1] {
+				continue
+			}
+			switch {
+			case ag.Managed != nil:
+				text += fmt.Sprintf("\nIt is a managed %s agent (access %s, provider %q, model %q) that agentctl runs in %s; its task: %q.",
+					ag.Kind, ag.Managed.Access, ag.Managed.Provider, ag.Managed.Model, ag.Runtime.Type, truncate(ag.Managed.Task, 300))
+			case len(ag.Runtime.Command) > 0:
+				text += fmt.Sprintf("\nIt runs this command (%s): %s", ag.Runtime.Type, strings.Join(quoteArgs(ag.Runtime.Command), " "))
+			default:
+				text += "\nIt has no command: starting it only prepares its credentials."
+			}
+			if ag.Runtime.Image != "" {
+				text += " Image: " + ag.Runtime.Image + "."
+			}
+		}
+		high = true
+	}
+	return Redact(text, s.secrets), high
 }

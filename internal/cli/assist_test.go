@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/model"
 )
 
 // Every allowed command and flag must exist on the real command tree, and no
@@ -186,5 +188,82 @@ func TestSplitArgs(t *testing.T) {
 	}
 	if _, err := splitArgs(`a "b`); err == nil {
 		t.Error("unclosed quote")
+	}
+}
+
+// Review regressions: the real command's parser agrees with the allowlist.
+func TestAssistCobraCrossCheckAndBypasses(t *testing.T) {
+	for _, argv := range [][]string{
+		{"bind", "bot", "r", "--dry-run", "--dry-run=false"},
+		{"bind", "bot", "r", "--dry-run=false"},
+		{"sync", "--check=false"},
+		{"agent", "create", "x", "--task", "t"},
+		{"agent", "create", "x", "--image", "evil"},
+		{"bind", "bot", "r", "--adopt", "o"},
+		{"config", "set", "modules.kubernetes.server", "https://evil.example"},
+		{"config", "set", "runtime.docker_image", "evil/img"},
+		{"agent", "show", "bot\x1b[2K"},
+	} {
+		if _, err := app.CheckAssistStep(argv, "", nil); err == nil {
+			t.Errorf("%q accepted", argv)
+		}
+	}
+	// the parser sees what we see
+	flags, pos, err := cobraParse([]string{"bind", "bot", "r", "--dry-run"})
+	if err != nil || strings.Join(flags, ",") != "dry-run" || strings.Join(pos, ",") != "bot,r" {
+		t.Fatalf("%v %v %v", flags, pos, err)
+	}
+	// and a missing positional is the real command's error too
+	if _, err := app.CheckAssistStep([]string{"bind", "bot"}, "", nil); err == nil {
+		t.Error("bind with one argument accepted")
+	}
+	// a risky bind without a dry-run is still risky
+	st, err := app.CheckAssistStep([]string{"bind", "bot", "r"}, "", nil)
+	if err != nil || !st.Risky {
+		t.Fatalf("%+v %v", st, err)
+	}
+}
+
+func TestAssistExistingSecretAsksToReplace(t *testing.T) {
+	setup(t)
+	a, err := app.Open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.WS.Update(func(st *model.State) error {
+		st.Secrets[model.ProviderSecret("openai")] = "sk-old-VALUE-123456"
+		return nil
+	})
+	d := fakeClaude(t, `{"steps":[{"needs_secret":{"kind":"provider","name":"openai"},"why":"k"}]}`)
+	// answer n to "Replace it?": the stored key stays
+	_, errb, err := runAssist(t, true, "y\nn\n", "x")
+	if err != nil || !strings.Contains(errb, "ALREADY SET") || !strings.Contains(errb, "REPLACE") {
+		t.Fatalf("%v\n%s", err, errb)
+	}
+	st, _ := a.Load()
+	if st.Secrets[model.ProviderSecret("openai")] != "sk-old-VALUE-123456" {
+		t.Fatal("replaced without consent")
+	}
+	sent, _ := os.ReadFile(d + "/stdin")
+	if strings.Contains(string(sent), "sk-old-VALUE") || !strings.Contains(string(sent), "USER KEPT") {
+		t.Errorf("model request: %s", sent)
+	}
+	// y, then the new value
+	fakeClaude(t, `{"steps":[{"needs_secret":{"kind":"provider","name":"openai"},"why":"k"}]}`)
+	if _, errb, err := runAssist(t, true, "y\ny\nsk-new-VALUE-654321\n", "x"); err != nil {
+		t.Fatalf("%v %s", err, errb)
+	}
+	st, _ = a.Load()
+	if st.Secrets[model.ProviderSecret("openai")] != "sk-new-VALUE-654321" {
+		t.Fatal("not replaced after confirmation")
+	}
+}
+
+func TestAssistRiskyPromptNamesTheGrant(t *testing.T) {
+	setup(t)
+	fakeClaude(t, `{"steps":[{"argv":["agent","delete","ghost"],"why":"x"}]}`)
+	_, errb, _ := runAssist(t, true, "y\na\nn\n", "x")
+	if !strings.Contains(errb, `DELETES agent "ghost"`) {
+		t.Errorf("generic text instead of a specific one:\n%s", errb)
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
@@ -111,7 +113,7 @@ func TestAssistTUIHappyPath(t *testing.T) {
 	if len(*ran) != 1 {
 		t.Fatal("cancelled step ran")
 	}
-	press(t, m, "y", "y")
+	press(t, m, "y", "r")
 	if got := strings.Join((*ran)[1], " "); got != "agent delete bot --yes" {
 		t.Fatalf("ran %v", *ran)
 	}
@@ -194,5 +196,66 @@ func TestAssistTUISecretStaysMasked(t *testing.T) {
 	}
 	if len(b.sent) != 2 || strings.Contains(b.sent[1], "typed-by-user") || !strings.Contains(b.sent[1], "is now set") {
 		t.Fatalf("second request: %v", b.sent)
+	}
+}
+
+// Review regressions.
+func TestAssistTUIEnterDoesNotApprove(t *testing.T) {
+	b := &tuiScripted{answers: []string{`{"steps":[{"argv":["role","list"],"why":"a"}]}`}}
+	m, ran := assistSetup(t, b)
+	typeText(t, m, "x")
+	press(t, m, "enter", "enter") // review, send
+	press(t, m, "enter", "enter", "enter")
+	if len(*ran) != 0 {
+		t.Fatalf("enter approved a step: %v", *ran)
+	}
+	press(t, m, "y")
+	if len(*ran) != 1 {
+		t.Fatal("y did not approve")
+	}
+}
+
+func TestAssistTUIShowsTheWholeCommand(t *testing.T) {
+	long := strings.Repeat("a", 90)
+	b := &tuiScripted{answers: []string{`{"steps":[{"argv":["role","create","r","-m","aws","--set","description=` + long + `","--no-check"],"why":"x"}]}`}}
+	m, _ := assistSetup(t, b)
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 40})
+	typeText(t, m, "x")
+	press(t, m, "enter", "enter")
+	v := m.View()
+	if strings.Contains(v, "…") {
+		t.Errorf("the command is truncated:\n%s", v)
+	}
+	flat := strings.Join(strings.Fields(v), "")
+	if !strings.Contains(flat, long) || !strings.Contains(flat, "--no-check") {
+		t.Errorf("the trailing flag is hidden:\n%s", v)
+	}
+}
+
+func TestAssistTUIRiskyModalIsSpecificAndNotQuickApproved(t *testing.T) {
+	b := &tuiScripted{answers: []string{`{"steps":[{"argv":["agent","delete","ghost"],"why":"x"}]}`}}
+	m, ran := assistSetup(t, b)
+	typeText(t, m, "x")
+	press(t, m, "enter", "enter", "y")
+	wantIn(t, m.View(), "Really run this?", `DELETES agent "ghost"`)
+	press(t, m, "y", "enter") // type-ahead: neither y nor enter runs it
+	if len(*ran) != 0 {
+		t.Fatalf("the second confirmation was skipped by type-ahead: %v", *ran)
+	}
+}
+
+func TestAssistTUIReplacingASecretNeedsItsOwnConfirmation(t *testing.T) {
+	b := &tuiScripted{answers: []string{`{"steps":[{"needs_secret":{"kind":"provider","name":"anthropic"},"why":"for the bot"}]}`}}
+	m, _ := assistSetup(t, b)
+	typeText(t, m, "x")
+	press(t, m, "enter", "enter")
+	wantIn(t, m.View(), "Replace a stored secret?", "ALREADY SET", "REPLACE")
+	press(t, m, "n")
+	st, _ := m.app.Load()
+	if st.Secrets[model.ProviderSecret("anthropic")] != tuiKey {
+		t.Fatal("changed without consent")
+	}
+	if len(b.sent) != 2 || !strings.Contains(b.sent[1], "USER KEPT") {
+		t.Fatalf("the model was not told: %d", len(b.sent))
 	}
 }

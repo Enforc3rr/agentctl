@@ -211,6 +211,27 @@ func (m *Model) assistAsk() tea.Cmd {
 // encrypted state only: it is never shown again and never sent to the model.
 func (m *Model) assistSecretForm(sec app.AssistSecret, why string) {
 	a := m.assist()
+	if sec.Exists {
+		// Replacing a stored secret needs its own, explicit confirmation.
+		m.modal = &modal{
+			title: "Replace a stored secret?",
+			body:  []string{fmt.Sprintf("%s %s is ALREADY SET.", sec.Kind, sec.Name), "Typing a new value will REPLACE it.", "", "Why the assistant says it needs it: " + why},
+			opts: []option{
+				{"r", "replace it", func() tea.Cmd { m.assistSecretField(sec, why, true); return nil }},
+				{"n", "keep it", func() tea.Cmd {
+					a.sess.Note("USER KEPT the existing secret " + sec.Kind + " " + sec.Name)
+					return m.assistAdvance()
+				}},
+			},
+			cursor: 1,
+		}
+		return
+	}
+	m.assistSecretField(sec, why, false)
+}
+
+func (m *Model) assistSecretField(sec app.AssistSecret, why string, replace bool) {
+	a := m.assist()
 	f := newForm(fmt.Sprintf("The assistant needs a secret: %s %s", sec.Kind, sec.Name))
 	f.intro = []string{why, "It is stored encrypted and never sent to the model. esc skips it."}
 	fl := f.add("value", "", "typed hidden; shown as set or not set afterwards", true)
@@ -219,7 +240,7 @@ func (m *Model) assistSecretForm(sec app.AssistSecret, why string) {
 	s, seq := a.sess, a.seq
 	f.submit = func() tea.Cmd {
 		v := fl.in.Value()
-		if err := s.SetSecret(sec, v); err != nil {
+		if err := s.SetSecret(sec, v, replace); err != nil {
 			f.err = err.Error()
 			return nil
 		}
@@ -316,17 +337,23 @@ func (assistScreen) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				a.editing, a.err = true, ""
 				return m, a.edit.Focus()
 			}
-		case "y", "enter":
+		case "y": // only y: a held or typed-ahead enter must never approve
 			if p.Secret != nil {
 				m.assistSecretForm(*p.Secret, p.Why)
 				return m, nil
 			}
 			if p.Step.Risky {
 				step := p.Step
+				text, high := a.sess.Explain(step)
+				if high {
+					text = "HIGH RISK. " + text
+				}
+				body := append(wrapLines(step.Line(), max(30, m.width-12)), "")
+				body = append(body, wrapLines(text, max(30, m.width-12))...)
 				m.modal = &modal{
 					title:  "Really run this?",
-					body:   []string{step.Line(), "", "It grants, removes or starts something. Nothing runs without your yes."},
-					opts:   []option{{"y", "run it", func() tea.Cmd { return m.assistRun(step, true) }}, {"n", "cancel", nil}},
+					body:   body,
+					opts:   []option{{"r", "run it", func() tea.Cmd { return m.assistRun(step, true) }}, {"n", "cancel", nil}},
 					cursor: 1,
 				}
 				return m, nil
@@ -434,12 +461,16 @@ func (assistScreen) View(m *Model) (string, string) {
 			if p.Secret != nil {
 				b.WriteString("needs secret: " + p.Secret.Kind + " " + p.Secret.Name + "\n")
 			} else {
-				b.WriteString(keyStyle.Render(trunc(p.Step.Line(), w)) + "\n")
+				for _, l := range wrapLines(p.Step.Line(), w) {
+					b.WriteString(keyStyle.Render(l) + "\n")
+				}
 				if p.Step.Risky {
 					b.WriteString(warnStyle.Render("asks twice: it grants, removes or starts something") + "\n")
 				}
 			}
-			b.WriteString(dimStyle.Render("why: "+trunc(p.Why, w-5)) + "\n")
+			for _, l := range wrapLines("why: "+p.Why, w) {
+				b.WriteString(dimStyle.Render(l) + "\n")
+			}
 			if a.editing {
 				b.WriteString("\n" + a.edit.View() + "\n")
 				if a.err != "" {
@@ -447,7 +478,7 @@ func (assistScreen) View(m *Model) (string, string) {
 				}
 				foot = hints("enter", "check and use", "esc", "cancel edit")
 			} else {
-				foot = hints("y", "approve", "n", "skip", "e", "edit", "s", "stop")
+				foot = hints("y", "approve (only y)", "n", "skip", "e", "edit", "s", "stop")
 			}
 		}
 	}

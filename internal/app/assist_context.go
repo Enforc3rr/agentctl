@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -21,7 +23,7 @@ const redacted = "[redacted]"
 // secretValues returns every secret value we know of: the stored secrets and
 // the environment variables whose names say they hold one. They are removed
 // from everything sent to a model and refused in every argument.
-func secretValues(st *model.State) []string {
+func (a *App) secretValues(st *model.State) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(v string) {
@@ -43,9 +45,87 @@ func secretValues(st *model.State) []string {
 			add(v)
 		}
 	}
+	if a != nil && a.WS != nil {
+		// credentials kept in agentctl.yaml, whatever the key is called
+		var walk func(v any)
+		walk = func(v any) {
+			switch x := v.(type) {
+			case map[string]any:
+				for k, val := range x {
+					if str, ok := val.(string); ok && secretKey(k) {
+						add(str)
+					}
+					walk(val)
+				}
+			case []any:
+				for _, val := range x {
+					walk(val)
+				}
+			}
+		}
+		for _, mc := range a.WS.Config.Modules {
+			walk(map[string]any(mc))
+		}
+		// operator and agent control tokens, join tokens in credential
+		// files, and the TLS key
+		if b, err := os.ReadFile(a.OperatorTokenPath()); err == nil {
+			add(string(b))
+		}
+		files, _ := filepath.Glob(filepath.Join(a.WS.LocalPath("agents"), "*", "credentials", "*"))
+		for _, f := range files {
+			if fi, err := os.Stat(f); err == nil && fi.Mode().IsRegular() && fi.Size() < 32<<10 {
+				if b, err := os.ReadFile(f); err == nil {
+					addLines(b, add)
+				}
+			}
+		}
+		for _, f := range []string{a.WS.LiveControl().TLSKey, a.WS.LocalPath("tls", "server.key"), a.WS.LocalPath("tls", "ca.key")} {
+			if f == "" {
+				continue
+			}
+			if b, err := os.ReadFile(f); err == nil && len(b) < 32<<10 {
+				addLines(b, add)
+				add(string(b))
+			}
+		}
+	}
 	// longest first, so a secret that contains another is replaced whole
 	sort.Slice(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
 	return out
+}
+
+// addLines adds a file's whole text and each long line (PEM bodies, tokens).
+func addLines(b []byte, add func(string)) {
+	add(string(b))
+	for _, l := range strings.Split(string(b), "\n") {
+		if l = strings.TrimSpace(l); len(l) >= 12 && !strings.HasPrefix(l, "-----") {
+			add(l)
+		}
+	}
+}
+
+var keyedLine = regexp.MustCompile(`(?m)^(\s*[-]?\s*"?)([A-Za-z0-9_.\-]+)("?\s*[:=]\s*)(.*)$`)
+
+// RedactOutput redacts command output by key as well as by value: a line
+// "token: abc" or "\"private_key\": ..." loses its value whatever it is, then
+// known values and token patterns are removed from the rest.
+func RedactOutput(s string, secrets []string) string {
+	s = keyedLine.ReplaceAllStringFunc(s, func(line string) string {
+		m := keyedLine.FindStringSubmatch(line)
+		if m == nil || !secretKey(m[2]) || strings.TrimSpace(m[4]) == "" {
+			return line
+		}
+		trail := ""
+		if strings.HasSuffix(strings.TrimSpace(m[4]), ",") {
+			trail = ","
+		}
+		q := ""
+		if strings.HasPrefix(strings.TrimSpace(m[4]), "\"") {
+			q = "\""
+		}
+		return m[1] + m[2] + m[3] + q + redacted + q + trail
+	})
+	return Redact(s, secrets)
 }
 
 // Redact removes secrets from s: the known values and anything that looks
@@ -104,7 +184,7 @@ func redactedYAML(v any, secrets []string, drop ...string) string {
 // AssistContext builds the context text sent to the model: what exists, never
 // what is secret. It is exactly what the user is shown before the first request.
 func (a *App) AssistContext(ctx context.Context, st *model.State) string {
-	secrets := secretValues(st)
+	secrets := a.secretValues(st)
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Workspace %q\n\n### agentctl.yaml (secret-looking values redacted)\n```yaml\n%s```\n\n", a.WS.Config.Name, redactedYAML(a.WS.Config, secrets, "recipients", "version"))
 

@@ -133,7 +133,7 @@ func TestAssistSessionFlow(t *testing.T) {
 	if strings.Contains(out, keyAnthropic) || strings.Contains(out, keyOther) {
 		t.Fatalf("output not redacted: %q", out)
 	}
-	if err := s.SetSecret(*p[4].Secret, "sk-openai-VALUE-NEVER-TO-MODEL"); err != nil {
+	if err := s.SetSecret(*p[4].Secret, "sk-openai-VALUE-NEVER-TO-MODEL", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Next(context.Background()); err != nil {
@@ -293,7 +293,7 @@ printf '%s' '{"type":"result","is_error":false,"result":"{\"message\":\"hi\",\"s
 		t.Fatalf("%+v %v", turn, err)
 	}
 	args, _ := os.ReadFile(out + "/args")
-	for _, want := range []string{"-p", "--tools", "dontAsk", "--no-session-persistence", "--setting-sources user"} {
+	for _, want := range []string{"-p", "--tools", "dontAsk", "--no-session-persistence", "--strict-mcp-config"} {
 		if !strings.Contains(string(args), want) {
 			t.Errorf("args lack %q: %s", want, args)
 		}

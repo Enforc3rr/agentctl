@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"golang.org/x/term"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
@@ -18,6 +19,7 @@ import (
 
 func init() {
 	app.AssistRunner = runInProcess
+	app.AssistCobraParse = cobraParse
 	app.AssistDoctor = func(ctx context.Context) string {
 		var b bytes.Buffer
 		printDoctorPlain(&b, runDoctor(ctx))
@@ -48,6 +50,27 @@ func runInProcess(ctx context.Context, argv []string) (string, error) {
 	err := root.ExecuteContext(ctx)
 	g = globals{}
 	return out.String(), err
+}
+
+// cobraParse parses an argv with a fresh copy of the real command's flag set,
+// so the allowlist can check that agentctl reads the line the way it did.
+func cobraParse(argv []string) (flags, pos []string, err error) {
+	root := NewRoot()
+	cmd, rest, err := root.Find(argv)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := cmd.ParseFlags(rest); err != nil {
+		return nil, nil, err
+	}
+	pos = cmd.Flags().Args()
+	if cmd.Args != nil {
+		if err := cmd.Args(cmd, pos); err != nil {
+			return nil, nil, err
+		}
+	}
+	cmd.Flags().Visit(func(f *pflag.Flag) { flags = append(flags, f.Name) })
+	return flags, pos, nil
 }
 
 // assistTTY says whether the assistant may ask the user questions. Tests set it.
@@ -217,7 +240,11 @@ func assistStep(ctx context.Context, s *app.AssistSession, p app.AssistProposal,
 		case "a", "approve", "y":
 			confirmed := false
 			if step.Risky {
-				fmt.Fprint(ew, "  This changes or removes things (grants, deletes or starts something). Really run it? [y/N] ")
+				text, high := s.Explain(step)
+				if high {
+					text = "HIGH RISK. " + text
+				}
+				fmt.Fprintf(ew, "  %s\n  Really run it? [y/N] ", strings.ReplaceAll(text, "\n", "\n  "))
 				if !yes(readLine(in)) {
 					fmt.Fprintln(ew, "  Not confirmed, skipped.")
 					s.Note("USER SKIPPED (declined the confirmation) " + step.Line())
@@ -261,10 +288,19 @@ func assistStep(ctx context.Context, s *app.AssistSession, p app.AssistProposal,
 }
 
 func assistSecret(s *app.AssistSession, p app.AssistProposal, in *bufio.Reader, ew io.Writer) error {
+	replace := false
+	if p.Secret.Exists {
+		fmt.Fprintf(ew, "\n  %s %s is ALREADY SET. Typing a value here will REPLACE the stored secret.\n  Replace it? [y/N] ", p.Secret.Kind, p.Secret.Name)
+		if !yes(readLine(in)) {
+			s.Note("USER KEPT the existing secret " + p.Secret.Kind + " " + p.Secret.Name)
+			return nil
+		}
+		replace = true
+	}
 	fmt.Fprintf(ew, "  The assistant needs a secret: %s %s\n  why: %s\n  It is stored encrypted and is never sent to the model. Enter it hidden, or press enter to skip.\n  value: ", p.Secret.Kind, p.Secret.Name, p.Why)
 	var val string
-	if f, ok := os.Stdin.Fd(), true; ok && term.IsTerminal(int(f)) {
-		b, err := term.ReadPassword(int(f))
+	if f := int(os.Stdin.Fd()); term.IsTerminal(f) {
+		b, err := term.ReadPassword(f)
 		fmt.Fprintln(ew)
 		if err != nil {
 			return err
@@ -278,7 +314,7 @@ func assistSecret(s *app.AssistSession, p app.AssistProposal, in *bufio.Reader, 
 		s.Note("USER SKIPPED the secret " + p.Secret.Kind + " " + p.Secret.Name + " (it is not set)")
 		return nil
 	}
-	if err := s.SetSecret(*p.Secret, val); err != nil {
+	if err := s.SetSecret(*p.Secret, val, replace); err != nil {
 		fmt.Fprintf(ew, "  could not store it: %v\n", err)
 		s.Note("storing the secret failed")
 		return nil

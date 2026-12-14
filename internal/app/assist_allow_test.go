@@ -13,7 +13,8 @@ func TestAssistAllowed(t *testing.T) {
 		{"bind", "bot", "s3-reader", "--dry-run"},
 		{"catalog", "aws", "s3", "get", "--limit", "10"},
 		{"config", "set", "modules.aws.region", "us-east-1"},
-		{"config", "set", "modules.aws.access_key_env", "AWS_ACCESS_KEY_ID"},
+		{"config", "set", "modules.gcp.project", "my-project-1"},
+		{"config", "set", "clock_in.interval", "30s"},
 		{"doctor"}, {"agent", "list", "--json"},
 		{"agent", "create", "b", "--access", "read"},
 	}

@@ -111,17 +111,49 @@ type cliBackend struct{ name, model string }
 
 func (b cliBackend) Name() string { return b.name }
 
-// claudeAssistArgs: no tools at all (--tools ""), nothing to ask permission
-// for (dontAsk), no session kept, project settings and hooks not loaded
-// (--setting-sources user). The prompt goes on stdin. Checked against
-// `claude --help` of claude 2.1.x.
+// claudeAssistArgs makes claude tool-free and config-free. Every flag was
+// checked against `claude --help` (2.1.346) and parsed by that binary:
+//   - --tools "": no built-in tools
+//   - --strict-mcp-config with an empty --mcp-config: no MCP servers from any
+//     user, project or plugin config
+//   - --disable-slash-commands: no skills or commands
+//   - --setting-sources "": no user, project or local settings, so no hooks,
+//     plugins, permissions or CLAUDE.md-style settings (the login is not a
+//     setting). --bare is NOT used: it would also stop the OAuth login
+//   - --permission-mode dontAsk and --no-session-persistence
+//
+// The prompt goes on stdin.
 func claudeAssistArgs(modelName string) []string {
-	args := []string{"-p", "--output-format", "json", "--setting-sources", "user",
-		"--tools", "", "--permission-mode", "dontAsk", "--no-session-persistence"}
+	args := []string{"-p", "--output-format", "json",
+		"--setting-sources", "",
+		"--tools", "",
+		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
+		"--disable-slash-commands",
+		"--permission-mode", "dontAsk", "--no-session-persistence"}
 	if modelName != "" {
 		args = append(args, "--model", modelName)
 	}
 	return args
+}
+
+// claudeEnv is the whole environment of the claude process: PATH and HOME,
+// locale and temp dir, proxy and CA settings, and the variables claude uses to
+// log in. Nothing else (AWS_*, GITHUB_TOKEN, AGENTCTL_*, ...) is passed.
+func claudeEnv() []string {
+	keep := map[string]bool{"PATH": true, "HOME": true, "USER": true, "LANG": true, "LC_ALL": true, "TERM": true, "TMPDIR": true,
+		"XDG_CONFIG_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true, "XDG_CACHE_HOME": true,
+		"HTTPS_PROXY": true, "HTTP_PROXY": true, "NO_PROXY": true, "https_proxy": true, "http_proxy": true, "no_proxy": true,
+		"SSL_CERT_FILE": true, "SSL_CERT_DIR": true, "NODE_EXTRA_CA_CERTS": true,
+		"ANTHROPIC_API_KEY": true, "ANTHROPIC_AUTH_TOKEN": true, "ANTHROPIC_BASE_URL": true,
+		"CLAUDE_CODE_OAUTH_TOKEN": true, "CLAUDE_CONFIG_DIR": true}
+	var out []string
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		if keep[k] {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // codexAssistArgs: read-only sandbox, no session saved, the last message goes
@@ -154,6 +186,9 @@ func (b cliBackend) Ask(ctx context.Context, system, prompt string) (string, err
 	cmd := exec.CommandContext(ctx, b.name, args...)
 	cmd.Dir = dir // an empty folder: nothing of the workspace is in reach
 	cmd.Env = cleanEnv()
+	if b.name == BackendClaude {
+		cmd.Env = claudeEnv()
+	}
 	cmd.Stdin = strings.NewReader(full)
 	cmd.WaitDelay = 5 * time.Second
 	var so, se bytes.Buffer
