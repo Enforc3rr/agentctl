@@ -37,6 +37,14 @@ Run `agentctl` with no arguments in a terminal to open the TUI: a list of agents
 
 ## Install
 
+On Linux or macOS, one line:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Enforc3rr/agentctl/main/install.sh | bash
+```
+
+It downloads the release binary for your OS and CPU, checks it against the release's `checksums.txt`, and installs it to `/usr/local/bin` if you can write there, otherwise `~/.local/bin`. If there is no release yet, it builds from source with `go install` (needs Go 1.27+). Settings: `AGENTCTL_VERSION=v0.1.0` pins a version, `AGENTCTL_INSTALL_DIR=...` picks the directory, `AGENTCTL_FROM_SOURCE=1` always builds from source. Read the script first if you prefer: it is short.
+
 With Go 1.27 or newer:
 
 ```sh

@@ -33,3 +33,15 @@ jobs:
       - run: make e2e
         env:
           AGENTCTL_E2E_LOCALSTACK: "1"
+  install-script:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck install.sh
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: install with the script (source fallback until a release exists)
+        run: |
+          AGENTCTL_INSTALL_DIR="$RUNNER_TEMP/bin" bash install.sh
+          "$RUNNER_TEMP/bin/agentctl" version
