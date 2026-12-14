@@ -50,3 +50,13 @@ func (m *Model) auditView() (string, string) {
 	}
 	return b.String(), foot
 }
+
+func init() {
+	register(ScreenFuncs{
+		Id: scrAudit, Name: "audit log",
+		InitFn: func(m *Model) tea.Cmd { m.audit.offset = 0; return nil },
+		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.auditKey(k) },
+		ViewFn: func(m *Model) (string, string) { return m.auditView() },
+		Opens:  []OpenKey{{Key: "a"}},
+	})
+}

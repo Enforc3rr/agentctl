@@ -255,3 +255,20 @@ func (m *Model) chatView() (string, string) {
 	b.WriteString(c.input.View() + "\n")
 	return b.String(), hints("enter", "send", "esc", "close")
 }
+
+// chatMsg routes the results of the chat commands; the detail screen owns
+// the pane, so it registers this as its message handler.
+func (m *Model) chatMsg(msg tea.Msg) (tea.Cmd, bool) {
+	var cmd tea.Cmd
+	switch msg := msg.(type) {
+	case chatPollMsg:
+		_, cmd = m.onChatPoll(msg)
+	case chatSentMsg:
+		_, cmd = m.onChatSent(msg)
+	case chatRetryMsg:
+		_, cmd = m.onChatRetry(msg)
+	default:
+		return nil, false
+	}
+	return cmd, true
+}

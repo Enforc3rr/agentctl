@@ -215,3 +215,45 @@ func addPermCmd(a *app.App, role, perm string) tea.Cmd {
 		return opMsg{text: text}
 	}
 }
+
+func init() {
+	register(ScreenFuncs{
+		Id: scrCatalog, Name: "catalogue",
+		InitFn: func(m *Model) tea.Cmd {
+			m.cat.stage = 0
+			if !m.cat.modulesLoaded {
+				return modulesCmd(m.app)
+			}
+			return nil
+		},
+		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.catalogKey(k) },
+		ViewFn: func(m *Model) (string, string) { return m.catalogView() },
+		Opens:  []OpenKey{{Key: "c"}},
+		Rows:   []HelpRow{{"Catalogue", "enter", "add the permission to a role of that module"}},
+		TypeFn: func(m *Model) bool { return m.cat.stage == 1 && m.cat.input.Focused() },
+		MsgFn: func(m *Model, msg tea.Msg) (tea.Cmd, bool) {
+			switch msg := msg.(type) {
+			case modulesMsg:
+				m.cat.modules = msg.infos
+				m.cat.modulesLoaded = true
+			case catalogMsg:
+				if msg.module == m.cat.module {
+					m.cat.loading = false
+					m.cat.all, m.cat.err = msg.perms, msg.err
+					m.cat.refilter()
+				}
+			default:
+				return nil, false
+			}
+			return nil, true
+		},
+		OtherFn: func(m *Model, msg tea.Msg) tea.Cmd {
+			if m.cat.stage != 1 {
+				return nil
+			}
+			var cmd tea.Cmd
+			m.cat.input, cmd = m.cat.input.Update(msg)
+			return cmd
+		},
+	})
+}
