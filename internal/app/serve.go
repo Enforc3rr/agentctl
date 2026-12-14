@@ -296,6 +296,7 @@ func (a *App) HandOver(exe string) error {
 	case <-time.After(300 * time.Millisecond):
 	}
 	listen := a.WS.LiveControl().Listen
+	oldTok := b.tok
 	b.Stop() // frees the lock, the socket and the port for the successor
 	deadline := time.Now().Add(25 * time.Second)
 	for time.Now().Before(deadline) {
@@ -304,15 +305,26 @@ func (a *App) HandOver(exe string) error {
 			return fmt.Errorf("the background serve stopped (%v) and serve is no longer running; see %s", err, logPath)
 		default:
 		}
+		// serve binds the socket before it writes its operator token (the
+		// token is written only once the lock is held), so the successor is
+		// ready for chat only when both are there.
 		if c, err := net.DialTimeout("unix", a.ControlSocket(), 200*time.Millisecond); err == nil {
 			c.Close()
-			if listen == "" || tcpAnswers(listen) {
+			if (listen == "" || tcpAnswers(listen)) && hasOperatorToken(a.OperatorTokenPath(), oldTok) {
 				return nil
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	return fmt.Errorf("the background serve did not come up in time and serve is no longer running; see %s", logPath)
+}
+
+// hasOperatorToken reports whether the operator token file holds a token
+// other than old (the built-in serve's, which Stop removes).
+func hasOperatorToken(path, old string) bool {
+	b, err := os.ReadFile(path)
+	tok := strings.TrimSpace(string(b))
+	return err == nil && tok != "" && tok != old
 }
 
 // tcpAnswers reports whether something accepts connections on the listen

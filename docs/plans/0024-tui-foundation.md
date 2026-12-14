@@ -50,6 +50,8 @@ Review of the pushed PR (and the rebase onto main with #23) found:
 
 - CI on macOS: the serve-off reason in the header (`…/ws/.agentctl/control.sock exists and is not a socket`) was cut off by the long macOS temp path, so the user never saw why serve was off. `Model.shortPaths` now shows paths inside the workspace relative to it.
 
+- CI on macOS: `HandOver` returned as soon as the successor's socket answered, but `serve` binds the socket before it writes its operator token (it may write the token only once it holds the lock), so a chat right after the handover failed with "serve is not running". `HandOver` now also waits for a fresh operator token file.
+
 ## Verification
 
 - `gofmt -l .` empty; `go vet ./...` clean for GOOS=linux, windows and darwin; `make lint`; `make codemap-check` (after `make codemap`); `go run ./docs/gen docs/reference` produced no diff.
