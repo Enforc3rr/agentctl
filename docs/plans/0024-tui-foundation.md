@@ -1,7 +1,7 @@
 # 0024: TUI foundation: screen registry, first-run wizard, built-in serve
 
 - **PR:** #24 (branch `tui-foundation`)
-- **Status:** in progress
+- **Status:** ready for review
 - **Area:** `internal/tui`, `internal/app` (new `serve.go`), `internal/workspace` (config), `internal/cli` (root, serve, config), `docs/tui.md`, `docs/for-agents.md`
 
 ## Goal
@@ -21,13 +21,13 @@ The maintainer asked: "Why is agentctl not a TUI? Currently I have to manually c
 ## Items
 
 - [x] 0. This plan.
-- [ ] 1. Screen registry; migrate agents, detail, roles, catalogue, audit, who, chat pane.
-- [ ] 2. `docs/for-agents.md` recipe.
-- [ ] 3. Wizard, checklist, not-a-member screens; `RunSetup`; cli wiring.
-- [ ] 4. `app.StartBuiltinServe`, `ServeState`, `HandOver`; `serve --wait-lock`; `tui.serve` config.
-- [ ] 5. Serve status line, quit prompt, stderr capture.
-- [ ] 6. Tests, docs/tui.md, `make codemap`.
-- [ ] 7. tmux walkthrough, verification.
+- [x] 1. Screen registry; migrate agents, detail, roles, catalogue, audit, who, chat pane.
+- [x] 2. `docs/for-agents.md` recipe.
+- [x] 3. Wizard, checklist, not-a-member screens; `RunSetup`; cli wiring.
+- [x] 4. `app.StartBuiltinServe`, `ServeState`, `HandOver`; `serve --wait-lock`; `tui.serve` config.
+- [x] 5. Serve status line, quit prompt, stderr capture.
+- [x] 6. Tests, docs/tui.md, `make codemap`.
+- [x] 7. tmux walkthrough, verification.
 
 ## Out of scope
 
@@ -39,7 +39,12 @@ None yet.
 
 ## Verification
 
-Not yet run.
+- `gofmt -l .` empty; `go vet ./...` clean for GOOS=linux, windows and darwin; `make lint`; `make codemap-check` (after `make codemap`); `go run ./docs/gen docs/reference` produced no diff.
+- `go test -race ./...`: everything passes except one flake: `internal/app` `TestRotateVsStop` ("a stopped agent kept a hash") failed twice when the whole repo's tests ran at once on a loaded machine, and passed 4 of 4 runs of the package alone and 5 of 5 of the test alone. It does not touch the new code (`ServeLock` only gained a pid file); not investigated further.
+- New tests: `registry_test.go` (dummy screen registers, opens by key from agents only, shows in help, duplicate id panics, help rows unchanged), `wizard_test.go` (create workspace and identity, checklist with "coming soon", runtime saved, form error, not quitting by accident, workspace without identity, teammate adds you, not a member of an opened workspace, data-driven checklist), `serve_test.go` (start, off policy, serve elsewhere, start failure, quit question, keep, ctrl+c twice, background policy, stderr capture, warning flash), `app/serve_test.go` (start/stop/status, refused when held, a real hand-over with a built binary: 4 failed probes of 53, worst gap 30 ms, chat works against the successor), `cli/tui_setup_test.go` (wizard in a terminal, error unchanged without one, identity-missing, broken config not caught, `config set tui.serve`).
+- tmux walkthrough (`tmux -L test-tf`, built binary, empty dir, temp identity): welcome, form, created screen with the backup warning, checklist with three "coming soon" rows, agents screen with `serve: built-in`; started an agent from the CLI, `q` showed the question, `k` printed the pid and exited 0; the detached `serve --wait-lock 20s` had ppid 1 and its own session, `serve.log` and `serve.pid` were present, and a second TUI showed `serve: running (pid N)`. Killed by pid and removed the tmux server. Captures: `/tmp/claude-0/s/101639809651/scratchpad/tf/*.txt`.
+- Not verified: Windows and macOS at runtime (vet only; the detach flags and flock-less `TryLocalLock` on Windows are untested); a real terminal with animations on; the `control.listen` TLS listener inside the built-in serve (same code as `serve`, no test); a TUI killed by SIGKILL leaves `serve.pid` and the socket (the next start treats them as stale).
+- Deviations: the detached serve takes a hidden flag `--wait-lock`; `NetworkListener` moved from `cli` to `app`; `ServeLock` writes `.agentctl/serve.pid`; stderr in the first-run session goes to the null device (there is no workspace for a log yet); `ctrl+c` asks the serve question like `q`.
 
 ## Follow-ups
 

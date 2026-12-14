@@ -19,7 +19,7 @@ Without a terminal, commands that would ask a question fail with a message namin
 | `agentctl keygen` | create your key if missing and print the public half |
 | `agentctl whoami` | your name, key and workspace |
 | `agentctl team list` / `add NAME KEY` / `remove NAME` | who can decrypt the state |
-| `agentctl config show` / `set KEY VALUE` / `unset KEY` | edit `agentctl.yaml` (`runtime.default`, `runtime.docker_image`, `clock_in.interval`, `clock_in.token_grace`, `name`, `modules.<module>.<key>`) |
+| `agentctl config show` / `set KEY VALUE` / `unset KEY` | edit `agentctl.yaml` (`runtime.default`, `runtime.docker_image`, `clock_in.interval`, `clock_in.token_grace`, `tui.serve`, `name`, `modules.<module>.<key>`) |
 | `agentctl secret set NAME` / `list` / `remove NAME` | secrets inside the encrypted state; `set` reads stdin or a hidden prompt |
 
 `team add/remove` and `config set/unset` re-read `agentctl.yaml` under the workspace lock, so two people editing at once do not lose each other's change. If saving the state fails, `agentctl.yaml` is put back as it was and no success message is printed.
@@ -178,7 +178,7 @@ After `unbind` (and once per affected agent after `expire`) agentctl cleans the 
 | `agentctl module list` / `info MODULE` | built-in and plugin modules, their config and role spec keys |
 | `agentctl doctor` | check identity, workspace, modules and runtimes (see [Doctor](#doctor)) |
 | `agentctl audit` | audit log (`--agent`, `--limit`, 0 for all) |
-| `agentctl tui` | the interactive UI (also `agentctl` with no arguments in a terminal) |
+| `agentctl tui` | the interactive UI (also `agentctl` with no arguments in a terminal); outside a workspace it opens the first-run wizard |
 | `agentctl completion bash\|zsh\|fish\|powershell` | shell completion |
 | `agentctl version` | the version |
 

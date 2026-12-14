@@ -14,11 +14,14 @@ Rule of thumb: logic goes in `internal/app` (shared by CLI and TUI), thin wrappe
 
 ## Add a TUI screen
 
-1. Add a `scr...` constant to the `screen` enum in `internal/tui/tui.go` and, if it needs state, a field on `Model`.
-2. Write `internal/tui/<screen>.go` with a render function and a key handler, following `audit.go` (simplest) or `roles.go`. Reuse styles from `styles.go` and modals from `modal.go`/`form.go`.
-3. Wire it: the key that opens it in `Update`, the crumb name in `View()` (the `crumb` map), and the `switch m.screen` branches for update and view. Add the key to the help list (the `{"a", "audit log"}` style table in `tui.go`).
-4. Call `internal/app` for data; do not read the workspace directly. Slow work goes in a `tea.Cmd` (`cmds.go`).
-5. Tests in `internal/tui/tui_test.go`: build a model on a temp workspace, send `key("...")`, call `drain`, assert on `m.View()`. Honour `AGENTCTL_NO_ANIMATION`. Check it for real with the tmux recipe in [testing.md](testing.md#driving-the-tui-headlessly). Update `docs/tui.md`.
+Screens register themselves; you do not edit `internal/tui/tui.go`.
+
+1. Create `internal/tui/<screen>.go`. Declare its id (`const scrSettings screen = "settings"`) and a type that implements `Screen` (`internal/tui/registry.go`): `ID`, `Title` (the crumb), `Init` (runs each time it opens: reset, start loading), `Update` (a key), `View` (body and footer hints), `Keys` (`OpenKey{Key: "S"}`: keys that open it from the agents screen, or from `From`), `Help` (`HelpRow{Section, Key, Text}` rows for `?`; new sections show after the built-in ones). Simple screens can fill in `ScreenFuncs` instead (see `audit.go`, the smallest). Follow `audit.go` or `roles.go`; reuse styles from `styles.go`, `modal.go` and `form.go`.
+2. Register it: `func init() { register(mine{}) }`. That is the whole wiring: the open key, crumb, `?` rows and view come from the registry. Optional interfaces: `Typer` (a text input has focus, so `q` and `?` are text), `MsgHandler` (the screen owns message types from its own commands, so no `case` in `update`), `Fallback` (messages nobody handled, for a text input), `Rooted` (`q` quits from it, like the agents screen).
+3. Keep state out of `Model`: `st := stateOf(m, scrSettings, func() *settingsState { return &settingsState{} })`. Open it from code with `m.open(scrSettings)` (that runs `Init`).
+4. Call `internal/app` for data; do not read the workspace directly. Slow work goes in a `tea.Cmd` (`cmds.go`) that returns a message type your `MsgHandler` handles.
+5. To enable a first-run checklist row, register the screen the row points at (`connect a module` and `add an API key` point at `settings`, `launch an agent` at `launch`; see `wizard.go`), or call `registerChecklist` with your own item.
+6. Tests: build a model on a temp workspace (see `serve_test.go` for a plain one, `tui_test.go` for one with a plugin), send `key("...")`, call `drain`, assert on `m.View()`. `registry_test.go` shows a dummy screen that registers and opens by key. Honour `AGENTCTL_NO_ANIMATION`. Check it for real with the tmux recipe in [testing.md](testing.md#driving-the-tui-headlessly). Update `docs/tui.md`.
 
 ## Add a module capability (optional interface)
 

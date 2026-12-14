@@ -4,6 +4,34 @@ Run `agentctl` with no arguments in a terminal, or `agentctl tui`, to open the i
 
 Press `?` anywhere for the key list, `q` to go back, and `ctrl+c` to quit.
 
+## First run
+
+Outside a workspace, in a terminal, the TUI opens a welcome screen instead of exiting. (Without a terminal, `agentctl` still prints its help and `agentctl tui` still says `run agentctl init`.)
+
+1. **Welcome.** Two lines on what agentctl is, then `enter` creates a workspace in the current folder and `p` in another one. A form asks for the folder, the workspace name, your name in the team list, the default runtime (`local` or `docker`) and the default image (docker only). It does what `agentctl init` does: creates your identity if missing, then `agentctl.yaml` and `state.age`.
+2. **Created.** It shows where your identity lives and warns you to back it up: it decrypts every workspace you belong to, and nobody can recover it for you. Never commit it.
+3. **Next steps.** A checklist: connect a module, add an API key, launch an agent. These screens come in a later release and read "coming soon" until then; the last row goes to the agents screen.
+
+If the folder holds a workspace but this machine has no identity, the wizard offers to create one and then shows the not-a-member screen. If the identity exists but is not one of the workspace's keys (a teammate's workspace), the TUI opens the same screen. It shows your public key and the command for a teammate: `agentctl team add <you> <key>`. Once they commit the change and you pull it, `r` (or the 3 second refresh) lets you in.
+
+## Serve
+
+Chat and heartbeats need `agentctl serve`. When the TUI starts and no serve runs for the workspace, it starts the control server inside its own process and shows the state in the header: `serve: built-in`, `serve: running (pid N)` (another process) or `serve: off`. The per-machine listener settings (`control.listen` in `.agentctl/control.json`) apply as for `agentctl serve`. The TUI never writes to the terminal behind your back: stray warnings go to `.agentctl/tui.log` (and show as a flash), and a serve that cannot start shows its reason in the header.
+
+When you quit and agents are running, the TUI asks: `s` stops the built-in serve, `k` keeps it running in the background, `c` cancels. Keeping it starts a detached `agentctl serve` (its own session, log in `.agentctl/serve.log`) that waits for the lock, then stops the in-process server; the socket is back within milliseconds, and chat keeps working. Stop it with `kill <pid>` (the TUI prints the pid) or ctrl+c in a foreground `agentctl serve`. `ctrl+c` while the question is open quits and stops serve.
+
+Set the default with `agentctl config set tui.serve auto|off|background`:
+
+| Policy | Start | Quit with agents running |
+|---|---|---|
+| `auto` (default) | built-in serve if none runs | ask |
+| `background` | same | keep it running in the background, no question |
+| `off` | never | just quit |
+
+## Screens and the registry
+
+Every screen registers itself; `internal/tui/tui.go` only dispatches. A screen implements `Screen` (title, init, update, view, open keys, help rows) in its own file and calls `register()` from `init()`. Keys that open it from the agents screen, its `?` rows and its message handlers come from the same value. The first-run screens (`welcome`, `next steps`, `not a member`) are registered this way too, and the checklist is a registry of its own (`registerChecklist`): an item turns on when the screen it points at is registered. See [for-agents.md](for-agents.md#add-a-tui-screen).
+
 ## Agents
 
 The first screen lists every agent with its kind, status, activity, runtime, modules and number of roles. The activity column (`working 2m ago`, `silent 15m`, `-`) comes from [clock-in](clock-in.md) heartbeats. Statuses and activity refresh every 3 seconds: running is green, stopped and exited are grey or red.

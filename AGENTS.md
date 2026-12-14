@@ -94,6 +94,8 @@ tmux -L test-me kill-server              # clean up YOUR server
 
 **Never run `tmux kill-server` without `-L <your-own-name>`, and never `pkill tmux`.** The default tmux server and other `-L` servers on a shared machine belong to other people and sessions. Kill processes by PID, not by name.
 
+With no workspace in the folder, the TUI starts its first-run wizard (welcome, then a checklist); `AGENTCTL_IDENTITY_FILE` decides which identity it creates, so always set it to a temp file. The TUI also runs `serve` inside itself (`serve: built-in` in the header); `agentctl config set tui.serve off` disables that. New screens register themselves, see the recipe in [docs/for-agents.md](docs/for-agents.md).
+
 Keys on the agents screen: `Up`/`Down` (or `j`/`k`) move, `Enter` opens agent detail, `R` opens the roles screen, `n` new agent, `a` audit, `?` all keys. `Esc` goes back one screen, `q` quits from the agents screen, `Ctrl+C` quits anywhere. Full list: [docs/tui.md](docs/tui.md).
 
 For logic tests without a terminal, drive `tui.Model` with key messages (see `internal/tui/tui_test.go`: `key()`, `drain()`). The e2e script also renders the TUI in a pty.

@@ -519,6 +519,11 @@ Imports: `internal/model`
   - const `DefaultTokenGrace` - DefaultTokenGrace is used when clock_in.token_grace is not set.
   - method `(ClockInConfig).GraceDuration` - GraceDuration is how long a rotated-out control token keeps working.
   - method `(*Workspace).LiveClockIn` - LiveClockIn re-reads only the clock-in settings from agentctl.yaml, for long-running processes; on…
+  - type `TUIConfig` - TUIConfig holds settings of the terminal UI.
+  - const `ServeAuto` - TUI serve policies.
+  - const `ServeOff` - TUI serve policies.
+  - const `ServeBackground` - TUI serve policies.
+  - method `(TUIConfig).ServePolicy` - ServePolicy is tui.serve with the default (auto) applied.
   - type `ControlConfig` - ControlConfig holds the opt-in network listener of `agentctl serve`.
   - const `ControlFile` - ControlFile is the per-machine listener setting.
   - method `(*Workspace).LiveControl` - LiveControl reads the per-machine control settings (an unreadable or missing file means no listener…
@@ -530,6 +535,7 @@ Imports: `internal/model`
   - func `IdentityPath` - IdentityPath returns where this user's age identity lives.
   - func `LoadIdentity` - LoadIdentity reads the user's identity from AGENTCTL_IDENTITY or the identity file.
   - func `EnsureIdentity` - EnsureIdentity loads the identity, creating one if none exists.
+  - var `ErrNoWorkspace` - ErrNoWorkspace is what Find returns when no agentctl.yaml is found.
   - func `Find` - Find walks up from start looking for agentctl.yaml.
   - func `Init` - Init creates a workspace in dir with the current user as the only recipient.
   - func `Open` - Open loads the workspace at dir (found with Find) and the user's identity.
@@ -636,6 +642,24 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - method `(*App).CheckPermissions` - CheckPermissions compares the permission ids in a role spec with the module's catalogue.
   - method `(*App).CheckNewPermissions` - CheckNewPermissions is CheckPermissions for an updated spec: ids already in old are not checked aga…
   - method `(UnknownPermission).Describe` - Describe formats an unknown permission for an error message.
+- `serve.go`
+  - type `BuiltinServe` - BuiltinServe is the control server running inside this process (the TUI starts one when no `agentct…
+  - method `(*App).StartBuiltinServe` - StartBuiltinServe starts the control server in this process.
+  - method `(*App).HasBuiltinServe` - HasBuiltinServe reports whether this process runs the control server.
+  - method `(*BuiltinServe).Stop` - Stop shuts the server down and waits until the socket and the lock are released.
+  - type `ServeStatus` - ServeStatus is what ServeState reports.
+  - method `(*App).ServeState` - ServeState says whether a control server runs for this workspace.
+  - method `(*App).ServeLockWait` - ServeLockWait is ServeLock that retries for up to wait before giving up, for a serve that takes ove…
+  - method `(*App).HandOver` - HandOver keeps serving after this process is done with its built-in server: it starts a detached `e…
+  - func `NetworkListener` - NetworkListener opens the TLS listener on addr and returns a one-line description.
+  - method `(*App).StopBuiltinServe` - StopBuiltinServe stops the in-process server, if any.
+- `setup.go`
+  - type `SetupInfo` - SetupInfo says why the TUI cannot open a workspace and starts its first-run wizard instead.
+  - func `DetectSetup` - DetectSetup decides whether openErr (the error of Open in folder wd) is one the wizard can fix: no…
+  - type `NewWorkspaceOpts` - NewWorkspaceOpts are the answers of the first-run wizard.
+  - type `NewWorkspaceResult` - NewWorkspaceResult describes what CreateWorkspace did.
+  - func `CreateWorkspace` - CreateWorkspace is `agentctl init` for the wizard: it creates the identity if missing, then the wor…
+  - func `OpenAt` - OpenAt opens the workspace in dir (not found by walking up from the current folder), for the wizard…
 - `spec.go`
   - func `ParseSpecValue` - ParseSpecValue parses one --set style value as YAML, so lists and numbers work: "[s3:GetObject]" be…
   - func `NormalizeSpec` - NormalizeSpec converts yaml's map[any]any and friends into JSON-safe types.
@@ -664,6 +688,7 @@ Imports: `internal/agentrun`, `internal/app`, `internal/control`, `internal/mode
 - `root.go`
   - var `Version` - Version is set at build time with -ldflags "-X .../cli.Version=v1.2.3".
   - var `TUIFunc` - TUIFunc starts the TUI; set by main to avoid an import cycle.
+  - var `TUISetupFunc` - TUISetupFunc starts the TUI's first-run wizard (no workspace, or no identity for it); set by main.
   - func `Execute` - Execute runs the CLI.
   - func `NewRoot` - NewRoot builds the command tree.
 
@@ -777,17 +802,41 @@ Imports: `internal/modules/aws`, `internal/modules/gcp`, `internal/modules/githu
 
 Package tui is the interactive terminal UI for agentctl, built on Bubble Tea.
 
-Imports: `internal/app`, `internal/control`, `internal/model`, `internal/module`
+Imports: `internal/app`, `internal/control`, `internal/model`, `internal/module`, `internal/workspace`
 
 - `anim.go`
   - method `(*Model).SetAnimations` - SetAnimations turns animations on or off (tests, options).
+- `registry.go`
+  - type `OpenKey` - OpenKey opens a screen from another one with a key.
+  - type `HelpRow` - HelpRow is one row of the `?` view: a key and what it does.
+  - type `Screen` - Screen is one screen of the TUI.
+  - type `Typer` - Typer is implemented by screens that can have a text input focused: while it returns true, letter k…
+  - type `MsgHandler` - MsgHandler is implemented by screens that own message types (results of their own commands).
+  - type `Fallback` - Fallback receives messages nobody handled (cursor blink, ...) while the screen is current, typicall…
+  - type `Rooted` - Rooted is implemented by screens that have no "back": q quits from them, as it does from the agents…
+  - type `ScreenFuncs` - ScreenFuncs builds a Screen from functions; nil fields do nothing.
+  - method `(ScreenFuncs).ID`
+  - method `(ScreenFuncs).Title`
+  - method `(ScreenFuncs).Keys`
+  - method `(ScreenFuncs).Help`
+  - method `(ScreenFuncs).Init`
+  - method `(ScreenFuncs).Update`
+  - method `(ScreenFuncs).View`
+  - method `(ScreenFuncs).Typing`
+  - method `(ScreenFuncs).Msg`
+  - method `(ScreenFuncs).Other`
+- `serve.go`
+  - func `Run` - Run starts the TUI on the terminal.
+  - func `RunSetup` - RunSetup starts the TUI in first-run mode: there is no workspace to open (or no identity for it), s…
 - `tui.go`
   - type `Model` - Model is the TUI state.
-  - func `Run` - Run starts the TUI on the terminal.
   - func `New` - New builds the model.
   - method `(*Model).Init` - Init loads the state and starts the refresh timer.
   - method `(*Model).Update` - Update handles messages, then starts the animation clock if needed.
   - method `(*Model).View` - View renders the screen.
+- `wizard.go`
+  - type `ChecklistItem` - ChecklistItem is one row of the "Next" checklist.
+  - func `NewSetup` - NewSetup builds the model of the first-run wizard.
 
 ### `github.com/Enforc3rr/agentctl/cmd/agentctl`
 
