@@ -1,6 +1,8 @@
 // Package gcp gives each agent its own GCP service account and grants it
 // project IAM roles. Credentials are short-lived access tokens minted by
-// impersonating that service account.
+// impersonating that service account. Entry point: GCP (module.Module),
+// registered from init. It must not import anything from agentctl except
+// package module, and must never create service account keys.
 package gcp
 
 import (

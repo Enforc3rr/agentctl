@@ -1,5 +1,6 @@
 // Command fakecloud serves in-memory fakes of the GCP, GitHub and Kubernetes
 // APIs for end-to-end tests of agentctl. Never use it for anything real.
+// It must not import anything but internal/fakes.
 //
 //	fakecloud --gcp 127.0.0.1:9101 --github 127.0.0.1:9102 --github-key-out app.pem \
 //	          --kube 127.0.0.1:9103 --kubeconfig-out kubeconfig

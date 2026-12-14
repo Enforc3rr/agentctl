@@ -1,4 +1,8 @@
-// Package app holds the operations shared by the CLI and the TUI.
+// Package app holds the operations shared by the CLI and the TUI. Open returns
+// an App (an opened workspace); its methods create and delete agents and
+// roles, Bind and Unbind, IssueCredentials, StartAgent, StopAgent,
+// RefreshRunning, CheckSilence and the chat helpers, changing state through
+// workspace.Update. It must not print, prompt or import cli or tui.
 package app
 
 import (

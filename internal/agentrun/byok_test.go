@@ -606,10 +606,16 @@ func TestRunCommandTimeoutKillsGrandchild(t *testing.T) {
 		t.Fatal("took too long to time out")
 	}
 	pid := readPID(t, pidf)
-	for i := 0; i < 100 && !gone(pid); i++ {
-		time.Sleep(50 * time.Millisecond)
+	// Decide once: a process being torn down can read as gone (zombie) and
+	// then, a moment later, as alive (its /proc entry errors with something
+	// other than ENOENT while kill(0) still succeeds).
+	dead := false
+	for i := 0; i < 100 && !dead; i++ {
+		if dead = gone(pid); !dead {
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
-	if !gone(pid) {
+	if !dead {
 		t.Fatalf("grandchild %d survived the timeout", pid)
 	}
 }

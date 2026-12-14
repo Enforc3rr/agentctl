@@ -1,5 +1,8 @@
 // Package aws is the built-in AWS module: one IAM role per agent per role,
-// in any account of an AWS Organization, with STS credentials.
+// in any account of an AWS Organization, with STS credentials. Entry point:
+// Module (module.Module), registered from init; policy.go builds the policy
+// documents, catalog.go the permission list. It must not import anything
+// from agentctl except package module.
 package aws
 
 import (

@@ -1,0 +1,66 @@
+package fakes
+
+import (
+	"fmt"
+	"sort"
+	"sync"
+)
+
+// <<.Type>> is a strict in-memory fake of the <<.Name>> service, a stub made by
+// tools/newmodule. Grow it with the real API's rules (etags, 409s, expiry,
+// unknown members): a fake that accepts what the real API rejects hides bugs.
+// It is not served by cmd/fakecloud yet; to serve it, add an HTTP handler
+// here and a flag in cmd/fakecloud/main.go, as gcp.go and kube.go do.
+type <<.Type>> struct {
+	mu     sync.Mutex
+	Token  string // required bearer token (empty: any)
+	grants map[string]map[string]bool
+}
+
+// New<<.Type>> returns an empty fake.
+func New<<.Type>>() *<<.Type>> { return &<<.Type>>{grants: map[string]map[string]bool{}} }
+
+// CreatePrincipal fails when the principal exists, as the real API would (409).
+func (f *<<.Type>>) CreatePrincipal(name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if name == "" {
+		return fmt.Errorf("<<.Name>> fake: empty name")
+	}
+	if _, ok := f.grants[name]; ok {
+		return fmt.Errorf("<<.Name>> fake: %s already exists (409)", name)
+	}
+	f.grants[name] = map[string]bool{}
+	return nil
+}
+
+// Grant adds a grant; the principal must exist and the grant must be new.
+func (f *<<.Type>>) Grant(name, grant string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	g, ok := f.grants[name]
+	if !ok {
+		return fmt.Errorf("<<.Name>> fake: unknown principal %s (404)", name)
+	}
+	if grant == "" || g[grant] {
+		return fmt.Errorf("<<.Name>> fake: bad or duplicate grant %q (400)", grant)
+	}
+	g[grant] = true
+	return nil
+}
+
+// Grants lists a principal's grants, sorted.
+func (f *<<.Type>>) Grants(name string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	g, ok := f.grants[name]
+	if !ok {
+		return nil, fmt.Errorf("<<.Name>> fake: unknown principal %s (404)", name)
+	}
+	var out []string
+	for k := range g {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out, nil
+}

@@ -1,5 +1,7 @@
 // Package runtime starts and stops agents in their sandbox: a Docker
-// container, a local process, or nothing at all ("none").
+// container, a local process, or nothing at all ("none"). Entry points: Get
+// (by name), the Runtime interface and Spec. It must not touch state, roles or
+// credentials; the caller passes the final environment in Spec.
 package runtime
 
 import (

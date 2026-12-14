@@ -1,4 +1,7 @@
-// Package tui is the interactive terminal UI for agentctl.
+// Package tui is the interactive terminal UI for agentctl, built on Bubble Tea.
+// Entry points: Run and New (Model); one file per screen (agents.go, roles.go,
+// chat.go, ...). It calls package app for every change. It must not import cli
+// or change state itself.
 package tui
 
 import (

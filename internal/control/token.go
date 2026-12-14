@@ -1,5 +1,8 @@
 // Package control is the clock-in channel between agents and `agentctl serve`:
-// per-agent tokens, the heartbeat store, a Unix-socket server and its client.
+// per-agent tokens (Tokens), the heartbeat Store, silence detection, the chat
+// store (Chat), and a Unix-socket Server with its client (Do, Send). It must
+// not import app, workspace or module: the caller supplies paths and locks,
+// and tokens are stored only as hashes.
 package control
 
 import (

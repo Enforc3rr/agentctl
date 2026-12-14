@@ -141,3 +141,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
+
+## Working on agentctl
+
+Run `make setup`, then read [AGENTS.md](AGENTS.md) (for people and AI coding agents alike) and [CONTRIBUTING.md](CONTRIBUTING.md). Every pull request has a plan in [docs/plans/](docs/plans/README.md).

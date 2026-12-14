@@ -1,4 +1,6 @@
 // Command agentctl manages AI agents, their sandboxes and their permissions.
+// main only wires the pieces: it blank-imports internal/modules/all, hands the
+// TUI to the CLI and exits with cli.Execute's code. Keep logic out of it.
 package main
 
 import (

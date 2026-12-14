@@ -1,0 +1,54 @@
+# <<.Name>> module
+
+TODO: one paragraph. What does a binding give an agent, and how are credentials issued (short-lived, never stored)?
+
+## What a binding creates
+
+For agent `indexer` and role `reader`:
+
+- Principal `ag-indexer-reader` in the <<.Name>> service, holding the role's permissions. On a later sync, permissions that left the spec are detached.
+
+```
+Plan: bind indexer to reader
+  + create  principal ag-indexer-reader
+  + attach  <<.Name>>:read
+```
+
+The binding state holds `id` and `name`.
+
+## Configuration
+
+| Key | Description |
+|---|---|
+| `endpoint` | service base URL |
+
+```sh
+agentctl config set modules.<<.Name>>.endpoint https://<<.Name>>.example.com
+```
+
+## Role spec
+
+| Key | Type | Description |
+|---|---|---|
+| `permissions` | `[]string` | permissions to grant (required); see `agentctl catalog <<.Name>>` |
+| `token_lifetime_seconds` | `int` | token lifetime, max 3600 (default 3600) |
+
+```sh
+agentctl role create reader -m <<.Name>> --set 'permissions=[<<.Name>>:read]'
+```
+
+## Credentials
+
+Written to the agent's credentials folder and environment:
+
+| Name | Value |
+|---|---|
+| `<<.Upper>>_TOKEN` | the token |
+| `<<.Name>>-token` (file) | the token |
+
+Tokens last up to an hour; `agentctl refresh` or `serve` renews them.
+
+## Limits and gotchas
+
+- TODO: what the service cannot do, what an admin must set up first (the identity agentctl itself runs as, and the permissions it needs).
+- The service client is a stub until `<<.Type>>.client` in `internal/modules/<<.Name>>/<<.Name>>.go` is implemented.

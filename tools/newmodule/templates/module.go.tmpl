@@ -1,0 +1,253 @@
+// Package <<.Name>> is the built-in <<.Name>> module (scaffolded by
+// tools/newmodule): one principal per agent per role, short-lived tokens.
+// Entry points: <<.Type>> (module.Module), registered from init; the service
+// calls are behind API so tests can swap in a fake. It must not read secrets
+// outside env.Secret or write outside env.CacheDir.
+package <<.Name>>
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/Enforc3rr/agentctl/internal/module"
+)
+
+func init() { module.Register(&<<.Type>>{}) }
+
+// maxLifetime is the longest token lifetime the service issues.
+const maxLifetime = time.Hour
+
+// API is the slice of the <<.Name>> service this module uses. Keep it small:
+// the test fake implements exactly this and fails on any misuse.
+type API interface {
+	// Ping makes the cheapest authenticated call (used by Check).
+	Ping() error
+	// Lookup finds the principal called name.
+	Lookup(name string) (id string, grants []string, found bool, err error)
+	Create(name string, grants []string) (id string, err error)
+	SetGrants(id string, grants []string) error
+	Delete(id string) error
+	Token(id string, ttl time.Duration) (token string, expires time.Time, err error)
+}
+
+// <<.Type>> is the built-in <<.Name>> module.
+type <<.Type>> struct {
+	// Client overrides the service client (tests).
+	Client API
+}
+
+// catalog is the list of permissions a role may grant. TODO: replace it with
+// the real service's permissions, or fetch them in Catalog.
+var catalog = []module.Permission{
+	{ID: "<<.Name>>:read", Kind: "scope", Title: "Read"},
+	{ID: "<<.Name>>:write", Kind: "scope", Title: "Write"},
+}
+
+// Info describes the module (module.Module).
+func (m *<<.Type>>) Info() module.Info {
+	return module.Info{
+		Name:        "<<.Name>>",
+		Description: "TODO: one line about what <<.Name>> gives an agent",
+		Config: []module.Field{
+			{Name: "endpoint", Type: "string", Description: "service base URL", Example: "https://<<.Name>>.example.com"},
+		},
+		RoleSpec: []module.Field{
+			{Name: "permissions", Type: "[]string", Required: true, Description: "permissions to grant", Example: "[<<.Name>>:read]"},
+			{Name: "token_lifetime_seconds", Type: "int", Description: "token lifetime, max 3600 (default 3600)", Example: "1800"},
+		},
+	}
+}
+
+// client returns the service client. TODO: build the real one from env.Config
+// and env.Secret; never log or return the secret.
+func (m *<<.Type>>) client(env *module.Env) (API, error) {
+	if m.Client != nil {
+		return m.Client, nil
+	}
+	return nil, errors.New("<<.Name>>: the service client is not implemented yet (see <<.Type>>.client)")
+}
+
+type spec struct {
+	permissions []string
+	lifetime    time.Duration
+}
+
+func parseSpec(s map[string]any) (*spec, error) {
+	sp := &spec{permissions: module.StrList(s, "permissions"), lifetime: maxLifetime}
+	if len(sp.permissions) == 0 {
+		return nil, errors.New("spec.permissions is required, e.g. [<<.Name>>:read]")
+	}
+	known := map[string]bool{}
+	for _, p := range catalog {
+		known[p.ID] = true
+	}
+	for _, p := range sp.permissions {
+		if !known[p] {
+			return nil, fmt.Errorf("unknown permission %q (see `agentctl catalog <<.Name>>`)", p)
+		}
+	}
+	if n := module.Int(s, "token_lifetime_seconds", 0); n != 0 {
+		if n < 1 || time.Duration(n)*time.Second > maxLifetime {
+			return nil, fmt.Errorf("spec.token_lifetime_seconds must be between 1 and %d", int(maxLifetime.Seconds()))
+		}
+		sp.lifetime = time.Duration(n) * time.Second
+	}
+	sort.Strings(sp.permissions)
+	return sp, nil
+}
+
+// ValidateRole checks a role spec before it is saved (module.Module).
+func (m *<<.Type>>) ValidateRole(env *module.Env, s map[string]any) error {
+	_, err := parseSpec(s)
+	return err
+}
+
+// Catalog lists the grantable permissions (module.Module).
+func (m *<<.Type>>) Catalog(env *module.Env, query string) ([]module.Permission, error) {
+	return module.Filter(catalog, query), nil
+}
+
+// RolePermissions reports the permission ids in a spec (module.PermissionRefs).
+func (m *<<.Type>>) RolePermissions(s map[string]any) []string {
+	return module.StrList(s, "permissions")
+}
+
+func principalName(t module.Target) string {
+	return module.ShortName(40, "ag", t.Agent.Name+"-"+t.Role.Name)
+}
+
+// Bind creates or updates the agent's principal; with dryRun it only plans
+// (module.Module). A principal already recorded in the binding state, or
+// found by name, is reused, so the call is idempotent.
+func (m *<<.Type>>) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Change, map[string]string, error) {
+	sp, err := parseSpec(t.Role.Spec)
+	if err != nil {
+		return nil, nil, err
+	}
+	api, err := m.client(env)
+	if err != nil {
+		return nil, nil, err
+	}
+	name := principalName(t)
+	id, have, found, err := api.Lookup(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !found && t.State["id"] != "" {
+		// Recorded in state but gone from the service: recreate it.
+		id = ""
+	}
+	var plan []module.Change
+	if !found {
+		plan = append(plan, module.Change{Op: "create", Resource: "principal " + name})
+		for _, p := range sp.permissions {
+			plan = append(plan, module.Change{Op: "attach", Resource: p})
+		}
+		if !dryRun {
+			if id, err = api.Create(name, sp.permissions); err != nil {
+				return nil, nil, err
+			}
+		}
+		return plan, map[string]string{"id": id, "name": name}, nil
+	}
+	add, drop := diff(have, sp.permissions)
+	for _, p := range add {
+		plan = append(plan, module.Change{Op: "attach", Resource: p})
+	}
+	for _, p := range drop {
+		plan = append(plan, module.Change{Op: "detach", Resource: p})
+	}
+	if len(plan) == 0 {
+		plan = append(plan, module.Change{Op: "noop", Resource: "principal " + name})
+	} else if !dryRun {
+		if err := api.SetGrants(id, sp.permissions); err != nil {
+			return nil, nil, err
+		}
+	}
+	return plan, map[string]string{"id": id, "name": name}, nil
+}
+
+// diff returns what to add to and drop from have to reach want.
+func diff(have, want []string) (add, drop []string) {
+	_, add = module.RemoveFromList(have, want) // want ids missing from have
+	_, drop = module.RemoveFromList(want, have) // have ids missing from want
+	sort.Strings(add)
+	sort.Strings(drop)
+	return add, drop
+}
+
+// Unbind deletes what Bind created; with dryRun it only plans (module.Module).
+func (m *<<.Type>>) Unbind(env *module.Env, t module.Target, dryRun bool) ([]module.Change, error) {
+	api, err := m.client(env)
+	if err != nil {
+		return nil, err
+	}
+	name := principalName(t)
+	id, _, found, err := api.Lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return []module.Change{{Op: "noop", Resource: "principal " + name, Detail: "already gone"}}, nil
+	}
+	if !dryRun {
+		if err := api.Delete(id); err != nil {
+			return nil, err
+		}
+	}
+	return []module.Change{{Op: "delete", Resource: "principal " + name}}, nil
+}
+
+// Credentials issues a short-lived token for a bound agent (module.Module).
+func (m *<<.Type>>) Credentials(env *module.Env, t module.Target) (*module.Credentials, error) {
+	sp, err := parseSpec(t.Role.Spec)
+	if err != nil {
+		return nil, err
+	}
+	id := t.State["id"]
+	if id == "" {
+		return nil, errors.New("<<.Name>>: agent is not bound to this role (run `agentctl sync`)")
+	}
+	api, err := m.client(env)
+	if err != nil {
+		return nil, err
+	}
+	tok, exp, err := api.Token(id, sp.lifetime)
+	if err != nil {
+		return nil, fmt.Errorf("<<.Name>>: mint token: %w", err)
+	}
+	return &module.Credentials{
+		Env:     map[string]string{"<<.Upper>>_TOKEN": tok},
+		Files:   map[string]string{"<<.Name>>-token": tok + "\n"},
+		Expires: &exp,
+	}, nil
+}
+
+// Effective lists what the agent can do through this binding (module.Module).
+func (m *<<.Type>>) Effective(env *module.Env, t module.Target) ([]string, error) {
+	api, err := m.client(env)
+	if err != nil {
+		return nil, err
+	}
+	_, grants, found, err := api.Lookup(principalName(t))
+	if err != nil || !found {
+		return nil, err
+	}
+	out := append([]string(nil), grants...)
+	sort.Strings(out)
+	return out, nil
+}
+
+// Check proves the config and credentials work (module.Checker).
+func (m *<<.Type>>) Check(env *module.Env) (string, error) {
+	api, err := m.client(env)
+	if err != nil {
+		return "", err
+	}
+	if err := api.Ping(); err != nil {
+		return "", err
+	}
+	return "<<.Name>> reachable", nil
+}

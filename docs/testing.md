@@ -75,7 +75,26 @@ Options:
 | `AGENTCTL_AWS_ENDPOINT=http://127.0.0.1:4566` | use an AWS emulator that is already running |
 | `AGENTCTL_E2E_KEEP=1` | keep the temporary folder for debugging |
 
+`make setup` runs a quick smoke test (`scripts/dev-setup.sh`); `make demo` is a scripted tour against fakecloud.
+
 CI runs `go vet`, `go test` and a build on Linux, macOS and Windows, and the end-to-end script on Linux with moto as a service container (`.github/workflows/ci.yml`).
+
+## Driving the TUI headlessly
+
+To check a real screen without a person, run the TUI in a private tmux server. Always pass `-L test-<name>` so you never touch another tmux server.
+
+```sh
+T=$(mktemp -d); export AGENTCTL_IDENTITY_FILE=$T/id.txt AGENTCTL_CACHE_DIR=$T/cache AGENTCTL_USER=tester
+mkdir $T/ws && (cd $T/ws && bin/agentctl init --name scratch --member tester && bin/agentctl agent create bot --kind custom --runtime none)
+tmux -L test-demo new -d -s t -x 120 -y 36 \
+  "cd $T/ws && AGENTCTL_NO_ANIMATION=1 $PWD/bin/agentctl tui"
+sleep 1
+tmux -L test-demo capture-pane -p -t t          # the screen as text
+tmux -L test-demo send-keys -t t Down Enter     # press keys (q quits)
+tmux -L test-demo kill-server                   # stops only this private server
+```
+
+`AGENTCTL_NO_ANIMATION=1` (or `NO_COLOR`) turns animations off so frames are stable. **Never run `tmux kill-server` without `-L`, and never `pkill tmux`:** the default server may hold other people's sessions. For assertions in Go, drive `tui.Model` with key messages instead (`internal/tui/tui_test.go`).
 
 ## Testing your own setup
 

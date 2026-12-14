@@ -1,0 +1,48 @@
+package main
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func call(t *testing.T, in string) (response, error) {
+	t.Helper()
+	var req request
+	if err := json.Unmarshal([]byte(in), &req); err != nil {
+		t.Fatal(err)
+	}
+	return handle(req)
+}
+
+func TestRoundTrip(t *testing.T) {
+	if _, err := call(t, `{"method":"validate","spec":{"scope":"other:x"}}`); err == nil {
+		t.Fatal("a scope without the <<.Name>>: prefix must be rejected")
+	}
+	if _, err := call(t, `{"method":"validate","spec":{"scope":"<<.Name>>:greet"}}`); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := call(t, `{"method":"catalog"}`); err != nil || len(r.Permissions) == 0 {
+		t.Fatalf("catalog: %+v %v", r, err)
+	}
+	target := `"target":{"agent":{"ID":"ag_1","Name":"bot"},"role":{"Name":"r","Spec":{"scope":"<<.Name>>:greet"}}`
+	bind, err := call(t, `{"method":"bind",`+target+`}}`)
+	if err != nil || bind.State["id"] == "" || bind.Changes[0].Op != "create" {
+		t.Fatalf("bind: %+v %v", bind, err)
+	}
+	state := `,"state":{"id":"` + bind.State["id"] + `"}}}`
+	if r, err := call(t, `{"method":"bind",`+target+state); err != nil || r.Changes[0].Op != "noop" {
+		t.Fatalf("rebind must be a noop: %+v %v", r, err)
+	}
+	if r, err := call(t, `{"method":"credentials",`+target+state); err != nil || r.Credentials == nil {
+		t.Fatalf("credentials: %+v %v", r, err)
+	}
+	if r, err := call(t, `{"method":"unbind",`+target+state); err != nil || r.Changes[0].Op != "delete" {
+		t.Fatalf("unbind: %+v %v", r, err)
+	}
+	if _, err := call(t, `{"method":"bind"}`); err == nil {
+		t.Fatal("bind without a target must fail")
+	}
+	if _, err := call(t, `{"method":"nope"}`); err == nil {
+		t.Fatal("unknown methods must fail")
+	}
+}

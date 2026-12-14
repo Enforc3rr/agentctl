@@ -1,6 +1,8 @@
 // Package github gives agents GitHub access, either as short-lived GitHub App
 // installation tokens limited to chosen repositories and permissions, or as a
-// fine-grained personal access token stored in the encrypted state.
+// fine-grained personal access token stored in the encrypted state. Entry
+// point: GitHub (module.Module), registered from init. Keys come only from
+// env.Secret; it must not import anything from agentctl except package module.
 package github
 
 import (
