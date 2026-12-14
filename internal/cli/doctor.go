@@ -33,7 +33,7 @@ const (
 )
 
 // probeTimeout bounds every network or process probe.
-const probeTimeout = 10 * time.Second
+const probeTimeout = app.ProbeTimeout
 
 // checkResult is one line of `agentctl doctor`.
 type checkResult struct {
@@ -357,52 +357,8 @@ func checkModules(ctx context.Context, a *app.App, st *model.State) []checkResul
 }
 
 func probeModule(ctx context.Context, a *app.App, st *model.State, name string, m module.Module) checkResult {
-	r := checkResult{Check: "module " + name}
-	if app.IsUntrusted(m) {
-		r.Status, r.Message, r.Hint = docWarn, "untrusted plugin, not run", "agentctl module trust "+name
-		return r
-	}
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-	env := a.Env(name, st)
-	env.Ctx = ctx
-	// AsChecker runs a plugin's info, so it goes inside the timeout too.
-	detail, err := withTimeout(ctx, func() (string, error) {
-		if c, ok := module.AsChecker(m); ok {
-			return c.Check(env)
-		}
-		info := m.Info()
-		if strings.Contains(info.Description, "info failed:") {
-			return "", fmt.Errorf("plugin did not answer `info`: %s", info.Description)
-		}
-		return "loads (plugin declares no `check`: only loading is checked)", nil
-	})
-	if err != nil {
-		r.Status, r.Message = docFail, err.Error()
-		r.Hint = "check modules." + name + " in agentctl.yaml and your credentials (docs: agentctl module info " + name + ")"
-		return r
-	}
-	r.Status, r.Message = docOK, detail
-	return r
-}
-
-// withTimeout runs f and gives up when ctx ends, even if f ignores ctx.
-func withTimeout(ctx context.Context, f func() (string, error)) (string, error) {
-	type out struct {
-		s   string
-		err error
-	}
-	ch := make(chan out, 1)
-	go func() {
-		s, err := f()
-		ch <- out{s, err}
-	}()
-	select {
-	case o := <-ch:
-		return o.s, o.err
-	case <-ctx.Done():
-		return "", fmt.Errorf("timed out after %s", probeTimeout)
-	}
+	c := a.CheckModule(ctx, st, name, m)
+	return checkResult{Check: "module " + name, Status: c.Status, Message: c.Message, Hint: c.Hint}
 }
 
 // ---------- runtimes ----------

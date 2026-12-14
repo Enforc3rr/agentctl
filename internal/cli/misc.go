@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -16,7 +15,6 @@ import (
 	"golang.org/x/term"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
-	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
 	"github.com/Enforc3rr/agentctl/internal/runtime"
@@ -1011,67 +1009,13 @@ func configCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			v := app.NormalizeSpec(app.ParseSpecValue(args[1]))
-			parts := strings.Split(args[0], ".")
-			if parts[0] == "control" {
-				return setControl(cmd, a, parts, v)
-			}
-			err = a.WS.UpdateConfig(func(cfg *workspace.Config) error {
-				switch {
-				case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "default":
-					s := fmt.Sprint(v)
-					if _, err := runtime.Get(s); err != nil {
-						return err
-					}
-					cfg.Runtime.Default = s
-				case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "docker_image":
-					cfg.Runtime.DockerImage = fmt.Sprint(v)
-				case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "agentctl_binary":
-					cfg.Runtime.AgentctlBinary = fmt.Sprint(v)
-				case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "container_user":
-					cfg.Runtime.ContainerUser = fmt.Sprint(v)
-				case parts[0] == "runtime" && len(parts) == 2 && parts[1] == "read_only_root":
-					b, err := strconv.ParseBool(fmt.Sprint(v))
-					if err != nil {
-						return fmt.Errorf("runtime.read_only_root must be true or false")
-					}
-					cfg.Runtime.ReadOnlyRoot = &b
-				case parts[0] == "clock_in" && len(parts) == 2 && parts[1] == "interval":
-					d, err := time.ParseDuration(fmt.Sprint(v))
-					if err != nil || d <= 0 {
-						return fmt.Errorf("clock_in.interval must be a duration like 30s or 1m")
-					}
-					cfg.ClockIn.Interval = fmt.Sprint(v)
-				case parts[0] == "clock_in" && len(parts) == 2 && parts[1] == "token_grace":
-					d, err := time.ParseDuration(fmt.Sprint(v))
-					if err != nil || d <= 0 {
-						return fmt.Errorf("clock_in.token_grace must be a duration like 10m or 1h")
-					}
-					cfg.ClockIn.TokenGrace = fmt.Sprint(v)
-				case parts[0] == "tui" && len(parts) == 2 && parts[1] == "serve":
-					s := fmt.Sprint(v)
-					if s != workspace.ServeAuto && s != workspace.ServeOff && s != workspace.ServeBackground {
-						return fmt.Errorf("tui.serve must be auto, off or background")
-					}
-					cfg.TUI.Serve = s
-				case parts[0] == "name" && len(parts) == 1:
-					cfg.Name = fmt.Sprint(v)
-				case parts[0] == "modules" && len(parts) >= 3:
-					mc := cfg.Modules[parts[1]]
-					if mc == nil {
-						mc = map[string]any{}
-						cfg.Modules[parts[1]] = mc
-					}
-					if err := setPath(mc, parts[2:], v); err != nil {
-						return fmt.Errorf("%s: %w", args[0], err)
-					}
-				default:
-					return fmt.Errorf("unknown key %q (try runtime.default, runtime.docker_image, runtime.agentctl_binary, runtime.read_only_root, runtime.container_user, clock_in.interval, clock_in.token_grace, control.listen, control.tls_hosts, tui.serve, name, modules.<module>.<key>)", args[0])
-				}
-				return nil
-			})
+			machine, err := a.ConfigSet(args[0], args[1])
 			if err != nil {
 				return err
+			}
+			if machine {
+				fmt.Fprintf(cmd.OutOrStdout(), "Set %s (this machine only: .agentctl/control.json).\n", args[0])
+				return nil
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Set %s.\n", args[0])
 			return nil
@@ -1085,27 +1029,7 @@ func configCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			parts := strings.Split(args[0], ".")
-			if parts[0] != "modules" || len(parts) < 2 {
-				return fmt.Errorf("only modules.<module>[.<key>] can be unset")
-			}
-			err = a.WS.UpdateConfig(func(cfg *workspace.Config) error {
-				if len(parts) == 2 {
-					delete(cfg.Modules, parts[1])
-					return nil
-				}
-				m := cfg.Modules[parts[1]]
-				for _, p := range parts[2 : len(parts)-1] {
-					next, ok := m[p].(map[string]any)
-					if !ok {
-						return fmt.Errorf("%s not set", args[0])
-					}
-					m = next
-				}
-				delete(m, parts[len(parts)-1])
-				return nil
-			})
-			if err != nil {
+			if err := a.ConfigUnset(args[0]); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Unset %s.\n", args[0])
@@ -1123,71 +1047,4 @@ func truncRunes(s string, n int) string {
 		return s
 	}
 	return string(r[:n-3]) + "..."
-}
-
-// setControl sets a control.* key. These are per-machine and kept in
-// .agentctl/control.json, never in the committed agentctl.yaml.
-func setControl(cmd *cobra.Command, a *app.App, parts []string, v any) error {
-	if len(parts) != 2 {
-		return fmt.Errorf("unknown key %q (try control.listen, control.tls_hosts, control.tls_cert, control.tls_key, control.tls_ca)", strings.Join(parts, "."))
-	}
-	str := fmt.Sprint(v)
-	if str == "<nil>" {
-		str = ""
-	}
-	err := a.WS.UpdateControl(func(c *workspace.ControlConfig) error {
-		switch parts[1] {
-		case "listen":
-			if str != "" {
-				if err := control.CheckListenAddr(str); err != nil {
-					return fmt.Errorf("control.listen: %w", err)
-				}
-			}
-			c.Listen = str
-		case "tls_hosts":
-			hosts, err := toStrings(v)
-			if err != nil {
-				return fmt.Errorf("control.tls_hosts must be a list of names, e.g. '[build.example.com, 10.0.0.5]'")
-			}
-			c.TLSHosts = hosts
-		case "tls_cert":
-			c.TLSCert = str
-		case "tls_key":
-			c.TLSKey = str
-		case "tls_ca":
-			c.TLSCA = str
-		default:
-			return fmt.Errorf("unknown key %q (try control.listen, control.tls_hosts, control.tls_cert, control.tls_key, control.tls_ca)", strings.Join(parts, "."))
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Set %s (this machine only: .agentctl/control.json).\n", strings.Join(parts, "."))
-	return nil
-}
-
-// toStrings turns a parsed YAML value (a string or a list) into names.
-func toStrings(v any) ([]string, error) {
-	switch x := v.(type) {
-	case nil:
-		return nil, nil
-	case string:
-		if strings.TrimSpace(x) == "" {
-			return nil, nil
-		}
-		return []string{strings.TrimSpace(x)}, nil
-	case []any:
-		var out []string
-		for _, e := range x {
-			s, ok := e.(string)
-			if !ok {
-				return nil, fmt.Errorf("not a string: %v", e)
-			}
-			out = append(out, strings.TrimSpace(s))
-		}
-		return out, nil
-	}
-	return nil, fmt.Errorf("not a list")
 }
