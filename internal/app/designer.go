@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -86,6 +87,37 @@ type Design struct {
 	system     string
 	user       string
 	secrets    []string
+	cat        map[string]catEntry
+}
+
+type catEntry struct {
+	perms []module.Permission
+	err   error
+}
+
+const designCatalogTimeout = 30 * time.Second
+
+// catalog loads a module's whole catalogue once per design, giving up after
+// designCatalogTimeout (a cloud without credentials or network can hang).
+func (d *Design) catalog(name string) ([]module.Permission, error) {
+	if e, ok := d.cat[name]; ok {
+		return e.perms, e.err
+	}
+	type res struct {
+		p   []module.Permission
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() { p, err := d.app.Catalog(name, ""); ch <- res{p, err} }()
+	var e catEntry
+	select {
+	case r := <-ch:
+		e = catEntry{r.p, r.err}
+	case <-time.After(designCatalogTimeout):
+		e = catEntry{nil, fmt.Errorf("catalogue timed out after %s", designCatalogTimeout)}
+	}
+	d.cat[name] = e
+	return e.perms, e.err
 }
 
 var (
@@ -185,6 +217,8 @@ func (a *App) newDesign(ctx context.Context, req DesignRequest) (*Design, error)
 			ws = append(ws, w)
 		}
 	}
+	d := &Design{app: a, promptHash: hex.EncodeToString(sum[:])[:12], system: designSystem, secrets: secrets, cat: map[string]catEntry{},
+		ReadOnly: readOnlyIntent.MatchString(req.Prompt)}
 	for _, m := range mods {
 		in := m.Info()
 		fmt.Fprintf(&b, "### %s: %s\nRole spec keys:\n", in.Name, in.Description)
@@ -206,12 +240,9 @@ func (a *App) newDesign(ctx context.Context, req DesignRequest) (*Design, error)
 		fmt.Fprintf(&b, "Config (secret-looking values redacted):\n```yaml\n%s```\n", redactedYAML(cfg, secrets))
 		seen := map[string]bool{}
 		var hits []string
+		all, _ := d.catalog(in.Name)
 		for _, w := range ws {
-			perms, err := m.Catalog(a.Env(in.Name, nil), w)
-			if err != nil {
-				continue
-			}
-			for _, p := range perms {
+			for _, p := range module.Filter(all, w) {
 				if !seen[p.ID] && len(hits) < 40 {
 					seen[p.ID] = true
 					hits = append(hits, p.ID)
@@ -231,8 +262,8 @@ func (a *App) newDesign(ctx context.Context, req DesignRequest) (*Design, error)
 	for _, r := range st.Roles {
 		fmt.Fprintf(&b, "- %s (%s)\n", r.Name, r.Module)
 	}
-	return &Design{app: a, promptHash: hex.EncodeToString(sum[:])[:12], system: designSystem, user: b.String(), secrets: secrets,
-		ReadOnly: readOnlyIntent.MatchString(req.Prompt)}, nil
+	d.user = b.String()
+	return d, nil
 }
 
 // DesignRoles asks the backend and checks the answer. The returned Design has
@@ -311,7 +342,7 @@ func (d *Design) review(r *DesignRole, refuse bool) {
 	var perms []module.Permission
 	catOK := false
 	if hasRefs {
-		if p, err := a.Catalog(r.Module, ""); err == nil {
+		if p, err := d.catalog(r.Module); err == nil {
 			perms, catOK = p, true
 		} else {
 			r.Warnings = append(r.Warnings, "catalogue unavailable ("+err.Error()+"): permission ids were not checked")

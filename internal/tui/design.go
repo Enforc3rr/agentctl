@@ -328,6 +328,17 @@ func (m *Model) designResultView(w int) string {
 			lines = append(lines, "      "+warnStyle.Render("! "+f))
 		}
 	}
+	shown := map[string]bool{}
+	for _, p := range r.Permissions {
+		for _, f := range p.Flags {
+			shown[p.ID+": "+f] = true
+		}
+	}
+	for _, x := range r.Warnings {
+		if !shown[x] {
+			lines = append(lines, warnStyle.Render("! "+x))
+		}
+	}
 	if r.Notes != "" {
 		lines = append(lines, "", "note: "+r.Notes)
 	}
