@@ -87,6 +87,7 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `chat.delta` | `internal/control/chat.go` (agent, in (*Server).EnableChat) |
 | `chat.history` | `internal/control/chat.go` (operator, in (*Server).EnableChat) |
 | `chat.send` | `internal/control/chat.go` (operator, in (*Server).EnableChat) |
+| `creds` | `internal/app/remotecreds.go` (agent, in (*App).RegisterCreds) |
 | `heartbeat` | `internal/control/server.go` (agent, in NewServer) |
 | `recv` | `internal/control/chat.go` (agent, in (*Server).EnableChat) |
 | `send` | `internal/control/chat.go` (agent, in (*Server).EnableChat) |
@@ -110,9 +111,145 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 
 ## Packages
 
+### `github.com/Enforc3rr/agentctl/internal/model`
+
+Package model holds the data agentctl keeps in its encrypted state file: State, Agent, Role, Binding, Orphan, AuditEntry and the managed-agent spec (managed.go).
+
+- `managed.go`
+  - const `AccessRead` - Access levels of a managed agent's own tools (not its cloud permissions, which come from the roles…
+  - const `AccessEdit` - Access levels of a managed agent's own tools (not its cloud permissions, which come from the roles…
+  - const `AccessFull` - Access levels of a managed agent's own tools (not its cloud permissions, which come from the roles…
+  - const `ProviderAnthropic` - LLM providers whose API keys agentctl can store.
+  - const `ProviderOpenAI` - LLM providers whose API keys agentctl can store.
+  - const `ProviderOpenRouter` - LLM providers whose API keys agentctl can store.
+  - var `Providers` - Providers lists the supported provider names.
+  - func `ProviderSecret` - ProviderSecret is the State.Secrets name of a provider's API key.
+  - func `ValidProvider` - ValidProvider reports whether p is a supported provider name.
+  - const `MaxTask` - MaxTask is the longest first instruction, in bytes (same as a chat message).
+  - type `ManagedSpec` - ManagedSpec describes an agent that agentctl launches and supervises as a subprocess (`agentctl lau…
+  - func `IsManagedKind` - IsManagedKind reports whether kind is one agentctl can launch itself.
+  - func `ProviderForKind` - ProviderForKind is the provider whose key a kind uses by default.
+  - method `(*ManagedSpec).Normalize` - Normalize fills the defaults (access edit).
+  - func `ValidateManaged` - ValidateManaged checks a spec against the agent's kind and runtime type.
+- `model.go`
+  - const `KindClaudeCode` - Agent kinds.
+  - const `KindCodex` - Agent kinds.
+  - const `KindBYOK` - Agent kinds.
+  - const `KindCustom` - Agent kinds.
+  - const `KindProcess` - Agent kinds.
+  - const `StatusCreated` - Agent statuses.
+  - const `StatusRunning` - Agent statuses.
+  - const `StatusStopped` - Agent statuses.
+  - const `StatusExited` - Agent statuses.
+  - const `StatusUnknown` - Agent statuses.
+  - type `Agent` - Agent is one AI agent or program that holds permissions.
+  - type `Runtime` - Runtime says where and how an agent runs.
+  - type `Role` - Role is a reusable, named bundle of permissions for one module.
+  - type `Binding` - Binding joins an agent to a role.
+  - method `(*Binding).Expired` - Expired reports whether the binding has an expiry that has passed.
+  - method `(*Binding).ExpiryText` - ExpiryText describes the expiry for people: "", "expires in 3h12m" or "EXPIRED".
+  - type `Orphan` - Orphan is a cloud resource kept after its agent was deleted or unbound.
+  - type `AuditEntry` - AuditEntry is one line of the append-only audit log.
+  - type `State` - State is the whole encrypted state file.
+  - const `StateVersion` - StateVersion is the state format this build writes.
+  - method `(*State).FormatVersion` - FormatVersion is the format version to write: 3 only when some agent has a managed spec (an older b…
+  - func `New` - New returns an empty state.
+  - func `NewID` - NewID returns a short random id with a prefix, e.g.
+  - func `ValidName` - ValidName reports whether s is usable as an agent or role name: 1-40 chars of lowercase letters, di…
+  - method `(*State).Agent` - Agent finds an agent by name or id.
+  - method `(*State).AgentByID` - AgentByID returns the agent with this id, or nil.
+  - method `(*State).Role` - Role finds a role by name or id.
+  - method `(*State).RoleByID` - RoleByID returns the role with this id, or nil.
+  - method `(*State).BindingsForAgent` - BindingsForAgent returns the agent's bindings.
+  - method `(*State).BindingsForRole` - BindingsForRole returns the role's bindings.
+  - method `(*State).Binding` - Binding returns the binding of agent to role, or nil.
+  - method `(*State).RemoveBinding` - RemoveBinding deletes a binding by id.
+  - method `(*State).RemoveAgent` - RemoveAgent deletes an agent by id.
+  - method `(*State).RemoveRole` - RemoveRole deletes a role by id.
+  - method `(*State).Orphan` - Orphan finds an orphan by id.
+  - method `(*State).RemoveOrphan` - RemoveOrphan deletes an orphan by id.
+  - method `(*State).Log` - Log appends an audit entry.
+  - method `(*State).SecretNames` - SecretNames returns the stored secret names, sorted.
+  - method `(*State).ModulesForAgent` - ModulesForAgent returns the sorted module names an agent has bindings in.
+  - func `ParseKV` - ParseKV parses "k=v" pairs.
+  - func `ValidID` - ValidID reports whether id looks like one NewID makes ("ag_0123abcd").
+  - method `(*State).Validate` - Validate checks ids and names, which are used in local file paths and cloud resource names.
+
+### `github.com/Enforc3rr/agentctl/internal/runtime`
+
+Package runtime starts and stops agents in their sandbox: a Docker container, a local process, or nothing at all ("none").
+
+Imports: `internal/model`
+
+- `agentbin.go`
+  - const `SourceOverride` - Where the agentctl binary for a container came from.
+  - const `SourceExecutable` - Where the agentctl binary for a container came from.
+  - const `SourceDownload` - Where the agentctl binary for a container came from.
+  - type `Fetcher` - Fetcher gets a Linux agentctl release binary for a version and CPU architecture and returns the pat…
+  - type `BinarySelector` - BinarySelector picks the Linux agentctl binary a managed agent's container runs as its supervisor.
+  - method `(BinarySelector).Select` - Select returns the binary path and its source for a container of arch (amd64 or arm64).
+  - func `CheckLinuxBinary` - CheckLinuxBinary refuses a file that is not a Linux ELF executable for arch.
+  - const `ReleaseBase` - ReleaseBase is where GitHubFetcher reads releases from.
+  - type `GitHubFetcher` - GitHubFetcher downloads a release archive, checks it against the release's checksums.txt (as instal…
+  - method `(GitHubFetcher).Fetch` - Fetch implements Fetcher.
+- `envfmt.go`
+  - func `ValidEnvKey` - ValidEnvKey reports whether k is a portable environment variable name.
+  - func `SortedKeys` - SortedKeys returns the map's keys in order.
+  - func `DotenvLine` - DotenvLine renders KEY=VALUE for a .env file.
+- `runtime.go`
+  - const `ContainerCredDir` - ContainerCredDir is where the credentials folder is mounted in containers.
+  - const `CredDirVar` - CredDirVar is the placeholder modules use in env values for file paths.
+  - type `Spec` - Spec is what Start needs.
+  - const `ContainerBinary` - Container paths for managed agents in docker.
+  - const `ContainerWorkdir` - Container paths for managed agents in docker.
+  - const `StopTimeout` - StopTimeout is how long `docker stop` waits for the supervisor to finish (its SIGTERM handling) bef…
+  - func `ContainerAgentDir` - ContainerAgentDir is where a managed agent's folder is mounted.
+  - type `ManagedMounts` - ManagedMounts describes what a managed agent's container may see: its own folder (read-write), the…
+  - type `Runtime` - Runtime is a sandbox backend.
+  - func `Get` - Get returns the runtime by name.
+  - func `DockerBin` - DockerBin is the docker CLI ($AGENTCTL_DOCKER or "docker").
+  - func `ExpandEnv` - ExpandEnv replaces CredDirVar with dir in every value.
+  - func `EnvList` - EnvList turns a map into sorted KEY=VALUE pairs.
+  - type `Local` - Local runs the agent as a detached local process.
+  - method `(Local).Name`
+  - method `(Local).Available`
+  - method `(Local).CredDir`
+  - method `(Local).Start`
+  - method `(Local).Stop`
+  - method `(Local).Status`
+  - method `(Local).Logs`
+  - type `Docker` - Docker runs the agent in a container, using the docker CLI.
+  - method `(Docker).Name`
+  - method `(Docker).CredDir`
+  - method `(Docker).Available`
+  - method `(Docker).Start`
+  - method `(Docker).Stop`
+  - method `(Docker).ImageArch` - ImageArch is the CPU architecture (amd64, arm64) of an image, falling back to the daemon's when the…
+  - method `(Docker).Status`
+  - method `(Docker).Logs`
+  - type `None` - None is for agents agentctl does not run (they run elsewhere and only fetch credentials with `agent…
+  - method `(None).Name`
+  - method `(None).Available`
+  - method `(None).CredDir`
+  - method `(None).Start`
+  - method `(None).Stop`
+  - method `(None).Status`
+  - method `(None).Logs`
+  - type `Remote` - Remote is an agent on another machine that enrols with `agentctl agent enroll` and clocks in over t…
+  - method `(Remote).Name`
+  - method `(Remote).Available`
+  - method `(Remote).CredDir`
+  - method `(Remote).Start`
+  - method `(Remote).Stop`
+  - method `(Remote).Status`
+  - method `(Remote).Logs`
+  - func `AgentBaseEnv` - AgentBaseEnv filters the operator's environment (KEY=VALUE pairs) down to an allowlist, so agents n…
+
 ### `github.com/Enforc3rr/agentctl/internal/control`
 
 Package control is the clock-in channel between agents and `agentctl serve`: per-agent tokens (Tokens), the heartbeat Store, silence detection, the chat store (Chat), and a Unix-socket Server with its client (Do, Send).
+
+Imports: `internal/runtime`
 
 - `chat.go`
   - const `MaxText` - MaxText is the longest chat message, in bytes.
@@ -140,6 +277,25 @@ Package control is the clock-in channel between agents and `agentctl serve`: per
   - func `Send` - Send sends one request to the control URL (unix:// or tls://) and returns the response.
   - func `Do` - Do sends req (which carries its own token) and returns the answer.
   - func `DoPinned` - DoPinned is Do with the trust for a tls:// URL given by pin instead of the environment (`agentctl j…
+- `creds.go`
+  - type `CredRole` - CredRole names one role a payload holds credentials for.
+  - type `Creds` - Creds is the answer to a "creds" request.
+  - const `ManifestFile` - ManifestFile lists what WriteCreds wrote, so removal touches nothing else.
+  - const `EnvFile` - EnvFile is the dotenv file next to the credential files.
+  - const `CredDirName` - CredDirName is the folder (next to the token file) the files go to.
+  - var `ErrRateLimited` - ErrRateLimited is the server's answer when an agent asks too often.
+  - func `ValidateCreds` - ValidateCreds checks a payload before anything is written (T5 of plan 0029).
+  - func `SafeFileName` - SafeFileName reports whether name is a file this package may write into the credentials folder.
+  - func `FetchCreds` - FetchCreds asks the server named by AGENTCTL_CONTROL_URL for this agent's credentials (module "" me…
+  - func `PrepareDir` - PrepareDir makes sure dir is a private folder of ours.
+  - func `WriteCreds` - WriteCreds writes the payload into dir (created 0700; files 0600, replaced atomically) and returns…
+  - func `RemoveCreds` - RemoveCreds deletes what WriteCreds wrote into dir (the files in its manifest, credentials.env and…
+  - type `SyncOpts` - SyncOpts drives SyncCreds.
+  - var `ErrRevoked` - ErrRevoked is returned by SyncCreds when the server says the token is dead.
+  - const `MinRefreshWait` - MinRefreshWait is the least time between two full fetches of --watch, whatever the clocks say.
+  - func `RefreshAfter` - RefreshAfter is how long to wait before fetching again for credentials that live ttl more: two thir…
+  - func `SyncCreds` - SyncCreds is the remote supervisor loop: fetch, write, sleep, repeat.
+  - func `AWSCredentialProcess` - AWSCredentialProcess renders the aws-credentials file of c as the JSON an AWS SDK expects from a `c…
 - `server.go`
   - const `MaxLine` - MaxLine is the longest request line the server accepts.
   - type `Request` - Request is one request line.
@@ -246,70 +402,6 @@ Package control is the clock-in channel between agents and `agentctl serve`: per
   - func `CheckSocketPath` - CheckSocketPath returns a clear error if path is too long for a Unix socket.
   - func `URL` - URL renders a socket path as AGENTCTL_CONTROL_URL.
   - func `SocketFromURL` - SocketFromURL parses AGENTCTL_CONTROL_URL back into a socket path.
-
-### `github.com/Enforc3rr/agentctl/internal/model`
-
-Package model holds the data agentctl keeps in its encrypted state file: State, Agent, Role, Binding, Orphan, AuditEntry and the managed-agent spec (managed.go).
-
-- `managed.go`
-  - const `AccessRead` - Access levels of a managed agent's own tools (not its cloud permissions, which come from the roles…
-  - const `AccessEdit` - Access levels of a managed agent's own tools (not its cloud permissions, which come from the roles…
-  - const `AccessFull` - Access levels of a managed agent's own tools (not its cloud permissions, which come from the roles…
-  - const `ProviderAnthropic` - LLM providers whose API keys agentctl can store.
-  - const `ProviderOpenAI` - LLM providers whose API keys agentctl can store.
-  - const `ProviderOpenRouter` - LLM providers whose API keys agentctl can store.
-  - var `Providers` - Providers lists the supported provider names.
-  - func `ProviderSecret` - ProviderSecret is the State.Secrets name of a provider's API key.
-  - func `ValidProvider` - ValidProvider reports whether p is a supported provider name.
-  - const `MaxTask` - MaxTask is the longest first instruction, in bytes (same as a chat message).
-  - type `ManagedSpec` - ManagedSpec describes an agent that agentctl launches and supervises as a subprocess (`agentctl lau…
-  - func `IsManagedKind` - IsManagedKind reports whether kind is one agentctl can launch itself.
-  - func `ProviderForKind` - ProviderForKind is the provider whose key a kind uses by default.
-  - method `(*ManagedSpec).Normalize` - Normalize fills the defaults (access edit).
-  - func `ValidateManaged` - ValidateManaged checks a spec against the agent's kind and runtime type.
-- `model.go`
-  - const `KindClaudeCode` - Agent kinds.
-  - const `KindCodex` - Agent kinds.
-  - const `KindBYOK` - Agent kinds.
-  - const `KindCustom` - Agent kinds.
-  - const `KindProcess` - Agent kinds.
-  - const `StatusCreated` - Agent statuses.
-  - const `StatusRunning` - Agent statuses.
-  - const `StatusStopped` - Agent statuses.
-  - const `StatusExited` - Agent statuses.
-  - const `StatusUnknown` - Agent statuses.
-  - type `Agent` - Agent is one AI agent or program that holds permissions.
-  - type `Runtime` - Runtime says where and how an agent runs.
-  - type `Role` - Role is a reusable, named bundle of permissions for one module.
-  - type `Binding` - Binding joins an agent to a role.
-  - method `(*Binding).Expired` - Expired reports whether the binding has an expiry that has passed.
-  - method `(*Binding).ExpiryText` - ExpiryText describes the expiry for people: "", "expires in 3h12m" or "EXPIRED".
-  - type `Orphan` - Orphan is a cloud resource kept after its agent was deleted or unbound.
-  - type `AuditEntry` - AuditEntry is one line of the append-only audit log.
-  - type `State` - State is the whole encrypted state file.
-  - const `StateVersion` - StateVersion is the state format this build writes.
-  - method `(*State).FormatVersion` - FormatVersion is the format version to write: 3 only when some agent has a managed spec (an older b…
-  - func `New` - New returns an empty state.
-  - func `NewID` - NewID returns a short random id with a prefix, e.g.
-  - func `ValidName` - ValidName reports whether s is usable as an agent or role name: 1-40 chars of lowercase letters, di…
-  - method `(*State).Agent` - Agent finds an agent by name or id.
-  - method `(*State).AgentByID` - AgentByID returns the agent with this id, or nil.
-  - method `(*State).Role` - Role finds a role by name or id.
-  - method `(*State).RoleByID` - RoleByID returns the role with this id, or nil.
-  - method `(*State).BindingsForAgent` - BindingsForAgent returns the agent's bindings.
-  - method `(*State).BindingsForRole` - BindingsForRole returns the role's bindings.
-  - method `(*State).Binding` - Binding returns the binding of agent to role, or nil.
-  - method `(*State).RemoveBinding` - RemoveBinding deletes a binding by id.
-  - method `(*State).RemoveAgent` - RemoveAgent deletes an agent by id.
-  - method `(*State).RemoveRole` - RemoveRole deletes a role by id.
-  - method `(*State).Orphan` - Orphan finds an orphan by id.
-  - method `(*State).RemoveOrphan` - RemoveOrphan deletes an orphan by id.
-  - method `(*State).Log` - Log appends an audit entry.
-  - method `(*State).SecretNames` - SecretNames returns the stored secret names, sorted.
-  - method `(*State).ModulesForAgent` - ModulesForAgent returns the sorted module names an agent has bindings in.
-  - func `ParseKV` - ParseKV parses "k=v" pairs.
-  - func `ValidID` - ValidID reports whether id looks like one NewID makes ("ag_0123abcd").
-  - method `(*State).Validate` - Validate checks ids and names, which are used in local file paths and cloud resource names.
 
 ### `github.com/Enforc3rr/agentctl/internal/module`
 
@@ -435,76 +527,6 @@ Imports: `internal/control`, `internal/model`, `internal/module`
   - method `(*Supervisor).Run` - Run serves the agent until ctx ends (nil) or the token is rejected.
   - func `FormatReply` - FormatReply makes a driver's reply fit the chat: cleaned, never empty, cut at Limit bytes.
 
-### `github.com/Enforc3rr/agentctl/internal/runtime`
-
-Package runtime starts and stops agents in their sandbox: a Docker container, a local process, or nothing at all ("none").
-
-Imports: `internal/model`
-
-- `agentbin.go`
-  - const `SourceOverride` - Where the agentctl binary for a container came from.
-  - const `SourceExecutable` - Where the agentctl binary for a container came from.
-  - const `SourceDownload` - Where the agentctl binary for a container came from.
-  - type `Fetcher` - Fetcher gets a Linux agentctl release binary for a version and CPU architecture and returns the pat…
-  - type `BinarySelector` - BinarySelector picks the Linux agentctl binary a managed agent's container runs as its supervisor.
-  - method `(BinarySelector).Select` - Select returns the binary path and its source for a container of arch (amd64 or arm64).
-  - func `CheckLinuxBinary` - CheckLinuxBinary refuses a file that is not a Linux ELF executable for arch.
-  - const `ReleaseBase` - ReleaseBase is where GitHubFetcher reads releases from.
-  - type `GitHubFetcher` - GitHubFetcher downloads a release archive, checks it against the release's checksums.txt (as instal…
-  - method `(GitHubFetcher).Fetch` - Fetch implements Fetcher.
-- `envfmt.go`
-  - func `ValidEnvKey` - ValidEnvKey reports whether k is a portable environment variable name.
-  - func `SortedKeys` - SortedKeys returns the map's keys in order.
-  - func `DotenvLine` - DotenvLine renders KEY=VALUE for a .env file.
-- `runtime.go`
-  - const `ContainerCredDir` - ContainerCredDir is where the credentials folder is mounted in containers.
-  - const `CredDirVar` - CredDirVar is the placeholder modules use in env values for file paths.
-  - type `Spec` - Spec is what Start needs.
-  - const `ContainerBinary` - Container paths for managed agents in docker.
-  - const `ContainerWorkdir` - Container paths for managed agents in docker.
-  - const `StopTimeout` - StopTimeout is how long `docker stop` waits for the supervisor to finish (its SIGTERM handling) bef…
-  - func `ContainerAgentDir` - ContainerAgentDir is where a managed agent's folder is mounted.
-  - type `ManagedMounts` - ManagedMounts describes what a managed agent's container may see: its own folder (read-write), the…
-  - type `Runtime` - Runtime is a sandbox backend.
-  - func `Get` - Get returns the runtime by name.
-  - func `DockerBin` - DockerBin is the docker CLI ($AGENTCTL_DOCKER or "docker").
-  - func `ExpandEnv` - ExpandEnv replaces CredDirVar with dir in every value.
-  - func `EnvList` - EnvList turns a map into sorted KEY=VALUE pairs.
-  - type `Local` - Local runs the agent as a detached local process.
-  - method `(Local).Name`
-  - method `(Local).Available`
-  - method `(Local).CredDir`
-  - method `(Local).Start`
-  - method `(Local).Stop`
-  - method `(Local).Status`
-  - method `(Local).Logs`
-  - type `Docker` - Docker runs the agent in a container, using the docker CLI.
-  - method `(Docker).Name`
-  - method `(Docker).CredDir`
-  - method `(Docker).Available`
-  - method `(Docker).Start`
-  - method `(Docker).Stop`
-  - method `(Docker).ImageArch` - ImageArch is the CPU architecture (amd64, arm64) of an image, falling back to the daemon's when the…
-  - method `(Docker).Status`
-  - method `(Docker).Logs`
-  - type `None` - None is for agents agentctl does not run (they run elsewhere and only fetch credentials with `agent…
-  - method `(None).Name`
-  - method `(None).Available`
-  - method `(None).CredDir`
-  - method `(None).Start`
-  - method `(None).Stop`
-  - method `(None).Status`
-  - method `(None).Logs`
-  - type `Remote` - Remote is an agent on another machine that enrols with `agentctl agent enroll` and clocks in over t…
-  - method `(Remote).Name`
-  - method `(Remote).Available`
-  - method `(Remote).CredDir`
-  - method `(Remote).Start`
-  - method `(Remote).Stop`
-  - method `(Remote).Status`
-  - method `(Remote).Logs`
-  - func `AgentBaseEnv` - AgentBaseEnv filters the operator's environment (KEY=VALUE pairs) down to an allowlist, so agents n…
-
 ### `github.com/Enforc3rr/agentctl/internal/workspace`
 
 Package workspace finds, loads and saves an agentctl workspace: a folder with agentctl.yaml (plain config, safe to commit), state.age (the encrypted state) and .agentctl/ (local files and lock files).
@@ -559,6 +581,8 @@ Imports: `internal/model`
   - method `(*Workspace).Load` - Load decrypts the state.
   - method `(*Workspace).Save` - Save encrypts the state to every recipient in the config.
   - method `(*Workspace).Update` - Update locks the workspace, loads the state, runs fn, and saves if fn succeeds.
+  - var `ErrBusy` - ErrBusy is returned by UpdateWithin when the workspace lock stays taken.
+  - method `(*Workspace).UpdateWithin` - UpdateWithin is Update that gives up with ErrBusy if the workspace lock is not free within wait, so…
 
 ### `github.com/Enforc3rr/agentctl/internal/app`
 
@@ -605,6 +629,7 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - type `ModulePerms` - ModulePerms is one binding's effective permissions.
   - method `(*App).Effective` - Effective returns what the agent can do, per binding.
   - type `Issued` - Issued is the merged credentials for an agent.
+  - type `IssuedRole` - IssuedRole is one issued binding.
   - method `(*App).IssueCredentials` - IssueCredentials mints fresh credentials for every binding of the agent.
   - method `(*App).WriteCredentials` - WriteCredentials writes credential files and credentials.env into the agent's local folder, returni…
   - method `(*App).StartAgent` - StartAgent issues credentials, writes them, and starts the agent's sandbox.
@@ -734,6 +759,11 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - func `ValidateKey` - ValidateKey trims an API key and rejects an empty one or one with spaces or control characters.
   - method `(*App).SetProviderKey` - SetProviderKey stores (or rotates) a provider's API key in the encrypted state.
   - method `(*App).RemoveProviderKey` - RemoveProviderKey deletes a provider's API key.
+- `remotecreds.go`
+  - const `CredsLimit` - CredsLimit is how many issuances one agent may ask for per CredsWindow.
+  - const `CredsWindow`
+  - method `(*App).RegisterCreds` - RegisterCreds makes srv answer "creds" requests.
+  - method `(*App).IssueForControl` - IssueForControl answers a "creds" request.
 - `secrets.go`
   - method `(*App).SecretNames` - SecretNames lists the stored secret names (never values).
   - method `(*App).SetSecret` - SetSecret stores or replaces a secret.
@@ -995,6 +1025,12 @@ Package fakes holds in-memory fakes of the GCP, GitHub and Kubernetes APIs that 
   - method `(*Kube).WriteKubeconfig` - WriteKubeconfig writes a kubeconfig pointing at server with the admin token.
   - method `(*Kube).ServeHTTP`
   - method `(*Kube).Put` - Put stores an object directly (tests seed pre-existing resources).
+- `sts.go`
+  - type `STS` - STS fakes the two AWS STS calls agentctl makes for credentials: AssumeRole and GetCallerIdentity.
+  - func `NewSTS` - NewSTS returns a fake for account 123456789012 that accepts adminKey as the operator's access key.
+  - method `(*STS).AddRole` - AddRole makes arn assumable.
+  - method `(*STS).RemoveRole` - RemoveRole makes arn unassumable (the role was deleted).
+  - method `(*STS).ServeHTTP` - ServeHTTP implements http.Handler.
 
 ### `github.com/Enforc3rr/agentctl/cmd/fakecloud`
 
