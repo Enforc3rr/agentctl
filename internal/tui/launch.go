@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -336,13 +337,13 @@ func (m *Model) offerDockerListener(f *form) tea.Cmd {
 func (m *Model) launchKey(f *form, o app.LaunchOpts) tea.Cmd {
 	if o.Runtime == "docker" {
 		if tag := images.Tag(o.Kind); tag != "" && (o.Image == "" || o.Image == tag) {
-			ok, err := m.app.ImageExists(tag)
-			if err != nil {
+			if err := m.app.CheckImage(o.Kind); err != nil {
+				var nb *app.ImageNotBuilt
+				if errors.As(err, &nb) {
+					return m.offerBuild(f, o.Kind, tag, nb.Untrusted)
+				}
 				f.err = err.Error()
 				return nil
-			}
-			if !ok {
-				return m.offerBuild(f, o.Kind, tag)
 			}
 		}
 	}
@@ -457,9 +458,13 @@ func clip(s string, n int) string {
 }
 
 // offerBuild asks to build the default image for a kind when it is missing.
-func (m *Model) offerBuild(f *form, kind, tag string) tea.Cmd {
+func (m *Model) offerBuild(f *form, kind, tag string, untrusted bool) tea.Cmd {
+	title := "The " + kind + " image is not built"
+	if untrusted {
+		title = "The " + kind + " image was not built by agentctl"
+	}
 	m.modal = &modal{
-		title: "The " + kind + " image is not built",
+		title: title,
 		body: []string{tag + " is not on this machine. agentctl can build it now from its embedded Dockerfile",
 			"(a pinned node image plus the " + kind + " CLI; needs network, about a minute)."},
 		opts: []option{

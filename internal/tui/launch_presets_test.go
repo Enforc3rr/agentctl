@@ -69,8 +69,9 @@ func fakeDocker(t *testing.T) {
 	script := `#!/bin/sh
 case "$1" in
 version) echo 27.0.0 ;;
-image) if [ -f ` + marker + ` ]; then echo sha256:abc; else echo "Error: No such image: $4" >&2; exit 1; fi ;;
-build) echo "#1 [1/3] FROM node:22-slim"; echo "#2 npm install -g codex"; touch ` + marker + ` ;;
+image) if [ -f ` + marker + ` ]; then echo "agentctl $(cat ` + marker + `)"; else echo "Fehler" >&2; exit 1; fi ;;
+build) echo "#1 [1/3] FROM node:22-slim"; echo "#2 npm install -g codex"
+  for a in "$@"; do case "$a" in io.agentctl.dockerfile-sha256=*) echo "${a#*=}" > ` + marker + ` ;; esac; done ;;
 network) exit 1 ;;
 *) exit 1 ;;
 esac

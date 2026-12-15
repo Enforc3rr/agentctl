@@ -8,8 +8,9 @@ import (
 
 func TestPlanAndEnableDockerListener(t *testing.T) {
 	a := newApp(t)
-	oldGw, oldCan := dockerBridgeGateway, canListen
-	defer func() { dockerBridgeGateway, canListen = oldGw, oldCan }()
+	oldGw, oldCan, oldHG := dockerBridgeGateway, canListen, hostGatewayIP
+	defer func() { dockerBridgeGateway, canListen, hostGatewayIP = oldGw, oldCan, oldHG }()
+	hostGatewayIP = func() string { return "" }
 
 	dockerBridgeGateway = func() (string, error) { return "172.17.0.1", nil }
 	canListen = func(string) bool { return true }
@@ -20,6 +21,13 @@ func TestPlanAndEnableDockerListener(t *testing.T) {
 	if p := a.PlanDockerListener(); p.Bridge || p.Listen != ":7443" || !strings.Contains(p.Note, "firewall") {
 		t.Fatalf("fallback plan: %+v", p)
 	}
+	// the address the daemon really maps host-gateway to wins over the bridge gateway
+	hostGatewayIP = func() string { return "10.9.8.1" }
+	canListen = func(string) bool { return true }
+	if p := a.PlanDockerListener(); p.Listen != "10.9.8.1:7443" || !strings.Contains(p.Note, "any container") {
+		t.Fatalf("host-gateway plan: %+v", p)
+	}
+	hostGatewayIP = func() string { return "" }
 	dockerBridgeGateway = func() (string, error) { return "", errors.New("no docker") }
 	if p := a.PlanDockerListener(); p.Listen != ":7443" {
 		t.Fatalf("no docker plan: %+v", p)

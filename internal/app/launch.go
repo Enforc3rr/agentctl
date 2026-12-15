@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
@@ -107,10 +108,23 @@ func (a *App) Launch(o LaunchOpts) (*model.Agent, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := a.PresetReady(p); err != nil {
+		presets = append(presets, resolved{p, param})
+	}
+	used := map[string]bool{}
+	for _, r := range presets {
+		if r.p.Param != "" {
+			used[r.p.Param] = true
+		}
+	}
+	for k, v := range o.PresetParams {
+		if v != "" && !used[k] {
+			return nil, fmt.Errorf("preset parameter %q is not used by the selected presets (valid for the chosen presets: %s; all parameters: %s)", k, keysOrNone(used), PresetParamNames())
+		}
+	}
+	for _, r := range presets {
+		if err := a.PresetReady(r.p); err != nil {
 			return nil, err
 		}
-		presets = append(presets, resolved{p, param})
 	}
 	probe := spec
 	probe.Normalize()
@@ -207,4 +221,27 @@ func LaunchBindNext(agent string, roles []string) string {
 		b = append(b, "`agentctl bind "+agent+" "+r+"`")
 	}
 	return strings.Join(b, ", ") + ", then `agentctl agent start " + agent + "`"
+}
+
+func keysOrNone(m map[string]bool) string {
+	var k []string
+	for x := range m {
+		k = append(k, x)
+	}
+	sort.Strings(k)
+	if len(k) == 0 {
+		return "none"
+	}
+	return strings.Join(k, ", ")
+}
+
+// PresetParamNames lists every parameter name a preset takes.
+func PresetParamNames() string {
+	var k []string
+	for _, p := range presetList {
+		if p.Param != "" {
+			k = append(k, p.Param)
+		}
+	}
+	return strings.Join(k, ", ")
 }

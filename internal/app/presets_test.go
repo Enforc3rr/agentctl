@@ -4,6 +4,7 @@ import (
 	_ "github.com/Enforc3rr/agentctl/internal/modules/aws"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -122,4 +123,46 @@ func TestLaunchPresetCreatesRoleThenBindErrorKeepsAgent(t *testing.T) {
 	if _, e := st.Agent("pl2"); e != nil {
 		t.Fatal("agent not kept")
 	}
+}
+
+func TestPresetParamKeysAreValidated(t *testing.T) {
+	a := newApp(t)
+	configureModule(t, a, "kubernetes", map[string]any{"x": "y"})
+	_, err := a.Launch(LaunchOpts{Name: "pk", Kind: "codex", Runtime: "local", Presets: []string{"k8s-view"}, PresetParams: map[string]string{"namespaces": "prod"}})
+	if err == nil || !strings.Contains(err.Error(), `"namespaces"`) || !strings.Contains(err.Error(), "namespace") {
+		t.Fatalf("typo key: %v", err)
+	}
+	_, err = a.Launch(LaunchOpts{Name: "pk", Kind: "codex", Runtime: "local", Presets: []string{"aws-read-all"}, PresetParams: map[string]string{"namespace": "prod"}})
+	if err == nil || !strings.Contains(err.Error(), "not used") {
+		t.Fatalf("key of an unselected preset: %v", err)
+	}
+}
+
+func TestPresetRoleNamesAreStableAndCollisionSafe(t *testing.T) {
+	gh, _ := PresetByID("github-read-contents")
+	if gh.RoleName("web,api") != gh.RoleName("api, web,web") {
+		t.Fatal("order or repeats change the name")
+	}
+	if !reflect.DeepEqual(gh.Spec("web,api"), gh.Spec("api,web")) {
+		t.Fatal("order changes the spec")
+	}
+	long := strings.Repeat("a", 50)
+	n1, n2 := gh.RoleName(long+"1"), gh.RoleName(long+"2")
+	if n1 == n2 || len(n1) > 62 {
+		t.Fatalf("truncated names collide or are long: %q %q", n1, n2)
+	}
+	if gh.RoleName("a/b") == gh.RoleName("a-b") {
+		t.Fatal("sanitised names collide")
+	}
+	if !strings.Contains(mustPreset(t, "aws-read-all").Warning, "Lambda environment variables") {
+		t.Fatal("warning lacks Lambda")
+	}
+}
+
+func mustPreset(t *testing.T, id string) Preset {
+	p, ok := PresetByID(id)
+	if !ok {
+		t.Fatal(id)
+	}
+	return p
 }

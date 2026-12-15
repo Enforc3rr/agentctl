@@ -40,6 +40,28 @@ var dockerBridgeGateway = func() (string, error) {
 	return "", fmt.Errorf("no IPv4 gateway on the docker bridge network")
 }
 
+// hostGatewayIP is the address `--add-host host.docker.internal:host-gateway`
+// really gives a container (the daemon's host-gateway-ip, which can differ
+// from the bridge gateway), read from a throwaway container's /etc/hosts. It
+// needs a local alpine:3 (nothing is pulled); "" when it cannot tell.
+var hostGatewayIP = func() string {
+	out, err := exec.Command(runtime.DockerBin(), "run", "--rm", "--pull=never", "--network", "bridge", "--add-host", dockerHostName+":host-gateway", "--entrypoint", "cat", "alpine:3", "/etc/hosts").Output()
+	if err != nil {
+		return ""
+	}
+	for _, l := range strings.Split(string(out), "\n") {
+		f := strings.Fields(l)
+		if len(f) >= 2 && f[1] == dockerHostName {
+			if ip := net.ParseIP(f[0]); ip != nil && ip.To4() != nil {
+				return f[0]
+			}
+		}
+	}
+	return ""
+}
+
+const dockerHostName = "host.docker.internal"
+
 // canListen reports whether this machine can bind addr:port (so the bridge
 // address exists here: on Docker Desktop it lives inside a VM and does not).
 var canListen = func(addr string) bool {
@@ -57,9 +79,13 @@ var canListen = func(addr string) bool {
 // firewall warning in Note. It changes nothing.
 func (a *App) PlanDockerListener() DockerListenerPlan {
 	port := strconv.Itoa(DefaultDockerPort)
-	if gw, err := dockerBridgeGateway(); err == nil && canListen(net.JoinHostPort(gw, "0")) {
+	gw := hostGatewayIP()
+	if gw == "" {
+		gw, _ = dockerBridgeGateway()
+	}
+	if gw != "" && canListen(net.JoinHostPort(gw, "0")) {
 		return DockerListenerPlan{Listen: net.JoinHostPort(gw, port), Bridge: true,
-			Note: "listens on the docker bridge address " + gw + " only, so just containers on this machine can reach it"}
+			Note: "listens on " + gw + ", the address containers reach the host at, and not on other interfaces; any container on the default docker bridge can connect, so the agent token and TLS are what protect it"}
 	}
 	return DockerListenerPlan{Listen: ":" + port,
 		Note: "listens on every network interface (the docker bridge address is not available on this machine, e.g. Docker Desktop); firewall port " + port + " to what needs it"}

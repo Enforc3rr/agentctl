@@ -54,10 +54,8 @@ func (a *App) PreflightManaged(kind, runtimeType, image string, spec model.Manag
 		return nil, "", err
 	}
 	if tag := images.Tag(kind); tag != "" && img == tag {
-		if ok, err := a.ImageExists(tag); err != nil {
+		if err := a.CheckImage(kind); err != nil {
 			return nil, "", err
-		} else if !ok {
-			return nil, "", &ImageNotBuilt{Kind: kind, Tag: tag}
 		}
 	}
 	if control.ListenPort(a.WS.LiveControl().Listen) == 0 {

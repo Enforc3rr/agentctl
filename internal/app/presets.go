@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"sort"
@@ -48,14 +50,14 @@ var presetList = []Preset{
 	{
 		ID: "aws-read-all", Module: "aws", Title: "AWS: read everything",
 		Description: "managed policy ReadOnlyAccess: list and read in every service",
-		Warning:     "ReadOnlyAccess can read your data (S3 objects, DynamoDB items, logs, secrets metadata), not just metadata. Use aws-view-only for metadata.",
+		Warning:     "ReadOnlyAccess can read your data: S3 objects, DynamoDB items, logs, and also Lambda environment variables (often secrets), SSM parameters, CloudFormation outputs and more. aws-view-only reads much less, but it is not metadata only.",
 		spec: func(string) map[string]any {
 			return map[string]any{"managed_policies": []any{"arn:aws:iam::aws:policy/ReadOnlyAccess"}}
 		},
 	},
 	{
-		ID: "aws-view-only", Module: "aws", Title: "AWS: view metadata only",
-		Description: "managed policy ViewOnlyAccess: see which resources exist and their configuration",
+		ID: "aws-view-only", Module: "aws", Title: "AWS: view (mostly metadata)",
+		Description: "managed policy ViewOnlyAccess: list and describe resources and their configuration; far less data than ReadOnlyAccess, but some calls return configuration values",
 		spec: func(string) map[string]any {
 			return map[string]any{"managed_policies": []any{"arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"}}
 		},
@@ -73,7 +75,7 @@ var presetList = []Preset{
 		Param:       "repositories", ParamHint: "repository names, comma separated (required)",
 		spec: func(p string) map[string]any {
 			var repos []any
-			for _, r := range splitList(p) {
+			for _, r := range sortedList(p) {
 				repos = append(repos, r)
 			}
 			return map[string]any{"repositories": repos, "permissions": map[string]any{"contents": "read", "metadata": "read"}}
@@ -99,6 +101,20 @@ func splitList(s string) []string {
 	return out
 }
 
+// sortedList splits a comma list, sorts it and drops repeats, so the same set
+// always gives the same role name and spec.
+func sortedList(s string) []string {
+	l := splitList(s)
+	sort.Strings(l)
+	var out []string
+	for i, x := range l {
+		if i == 0 || x != l[i-1] {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
 var nonName = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 
 // RoleName is the name of the role the preset creates for param.
@@ -106,11 +122,16 @@ func (p Preset) RoleName(param string) string {
 	if p.Param == "" {
 		return p.ID
 	}
-	parts := splitList(param)
-	sort.Strings(parts)
-	suffix := nonName.ReplaceAllString(strings.Join(parts, "-"), "-")
-	if len(suffix) > 40 {
-		suffix = suffix[:40]
+	joined := strings.Join(sortedList(param), ",")
+	suffix := nonName.ReplaceAllString(strings.ReplaceAll(joined, ",", "-"), "-")
+	if len(suffix) > 32 || suffix != strings.ReplaceAll(joined, ",", "-") {
+		// Truncated or sanitised: two different parameters could collide, so
+		// add a short hash of the full sorted value.
+		sum := sha256.Sum256([]byte(joined))
+		if len(suffix) > 32 {
+			suffix = suffix[:32]
+		}
+		suffix += "-" + hex.EncodeToString(sum[:3])
 	}
 	return p.ID + "-" + suffix
 }

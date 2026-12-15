@@ -980,13 +980,23 @@ FAKE
 	printf %s sk-e2e-not-a-real-key | ac provider set openai >/dev/null
 	( cd "$WS" && exec "$BIN" serve ) >"$LOGS/serve-cx.log" 2>&1 &
 	spid=$!
-	trap 'kill "$spid" 2>/dev/null; docker rm -f "$(docker ps -aq --filter label=agentctl.name=e2e-cx)" >/dev/null 2>&1; docker rmi -f "$img" >/dev/null 2>&1' EXIT
+	# Sections run in their own subshell, so this trap replaces nothing outside
+	# it; one cleanup function serves the failure (trap) and success paths.
+	cleanup_cx() {
+		kill "$spid" 2>/dev/null || true
+		docker rm -f "$(docker ps -aq --filter label=agentctl.name=e2e-cx)" >/dev/null 2>&1 || true
+		docker rmi -f "$img" >/dev/null 2>&1 || true
+	}
+	trap cleanup_cx EXIT
 	waitport "$port" || { cat "$LOGS/serve-cx.log"; fail "serve did not listen on $port"; }
 
 	out=$(ac role presets)
 	has "$out" "aws-read-all" "role presets lists aws-read-all"
 	has "$out" "can read your data" "the ReadOnlyAccess warning is printed"
+	has "$out" "Lambda environment variables" "the warning names Lambda environment variables"
 	must_fail "unknown preset" launch e2e-cx0 --kind codex --runtime docker --image "$img" --preset nope
+	must_fail "misspelt preset parameter" launch e2e-cx0 --kind codex --runtime docker --image "$img" --preset aws-read-all --preset-param namespaces=x
+	has "$LAST_OUT" "not used" "the error names the bad parameter"
 	[ -z "$(ac agents --json | python3 -c 'import json,sys;print("".join(a["name"] for a in json.load(sys.stdin) if a["name"]=="e2e-cx0"))')" ] || fail "a failed launch created an agent"
 	out=$(ac launch e2e-cx --kind codex --runtime docker --image "$img" --preset aws-read-all \
 		--agentctl-binary "$WORK/agentctl-linux-$arch" --yes 2>&1) || { echo "$out" >&2; fail "launch with the preset"; }
@@ -1007,6 +1017,10 @@ FAKE
 	# The path in the container is the container path, never the host path.
 	has "$(docker exec "$cid" printenv AWS_SHARED_CREDENTIALS_FILE)" "/run/agentctl/aws-credentials" "AWS_SHARED_CREDENTIALS_FILE is the container path"
 	hasnt "$(docker exec "$cid" env)" "$WS" "no host path in the container env"
+	# The credentials folder is a read-only mount: the agent cannot rewrite its own credentials.
+	if docker exec "$cid" sh -c 'echo x >>/run/agentctl/aws-credentials' >/dev/null 2>&1; then fail "the container could write to /run/agentctl"; fi
+	if docker exec "$cid" sh -c 'touch /run/agentctl/new-file' >/dev/null 2>&1; then fail "the container could create a file in /run/agentctl"; fi
+	ok "/run/agentctl is read-only inside the container"
 	before=$(docker exec "$cid" cat /run/agentctl/aws-credentials)
 	has "$before" "aws_access_key_id" "the credentials file is mounted in the container"
 	hasnt "$before" "aws_access_key_id = test" "the file holds the agent's key, not the operator's"
@@ -1030,9 +1044,8 @@ FAKE
 	[ -z "$(docker ps -aq --filter label=agentctl.name=e2e-cx)" ] || fail "container left behind after stop"
 	ac agent delete e2e-cx --delete-resources -y >/dev/null
 	[ "$(aws_role_exists agentctl-e2e-cx--aws-read-all)" = no ] || fail "the IAM role was left in the emulator"
-	kill "$spid" 2>/dev/null || true
+	cleanup_cx
 	trap - EXIT
-	docker rmi -f "$img" >/dev/null 2>&1 || true
 }
 
 section "1. workspace and team" s1_team
