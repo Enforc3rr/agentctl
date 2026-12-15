@@ -2,6 +2,8 @@ package app
 
 import (
 	_ "github.com/Enforc3rr/agentctl/internal/modules/aws"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -93,5 +95,31 @@ func TestLaunchPresetErrorsBeforeCreatingAnything(t *testing.T) {
 	st, _ := a.Load()
 	if len(st.Agents) != 0 || len(st.Roles) != 0 {
 		t.Fatalf("something was created: %d agents %d roles", len(st.Agents), len(st.Roles))
+	}
+}
+
+func TestLaunchPresetCreatesRoleThenBindErrorKeepsAgent(t *testing.T) {
+	a := newApp(t)
+	bin := t.TempDir()
+	_ = os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\n"), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("AWS_MAX_ATTEMPTS", "1")
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	configureModule(t, a, "aws", map[string]any{"region": "us-east-1", "endpoint": "http://127.0.0.1:1"})
+	var said []string
+	_, err := a.Launch(LaunchOpts{Name: "pl2", Kind: "codex", Runtime: "local", Presets: []string{"aws-read-all"}, Progress: func(s string) { said = append(said, s) }})
+	if err == nil || !strings.Contains(err.Error(), "agentctl bind pl2 aws-read-all") {
+		t.Fatalf("err %v", err)
+	}
+	if !strings.Contains(strings.Join(said, "|"), "can read your data") {
+		t.Fatalf("no warning in %v", said)
+	}
+	st, _ := a.Load()
+	if _, e := st.Role("aws-read-all"); e != nil {
+		t.Fatal("role not created")
+	}
+	if _, e := st.Agent("pl2"); e != nil {
+		t.Fatal("agent not kept")
 	}
 }

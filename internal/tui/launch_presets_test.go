@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	_ "github.com/Enforc3rr/agentctl/internal/modules/aws"
 )
 
 // pickRole ticks the roles choice labelled label.
@@ -60,38 +58,6 @@ func TestLaunchPresetNeedsItsParameter(t *testing.T) {
 	pickRole(t, m, "preset:github-read-contents")
 	press(t, m, "ctrl+s")
 	wantIn(t, m.form.view(100, 40), "needs repositories")
-}
-
-func TestLaunchPresetWarnsThenCreatesRoleAndBinds(t *testing.T) {
-	a := setup(t)
-	fakeManaged(t)
-	t.Setenv("AWS_MAX_ATTEMPTS", "1")
-	t.Setenv("AWS_ACCESS_KEY_ID", "test")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
-	// An endpoint nothing listens on: the plan fails fast, which is the error path.
-	for k, v := range map[string]string{"modules.aws.region": "us-east-1", "modules.aws.endpoint": "http://127.0.0.1:1"} {
-		if _, err := a.ConfigSet(k, v); err != nil {
-			t.Fatal(err)
-		}
-	}
-	m := start(t, a)
-	press(t, m, "L")
-	nameIt(t, m, "pre3")
-	pickRole(t, m, "preset:aws-read-all")
-	press(t, m, "ctrl+s")
-	wantIn(t, m.View(), "Before launching", "ReadOnlyAccess can read your data")
-	press(t, m, "y")
-	st, _ := a.Load()
-	r, err := st.Role("aws-read-all")
-	if err != nil || r.Module != "aws" {
-		t.Fatalf("role not created: %v", err)
-	}
-	if _, err := st.Agent("pre3"); err != nil {
-		t.Fatal("agent should exist even though the bind failed")
-	}
-	if m.form == nil || !strings.Contains(m.form.err, "agentctl bind pre3 aws-read-all") {
-		t.Fatalf("form %+v", m.form)
-	}
 }
 
 // fakeDocker is a docker CLI stand-in: images exist after `build`, bridge
