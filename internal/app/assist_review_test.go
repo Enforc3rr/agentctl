@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -196,6 +197,17 @@ func TestReviewControlCharacters(t *testing.T) {
 	}
 }
 
+// envHas finds NAME=value in an environment; names are case-insensitive on Windows.
+func envHas(env []string, name, value string) bool {
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		if (k == name || (goruntime.GOOS == "windows" && strings.EqualFold(k, name))) && (value == "" || v == value) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestReviewClaudeArgsAndEnv(t *testing.T) {
 	args := strings.Join(claudeAssistArgs("m"), "\x00")
 	for _, w := range []string{"--tools\x00\x00", "--strict-mcp-config", `{"mcpServers":{}}`, "--disable-slash-commands", "--setting-sources\x00\x00", "dontAsk", "--no-session-persistence"} {
@@ -203,18 +215,51 @@ func TestReviewClaudeArgsAndEnv(t *testing.T) {
 			t.Errorf("args lack %q", w)
 		}
 	}
-	for _, k := range []string{"AWS_ACCESS_KEY_ID", "GITHUB_TOKEN", "AGENTCTL_IDENTITY", "KUBE_TOKEN", "MY_SECRET"} {
+	leaks := []string{"AWS_ACCESS_KEY_ID", "GITHUB_TOKEN", "AGENTCTL_IDENTITY", "KUBE_TOKEN", "MY_SECRET"}
+	for _, k := range leaks {
 		t.Setenv(k, "leak-"+k)
 	}
 	t.Setenv("ANTHROPIC_API_KEY", "login-ok")
-	env := strings.Join(claudeEnv(), "\n")
-	for _, k := range []string{"AWS_ACCESS_KEY_ID", "GITHUB_TOKEN", "AGENTCTL_IDENTITY", "KUBE_TOKEN", "MY_SECRET"} {
-		if strings.Contains(env, k) {
-			t.Errorf("%s reaches claude", k)
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "home"))
+	want := []string{"PATH", "HOME", "ANTHROPIC_API_KEY"}
+	if goruntime.GOOS == "windows" {
+		for k := range windowsEnv {
+			if os.Getenv(k) == "" {
+				t.Setenv(k, `C:\`+k) // the login needs these; set what the machine lacks
+			}
+		}
+		want = []string{"ANTHROPIC_API_KEY", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT"}
+	}
+	for name, env := range map[string][]string{"claude": claudeEnv(), "codex": codexEnv()} {
+		for _, k := range leaks {
+			if envHas(env, k, "") {
+				t.Errorf("%s: %s reaches the process", name, k)
+			}
+		}
+		for _, k := range want {
+			if name == "codex" && k == "ANTHROPIC_API_KEY" {
+				if envHas(env, k, "") {
+					t.Errorf("codex gets the Anthropic key")
+				}
+				continue
+			}
+			if !envHas(env, k, "") {
+				t.Errorf("%s: %s is missing: %v", name, k, env)
+			}
 		}
 	}
-	if !strings.Contains(env, "PATH=") || !strings.Contains(env, "HOME=") || !strings.Contains(env, "ANTHROPIC_API_KEY=login-ok") {
-		t.Errorf("env lacks what claude needs: %s", env)
+	if !envHas(claudeEnv(), "ANTHROPIC_API_KEY", "login-ok") {
+		t.Error("the login variable lost its value")
+	}
+}
+
+func TestEnvKeptCaseRules(t *testing.T) {
+	keep := map[string]bool{"PATH": true}
+	if !envKept(keep, "PATH") {
+		t.Error("exact name")
+	}
+	if got, want := envKept(keep, "Path"), goruntime.GOOS == "windows"; got != want {
+		t.Errorf("Path kept = %v on %s", got, goruntime.GOOS)
 	}
 }
 
@@ -336,13 +381,13 @@ func TestCodexEnvIsAllowListed(t *testing.T) {
 		t.Setenv(k, "leak")
 	}
 	t.Setenv("OPENAI_API_KEY", "login-ok")
-	env := strings.Join(codexEnv(), "\n")
+	env := codexEnv()
 	for _, k := range []string{"AWS_ACCESS_KEY_ID", "GITHUB_TOKEN", "AGENTCTL_IDENTITY", "ANTHROPIC_API_KEY"} {
-		if strings.Contains(env, k) {
+		if envHas(env, k, "") {
 			t.Errorf("%s reaches codex", k)
 		}
 	}
-	if !strings.Contains(env, "PATH=") || !strings.Contains(env, "OPENAI_API_KEY=login-ok") {
-		t.Errorf("env: %s", env)
+	if !envHas(env, "PATH", "") || !envHas(env, "OPENAI_API_KEY", "login-ok") {
+		t.Errorf("env: %v", env)
 	}
 }

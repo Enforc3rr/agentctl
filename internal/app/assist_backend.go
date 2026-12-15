@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -156,14 +157,38 @@ func claudeEnvFiltered(ok func(string) bool) []string {
 		"SSL_CERT_FILE": true, "SSL_CERT_DIR": true, "NODE_EXTRA_CA_CERTS": true,
 		"ANTHROPIC_API_KEY": true, "ANTHROPIC_AUTH_TOKEN": true, "ANTHROPIC_BASE_URL": true,
 		"CLAUDE_CODE_OAUTH_TOKEN": true, "CLAUDE_CONFIG_DIR": true}
+	if runtime.GOOS == "windows" {
+		for k := range windowsEnv {
+			keep[k] = true
+		}
+	}
 	var out []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if keep[k] && ok(k) {
+		if envKept(keep, k) && ok(k) {
 			out = append(out, kv)
 		}
 	}
 	return out
+}
+
+// windowsEnv are the Windows variables a CLI needs to run and to find its
+// login (documented one by one in plan 0027): USERPROFILE, HOMEDRIVE and
+// HOMEPATH are the home directory; APPDATA and LOCALAPPDATA hold the login and
+// settings; SYSTEMROOT, SYSTEMDRIVE and WINDIR are needed by many programs to
+// start at all; TEMP and TMP are the temp dir; PATHEXT lets a .cmd shim be
+// found; COMSPEC is what the shim runs through.
+var windowsEnv = map[string]bool{"USERPROFILE": true, "HOMEDRIVE": true, "HOMEPATH": true, "APPDATA": true, "LOCALAPPDATA": true,
+	"SYSTEMROOT": true, "SYSTEMDRIVE": true, "WINDIR": true, "TEMP": true, "TMP": true, "PATHEXT": true, "COMSPEC": true}
+
+// envKept reports whether the variable name k is in keep. Names are
+// case-insensitive on Windows (os.Environ can return "Path"), case-sensitive
+// elsewhere.
+func envKept(keep map[string]bool, k string) bool {
+	if keep[k] {
+		return true
+	}
+	return runtime.GOOS == "windows" && keep[strings.ToUpper(k)]
 }
 
 // codexAssistArgs: read-only sandbox, no session saved, the last message goes
