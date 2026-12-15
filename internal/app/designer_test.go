@@ -45,7 +45,9 @@ func (dsgnAWS) RemovePermissions(s map[string]any, ids []string) (map[string]any
 	return o, nil
 }
 
-func (dsgnK8s) Info() module.Info { return module.Info{Name: "dsgnk8s", RoleSpec: []module.Field{{Name: "cluster_role", Type: "string"}}} }
+func (dsgnK8s) Info() module.Info {
+	return module.Info{Name: "dsgnk8s", RoleSpec: []module.Field{{Name: "cluster_role", Type: "string"}}}
+}
 func (dsgnK8s) ValidateRole(_ *module.Env, s map[string]any) error {
 	if module.Str(s, "cluster_role") == "" {
 		return fmt.Errorf("cluster_role required")
