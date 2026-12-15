@@ -140,16 +140,7 @@ func teamCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			err = a.WS.UpdateConfigState(func(cfg *workspace.Config, st *model.State) error {
-				for _, r := range cfg.Recipients {
-					if r.Name == args[0] || r.Key == args[1] {
-						return fmt.Errorf("%s is already a member", r.Name)
-					}
-				}
-				cfg.Recipients = append(cfg.Recipients, workspace.Recipient{Name: args[0], Key: args[1]})
-				st.Log(a.Actor(), "team.add", args[0], args[1])
-				return nil
-			})
+			err = a.TeamAdd(args[0], args[1])
 			if err != nil {
 				return err
 			}
@@ -167,35 +158,16 @@ from git history, so rotate any secrets they could see (agentctl secret set).`,
 			if err != nil {
 				return err
 			}
-			var secrets string
-			err = a.WS.UpdateConfigState(func(cfg *workspace.Config, st *model.State) error {
-				var keep []workspace.Recipient
-				found := false
-				for _, r := range cfg.Recipients {
-					if r.Name == args[0] {
-						found = true
-						if r.Key == a.WS.PublicKey() && len(cfg.Recipients) > 1 {
-							fmt.Fprintln(cmd.ErrOrStderr(), "note: you are removing yourself; you will lose access after this.")
-						}
-						continue
-					}
-					keep = append(keep, r)
+			for _, r := range a.TeamList() {
+				if r.Name == args[0] && a.IsSelf(r) && len(a.TeamList()) > 1 {
+					fmt.Fprintln(cmd.ErrOrStderr(), "note: you are removing yourself; you will lose access after this.")
 				}
-				if !found {
-					return fmt.Errorf("no member %q", args[0])
-				}
-				if len(keep) == 0 {
-					return fmt.Errorf("cannot remove the last member")
-				}
-				cfg.Recipients = keep
-				st.Log(a.Actor(), "team.remove", args[0], "")
-				secrets = strings.Join(st.SecretNames(), ", ")
-				return nil
-			})
+			}
+			secrets, _, err := a.TeamRemove(args[0])
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Removed %s. Rotate secrets they could read: %s\n", args[0], secrets)
+			fmt.Fprintf(cmd.OutOrStdout(), "Removed %s. Rotate secrets they could read: %s\n", args[0], strings.Join(secrets, ", "))
 			return nil
 		},
 	})
@@ -851,9 +823,6 @@ func secretCmd() *cobra.Command {
   agentctl secret set gh-pat-bot`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.HasPrefix(args[0], "provider/") {
-				return fmt.Errorf("%s is an LLM provider key: use `agentctl provider set %s`", args[0], strings.TrimPrefix(args[0], "provider/"))
-			}
 			a, err := openApp(cmd)
 			if err != nil {
 				return err
@@ -869,21 +838,11 @@ func secretCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			v := strings.TrimRight(string(val), "\r\n")
-			if v == "" {
-				return fmt.Errorf("empty secret")
+			if _, err := a.SetSecret(args[0], string(val)); err != nil {
+				return err
 			}
-			return a.WS.Update(func(st *model.State) error {
-				_, existed := st.Secrets[args[0]]
-				st.Secrets[args[0]] = v
-				action := "secret.set"
-				if existed {
-					action = "secret.rotate"
-				}
-				st.Log(a.Actor(), action, args[0], "")
-				fmt.Fprintf(cmd.OutOrStdout(), "Stored secret %s.\n", args[0])
-				return nil
-			})
+			fmt.Fprintf(cmd.OutOrStdout(), "Stored secret %s.\n", args[0])
+			return nil
 		},
 	}, &cobra.Command{
 		Use:   "list",
@@ -919,15 +878,11 @@ func secretCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.WS.Update(func(st *model.State) error {
-				if _, ok := st.Secrets[args[0]]; !ok {
-					return fmt.Errorf("no secret %q", args[0])
-				}
-				delete(st.Secrets, args[0])
-				st.Log(a.Actor(), "secret.remove", args[0], "")
-				fmt.Fprintf(cmd.OutOrStdout(), "Removed secret %s.\n", args[0])
-				return nil
-			})
+			if err := a.RemoveSecret(args[0]); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Removed secret %s.\n", args[0])
+			return nil
 		},
 	})
 	return c
@@ -949,16 +904,7 @@ func auditCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var es []model.AuditEntry
-			for _, e := range st.Audit {
-				if agent != "" && e.Target != agent && !strings.HasPrefix(e.Target, agent+"/") {
-					continue
-				}
-				es = append(es, e)
-			}
-			if limit > 0 && len(es) > limit {
-				es = es[len(es)-limit:]
-			}
+			es := app.FilterAudit(st.Audit, app.AuditFilter{Agent: agent, Limit: limit}, time.Now())
 			if g.json {
 				if es == nil {
 					es = []model.AuditEntry{}

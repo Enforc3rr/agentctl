@@ -7,7 +7,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/agentrun"
 	"github.com/Enforc3rr/agentctl/internal/app"
-	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
 )
@@ -364,58 +362,10 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 	return c
 }
 
-// ---------- doctor ----------
-
-func checkManagedTools(a *app.App, st *model.State) []checkResult {
-	var out []checkResult
-	n, nDocker := 0, 0
-	for _, ag := range st.Agents {
-		if ag.Managed != nil {
-			n++
-			if ag.Runtime.Type == "docker" {
-				nDocker++
-			}
-		}
+func bindNext(agent string, roles []string) string {
+	var b []string
+	for _, r := range roles {
+		b = append(b, "`agentctl bind "+agent+" "+r+"`")
 	}
-	if nDocker > 0 {
-		a.Version = Version
-		r := checkResult{Check: "managed docker", Status: docOK}
-		src := a.BinaryInfo()
-		switch {
-		case control.ListenPort(a.WS.LiveControl().Listen) == 0:
-			r.Status, r.Message, r.Hint = docFail, fmt.Sprintf("%d managed agent(s) use docker but control.listen is not set", nDocker), "agentctl config set control.listen :7443"
-		case src == "":
-			r.Status, r.Message, r.Hint = docFail, "this is a development build on a non-Linux host: no Linux agentctl for the containers", "pass --agentctl-binary PATH or set runtime.agentctl_binary"
-		default:
-			r.Message = fmt.Sprintf("%d managed agent(s); agentctl in the container: %s", nDocker, src)
-		}
-		out = append(out, r)
-	}
-	if stale := a.StaleSecrets(st); len(stale) > 0 {
-		out = append(out, checkResult{Check: "managed secrets", Status: docWarn, Message: fmt.Sprintf("leftover provider-key folder(s) for %s (a crash or reboot skipped the cleanup)", strings.Join(stale, ", ")), Hint: "run `agentctl agent stop NAME` or `agentctl agent start NAME`; either removes it"})
-	}
-	for _, bin := range []string{"claude", "codex"} {
-		if p, err := exec.LookPath(bin); err == nil {
-			out = append(out, checkResult{Check: "managed " + bin, Status: docOK, Message: p})
-		} else {
-			out = append(out, checkResult{Check: "managed " + bin, Status: docInfo, Message: bin + " is not on PATH (needed for " + bin + " managed agents)"})
-		}
-	}
-	var set, unset []string
-	for _, p := range model.Providers {
-		if _, ok := st.Secrets[model.ProviderSecret(p)]; ok {
-			set = append(set, p)
-		} else {
-			unset = append(unset, p)
-		}
-	}
-	msg := fmt.Sprintf("keys set: %s; not set: %s (%d managed agent(s))", orNone(set), orNone(unset), n)
-	return append(out, checkResult{Check: "provider keys", Status: docInfo, Message: msg})
-}
-
-func orNone(s []string) string {
-	if len(s) == 0 {
-		return "none"
-	}
-	return strings.Join(s, ", ")
+	return strings.Join(b, ", ") + ", then `agentctl agent start " + agent + "`"
 }

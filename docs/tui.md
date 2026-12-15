@@ -127,9 +127,29 @@ Pick a module with `↑` `↓` and `enter`. The full permission list loads once 
 
 `enter` on a permission opens a list of the existing roles of that module (`↑` `↓`, `enter` or the number, `esc` cancels). Choosing one adds the permission to the role, like `agentctl role add`, and shows `Added s3:GetObject to s3-reader: run sync to apply to 2 bound agent(s)`. If the module has no roles yet it says so; press `n` on the roles screen to create one.
 
+## Command palette
+
+`:` or `ctrl+p` (when no text input, form or modal has focus) opens a list of every action by name. Type to filter: each letter must appear in order, so `rotk` finds "Agent: rotate control token". `↑` `↓` move, `enter` runs the action, `esc` closes. Each row shows the key that does the same thing from its screen, or `palette` when the palette is the only way. Actions that act on an agent use the selected agent on the agents screen, the open agent on the detail screen, and otherwise ask which one.
+
+## Everything the CLI does
+
+| Screen | Key (agents screen) | What it does | CLI |
+|---|---|---|---|
+| Team | `T` | members, your name and public key to send to a teammate; `a` add (name, key), `x` remove (confirm; removing yourself asks you to type your name, and is refused if you are the last member) | `team list/add/remove`, `whoami` |
+| Secrets | `K` | names only; `n` new and `s` replace (masked field, never shown again), `x` remove (confirm) | `secret list/set/remove` |
+| Doctor | `H` | every check with its fix hint | `doctor` |
+| Sync | `Y` | drift of every binding; `a` apply one (shows the plan, confirm); `e` remove expired bindings (confirm) | `sync`, `sync --check`, `expire` |
+| Orphans | `O` | kept cloud resources; `p` purge (confirm) | `orphan list/purge` |
+| Plugins | `I` | workspace plugins with path and sha256; `t` trust (confirm; refused if the file changed) | `module trust` |
+| Roles | `R` | `e` add and remove permissions (checked against the catalogue), `d` delete (confirm), `b` bind to an agent | `role add/remove/delete`, `bind` |
+
+Palette only: rotate an agent's control token, revoke its access (confirm), show its logs, write its credential files (the folder is shown, never the values), list its unused permissions, refresh every running agent.
+
+Not in the TUI, on purpose: `run` and `creds` without `--write` (they put live credentials in a child process or on the screen), `role update` from a file, and the commands that run inside an agent (`heartbeat`, `inbox`, `reply`, `join`, `agent-run`). Settings, providers and launch are in the settings screens (#25). The full table is in `docs/plans/0026-tui-cli-parity.md`.
+
 ## Audit
 
-The audit log, newest entry first. `↑` `↓` scroll, `r` reloads, `esc` goes back.
+The audit log, newest entry first. `↑` `↓` scroll, `r` reloads, `esc` goes back. `f` filters by agent, action (part of the name, such as `bind` or `secret.`), time (`since`, a duration like `24h`) and the last N matches, like `agentctl audit --agent --limit`; `x` clears the filter.
 
 ## Animations
 

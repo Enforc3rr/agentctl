@@ -73,7 +73,11 @@ func (a *App) externals() []module.Module {
 }
 
 // TrustModule marks a workspace plugin as safe to run on this machine.
-func (a *App) TrustModule(name string) (string, error) {
+func (a *App) TrustModule(name string) (string, error) { return a.TrustModuleHash(name, "") }
+
+// TrustModuleHash is TrustModule that refuses if the file no longer has the
+// hash the user was shown (want; empty skips the check).
+func (a *App) TrustModuleHash(name, want string) (string, error) {
 	for _, e := range module.Discover(a.moduleDir()) {
 		if e.Name() != name || !a.inWorkspace(e) {
 			continue
@@ -81,6 +85,9 @@ func (a *App) TrustModule(name string) (string, error) {
 		h, err := fileHash(e.Path())
 		if err != nil {
 			return "", err
+		}
+		if want != "" && h != want {
+			return "", fmt.Errorf("plugin %s changed since you looked at it (sha256 %s): review it again", name, h[:16])
 		}
 		trust := a.loadTrust()
 		trust[e.Path()] = h
@@ -131,4 +138,24 @@ func (a *App) Plugins() []module.Module { return a.externals() }
 func IsUntrusted(m module.Module) bool {
 	_, ok := m.(untrusted)
 	return ok
+}
+
+// PluginInfo describes a plugin found in the workspace modules folder.
+type PluginInfo struct {
+	Name    string
+	Path    string
+	SHA256  string // current hash of the file ("" if unreadable)
+	Trusted bool
+	InWork  bool // in <workspace>/modules (needs trust); PATH plugins always run
+}
+
+// PluginInfos lists discovered plugins with the hash that trusting would pin.
+func (a *App) PluginInfos() []PluginInfo {
+	trust := a.loadTrust()
+	var out []PluginInfo
+	for _, e := range module.Discover(a.moduleDir()) {
+		h, _ := fileHash(e.Path())
+		out = append(out, PluginInfo{Name: e.Name(), Path: e.Path(), SHA256: h, InWork: a.inWorkspace(e), Trusted: a.trusted(e, trust)})
+	}
+	return out
 }

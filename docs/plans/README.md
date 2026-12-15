@@ -40,3 +40,4 @@ Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a
 | [#23](https://github.com/Enforc3rr/agentctl/pull/23) | [Remote agent enrolment with one-time join tokens](0023-remote-enrolment.md) | merged (2026-12-14) |
 | [#24](https://github.com/Enforc3rr/agentctl/pull/24) | [TUI foundation: screen registry, first-run wizard, built-in serve](0024-tui-foundation.md) | merged (2026-12-14) |
 | [#25](https://github.com/Enforc3rr/agentctl/pull/25) | [TUI: settings and launch screens](0025-tui-setup-and-launch.md) | merged (2026-12-14) |
+| [#26](https://github.com/Enforc3rr/agentctl/pull/26) | [TUI parity with the CLI and a command palette](0026-tui-cli-parity.md) | merged (2026-12-14) |

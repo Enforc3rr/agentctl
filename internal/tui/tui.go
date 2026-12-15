@@ -221,8 +221,9 @@ func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.quit(true)
 	}
 	if m.modal != nil {
-		closed, cmd := m.modal.update(k)
-		if closed {
+		cur := m.modal
+		closed, cmd := cur.update(k)
+		if closed && m.modal == cur { // an option may have opened another modal
 			m.modal = nil
 		}
 		return m, cmd
@@ -243,6 +244,10 @@ func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "?":
 			m.help = true
 			return m, nil
+		case ":", "ctrl+p":
+			if cmd := m.openPalette(); cmd != nil {
+				return m, cmd
+			}
 		case "q":
 			if r, ok := m.cur().(Rooted); m.screen == scrAgents || (ok && r.Root()) {
 				return m.quit(false)

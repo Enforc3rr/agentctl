@@ -22,9 +22,9 @@ func (d *dummyScreen) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 func (d *dummyScreen) View(*Model) (string, string) { return "hello from dummy", hints("esc", "back") }
-func (d *dummyScreen) Keys() []OpenKey              { return []OpenKey{{Key: "D"}} }
+func (d *dummyScreen) Keys() []OpenKey              { return []OpenKey{{Key: "`"}} }
 func (d *dummyScreen) Help() []HelpRow {
-	return []HelpRow{{"Dummy", "D", "open the dummy"}}
+	return []HelpRow{{"Dummy", "`", "open the dummy"}}
 }
 
 func TestRegistryDummyScreenOpensByKey(t *testing.T) {
@@ -34,7 +34,7 @@ func TestRegistryDummyScreenOpensByKey(t *testing.T) {
 
 	m := New(nil)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	m.Update(key("D"))
+	m.Update(key("`"))
 	if m.screen != scrDummy || d.inited != 1 {
 		t.Fatalf("screen = %v, inits = %d", m.screen, d.inited)
 	}
@@ -62,7 +62,7 @@ func TestRegistryDummyScreenOpensByKey(t *testing.T) {
 	}
 	// The open key works only from the agents screen.
 	m.screen = scrAudit
-	m.Update(key("D"))
+	m.Update(key("`"))
 	if m.screen != scrAudit {
 		t.Fatalf("D opened the dummy from the audit screen")
 	}
@@ -91,7 +91,7 @@ func TestRegistryStateOf(t *testing.T) {
 func TestHelpViewUnchanged(t *testing.T) {
 	want := []string{
 		"Agents", "↑/↓ j/k", "enter", "s / x", "e", "n", "d", "/", "r", "R", "c", "a",
-		"Roles", "n", "enter", "w",
+		"Roles", "n", "enter", "w", "e / d / b",
 		"Catalogue", "enter",
 		"Agent", "tab ←/→", "c", "b", "u", "esc",
 	}
