@@ -62,6 +62,8 @@ type Request struct {
 	// names); serve hands out a pending rotation only to such a client.
 	Join      string `json:"join,omitempty"`
 	CanRotate bool   `json:"can_rotate,omitempty"`
+	// Module limits a "creds" request to one module (empty: every binding).
+	Module string `json:"module,omitempty"`
 
 	// Remote is the peer address of the connection (not part of the wire format).
 	Remote string `json:"-"`
@@ -91,6 +93,8 @@ type Response struct {
 	Token  string `json:"token,omitempty"`
 	Agent  string `json:"agent,omitempty"`
 	Rotate string `json:"rotate,omitempty"`
+	// Creds answers a "creds" request (see creds.go).
+	Creds *Creds `json:"creds,omitempty"`
 }
 
 // Handler serves one authenticated request for agentID.
