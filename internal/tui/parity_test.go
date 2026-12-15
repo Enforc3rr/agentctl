@@ -37,7 +37,11 @@ func TestPaletteOpensScreensAndShowsKeys(t *testing.T) {
 	m := start(t, a)
 	press(t, m, ":")
 	v := m.View()
-	wantIn(t, v, "type to filter actions", "Team: members", "Doctor", "Secrets", "palette", "audit")
+	wantIn(t, v, "type to filter actions", "Doctor", "Secrets", "palette", "audit")
+	// The unfiltered list is longer than one screen, so find Team by filtering.
+	typeText(t, m, "team")
+	wantIn(t, m.View(), "Team: members")
+	press(t, m, "backspace", "backspace", "backspace", "backspace")
 	typeText(t, m, "secr")
 	v = m.View()
 	wantIn(t, v, "Secrets: list, set, remove", "K")

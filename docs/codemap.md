@@ -21,6 +21,7 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `agent start` | `internal/cli/agents.go` (agentStartCmd) |
 | `agent stop` | `internal/cli/agents.go` (agentStopCmd) |
 | `agent-run` | `internal/cli/managed.go` (agentRunCmd) |
+| `assist` | `internal/cli/assist.go` (assistCmd) |
 | `audit` | `internal/cli/misc.go` (auditCmd) |
 | `bind` | `internal/cli/roles.go` (bindCmd) |
 | `catalog` | `internal/cli/misc.go` (catalogCmd) |
@@ -389,6 +390,8 @@ Package agentrun runs managed agents: the Supervisor that `agentctl agent-run` e
 
 Imports: `internal/control`, `internal/model`, `internal/module`
 
+- `ask.go`
+  - func `Ask` - Ask sends one prompt to a provider and returns the text of its answer.
 - `byok_provider.go`
   - const `DefaultAnthropicModel` - DefaultAnthropicModel is used when an anthropic byok agent has no --model.
 - `driver.go`
@@ -608,6 +611,43 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - var `Executable` - Executable is how the supervisor command finds this binary (a variable for tests).
   - method `(*App).StopAgent` - StopAgent stops the agent's sandbox and wipes its credential files and its secret folder, also when…
   - method `(*App).RefreshRunning` - RefreshRunning re-issues credentials for every running agent and, if rotate is set, rotates the con…
+- `assist.go`
+  - var `AssistRunner` - AssistRunner runs an agentctl command line in-process (never through a shell) and returns its outpu…
+  - const `AssistMaxSteps` - Limits of one assistant session.
+  - type `AssistSession` - AssistSession is one conversation with an assistant backend.
+  - method `(*App).NewAssistSession` - NewAssistSession starts a session for a request.
+  - method `(*AssistSession).Preview` - Preview returns what the first request contains, exactly: the system prompt and the user message (c…
+  - type `AssistProposal` - AssistProposal is one proposed step of a turn.
+  - type `AssistSecret` - AssistSecret is a "needs secret" step: the user types the value, it never goes to the model.
+  - type `AssistTurn` - AssistTurn is one answer of the model.
+  - method `(*AssistSession).Next` - Next asks the model for the next turn.
+  - method `(*AssistSession).Note` - Note records what happened to a step so the model sees it next turn.
+  - method `(*AssistSession).Approved` - Approved is the number of steps run so far.
+  - method `(*AssistSession).Execute` - Execute runs an approved step in-process and feeds the output back.
+  - method `(*AssistSession).SetSecret` - SetSecret stores a secret the user typed.
+  - method `(*AssistSession).Explain` - Explain describes what a step would do to this workspace, for the second confirmation: for a bind…
+  - method `(*AssistSession).SecretStored` - SecretStored is called after the front end stored a secret itself (the TUI's provider-key form): th…
+- `assist_allow.go`
+  - type `AssistStep` - AssistStep is a proposed step that passed the allowlist.
+  - method `(AssistStep).Line` - Line is the step as a command line for display (never run through a shell).
+  - var `AssistCobraParse` - AssistCobraParse, when set (cli does), parses an argv with the real command's flag set and returns…
+  - func `CheckAssistStep` - CheckAssistStep validates a proposed command line against the allowlist.
+  - func `AssistReference` - AssistReference is the command reference sent to the model, built from the allowlist so that what t…
+  - func `AllowedAssistFlags` - AllowedAssistFlags lists the allowed command paths and flags (for tests that check the table agains…
+  - func `Printable` - Printable makes untrusted text safe to print: control, format and separator characters (and bad UTF…
+- `assist_backend.go`
+  - type `AssistBackend` - AssistBackend answers one prompt with text.
+  - const `BackendAuto` - Assist backend names.
+  - const `BackendClaude` - Assist backend names.
+  - const `BackendCodex` - Assist backend names.
+  - type `AssistBackendOpts` - AssistBackendOpts selects a backend.
+  - const `AssistCodexWarning` - AssistCodexWarning is shown before codex is used, and needs an explicit yes every session (user dec…
+  - func `NewAssistBackend` - NewAssistBackend picks a backend.
+- `assist_context.go`
+  - var `AssistDoctor` - AssistDoctor returns the text of `agentctl doctor`; cli sets it (app cannot import cli).
+  - func `RedactOutput` - RedactOutput redacts command output by key as well as by value: a line "token: abc" or "\"private_k…
+  - func `Redact` - Redact removes secrets from s: the known values and anything that looks like a key, a token or a pr…
+  - method `(*App).AssistContext` - AssistContext builds the context text sent to the model: what exists, never what is secret.
 - `auditfilter.go`
   - type `AuditFilter` - AuditFilter selects audit entries; zero fields match everything.
   - func `FilterAudit` - FilterAudit applies f to entries (oldest first, as stored) and keeps order.

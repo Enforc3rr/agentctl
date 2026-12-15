@@ -55,6 +55,7 @@ The first screen lists every agent with its kind, status, activity, runtime, mod
 | `a` | audit log |
 | `S` | [settings](#settings) |
 | `L` | [launch](#launch) a managed agent |
+| `A` | AI setup assistant (see [assistant](assistant.md)) |
 | `q` | quit |
 
 Deleting asks every time. If the agent has cloud resources, the dialog shows the plan for each role and offers `d` delete them, `k` keep as orphans, or `c` cancel; the cursor starts on cancel. An agent with nothing in the cloud gets a plain `y` / `n`.
@@ -150,6 +151,10 @@ Not in the TUI, on purpose: `run` and `creds` without `--write` (they put live c
 ## Audit
 
 The audit log, newest entry first. `↑` `↓` scroll, `r` reloads, `esc` goes back. `f` filters by agent, action (part of the name, such as `bind` or `secret.`), time (`since`, a duration like `24h`) and the last N matches, like `agentctl audit --agent --limit`; `x` clears the filter.
+
+## Assistant
+
+`A` on the agents screen opens the AI setup assistant: type what you want, check what will be sent (`tab` shows all of it), and `enter` sends it. It proposes steps one at a time: `y` approves, `n` skips, `e` edits (the edit is checked again), `s` or `esc` stops. Steps that grant, remove or start something ask a second time. When a step needs an API key, a masked field opens and the value never goes to the model. Details and the security design: [assistant](assistant.md).
 
 ## Animations
 
