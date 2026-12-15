@@ -384,3 +384,13 @@ func (s *AssistSession) Explain(step AssistStep) (text string, high bool) {
 	}
 	return Redact(text, s.secrets), high
 }
+
+// SecretStored is called after the front end stored a secret itself (the
+// TUI's provider-key form): the new value is added to what is redacted, and
+// the model is told only that it is set.
+func (s *AssistSession) SecretStored(sec AssistSecret) {
+	if st, err := s.App.Load(); err == nil {
+		s.secrets = s.App.secretValues(st)
+	}
+	s.Note(fmt.Sprintf("secret %s %s is now set (the value is not shown to you)", sec.Kind, sec.Name))
+}

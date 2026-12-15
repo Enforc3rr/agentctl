@@ -22,13 +22,13 @@ func init() {
 	app.AssistCobraParse = cobraParse
 	app.AssistDoctor = func(ctx context.Context) string {
 		var b bytes.Buffer
-		printDoctorPlain(&b, runDoctor(ctx))
+		printDoctorPlain(&b, app.RunDoctor(ctx, Version))
 		return b.String()
 	}
 }
 
 // printDoctorPlain is printDoctor without colour.
-func printDoctorPlain(w io.Writer, res []checkResult) {
+func printDoctorPlain(w io.Writer, res []app.CheckResult) {
 	for _, r := range res {
 		fmt.Fprintf(w, "%-5s %-18s %s\n", r.Status, r.Check, r.Message)
 		if r.Hint != "" {

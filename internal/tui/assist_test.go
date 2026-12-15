@@ -180,7 +180,7 @@ func TestAssistTUISecretStaysMasked(t *testing.T) {
 	m, _ := assistSetup(t, b)
 	typeText(t, m, "x")
 	press(t, m, "enter", "enter")
-	wantIn(t, m.View(), "needs a secret: provider openai")
+	wantIn(t, m.View(), "API key for openai", "The assistant asks: for the bot")
 	typeText(t, m, "sk-typed-by-user-ZZZ9")
 	v := m.View()
 	if strings.Contains(v, "typed-by-user") {
@@ -286,5 +286,17 @@ func TestAssistTUICodexIsOptInWithWarning(t *testing.T) {
 	press(t, m, "b") // back to automatic
 	if len(asked) != 3 || asked[2] {
 		t.Fatalf("switching back: %v", asked)
+	}
+}
+
+func TestAssistInPalette(t *testing.T) {
+	a := setup(t)
+	m := start(t, a)
+	press(t, m, ":")
+	typeText(t, m, "assist")
+	wantIn(t, m.View(), "Assistant: ask AI to help set up", "A")
+	press(t, m, "enter")
+	if m.screen != scrAssist {
+		t.Fatalf("the palette did not open the assistant: %s", m.screen)
 	}
 }

@@ -237,25 +237,33 @@ func (m *Model) assistSecretForm(sec app.AssistSecret, why string) {
 
 func (m *Model) assistSecretField(sec app.AssistSecret, why string, replace bool) {
 	a := m.assist()
-	f := newForm(fmt.Sprintf("The assistant needs a secret: %s %s", sec.Kind, sec.Name))
-	f.intro = []string{why, "It is stored encrypted and never sent to the model. esc skips it."}
-	fl := f.add("value", "", "typed hidden; shown as set or not set afterwards", true)
-	fl.in.EchoMode = textinput.EchoPassword
-	fl.in.EchoCharacter = '•'
 	s, seq := a.sess, a.seq
-	f.submit = func() tea.Cmd {
-		v := fl.in.Value()
-		if err := s.SetSecret(sec, v, replace); err != nil {
-			f.err = err.Error()
-			return nil
-		}
-		fl.in.SetValue("")
-		m.form = nil
+	done := func(m *Model) tea.Cmd {
+		s.SecretStored(sec)
 		a.log = append(a.log, okStyle.Render("stored ")+fmt.Sprintf("%s %s (the model is only told it is set)", sec.Kind, sec.Name))
 		if seq == a.seq {
 			return m.assistAdvance()
 		}
 		return nil
+	}
+	if sec.Kind == "provider" {
+		// the settings screens' masked provider-key form (#25)
+		m.setKeyForm(sec.Name, done)
+		m.form.intro = append([]string{"The assistant asks: " + why}, m.form.intro...)
+		return
+	}
+	f := newForm("The assistant needs a secret: " + sec.Name)
+	f.intro = []string{why, "It is stored encrypted and never sent to the model. esc skips it."}
+	f.addSecret("value", "paste it; nothing is echoed", true)
+	f.submit = func() tea.Cmd {
+		v := f.fields[0].in.Value()
+		if err := s.SetSecret(sec, v, replace); err != nil {
+			f.err = err.Error()
+			return nil
+		}
+		f.fields[0].in.SetValue("")
+		m.form = nil
+		return done(m)
 	}
 	m.form = f
 }
@@ -509,4 +517,9 @@ func approved(a *assistState) int {
 	return a.sess.Approved()
 }
 
-func init() { register(assistScreen{}) }
+func init() {
+	register(assistScreen{})
+	registerAction(Action{Name: "Assistant: ask AI to help set up", Group: "Assistant", Key: "A", Run: func(m *Model) tea.Cmd {
+		return m.open(scrAssist)
+	}})
+}

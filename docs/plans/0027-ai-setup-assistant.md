@@ -1,7 +1,7 @@
 # AI setup assistant (TUI and agentctl assist)
 
 - **PR:** #27 (branch `ai-assist`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-14)
 - **Area:** `internal/app` (new `assist*.go`), `internal/agentrun` (one-shot ask), `internal/cli` (`assist`), `internal/tui` (`assist.go`), `docs/assistant.md`, `docs/tui.md`
 
 ## Goal
@@ -72,4 +72,4 @@ Letting the model run anything on its own, tool use or MCP for the model, stream
 
 ## Follow-ups
 
-- Reuse the settings screens' masked forms from #25 once merged (this PR carries its own minimal one).
+- None for the form: after rebasing onto #25 and #26 the TUI uses #25's `addSecret` and `setKeyForm` (provider keys) and the assistant is in the command palette as "Assistant: ask AI to help set up" (key `A`). `doctor` moved to `app.RunDoctor`, which the assistant's context now calls. The allowlist, the in-process runner and every refusal (team, module trust, secret, provider, agent enroll) were re-checked after the move: `TestAssistAllowlistMatchesCobra` and the review regression tests pass.
