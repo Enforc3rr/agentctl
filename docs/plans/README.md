@@ -42,4 +42,4 @@ Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a
 | [#25](https://github.com/Enforc3rr/agentctl/pull/25) | [TUI: settings and launch screens](0025-tui-setup-and-launch.md) | merged (2026-12-14) |
 | [#26](https://github.com/Enforc3rr/agentctl/pull/26) | [TUI parity with the CLI and a command palette](0026-tui-cli-parity.md) | merged (2026-12-14) |
 | [#27](https://github.com/Enforc3rr/agentctl/pull/27) | [AI setup assistant (TUI and `agentctl assist`)](0027-ai-setup-assistant.md) | merged (2026-12-14) |
-| [#29](https://github.com/Enforc3rr/agentctl/pull/29) | [Cloud credentials for remote agents over the control channel](0029-remote-agent-credentials.md) | in progress |
+| [#29](https://github.com/Enforc3rr/agentctl/pull/29) | [Cloud credentials for remote agents over the control channel](0029-remote-agent-credentials.md) | merged (2026-12-15) |

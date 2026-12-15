@@ -1,7 +1,7 @@
 # 0029: Deliver cloud credentials to remote agents over the control channel
 
 - **PR:** #29 (branch `remote-creds`)
-- **Status:** in progress
+- **Status:** merged (2026-12-15)
 - **Area:** `internal/control` (request `creds`, client, writer, refresh loop), `internal/app` (issuing, rate limit, audit), `internal/cli` (`agentctl creds` on a joined machine), `internal/fakes` (STS fake), `docs/remote-agents.md`
 
 ## Goal
