@@ -57,6 +57,7 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `role add` | `internal/cli/roles.go` (roleAddCmd) |
 | `role create` | `internal/cli/roles.go` (roleCreateCmd) |
 | `role delete` | `internal/cli/roles.go` (roleDeleteCmd) |
+| `role design` | `internal/cli/roledesign.go` (roleDesignCmd) |
 | `role list` | `internal/cli/roles.go` (roleListCmd) |
 | `role remove` | `internal/cli/roles.go` (roleRemoveCmd) |
 | `role show` | `internal/cli/roles.go` (roleShowCmd) |
@@ -698,6 +699,27 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - method `(*App).RotateToken` - RotateToken issues a new control token to a running local agent.
   - method `(*App).RotateAgentToken` - RotateAgentToken rotates one agent's token by name and audits it.
   - method `(*App).CheckSilence` - CheckSilence logs agent.silent and agent.back for running agents that stopped or resumed clocking i…
+- `designer.go`
+  - type `DesignRequest` - DesignRequest is what the user asked for.
+  - func `DetectReadOnly` - DetectReadOnly guesses a read-only intent from the words of a request.
+  - var `ErrNeedsAccept` - ErrNeedsAccept is returned by Create when a role has warnings the user has not accepted.
+  - type `DesignPerm` - DesignPerm is one permission of a proposed role.
+  - type `DesignDrop` - DesignDrop is a permission removed from a proposal, and why.
+  - type `DesignRole` - DesignRole is one proposed role after checking.
+  - method `(*DesignRole).Creatable` - Creatable says whether the role passed every check (warnings may remain: Create needs them accepted…
+  - type `Design` - Design is the checked answer.
+  - func `DesignBackend` - DesignBackend picks the backend by the designer's order: claude, then a stored anthropic, openroute…
+  - method `(*App).PrepareDesign` - PrepareDesign builds the context of a request once: what Preview shows is exactly what Ask sends, a…
+  - method `(*Design).Preview` - Preview is exactly what Ask sends: the system rules and the user message.
+  - method `(*Design).SetReadOnly` - SetReadOnly sets the read-only intent explicitly (a flag or a toggle).
+  - method `(*App).DesignPreview` - DesignPreview returns what a request sends (for callers that only preview).
+  - method `(*App).DesignRoles` - DesignRoles prepares and asks in one call.
+  - method `(*Design).Ask` - Ask sends the prepared request and checks the answer.
+  - method `(*Design).SetSpec` - SetSpec replaces a role's name, description and spec (after the user edited them) and runs every ch…
+  - method `(*Design).With` - With runs fn with the roles locked: front ends read Roles inside it while Create or SetSpec may run…
+  - method `(*Design).Create` - Create stores role i after checking it once more, exactly as it will be stored.
+  - method `(*DesignRole).SpecYAML` - SpecYAML renders a role's editable document (name, description, spec).
+  - func `ParseSpecYAML` - ParseSpecYAML reads what SpecYAML wrote after an edit.
 - `doctor.go`
   - const `DocOK` - Doctor statuses.
   - const `DocWarn` - Doctor statuses.
