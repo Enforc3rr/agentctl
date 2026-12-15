@@ -65,6 +65,11 @@ type Request struct {
 	// Module limits a "creds" request to one module (empty: every binding).
 	Module string `json:"module,omitempty"`
 
+	// Superseded is set by the server (never read from the wire) on a "creds"
+	// request whose token is being replaced: it is in its rotation grace
+	// period, or a new token is waiting for it.
+	Superseded bool `json:"-"`
+
 	// Remote is the peer address of the connection (not part of the wire format).
 	Remote string `json:"-"`
 
@@ -586,6 +591,9 @@ func (s *Server) prepare(line []byte, remote bool, from string) prepared {
 			// CanRotate is only a hint (anyone can set it); the safety is that
 			// this hands out the one token minted at rotation time, never a new one.
 			rotate = s.Tokens.PendingFor(id, req.Token)
+		}
+		if req.Type == "creds" {
+			req.Superseded = kind == kindOld || (kind == kindCurrent && s.Tokens.PendingFor(id, req.Token) != "")
 		}
 		resp := h(id, &req)
 		resp.Rotate = rotate

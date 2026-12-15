@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"time"
@@ -36,8 +38,12 @@ type Creds struct {
 	Env     map[string]string `json:"env,omitempty"`
 	Files   map[string]string `json:"files,omitempty"`
 	Expires *time.Time        `json:"expires,omitempty"`
-	Roles   []CredRole        `json:"roles,omitempty"`
-	Failed  []string          `json:"failed,omitempty"`
+	// TTLSeconds is the earliest expiry minus the server's own clock at issue
+	// time. The client schedules refresh from it, so a client clock that is
+	// wrong cannot make it refresh in a loop or too late.
+	TTLSeconds int64      `json:"ttl_seconds,omitempty"`
+	Roles      []CredRole `json:"roles,omitempty"`
+	Failed     []string   `json:"failed,omitempty"`
 }
 
 const (
@@ -66,6 +72,9 @@ var blockedEnv = map[string]bool{
 	"RUBYLIB": true, "CLASSPATH": true, "JAVA_TOOL_OPTIONS": true, "GIT_SSH_COMMAND": true,
 	"GIT_ASKPASS": true, "SSH_ASKPASS": true, "GIT_EXEC_PATH": true, "EDITOR": true, "VISUAL": true,
 	"PAGER": true, "TMPDIR": true, "AGENTCTL_AGENT_TOKEN": true, "AGENTCTL_AGENT_TOKEN_FILE": true,
+	"SSL_CERT_FILE": true, "SSL_CERT_DIR": true, "NODE_EXTRA_CA_CERTS": true, "AWS_CA_BUNDLE": true,
+	"REQUESTS_CA_BUNDLE": true, "CURL_CA_BUNDLE": true, "HTTP_PROXY": true, "HTTPS_PROXY": true,
+	"ALL_PROXY": true, "NO_PROXY": true, "GIT_SSH": true, "PYTHONUSERBASE": true, "XDG_CONFIG_HOME": true,
 	"AGENTCTL_CONTROL_URL": true, "AGENTCTL_CONTROL_CA": true, "AGENTCTL_CONTROL_CA_SHA256": true,
 }
 
@@ -86,7 +95,7 @@ func ValidateCreds(c *Creds) error {
 	}
 	for k, v := range c.Env {
 		u := strings.ToUpper(k)
-		if !envKeyRE.MatchString(k) || blockedEnv[u] || strings.HasPrefix(u, "LD_") || strings.HasPrefix(u, "DYLD_") {
+		if !envKeyRE.MatchString(k) || blockedEnv[u] || strings.HasPrefix(u, "LD_") || strings.HasPrefix(u, "DYLD_") || strings.HasPrefix(u, "GIT_CONFIG") {
 			return fmt.Errorf("refusing environment variable %q from the server", k)
 		}
 		total += len(k) + len(v)
@@ -97,18 +106,16 @@ func ValidateCreds(c *Creds) error {
 	return nil
 }
 
-// SafeFileName reports whether name is a plain file name this package may
-// write into the credentials folder.
-func SafeFileName(name string) bool {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`+"\x00") || strings.HasPrefix(name, ".") {
-		return false
-	}
-	switch name {
-	case EnvFile, TokenFile, CAFile:
-		return false
-	}
-	return len(name) <= 128
-}
+// fileNameRE is the allow-list of file names a credentials payload may
+// write: exactly the names the built-in modules produce (aws-credentials,
+// gcp-access-token, kubeconfig, github-token, and their per-role variants
+// NAME-ROLE). Anything else (agent.env, control-token, control-ca.pem, ...)
+// is refused, so a payload can never overwrite the agent's own files.
+var fileNameRE = regexp.MustCompile(`^(aws-credentials|(gcp-access-token|kubeconfig|github-token)(-[a-z0-9][a-z0-9-]{0,38})?)$`)
+
+// SafeFileName reports whether name is a file this package may write into
+// the credentials folder.
+func SafeFileName(name string) bool { return fileNameRE.MatchString(name) }
 
 // FetchCreds asks the server named by AGENTCTL_CONTROL_URL for this agent's
 // credentials (module "" means all). The token is read from the token file on
@@ -138,6 +145,50 @@ func FetchCreds(ctx context.Context, module string) (*Creds, error) {
 	return resp.Creds, nil
 }
 
+// PrepareDir makes sure dir is a private folder of ours. A folder that
+// already exists is never changed: it is refused if it is a symlink, not a
+// folder, not owned by the current user or readable by others (looser than
+// 0700). Missing folders are created one level at a time with mode 0700
+// (never through a link), so a symlink can only be one that was already there
+// above the first folder we create.
+func PrepareDir(dir string) error {
+	dir = filepath.Clean(dir)
+	fi, err := os.Lstat(dir)
+	switch {
+	case err == nil:
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing %s: it is a symbolic link", dir)
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("refusing %s: not a folder", dir)
+		}
+		if !ownedByMe(fi) {
+			return fmt.Errorf("refusing %s: it belongs to another user", dir)
+		}
+		if goruntime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
+			return fmt.Errorf("refusing %s: mode %o is looser than 0700 (agentctl does not change a folder it did not create; chmod 700 it or choose another --dir)", dir, fi.Mode().Perm())
+		}
+		return nil
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	parent := filepath.Dir(dir)
+	if parent != dir {
+		if _, err := os.Lstat(parent); errors.Is(err, os.ErrNotExist) {
+			if err := PrepareDir(parent); err != nil {
+				return err
+			}
+		}
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(dir); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return fmt.Errorf("refusing %s: it changed while it was created", dir)
+	}
+	return nil
+}
+
 type manifest struct {
 	Files   []string   `json:"files"`
 	Expires *time.Time `json:"expires,omitempty"`
@@ -152,10 +203,7 @@ func WriteCreds(dir string, c *Creds, partial bool) (map[string]string, error) {
 	if err := ValidateCreds(c); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := PrepareDir(dir); err != nil {
 		return nil, err
 	}
 	old := readManifest(dir)
@@ -234,13 +282,16 @@ func RemoveCreds(dir string) error {
 	return first
 }
 
-// SyncOpts drives SyncCreds. Fetch, Now and After exist for tests.
+// SyncOpts drives SyncCreds. Fetch, Now, After and Jitter exist for tests.
 type SyncOpts struct {
 	Dir    string
 	Module string
 	Fetch  func(ctx context.Context, module string) (*Creds, error)
 	Now    func() time.Time
 	After  func(d time.Duration) <-chan time.Time
+	// Jitter returns a number in [0,1); error and retry waits are scaled by
+	// 0.75 to 1.25 with it. Nil means math/rand.
+	Jitter func() float64
 	// OnWrite is called after every successful write (nil: ignored).
 	OnWrite func(c *Creds, env map[string]string)
 	// Logf receives progress lines, never values.
@@ -250,28 +301,63 @@ type SyncOpts struct {
 // ErrRevoked is returned by SyncCreds when the server says the token is dead.
 var ErrRevoked = errors.New("this agent was revoked: credentials removed")
 
-// RefreshAt returns when to fetch again: two thirds of the way from now to
-// expiry, but never later than 60 seconds before it.
-func RefreshAt(now, expires time.Time) time.Time {
-	left := expires.Sub(now)
-	if left <= 0 {
-		return now
+const (
+	// MinRefreshWait is the least time between two full fetches of --watch,
+	// whatever the clocks say.
+	MinRefreshWait = time.Minute
+	errBackoffBase = 30 * time.Second
+	errBackoffMax  = 5 * time.Minute
+	retryBase      = time.Minute // first retry of a binding that failed
+	retryMax       = 10 * time.Minute
+	noExpiryWait   = 30 * time.Minute
+)
+
+// RefreshAfter is how long to wait before fetching again for credentials that
+// live ttl more: two thirds of it, but not later than a minute before expiry
+// and never less than MinRefreshWait. ttl comes from the server (its expiry
+// minus its own clock), so the client's wall clock cannot skew it.
+func RefreshAfter(ttl time.Duration) time.Duration {
+	wait := ttl * 2 / 3
+	if ttl-wait < time.Minute {
+		wait = ttl - time.Minute
 	}
-	wait := left * 2 / 3
-	if left-wait < time.Minute {
-		wait = left - time.Minute
+	if wait < MinRefreshWait {
+		wait = MinRefreshWait
 	}
-	if wait < 0 {
-		wait = 0
-	}
-	return now.Add(wait)
+	return wait
 }
 
-// SyncCreds is the remote supervisor loop: fetch, write, sleep until
-// RefreshAt, repeat. A revoked token removes the files and returns
-// ErrRevoked. Errors retry after 30s doubling to 5 minutes; files that have
-// expired meanwhile are removed. When ctx ends the files are removed and it
-// returns nil.
+func credTTL(c *Creds, now time.Time) time.Duration {
+	switch {
+	case c.TTLSeconds > 0:
+		return time.Duration(c.TTLSeconds) * time.Second
+	case c.Expires != nil: // an older server: trust the client clock, the floor still applies
+		return c.Expires.Sub(now)
+	}
+	return 0
+}
+
+func failedModules(failed []string) map[string]bool {
+	m := map[string]bool{}
+	for _, f := range failed {
+		mod, _, _ := strings.Cut(f, "/")
+		m[mod] = true
+	}
+	return m
+}
+
+// SyncCreds is the remote supervisor loop: fetch, write, sleep, repeat.
+//
+//   - Refresh is scheduled from the server-given lifetime (RefreshAfter).
+//   - Errors retry after 30s doubling to 5 minutes, with jitter. A rate limit
+//     waits a minute. A token that is being rotated retries in 2 seconds (the
+//     answer carries the new token, which the next call uses).
+//   - A binding that keeps failing is retried on its own (a request for just
+//     its module) after 1, 2, 4, 8 and then 10 minutes; the credentials that
+//     work are not minted again for it and stay in place until their refresh.
+//   - Files that expired while the server could not be reached are removed.
+//   - A revoked token removes the files and returns ErrRevoked; when ctx ends
+//     the files are removed and it returns nil.
 func SyncCreds(ctx context.Context, o SyncOpts) error {
 	if o.Now == nil {
 		o.Now = time.Now
@@ -282,52 +368,123 @@ func SyncCreds(ctx context.Context, o SyncOpts) error {
 	if o.Fetch == nil {
 		o.Fetch = FetchCreds
 	}
+	if o.Jitter == nil {
+		o.Jitter = rand.Float64
+	}
 	logf := o.Logf
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
+	jit := func(d time.Duration) time.Duration { return time.Duration(float64(d) * (0.75 + 0.5*o.Jitter())) }
 	defer func() { _ = RemoveCreds(o.Dir) }() // stop: nothing stays on disk
-	backoff := 30 * time.Second
-	var expires *time.Time
+
+	var cur *Creds
+	var deadline, mainDue, retryDue time.Time
+	failed := map[string]bool{}
+	failN, errN := 0, 0
+
 	for {
-		wait := backoff
-		c, err := o.Fetch(ctx, o.Module)
-		switch {
-		case err == nil:
-			env, werr := WriteCreds(o.Dir, c, len(c.Failed) > 0)
-			if werr != nil {
-				logf("could not write credentials: %v", werr)
-				break
+		now := o.Now()
+		doMain := !now.Before(mainDue)
+		doRetry := !doMain && len(failed) > 0 && !now.Before(retryDue)
+		var wait time.Duration
+		if doMain || doRetry {
+			mods := []string{o.Module}
+			if doRetry {
+				mods = mods[:0]
+				for m := range failed {
+					mods = append(mods, m)
+				}
+				sort.Strings(mods)
 			}
-			if o.OnWrite != nil {
-				o.OnWrite(c, env)
+			var err error
+			for _, m := range mods {
+				var c *Creds
+				if c, err = o.Fetch(ctx, m); err != nil {
+					break
+				}
+				ttl := credTTL(c, now)
+				if doMain {
+					cur, deadline = c, time.Time{}
+				} else {
+					cur = mergeCreds(cur, c, m)
+					delete(failed, m)
+				}
+				if ttl > 0 && (deadline.IsZero() || now.Add(ttl).Before(deadline)) {
+					deadline = now.Add(ttl)
+				}
+				for fm := range failedModules(c.Failed) {
+					failed[fm] = true
+				}
+				if doMain {
+					wait := noExpiryWait
+					if ttl > 0 {
+						wait = RefreshAfter(ttl)
+					}
+					mainDue = now.Add(wait)
+				}
+				env, werr := WriteCreds(o.Dir, cur, len(cur.Failed) > 0 || !doMain || o.Module != "" || len(failed) > 0)
+				if werr != nil {
+					err = werr
+					break
+				}
+				if o.OnWrite != nil {
+					o.OnWrite(cur, env)
+				}
+				logf("credentials written to %s", o.Dir)
 			}
-			expires = c.Expires
-			backoff = 30 * time.Second
-			if len(c.Failed) > 0 {
-				logf("could not issue: %s", strings.Join(c.Failed, ", "))
-				wait = backoff // try the failed ones again soon
-			} else if c.Expires != nil {
-				wait = RefreshAt(o.Now(), *c.Expires).Sub(o.Now())
-			} else {
-				wait = 30 * time.Minute
+			switch {
+			case err == nil:
+				errN = 0
+				if len(failed) == 0 {
+					failN, retryDue = 0, time.Time{}
+				} else {
+					failN++
+					d := retryBase << (failN - 1)
+					if d > retryMax || d <= 0 {
+						d = retryMax
+					}
+					retryDue = now.Add(jit(d))
+					names := make([]string, 0, len(failed))
+					for m := range failed {
+						names = append(names, m)
+					}
+					sort.Strings(names)
+					logf("could not issue the bindings of: %s (retrying only those, next in about %s)", strings.Join(names, ", "), d)
+				}
+			case ctx.Err() != nil:
+				return nil
+			case errors.Is(err, ErrUnauthorized):
+				_ = RemoveCreds(o.Dir)
+				return ErrRevoked
+			default:
+				logf("could not fetch credentials: %v", err)
+				switch {
+				case strings.Contains(err.Error(), "token rotated"):
+					wait = 2 * time.Second
+				case errors.Is(err, ErrRateLimited):
+					wait = time.Minute
+				default:
+					errN++
+					d := errBackoffBase << (errN - 1)
+					if d > errBackoffMax || d <= 0 {
+						d = errBackoffMax
+					}
+					wait = jit(d)
+				}
+				if !deadline.IsZero() && !now.Before(deadline) {
+					_ = RemoveCreds(o.Dir) // expired and no new ones: leave nothing behind
+					deadline, cur = time.Time{}, nil
+				}
 			}
-			logf("credentials written to %s", o.Dir)
-		case ctx.Err() != nil:
-			return nil
-		case errors.Is(err, ErrUnauthorized):
-			_ = RemoveCreds(o.Dir)
-			return ErrRevoked
-		default:
-			logf("could not fetch credentials: %v", err)
-			if errors.Is(err, ErrRateLimited) {
-				wait = time.Minute
-			} else if backoff *= 2; backoff > 5*time.Minute {
-				backoff = 5 * time.Minute
+		}
+		if wait == 0 {
+			next := mainDue
+			if len(failed) > 0 && retryDue.Before(next) {
+				next = retryDue
 			}
-			if expires != nil && !o.Now().Before(*expires) {
-				_ = RemoveCreds(o.Dir) // expired and no new ones: leave nothing behind
-				expires = nil
+			if wait = next.Sub(o.Now()); wait < time.Second {
+				wait = time.Second
 			}
 		}
 		select {
@@ -336,6 +493,33 @@ func SyncCreds(ctx context.Context, o SyncOpts) error {
 		case <-o.After(wait):
 		}
 	}
+}
+
+// mergeCreds overlays the answer for one module onto what is already there.
+func mergeCreds(cur, add *Creds, module string) *Creds {
+	if cur == nil {
+		return add
+	}
+	out := &Creds{Env: map[string]string{}, Files: map[string]string{}, Expires: cur.Expires, TTLSeconds: cur.TTLSeconds}
+	for k, v := range cur.Env {
+		out.Env[k] = v
+	}
+	for k, v := range add.Env {
+		out.Env[k] = v
+	}
+	for k, v := range cur.Files {
+		out.Files[k] = v
+	}
+	for k, v := range add.Files {
+		out.Files[k] = v
+	}
+	for _, r := range cur.Roles {
+		if r.Module != module {
+			out.Roles = append(out.Roles, r)
+		}
+	}
+	out.Roles = append(out.Roles, add.Roles...)
+	return out
 }
 
 // AWSCredentialProcess renders the aws-credentials file of c as the JSON an AWS

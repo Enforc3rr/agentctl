@@ -20,6 +20,10 @@ const (
 	CredsWindow = 10 * time.Minute
 )
 
+// credsAuditWait is how long the audit write waits for the workspace lock
+// before the request fails with a retryable error.
+var credsAuditWait = 2 * time.Second
+
 // credsGate is the per-agent rate limit and single flight. It lives in
 // memory: it protects the audit log and the cloud APIs, not a secret.
 type credsGate struct {
@@ -45,6 +49,10 @@ func (g *credsGate) enter(agent string, now time.Time) (ok bool, retry time.Dura
 		}
 	}
 	g.hits[agent] = keep
+	if len(keep) == 0 && !g.flying[agent] {
+		delete(g.hits, agent) // forget idle agents
+		delete(g.limited, agent)
+	}
 	if len(keep) >= CredsLimit {
 		retry = CredsWindow - now.Sub(keep[0])
 		if last, seen := g.limited[agent]; !seen || now.Sub(last) >= CredsWindow {
@@ -59,6 +67,19 @@ func (g *credsGate) enter(agent string, now time.Time) (ok bool, retry time.Dura
 	g.flying[agent] = true
 	g.hits[agent] = append(keep, now)
 	return true, 0, false
+}
+
+// refund gives back the slot taken at now (the request did not issue).
+func (g *credsGate) refund(agent string, now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	h := g.hits[agent]
+	for i := len(h) - 1; i >= 0; i-- {
+		if h[i].Equal(now) {
+			g.hits[agent] = append(h[:i], h[i+1:]...)
+			return
+		}
+	}
 }
 
 func (g *credsGate) leave(agent string) {
@@ -86,6 +107,17 @@ func (a *App) IssueForControl(agentID string, req *control.Request) control.Resp
 		return control.Response{Error: fmt.Sprintf("%s: retry in %ds", control.ErrRateLimited, int(retry.Seconds())+1)}
 	}
 	defer a.creds.leave(agentID)
+	// A request that issues nothing gives its slot back, so refusals and
+	// retryable failures cannot starve the agent's allowance.
+	issued := false
+	defer func() {
+		if !issued {
+			a.creds.refund(agentID, now)
+		}
+	}()
+	if req.Superseded {
+		return control.Response{Error: "unauthorized: token rotated, use the new token"}
+	}
 
 	st, err := a.Load()
 	if err != nil {
@@ -103,7 +135,7 @@ func (a *App) IssueForControl(agentID string, req *control.Request) control.Resp
 		return control.Response{Error: "could not issue credentials"}
 	}
 	// A revoke that landed while we were minting wins.
-	if !a.ControlTokens().Has(agentID) {
+	if id, ok := a.ControlTokens().Verify(req.Token); !ok || id != agentID {
 		return control.Response{Error: control.ErrUnauthorized.Error()}
 	}
 	detail := fmt.Sprintf("from %s", req.Remote)
@@ -123,9 +155,13 @@ func (a *App) IssueForControl(agentID string, req *control.Request) control.Resp
 		detail += "; failed: " + clip(strings.Join(is.Errors, " | "), 400)
 	}
 	if err := a.auditCreds(agentID, "creds.issue", detail); err != nil {
-		return control.Response{Error: "could not record the issuance, so none was made"}
+		return control.Response{Error: "could not record the issuance, so none was made: try again shortly"}
 	}
+	issued = true
 	c := &control.Creds{Env: is.Env, Files: is.Files, Expires: is.Expires, Failed: is.FailedRoles}
+	if is.Expires != nil {
+		c.TTLSeconds = int64(is.Expires.Sub(now).Seconds())
+	}
 	for _, r := range is.Roles {
 		c.Roles = append(c.Roles, control.CredRole{Module: r.Module, Role: r.Role, Expires: r.Expires})
 	}
@@ -150,7 +186,7 @@ func (a *App) auditCreds(agentID, action, detail string) error {
 		return err
 	}
 	ws.OnWarn = func(m string) { fmt.Fprintln(os.Stderr, m) }
-	return ws.Update(func(st *model.State) error {
+	return ws.UpdateWithin(credsAuditWait, func(st *model.State) error {
 		ag, err := st.Agent(agentID)
 		if err != nil {
 			return err

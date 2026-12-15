@@ -792,6 +792,43 @@ func (w *Workspace) Update(fn func(*model.State) error) error {
 	return w.Save(st)
 }
 
+// ErrBusy is returned by UpdateWithin when the workspace lock stays taken.
+var ErrBusy = errors.New("workspace is busy")
+
+// UpdateWithin is Update that gives up with ErrBusy if the workspace lock
+// is not free within wait, so a caller that must not queue (the control
+// server) fails fast instead.
+func (w *Workspace) UpdateWithin(wait time.Duration, fn func(*model.State) error) error {
+	if err := os.MkdirAll(w.LocalPath(), 0o700); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(wait)
+	var unlock func()
+	for {
+		u, ok, err := tryLockFile(w.LocalPath("state.lock"))
+		if err != nil {
+			return err
+		}
+		if ok {
+			unlock = u
+			break
+		}
+		if time.Now().After(deadline) {
+			return ErrBusy
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	defer unlock()
+	st, err := w.Load()
+	if err != nil {
+		return err
+	}
+	if err := fn(st); err != nil {
+		return err
+	}
+	return w.Save(st)
+}
+
 func (w *Workspace) lock() (func(), error) {
 	if err := os.MkdirAll(w.LocalPath(), 0o700); err != nil {
 		return nil, err

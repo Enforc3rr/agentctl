@@ -392,3 +392,113 @@ func TestCredsFailClosedWhenAuditFails(t *testing.T) {
 		t.Fatalf("audit failure: %v %+v", err, resp)
 	}
 }
+
+func TestCredsRefusedDuringRotation(t *testing.T) {
+	e := newCredsEnv(t)
+	st, _ := e.a.Load()
+	ag, _ := st.Agent("rem")
+	t1 := e.tokens["rem"]
+	if err := e.a.ControlTokens().Do(func(x *control.Tx) error { return x.MarkRotate(ag.ID, 10*time.Minute) }); err != nil {
+		t.Fatal(err)
+	}
+	mints := len(e.sts.Durations)
+	for i := 0; i < CredsLimit+2; i++ { // refusals give their slot back
+		_, err := e.ask(t1, "")
+		if err == nil || !strings.Contains(err.Error(), "token rotated, use the new token") || errors.Is(err, control.ErrUnauthorized) {
+			t.Fatalf("old token during a rotation: %v", err)
+		}
+	}
+	if len(e.sts.Durations) != mints {
+		t.Fatal("a superseded token caused a mint")
+	}
+	// the agent picks up the new token the usual way (a request that can store it) and then issues
+	t2 := e.a.ControlTokens().PendingFor(ag.ID, t1)
+	if t2 == "" {
+		t.Fatal("no pending token")
+	}
+	if _, err := e.ask(t2, "gcp"); err != nil {
+		t.Fatalf("new token: %v", err)
+	}
+	if _, err := e.ask(t1, "gcp"); err == nil {
+		t.Fatal("the old token still works after the new one was used")
+	}
+	// a token inside its grace window (rotated out) is refused as well
+	t3, _ := control.NewToken()
+	if err := e.a.ControlTokens().Do(func(x *control.Tx) error { return x.Rotate(ag.ID, t3, 10*time.Minute) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ask(t2, "gcp"); err == nil || !strings.Contains(err.Error(), "token rotated") {
+		t.Fatalf("token in its grace window: %v", err)
+	}
+	if _, err := e.ask(t3, "gcp"); err != nil {
+		t.Fatalf("token after rotation: %v", err)
+	}
+}
+
+func TestCredsAuditFailureGivesTheSlotBack(t *testing.T) {
+	e := newCredsEnv(t)
+	fail := true
+	e.a.credsAudit = func(agentID, action, detail string) error {
+		if fail {
+			return errors.New("busy")
+		}
+		return nil
+	}
+	for i := 0; i < CredsLimit+3; i++ {
+		if _, err := e.ask(e.tokens["rem"], "gcp"); err == nil || !strings.Contains(err.Error(), "try again shortly") || strings.Contains(err.Error(), "rate limited") {
+			t.Fatalf("request %d: %v", i, err)
+		}
+	}
+	fail = false
+	if _, err := e.ask(e.tokens["rem"], "gcp"); err != nil {
+		t.Fatalf("after the audit recovered: %v", err)
+	}
+}
+
+func TestCredsAuditLockBusyFailsFast(t *testing.T) {
+	e := newCredsEnv(t)
+	old := credsAuditWait
+	credsAuditWait = 100 * time.Millisecond
+	defer func() { credsAuditWait = old }()
+	release, held := make(chan struct{}), make(chan struct{})
+	go func() {
+		_ = e.a.WS.Update(func(*model.State) error { close(held); <-release; return errors.New("no change") })
+	}()
+	<-held
+	start := time.Now()
+	resp, err := e.ask(e.tokens["rem"], "gcp")
+	if err == nil || resp.Creds != nil || !strings.Contains(err.Error(), "try again shortly") || time.Since(start) > 5*time.Second {
+		t.Fatalf("lock busy: %v after %v", err, time.Since(start))
+	}
+	close(release)
+	time.Sleep(100 * time.Millisecond)
+	if _, err := e.ask(e.tokens["rem"], "gcp"); err != nil {
+		t.Fatalf("after the lock was freed: %v", err)
+	}
+	if n := len(e.audit(t, "creds.issue")); n != 1 {
+		t.Fatalf("%d issue entries, want 1 (the busy request issued nothing)", n)
+	}
+}
+
+func TestCredsRefusalForNonRemoteKeepsTheAllowance(t *testing.T) {
+	e := newCredsEnv(t)
+	loc, _ := e.a.CreateAgent(CreateAgentOpts{Name: "loc", Kind: "custom", Runtime: model.Runtime{Type: "none"}})
+	tok, _ := control.NewToken()
+	_ = e.a.ControlTokens().Set(loc.ID, tok)
+	for i := 0; i < CredsLimit+3; i++ {
+		if _, err := e.ask(tok, ""); err == nil || !strings.Contains(err.Error(), "only for remote agents") {
+			t.Fatalf("request %d: %v", i, err)
+		}
+	}
+}
+
+func TestCredsAnswerCarriesServerTTL(t *testing.T) {
+	e := newCredsEnv(t)
+	resp, err := e.ask(e.tokens["rem"], "aws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Creds.TTLSeconds != 3600 {
+		t.Fatalf("ttl = %d, want 3600 (server clock)", resp.Creds.TTLSeconds)
+	}
+}

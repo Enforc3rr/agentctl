@@ -109,18 +109,17 @@ func TestWriteCredsModesLayoutAndRemoval(t *testing.T) {
 	}
 }
 
-func TestRefreshAtIsBeforeExpiry(t *testing.T) {
-	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	for _, tc := range []struct{ left, want time.Duration }{
+func TestRefreshAfterIsBeforeExpiryWithAFloor(t *testing.T) {
+	for _, tc := range []struct{ ttl, want time.Duration }{
 		{time.Hour, 40 * time.Minute},
 		{15 * time.Minute, 10 * time.Minute},
 		{2 * time.Minute, time.Minute},
-		{30 * time.Second, 0},
-		{-time.Minute, 0},
+		{30 * time.Second, MinRefreshWait},
+		{-time.Hour, MinRefreshWait}, // a skewed clock never makes a hot loop
 		{12 * time.Hour, 8 * time.Hour},
 	} {
-		if got := RefreshAt(now, now.Add(tc.left)).Sub(now); got != tc.want {
-			t.Errorf("left %v: refresh after %v, want %v", tc.left, got, tc.want)
+		if got := RefreshAfter(tc.ttl); got != tc.want {
+			t.Errorf("ttl %v: refresh after %v, want %v", tc.ttl, got, tc.want)
 		}
 	}
 }
@@ -132,6 +131,9 @@ type syncHarness struct {
 	dir    string
 	waits  []time.Duration
 	fetch  func(n int) (*Creds, error)
+	fetchM func(module string, n int) (*Creds, error) // wins over fetch when set
+	mods   []string
+	times  []time.Time
 	calls  int
 	onWait func(n int) // called when the loop sleeps for the nth time
 	cancel context.CancelFunc
@@ -143,10 +145,16 @@ func (h *syncHarness) run(t *testing.T) error {
 	h.cancel = cancel
 	defer cancel()
 	return SyncCreds(ctx, SyncOpts{
-		Dir: h.dir,
-		Now: func() time.Time { return h.now },
-		Fetch: func(context.Context, string) (*Creds, error) {
+		Dir:    h.dir,
+		Now:    func() time.Time { return h.now },
+		Jitter: func() float64 { return 0.5 }, // factor 1.0
+		Fetch: func(_ context.Context, m string) (*Creds, error) {
 			h.calls++
+			h.mods = append(h.mods, m)
+			h.times = append(h.times, h.now)
+			if h.fetchM != nil {
+				return h.fetchM(m, h.calls)
+			}
 			return h.fetch(h.calls)
 		},
 		After: func(d time.Duration) <-chan time.Time {
@@ -281,5 +289,209 @@ func TestAWSCredentialProcess(t *testing.T) {
 	one := &Creds{Files: map[string]string{"aws-credentials": "[a]\naws_access_key_id = AK1\naws_secret_access_key = SK1\naws_session_token = TK1\n"}}
 	if _, err := AWSCredentialProcess(one, ""); err != nil {
 		t.Fatalf("single profile: %v", err)
+	}
+}
+
+func TestSyncSkewedClientClockNeverLoopsHot(t *testing.T) {
+	// The client clock is a day ahead: the credential's Expires is long past
+	// by the client's reckoning. The server-given TTL decides, and the floor
+	// holds for a server that sends no TTL.
+	for _, withTTL := range []bool{true, false} {
+		h := &syncHarness{now: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC), dir: filepath.Join(t.TempDir(), "credentials")}
+		h.fetch = func(n int) (*Creds, error) {
+			c := goodCreds(time.Date(2026, 12, 15, 11, 0, 0, 0, time.UTC)) // "yesterday" for this client
+			if withTTL {
+				c.TTLSeconds = 3600
+			}
+			return c, nil
+		}
+		h.onWait = func(n int) {
+			w := h.waits[n-1]
+			if withTTL && w != 40*time.Minute {
+				t.Errorf("with a server TTL waited %v, want 40m", w)
+			}
+			if w < MinRefreshWait {
+				t.Errorf("waited %v, under the floor", w)
+			}
+			if n == 5 {
+				h.cancel()
+			}
+		}
+		if err := h.run(t); err != nil {
+			t.Fatal(err)
+		}
+		if h.calls > 5 {
+			t.Fatalf("%d fetches for 5 waits", h.calls)
+		}
+	}
+}
+
+func TestSyncErrorsBackOffWithJitter(t *testing.T) {
+	h := &syncHarness{now: time.Now(), dir: filepath.Join(t.TempDir(), "credentials")}
+	h.fetch = func(n int) (*Creds, error) { return nil, errors.New("down") }
+	h.onWait = func(n int) {
+		if n == 4 {
+			h.cancel()
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	h.cancel = cancel
+	seq := []float64{0, 0.5, 1, 0.5}
+	i := 0
+	err := SyncCreds(ctx, SyncOpts{Dir: h.dir, Now: func() time.Time { return h.now },
+		Jitter: func() float64 { v := seq[i%len(seq)]; i++; return v },
+		Fetch:  func(context.Context, string) (*Creds, error) { return nil, errors.New("down") },
+		After: func(d time.Duration) <-chan time.Time {
+			h.waits = append(h.waits, d)
+			h.now = h.now.Add(d)
+			h.onWait(len(h.waits))
+			ch := make(chan time.Time, 1)
+			if ctx.Err() == nil {
+				ch <- h.now
+			}
+			return ch
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []time.Duration{22500 * time.Millisecond, 60 * time.Second, 150 * time.Second, 240 * time.Second}
+	for i, w := range want {
+		if h.waits[i] != w {
+			t.Errorf("wait %d = %v, want %v (all %v)", i, h.waits[i], w, h.waits)
+		}
+	}
+}
+
+func TestSyncFailingBindingDoesNotRemintTheWorkingOnes(t *testing.T) {
+	start := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	h := &syncHarness{now: start, dir: filepath.Join(t.TempDir(), "credentials")}
+	h.fetchM = func(m string, n int) (*Creds, error) {
+		if m == "github" { // keeps failing: the retry asks for this module only
+			return &Creds{Failed: []string{"github/gh"}}, nil
+		}
+		c := goodCreds(h.now.Add(time.Hour))
+		c.TTLSeconds = 3600
+		c.Failed = []string{"github/gh"}
+		return c, nil
+	}
+	h.onWait = func(n int) {
+		if !exists(h.dir, "aws-credentials") {
+			t.Errorf("round %d: the working credentials were dropped", n)
+		}
+		if h.now.Sub(start) > 4*time.Hour {
+			h.cancel()
+		}
+	}
+	if err := h.run(t); err != nil {
+		t.Fatal(err)
+	}
+	full := 0
+	for i, m := range h.mods {
+		if m == "" {
+			full++
+		}
+		// no more than 4 requests in any 10 minute window: well under CredsLimit (10) of the server
+		n := 0
+		for j := range h.times {
+			if d := h.times[i].Sub(h.times[j]); d >= 0 && d < 10*time.Minute {
+				n++
+			}
+		}
+		if n > 4 {
+			t.Fatalf("%d requests inside 10 minutes at %v", n, h.times[i].Sub(start))
+		}
+	}
+	if full != 7 { // t=0 and every 40 minutes up to 4 hours
+		t.Fatalf("%d full fetches in 4 hours, want 7 (mods %v)", full, h.mods)
+	}
+}
+
+func TestSyncRotatedTokenRetriesSoon(t *testing.T) {
+	h := &syncHarness{now: time.Now(), dir: filepath.Join(t.TempDir(), "credentials")}
+	h.fetch = func(n int) (*Creds, error) {
+		if n == 1 {
+			return nil, errors.Join(ErrRejected, errors.New("unauthorized: token rotated, use the new token"))
+		}
+		return goodCreds(h.now.Add(time.Hour)), nil
+	}
+	h.onWait = func(n int) {
+		if n == 1 && h.waits[0] != 2*time.Second {
+			t.Errorf("waited %v after a rotated-token refusal", h.waits[0])
+		}
+		if n == 2 {
+			h.cancel()
+		}
+	}
+	if err := h.run(t); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrepareDirRefusals(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("modes and links")
+	}
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteCreds(link, goodCreds(time.Now()), false); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("symlinked dir: %v", err)
+	}
+	if entries, _ := os.ReadDir(real); len(entries) != 0 {
+		t.Fatal("wrote through a symlink")
+	}
+	loose := filepath.Join(root, "loose")
+	if err := os.Mkdir(loose, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(loose, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteCreds(loose, goodCreds(time.Now()), false); err == nil || !strings.Contains(err.Error(), "looser than 0700") {
+		t.Fatalf("loose dir: %v", err)
+	}
+	if fi, _ := os.Stat(loose); fi.Mode().Perm() != 0o755 {
+		t.Fatalf("a folder we did not create was chmod'ed to %v", fi.Mode().Perm())
+	}
+	file := filepath.Join(root, "file")
+	_ = os.WriteFile(file, nil, 0o600)
+	if _, err := WriteCreds(file, goodCreds(time.Now()), false); err == nil {
+		t.Fatal("a file accepted as the folder")
+	}
+	// missing levels are created 0700, one at a time
+	deep := filepath.Join(root, "a", "b", "credentials")
+	if _, err := WriteCreds(deep, goodCreds(time.Now()), false); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"a", "a/b", "a/b/credentials"} {
+		if fi, err := os.Stat(filepath.Join(root, d)); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: %v %v", d, fi, err)
+		}
+	}
+	// a pre-existing private dir of ours is fine and keeps its other files
+	if _, err := WriteCreds(real, goodCreds(time.Now()), false); err != nil {
+		t.Fatalf("existing 0700 dir: %v", err)
+	}
+}
+
+func TestFileNameAllowList(t *testing.T) {
+	for _, ok := range []string{"aws-credentials", "gcp-access-token", "gcp-access-token-bq-writer", "kubeconfig", "kubeconfig-kube-r", "github-token", "github-token-repo-ci"} {
+		if !SafeFileName(ok) {
+			t.Errorf("%s refused", ok)
+		}
+	}
+	for _, bad := range []string{"agent.env", "control-token", "control-ca.pem", "credentials.env", ".agentctl-creds.json", "id_rsa", "aws-credentials.bak", "kubeconfig-", "github-token-a/b", "gcp-access-token-A", "authorized_keys", ".bashrc", "aws-config", "agentctl.yaml", "control-token.new"} {
+		if SafeFileName(bad) {
+			t.Errorf("%s accepted", bad)
+		}
+		if err := ValidateCreds(&Creds{Files: map[string]string{bad: "x"}}); err == nil {
+			t.Errorf("payload with %s accepted", bad)
+		}
 	}
 }
