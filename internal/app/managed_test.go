@@ -46,9 +46,9 @@ func TestCreateManagedValidation(t *testing.T) {
 	if _, err := a.CreateAgent(CreateAgentOpts{Name: "b10", Kind: model.KindBYOK, Managed: &model.ManagedSpec{Provider: "openrouter", Model: "x/y"}}); err != nil {
 		t.Fatalf("valid byok: %v", err)
 	}
-	// codex in docker needs an image, and the error points at the examples
+	// codex in docker defaults to the local image, but needs the listener first
 	_, err = a.CreateAgent(CreateAgentOpts{Name: "b11", Kind: model.KindCodex, Runtime: model.Runtime{Type: "docker"}, Managed: &model.ManagedSpec{}})
-	if err == nil || !strings.Contains(err.Error(), "examples/docker/codex") {
+	if err == nil || !strings.Contains(err.Error(), "network listener") {
 		t.Fatalf("docker error: %v", err)
 	}
 }

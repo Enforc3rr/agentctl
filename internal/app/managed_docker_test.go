@@ -204,11 +204,11 @@ func TestManagedDockerValidation(t *testing.T) {
 	mk("cc", model.KindClaudeCode, model.Runtime{Image: "i"}, &model.ManagedSpec{})
 	mk("cx", model.KindCodex, model.Runtime{Image: "i"}, &model.ManagedSpec{})
 
-	// claude-code and codex have no default image
+	// claude-code and codex default to the image `agentctl image build` makes
 	for _, k := range []string{model.KindClaudeCode, model.KindCodex} {
-		_, err := a.CreateAgent(CreateAgentOpts{Name: "noimg" + k, Kind: k, Runtime: model.Runtime{Type: "docker"}, Managed: &model.ManagedSpec{}})
-		if err == nil || !strings.Contains(err.Error(), "--image") || !strings.Contains(err.Error(), "examples/docker/") {
-			t.Errorf("%s without image: %v", k, err)
+		ag, err := a.CreateAgent(CreateAgentOpts{Name: "noimg" + k, Kind: k, Runtime: model.Runtime{Type: "docker"}, Managed: &model.ManagedSpec{}})
+		if err != nil || ag.Runtime.Image != "agentctl/"+k+":local" {
+			t.Errorf("%s without image: %v %+v", k, err, ag)
 		}
 	}
 	// no key stored
