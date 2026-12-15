@@ -1,7 +1,7 @@
 # AI role designer: describe the access, get a least-privilege role
 
 - **PR:** #30 (branch `role-designer`)
-- **Status:** in progress
+- **Status:** ready for review
 - **Area:** `internal/app` (designer.go), `internal/cli` (role design), `internal/tui` (roles screen `g`), `docs/role-designer.md`, `docs/tui.md`, `docs/reference`
 
 ## Goal
@@ -23,11 +23,11 @@ The user said: "I want an optional AI integration that can help me create specif
 
 ## Items
 
-- [ ] 1. Plan and index row
-- [ ] 2. `internal/app/designer.go`: types, prompt, parse, validation, create, audit; tests with fake backends
-- [ ] 3. `agentctl role design` CLI and tests
-- [ ] 4. TUI screen (`g`, palette) and tests
-- [ ] 5. Docs: `docs/role-designer.md`, `docs/tui.md`, codemap, reference
+- [x] 1. Plan and index row
+- [x] 2. `internal/app/designer.go`: types, prompt, parse, validation, create, audit; tests with fake backends
+- [x] 3. `agentctl role design` CLI and tests
+- [x] 4. TUI screen (`g`, palette) and tests
+- [x] 5. Docs: `docs/role-designer.md`, `docs/tui.md`, codemap, reference
 
 ## Out of scope
 
@@ -35,11 +35,11 @@ Linking from the launch form (#28 edits it; follow-up). Binding after creation. 
 
 ## Review and fixes
 
-(none yet)
+Found while testing: TUI busy text must match `clearBusy` exactly or the spinner sticks (fixed by carrying the text in the message). Test modules sort into the settings and catalogue tests, so the TUI fake is named `zzzdsgn`.
 
 ## Verification
 
-Fake backends only (httptest and fake `AssistBackend`); no real LLM, claude, codex or cloud.
+Fake backends only (scripted `AssistBackend`s; BYOK paths are covered by #27); no real LLM, claude, codex or cloud.
 
 ## Follow-ups
 

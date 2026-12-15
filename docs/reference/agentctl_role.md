@@ -16,6 +16,7 @@ Aliases: roles
 - [`agentctl role add`](agentctl_role_add.md) Add permissions to a role without rewriting its spec
 - [`agentctl role create`](agentctl_role_create.md) Create a role from a spec file or --set pairs
 - [`agentctl role delete`](agentctl_role_delete.md) Delete a role that no agent is bound to
+- [`agentctl role design`](agentctl_role_design.md) Ask an AI to design least-privilege roles from a plain-words request
 - [`agentctl role list`](agentctl_role_list.md) List roles
 - [`agentctl role remove`](agentctl_role_remove.md) Remove permissions from a role (then run `agentctl sync`)
 - [`agentctl role show`](agentctl_role_show.md) Show a role's spec and the agents bound to it

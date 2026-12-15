@@ -57,6 +57,7 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `role add` | `internal/cli/roles.go` (roleAddCmd) |
 | `role create` | `internal/cli/roles.go` (roleCreateCmd) |
 | `role delete` | `internal/cli/roles.go` (roleDeleteCmd) |
+| `role design` | `internal/cli/roledesign.go` (roleDesignCmd) |
 | `role list` | `internal/cli/roles.go` (roleListCmd) |
 | `role remove` | `internal/cli/roles.go` (roleRemoveCmd) |
 | `role show` | `internal/cli/roles.go` (roleShowCmd) |
@@ -698,6 +699,22 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - method `(*App).RotateToken` - RotateToken issues a new control token to a running local agent.
   - method `(*App).RotateAgentToken` - RotateAgentToken rotates one agent's token by name and audits it.
   - method `(*App).CheckSilence` - CheckSilence logs agent.silent and agent.back for running agents that stopped or resumed clocking i…
+- `designer.go`
+  - type `DesignRequest` - DesignRequest is what the user asked for.
+  - type `DesignPerm` - DesignPerm is one permission of a proposed role.
+  - type `DesignDrop` - DesignDrop is a permission removed from a proposal, and why.
+  - type `DesignRole` - DesignRole is one proposed role after checking.
+  - method `(*DesignRole).Creatable` - Creatable says whether the role passed every check.
+  - type `Design` - Design is the checked answer.
+  - func `DesignBackend` - DesignBackend picks the backend by the designer's order: claude, then a stored anthropic, openroute…
+  - method `(*App).DesignPreview` - DesignPreview returns exactly what a request sends: the system rules and the user message (request…
+  - method `(*App).DesignRoles` - DesignRoles asks the backend and checks the answer.
+  - method `(*Design).Keep` - Keep re-adds a permission the check removed or flagged, on the user's explicit say-so.
+  - method `(*Design).SetSpec` - SetSpec replaces a role's name, description and spec (after the user edited them) and checks everyt…
+  - method `(*Design).Create` - Create stores role i.
+  - method `(*Design).Preview` - Preview is the text a request sends (system and user message).
+  - method `(*DesignRole).SpecYAML` - SpecYAML renders a role's editable document (name, description, spec).
+  - func `ParseSpecYAML` - ParseSpecYAML reads what SpecYAML wrote after an edit.
 - `doctor.go`
   - const `DocOK` - Doctor statuses.
   - const `DocWarn` - Doctor statuses.

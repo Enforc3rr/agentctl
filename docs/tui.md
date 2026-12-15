@@ -99,7 +99,7 @@ A header with the id, kind, runtime, status and who created it, plus the last he
 
 ## Roles
 
-All roles with their module and the agents bound to them. `enter` shows the agents bound to the role (with their expiry) and its spec as YAML, `n` creates a role, `w` asks for a permission and shows which roles grant it and which agents hold them (`↑` `↓` scroll, `esc` closes; same as `agentctl who`), `esc` goes back.
+All roles with their module and the agents bound to them. `enter` shows the agents bound to the role (with their expiry) and its spec as YAML, `n` creates a role, `w` asks for a permission and shows which roles grant it and which agents hold them (`↑` `↓` scroll, `esc` closes; same as `agentctl who`), `g` [designs a role with AI](role-designer.md), `esc` goes back.
 
 `n` first asks for a module (a list: `↑` `↓`, `pgup`, `pgdown`, `home`, `end`, `enter` or the number; the numbers 1 to 9 always pick the first nine entries, wherever the list is scrolled; plugins you have not trusted are left out), then opens a form with the role's name, a description and one field per spec key of that module. The hint under the field shows its type, whether it is required and what it does; the greyed placeholder is an example. On a short terminal the form scrolls with the focused field, and an error always shows at the top. `ctrl+c` quits the TUI from a form too, without saving it.
 
