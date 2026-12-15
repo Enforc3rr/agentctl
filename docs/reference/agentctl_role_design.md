@@ -31,12 +31,15 @@ agentctl role design PROMPT... [flags]
 ## Flags
 
 ```
+      --accept-warnings     with --yes-to-create: also create roles that have warnings (wildcards, data reads, Resource *)
       --allow-file-access   without a terminal: accept that --backend codex can read your files
       --backend string      auto, claude, codex, anthropic, openai or openrouter (default "auto")
       --model string        model name (openai and openrouter need one)
       --module strings      design only for these modules (repeatable)
+      --no-read-only        allow write permissions, with warnings, even if your words say read-only
+      --read-only           refuse write, admin and credential permissions (default: on when your words say read-only)
       --show-context        print everything that is sent before sending it
-      --yes-to-create       create every proposed role that passed the checks, without asking (the only way to create without a terminal)
+      --yes-to-create       create every proposed role that passed the checks, without asking (the only way to create without a terminal); refuses roles with warnings unless --accept-warnings
 ```
 
 ## Global flags

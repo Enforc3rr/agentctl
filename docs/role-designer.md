@@ -19,26 +19,34 @@ Both are needed: IAM permissions let an agent call the EKS API, but do not give 
 
 ## What is checked in code
 
-The model's answer is only a proposal. agentctl then:
+The model's answer is only a proposal, and every check fails closed: what is created is exactly what was checked and shown. agentctl:
 
-- checks every permission id against the module catalogue (`agentctl catalog`). Unknown ids are flagged `not found in catalogue: possibly made up` and removed from the spec. The CLI edit step and `Keep` bring one back explicitly (still flagged);
-- refuses write or admin permissions when the request says read-only (read-only, view-only, viewer); otherwise flags them;
-- flags wildcards (`eks:*`, `*`, `Resource *`, Kubernetes verb or resource `*`) and sensitive reads (`sts:AssumeRole`, `secretsmanager:GetSecretValue`, `s3:GetObject`, `ssm:GetParameter`, `kms:Decrypt`);
-- runs the module's own role validation, as `role create` does. A role with errors cannot be created until you edit it.
+- checks every permission id (including each `Action` of raw AWS `statements`) against the module catalogue. Unknown ids are flagged `possibly made up` and removed from a proposal. If the catalogue cannot be loaded (no credentials, outage, 30 second timeout, empty), or the module lists no permission ids, the role is shown but **cannot be created**, with the reason;
+- refuses, in raw AWS `statements`, `NotAction`, `NotResource`, `Principal`, `NotPrincipal`, any Effect but Allow and a missing `Resource`; flags `Resource *`;
+- classifies each id: metadata reads, data or secret reads (`s3:GetObject*`, `ssm:GetParameter*`, `secretsmanager:GetSecretValue`, `kms:Decrypt`, `dynamodb:Scan` and the like), credential-minting actions (`sts:GetSessionToken`, `sts:AssumeRole*`, `ecr:GetAuthorizationToken`, `ec2:GetPasswordData`, `iam:PassRole`, `eks:AccessKubernetesApi`) and everything else, which counts as a write. The catalogue's access level (List, Read, Write, Permissions management, Tagging) is used when the module provides it; the AWS action list does not carry one yet, so names decide, and anything not known to be a metadata read counts as a write. Ids are trimmed and matched case-insensitively;
+- under **read-only**, refuses writes and credential actions; data reads are allowed with a warning. For Kubernetes rules only `get`, `list` and `watch` are allowed (`*`, `create`, `update`, `patch`, `delete`, `deletecollection`, `escalate`, `bind`, `impersonate`, `approve`, `sign` are refused);
+- flags wildcards, `Resource *`, secrets, `resourceNames`, `apiGroups: ["*"]`, `resources: ["*"]` and `nonResourceURLs` as warnings;
+- rejects spec keys the module does not know, and runs the module's own role validation as `role create` does.
+
+**Warnings need an explicit yes.** A role with errors cannot be created. A role with warnings is created only after you accept them: type `yes` in the CLI, press `c` a second time in the TUI, or pass `--accept-warnings` with `--yes-to-create`.
+
+**Edits** (`$EDITOR`, the TUI form) run the same checks again, and `Create` checks once more right before it stores the role. An edit never changes what you typed and never turns a refusal into a warning. If you really need something the rules refuse, create it yourself with `agentctl role create`; the designer never will.
+
+**Read-only is a setting you see.** It is pre-filled from your words (read-only, view-only, read access, look at, can't change) and from the model's own `read_only` declaration (the stricter wins), and you can set it: `--read-only` or `--no-read-only` in the CLI, `r` on the "Ready to send" screen in the TUI. It is sent to the model with the request.
 
 ## CLI
 
 ```
-agentctl role design PROMPT... [--module aws] [--backend auto|claude|anthropic|openrouter|openai|codex] [--model M] [--show-context] [--yes-to-create]
+agentctl role design PROMPT... [--module aws] [--read-only|--no-read-only] [--backend auto|claude|anthropic|openrouter|openai|codex] [--model M] [--show-context] [--yes-to-create [--accept-warnings]]
 ```
 
-It prints the request size (`--show-context` prints all of it) and asks before sending (`--yes` skips). Then, for each role: `c` create, `e` edit (opens `$VISUAL` or `$EDITOR` on YAML with name, description and spec; it is checked again), `s` skip, `q` quit. Without a terminal it only prints; `--yes-to-create` creates every role that passed the checks. Creating changes no cloud: bind the role to an agent afterwards.
+It prints the read-only setting and the request size (`--show-context` prints all of it) and asks before sending (`--yes` skips). Then, for each role: `c` create, `e` edit (opens `$VISUAL` or `$EDITOR` on YAML with name, description and spec, shown in full including statements and rules; it is checked again), `s` skip, `q` quit. Without a terminal it only prints; `--yes-to-create` creates every role that passed the checks and has no warnings. Creating changes no cloud: bind the role to an agent afterwards.
 
-Backends are those of [the assistant](assistant.md). `auto` tries the claude CLI (tool-free), then stored anthropic, openrouter and openai keys. Codex is used only when named and confirmed.
+Backends are those of [the assistant](assistant.md). `auto` tries the claude CLI (tool-free), then a stored anthropic key, then openrouter and openai only when `--model` is given (they have no default model). Codex is used only when named and confirmed.
 
 ## TUI keys
 
-Type the request, `enter` to continue, `tab` to show exactly what is sent, `enter` to send. In the result: `tab` or arrows between roles, `c` create, `e` edit (a form with the spec as JSON), `esc` back. Warnings show in the warning colour.
+Type the request, `enter` to continue, `r` toggles read-only, `tab` shows exactly what is sent, `enter` sends. In the result: `tab` or arrows between roles, `c` create (a second `c` accepts warnings), `e` edit (a form with the spec as JSON), `esc` back. Warnings show in the warning colour.
 
 ## What is sent
 

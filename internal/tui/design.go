@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -34,24 +35,26 @@ const (
 )
 
 type designState struct {
-	phase  designPhase
-	in     textinput.Model
-	req    app.DesignRequest
-	d      *app.Design
-	system string
-	user   string
-	show   bool
-	cursor int
-	scroll int
-	err    string
-	seq    int
+	phase designPhase
+	in    textinput.Model
+	req   app.DesignRequest
+	d     *app.Design
+	// confirm is the role (+1) whose warnings the user was shown and must accept with a second c
+	confirm int
+	system  string
+	user    string
+	show    bool
+	cursor  int
+	scroll  int
+	err     string
+	seq     int
 }
 
 type (
 	designReadyMsg struct {
-		seq          int
-		system, user string
-		err          error
+		seq int
+		d   *app.Design
+		err error
 	}
 	designDoneMsg struct {
 		seq int
@@ -111,7 +114,9 @@ func (designScreen) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 			s.phase, s.err = dpCompose, msg.err.Error()
 			return s.in.Focus(), true
 		}
-		s.phase, s.err, s.system, s.user = dpReview, "", msg.system, msg.user
+		s.d = msg.d
+		s.phase, s.err = dpReview, ""
+		s.system, s.user = s.d.Preview()
 		return nil, true
 	case designDoneMsg:
 		if msg.seq != s.seq {
@@ -122,17 +127,20 @@ func (designScreen) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 			s.phase, s.err = dpCompose, msg.err.Error()
 			return s.in.Focus(), true
 		}
-		s.phase, s.d, s.cursor, s.err = dpResult, msg.d, 0, ""
+		s.phase, s.cursor, s.err, s.confirm = dpResult, 0, "", 0
 		return nil, true
 	case designActMsg:
 		if msg.seq != s.seq {
 			return nil, true
 		}
 		m.clearBusy(msg.busy)
-		if msg.err != nil {
-			s.err = msg.err.Error()
-		} else {
-			s.err = ""
+		switch {
+		case errors.Is(msg.err, app.ErrNeedsAccept):
+			s.err, s.confirm = "This role has warnings (shown above). Press c again to accept them and create it.", s.cursor+1
+		case msg.err != nil:
+			s.err, s.confirm = msg.err.Error(), 0
+		default:
+			s.err, s.confirm = "", 0
 			m.setFlash(true, "%s", msg.text)
 		}
 		return loadCmd(m.app), true
@@ -154,10 +162,10 @@ func (designScreen) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			s.req = app.DesignRequest{Prompt: text}
-			a, seq := m.app, s.seq
+			a, seq, req := m.app, s.seq, s.req
 			return m, m.startBusy("preparing the request…", func() tea.Msg {
-				sys, user, err := a.DesignPreview(context.Background(), s.req)
-				return designReadyMsg{seq, sys, user, err}
+				d, err := a.PrepareDesign(context.Background(), req)
+				return designReadyMsg{seq, d, err}
 			})
 		}
 		var cmd tea.Cmd
@@ -170,6 +178,9 @@ func (designScreen) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, s.in.Focus()
 		case "tab":
 			s.show, s.scroll = !s.show, 0
+		case "r":
+			s.d.SetReadOnly(!s.d.ReadOnly)
+			s.system, s.user = s.d.Preview()
 		case "up", "k":
 			s.scroll = max(0, s.scroll-1)
 		case "down", "j":
@@ -179,14 +190,13 @@ func (designScreen) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			s.phase = dpThinking
-			a, seq, req, st := m.app, s.seq, s.req, m.st
+			seq, d, st := s.seq, s.d, m.st
 			return m, m.startBusy("waiting for the assistant…", func() tea.Msg {
 				be, err := designBackendFn(st)
 				if err != nil {
 					return designDoneMsg{seq: seq, err: err}
 				}
-				d, err := a.DesignRoles(context.Background(), be, req)
-				return designDoneMsg{seq: seq, d: d, err: err}
+				return designDoneMsg{seq: seq, d: d, err: d.Ask(context.Background(), be)}
 			})
 		}
 	case dpResult:
@@ -203,29 +213,32 @@ func (designScreen) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) designResultKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	s := m.design()
-	n := len(s.d.Roles)
+	var n int
+	s.d.With(func(rs []*app.DesignRole) { n = len(rs) })
 	switch k.String() {
 	case "esc":
 		m.screen = scrRoles
 		return m, loadCmd(m.app)
 	case "tab", "right", "l":
-		s.cursor = (s.cursor + 1) % n
+		s.cursor, s.confirm, s.err = (s.cursor+1)%n, 0, ""
 	case "left", "h":
-		s.cursor = (s.cursor + n - 1) % n
+		s.cursor, s.confirm, s.err = (s.cursor+n-1)%n, 0, ""
 	case "up", "k":
 		s.scroll = max(0, s.scroll-1)
 	case "down", "j":
 		s.scroll++
 	case "c":
-		r := s.d.Roles[s.cursor]
-		if m.busy != "" || !r.Creatable() {
+		var name string
+		var ok bool
+		s.d.With(func(rs []*app.DesignRole) { name, ok = rs[s.cursor].Name, rs[s.cursor].Creatable() })
+		if m.busy != "" || !ok {
 			s.err = "this role cannot be created yet: fix the errors (e to edit)"
 			return m, nil
 		}
-		d, i, seq := s.d, s.cursor, s.seq
-		return m, m.startBusy("creating "+r.Name+"…", func() tea.Msg {
-			err := d.Create(i)
-			return designActMsg{seq, fmt.Sprintf("Created role %s. Bind it to an agent with b on the roles screen.", r.Name), "creating " + r.Name + "…", err}
+		d, i, seq, accept := s.d, s.cursor, s.seq, s.confirm == s.cursor+1
+		return m, m.startBusy("creating "+name+"…", func() tea.Msg {
+			err := d.Create(i, accept)
+			return designActMsg{seq, fmt.Sprintf("Created role %s. Bind it to an agent with b on the roles screen.", name), "creating " + name + "…", err}
 		})
 	case "e":
 		m.designEditForm()
@@ -235,10 +248,12 @@ func (m *Model) designResultKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) designEditForm() {
 	s := m.design()
-	r := s.d.Roles[s.cursor]
+	var r app.DesignRole
+	s.d.With(func(rs []*app.DesignRole) { r = *rs[s.cursor] })
+	s.confirm = 0
 	spec, _ := json.Marshal(r.Spec)
 	f := newForm("Edit proposed role " + r.Name)
-	f.intro = []string{"The spec is JSON on one line. It is checked again when you save; permissions you add are kept but flagged if they are not in the catalogue."}
+	f.intro = []string{"The spec is JSON on one line. It is checked again when you save, with the same rules: an edit cannot turn a refusal into a warning."}
 	f.add("name", "", "", true).in.SetValue(r.Name)
 	f.add("description", "", "", false).in.SetValue(r.Description)
 	f.add("spec", "{}", "the module's role spec", true).in.SetValue(string(spec))
@@ -273,6 +288,11 @@ func (designScreen) View(m *Model) (string, string) {
 		foot = hints("enter", "continue", "esc", "back")
 	case dpReview:
 		b.WriteString(titleStyle.Render("Ready to send") + "\n")
+		if s.d.ReadOnly {
+			b.WriteString(okStyle.Render("Read-only: yes") + " write, admin and credential permissions are refused (r changes it)\n")
+		} else {
+			b.WriteString(warnStyle.Render("Read-only: no") + " write permissions are allowed, with warnings (r changes it)\n")
+		}
 		fmt.Fprintf(&b, "The request is %d bytes: rules, module schemas, redacted module config, role names and your words (no secrets).\n", len(s.system)+len(s.user))
 		if s.show {
 			lines := wrapLines("--- message ---\n"+s.user+"\n--- system rules ---\n"+s.system, w)
@@ -282,7 +302,7 @@ func (designScreen) View(m *Model) (string, string) {
 		} else {
 			b.WriteString(dimStyle.Render("tab shows exactly what is sent.") + "\n")
 		}
-		foot = hints("enter", "send", "tab", "show/hide", "esc", "edit request")
+		foot = hints("enter", "send", "r", "toggle read-only", "tab", "show/hide", "esc", "edit request")
 	case dpThinking:
 		b.WriteString(titleStyle.Render("Designing…") + "\n" + dimStyle.Render("esc cancels.") + "\n")
 		foot = hints("esc", "cancel")
@@ -295,14 +315,20 @@ func (designScreen) View(m *Model) (string, string) {
 
 func (m *Model) designResultView(w int) string {
 	s := m.design()
-	d := s.d
+	var out string
+	s.d.With(func(roles []*app.DesignRole) { out = m.designResultLocked(w, s.d, roles) })
+	return out
+}
+
+func (m *Model) designResultLocked(w int, d *app.Design, roles []*app.DesignRole) string {
+	s := m.design()
 	var lines []string
 	if d.Notes != "" {
 		lines = append(lines, wrapLines(d.Notes, w)...)
 		lines = append(lines, "")
 	}
 	var tabs []string
-	for i, r := range d.Roles {
+	for i, r := range roles {
 		t := fmt.Sprintf("%d %s", i+1, r.Name)
 		if r.Created {
 			t += " (created)"
@@ -313,7 +339,7 @@ func (m *Model) designResultView(w int) string {
 		tabs = append(tabs, t)
 	}
 	lines = append(lines, strings.Join(tabs, "  "), "")
-	r := d.Roles[s.cursor]
+	r := roles[s.cursor]
 	lines = append(lines, headStyle.Render(fmt.Sprintf("%s  (module %s)", r.Name, r.Module)))
 	if r.Description != "" {
 		lines = append(lines, r.Description)

@@ -35,7 +35,22 @@ Linking from the launch form (#28 edits it; follow-up). Binding after creation. 
 
 ## Review and fixes
 
-Found while testing: TUI busy text must match `clearBusy` exactly or the spinner sticks (fixed by carrying the text in the message). Test modules sort into the settings and catalogue tests, so the TUI fake is named `zzzdsgn`.
+Principle after review: what is created must be exactly what was checked and shown, and every check fails closed.
+
+Earlier: the TUI busy text must match `clearBusy` exactly or the spinner sticks (the text travels in the message); test modules sort into the settings and catalogue tests, so the TUI fake is `zzzdsgn`; catalogue lookups per word could hang without cloud credentials (now one load per module, 30 s timeout); role-level warnings were not shown in the TUI.
+
+Review of the pushed PR, with the scenario and the fix:
+
+1. **AWS `statements` bypassed every check.** `{Effect: Allow, NotAction: "iam:*", Resource: "*"}` had no permission rows and was creatable. Fix: `checkStatements` feeds each `Action` through the catalogue, read-only and wildcard checks and refuses NotAction, NotResource, Principal, NotPrincipal, non-Allow effects and a missing Resource; `Resource *` is a warning; statements show in full in the spec dump.
+2. **Read-only did not stop Kubernetes `verbs: ["*"]`**, and rules never showed secrets, `resourceNames`, `apiGroups *` or `nonResourceURLs`. Fix: `checkRules` allows only get, list and watch under read-only and warns on those fields.
+3. **Edits dropped every refusal** (`SetSpec` marked ids as kept). A read-only request could end in `*:*`. Fix: `Keep` and the kept set are gone; edits run the same checks, offenders are errors (never silently changed), and the message points to `agentctl role create`.
+4. **Catalogue failure failed open.** Outage, no credentials, timeout, empty pool or a module without permission ids accepted unknown ids. Fix: each is an error that blocks creation, with the reason.
+5. **Read-only classification** passed `sts:GetSessionToken`, `ssm:GetParameter`, `s3:GetObjectVersion`, `dynamodb:Scan`. Fix: `classify` (anchored, trimmed, case-insensitive): credential actions are not read-only, data readers are allowed with a warning, unknown names count as writes, and the catalogue access level is used when a module provides it (the AWS list does not today).
+6. **Intent came only from a regex.** Fix: explicit setting (`--read-only`/`--no-read-only`, TUI `r`), pre-filled from the words, stricter of that and the model's `read_only` unless the user set it.
+7. **`--yes-to-create` created roles with warnings.** Fix: refused unless `--accept-warnings`; interactive create and the TUI ask for an explicit accept.
+8. **Races and duplicates:** `Design` has a mutex (`Create`, `SetSpec`, `With`), `Create` re-reviews right before storing, `PrepareDesign` builds the context once so the preview is what is sent and each catalogue loads once; auto backend skips openrouter and openai without `--model`.
+
+Not changed: the audit hash is an unsalted 12-hex SHA-256 prefix of the prompt (a low-entropy prompt is guessable); GCP custom roles and Kubernetes ClusterRoles beyond `view` are unchecked.
 
 ## Verification
 

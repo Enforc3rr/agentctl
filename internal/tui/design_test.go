@@ -51,9 +51,9 @@ func designSetup(t *testing.T, b *tuiScripted) *Model {
 func TestDesignTUIHappyPath(t *testing.T) {
 	b := &tuiScripted{answers: []string{tuiDesignAnswer}}
 	m := designSetup(t, b)
-	typeText(t, m, "read-only things")
+	typeText(t, m, "some things")
 	press(t, m, "enter")
-	wantIn(t, m.View(), "Ready to send")
+	wantIn(t, m.View(), "Ready to send", "Read-only: no")
 	if len(b.sent) != 0 {
 		t.Fatal("sent before the user said so")
 	}
@@ -62,6 +62,12 @@ func TestDesignTUIHappyPath(t *testing.T) {
 	wantIn(t, v, "r-ro", "reads", "dropped made-up", "possibly made up")
 	if st, _ := m.app.Load(); len(st.Roles) != 0 {
 		t.Fatal("created before c")
+	}
+	press(t, m, "c")
+	// "read" is a bare id, not a known metadata read: a warning to accept with a second c
+	wantIn(t, m.View(), "Press c again")
+	if st, _ := m.app.Load(); len(st.Roles) != 0 {
+		t.Fatal("created without accepting the warning")
 	}
 	press(t, m, "c")
 	if st, _ := m.app.Load(); len(st.Roles) != 1 || st.Roles[0].Name != "r-ro" {
@@ -96,8 +102,28 @@ func TestDesignTUIErrorPathAndEdit(t *testing.T) {
 	if st, _ := m.app.Load(); len(st.Roles) != 0 {
 		t.Fatal("edit created the role")
 	}
-	press(t, m, "c")
+	press(t, m, "c", "c")
 	if st, _ := m.app.Load(); len(st.Roles) != 1 || !strings.Contains(m.View(), "created") {
 		t.Fatalf("not created after edit:\n%s", m.View())
+	}
+}
+
+func TestDesignTUIReadOnlyToggleRefuses(t *testing.T) {
+	b := &tuiScripted{answers: []string{tuiDesignAnswer}}
+	m := designSetup(t, b)
+	typeText(t, m, "some things")
+	press(t, m, "enter")
+	wantIn(t, m.View(), "Read-only: no")
+	press(t, m, "r")
+	wantIn(t, m.View(), "Read-only: yes")
+	press(t, m, "enter")
+	wantIn(t, m.View(), "refused for a read-only request")
+	press(t, m, "c")
+	wantIn(t, m.View(), "cannot be created")
+	if st, _ := m.app.Load(); len(st.Roles) != 0 {
+		t.Fatal("a refused role was created")
+	}
+	if !strings.Contains(b.sent[0], "Read-only: yes") {
+		t.Error("the toggle was not sent")
 	}
 }

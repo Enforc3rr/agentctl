@@ -42,7 +42,7 @@ func roleNames(t *testing.T) string {
 
 func TestRoleDesignNoTerminalCreatesNothing(t *testing.T) {
 	setup(t)
-	out, errb, err := runDesign(t, false, "", "read-only things")
+	out, errb, err := runDesign(t, false, "", "things")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, errb)
 	}
@@ -58,7 +58,7 @@ func TestRoleDesignNoTerminalCreatesNothing(t *testing.T) {
 
 func TestRoleDesignYesToCreate(t *testing.T) {
 	setup(t)
-	if _, errb, err := runDesign(t, false, "", "--yes-to-create", "read-only things"); err != nil {
+	if _, errb, err := runDesign(t, false, "", "--yes-to-create", "--accept-warnings", "things"); err != nil {
 		t.Fatalf("%v\n%s", err, errb)
 	}
 	if !strings.Contains(roleNames(t), "ro") {
@@ -73,7 +73,7 @@ func TestRoleDesignInteractiveEditThenCreate(t *testing.T) {
 		return strings.Replace(text, "name: ro", "name: ro-edited", 1), nil
 	}
 	t.Cleanup(func() { designEditFn = old })
-	_, errb, err := runDesign(t, true, "e\nc\n", "read-only things")
+	_, errb, err := runDesign(t, true, "e\nc\nyes\n", "things")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, errb)
 	}
@@ -89,5 +89,32 @@ func TestRoleDesignCancelAndNoSend(t *testing.T) {
 	}
 	if strings.Contains(roleNames(t), "ro ") {
 		t.Fatal("created after quit")
+	}
+}
+
+func TestRoleDesignYesToCreateRefusesWarnings(t *testing.T) {
+	setup(t)
+	_, errb, err := runDesign(t, false, "", "--yes-to-create", "things")
+	if err == nil || !strings.Contains(errb, "--accept-warnings") {
+		t.Fatalf("created a role with warnings: %v\n%s", err, errb)
+	}
+	if strings.Contains(roleNames(t), "ro ") {
+		t.Fatal("role created")
+	}
+}
+
+func TestRoleDesignReadOnlyFlags(t *testing.T) {
+	setup(t)
+	// read-only (from the words): the bare "read" id is not a known metadata read, so it is refused
+	out, _, err := runDesign(t, false, "", "read-only things")
+	if err != nil || !strings.Contains(out, "refused for a read-only request") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	_, errb, _ := runDesign(t, false, "", "--no-read-only", "read-only things")
+	if !strings.Contains(errb, "Read-only: no") {
+		t.Fatalf("flag ignored: %s", errb)
+	}
+	if _, _, err := runDesign(t, false, "", "--read-only", "--no-read-only", "x"); err == nil {
+		t.Fatal("both flags accepted")
 	}
 }

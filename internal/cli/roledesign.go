@@ -48,7 +48,7 @@ var designEditFn = func(text string) (string, error) {
 func roleDesignCmd() *cobra.Command {
 	var mods []string
 	var backend, modelName string
-	var allowFiles, createAll, showCtx bool
+	var allowFiles, createAll, showCtx, readOnly, noReadOnly, acceptWarn bool
 	c := &cobra.Command{
 		Use:   "design PROMPT...",
 		Short: "Ask an AI to design least-privilege roles from a plain-words request",
@@ -97,10 +97,19 @@ anthropic, openrouter, openai; codex only when named and confirmed).`,
 			if err != nil {
 				return err
 			}
-			req := app.DesignRequest{Prompt: strings.Join(args, " "), Modules: mods}
-			system, user, err := a.DesignPreview(cmd.Context(), req)
+			if readOnly && noReadOnly {
+				return errors.New("--read-only and --no-read-only exclude each other")
+			}
+			req := app.DesignRequest{Prompt: strings.Join(args, " "), Modules: mods, ReadOnly: readOnly, ReadOnlyExplicit: readOnly || noReadOnly}
+			d, err := a.PrepareDesign(cmd.Context(), req)
 			if err != nil {
 				return err
+			}
+			system, user := d.Preview()
+			if d.ReadOnly {
+				fmt.Fprintln(ew, "Read-only: yes. Write, admin and credential permissions are refused. (--no-read-only turns this off)")
+			} else {
+				fmt.Fprintln(ew, "Read-only: no. Write permissions are allowed, with warnings. (--read-only turns this on)")
 			}
 			fmt.Fprintf(ew, "Backend: %s. It only proposes; nothing is created without your choice.\n", be.Name())
 			if showCtx {
@@ -117,11 +126,10 @@ anthropic, openrouter, openai; codex only when named and confirmed).`,
 					return errors.New("not sent")
 				}
 			}
-			d, err := a.DesignRoles(cmd.Context(), be, req)
-			if err != nil {
+			if err := d.Ask(cmd.Context(), be); err != nil {
 				return err
 			}
-			return designLoop(cmd.Context(), d, in, w, ew, interactive, createAll)
+			return designLoop(cmd.Context(), d, in, w, ew, interactive, createAll, acceptWarn)
 		},
 	}
 	c.Flags().StringSliceVar(&mods, "module", nil, "design only for these modules (repeatable)")
@@ -129,7 +137,10 @@ anthropic, openrouter, openai; codex only when named and confirmed).`,
 	c.Flags().StringVar(&modelName, "model", "", "model name (openai and openrouter need one)")
 	c.Flags().BoolVar(&allowFiles, "allow-file-access", false, "without a terminal: accept that --backend codex can read your files")
 	c.Flags().BoolVar(&showCtx, "show-context", false, "print everything that is sent before sending it")
-	c.Flags().BoolVar(&createAll, "yes-to-create", false, "create every proposed role that passed the checks, without asking (the only way to create without a terminal)")
+	c.Flags().BoolVar(&createAll, "yes-to-create", false, "create every proposed role that passed the checks, without asking (the only way to create without a terminal); refuses roles with warnings unless --accept-warnings")
+	c.Flags().BoolVar(&acceptWarn, "accept-warnings", false, "with --yes-to-create: also create roles that have warnings (wildcards, data reads, Resource *)")
+	c.Flags().BoolVar(&readOnly, "read-only", false, "refuse write, admin and credential permissions (default: on when your words say read-only)")
+	c.Flags().BoolVar(&noReadOnly, "no-read-only", false, "allow write permissions, with warnings, even if your words say read-only")
 	return c
 }
 
@@ -137,7 +148,11 @@ func printDesign(w io.Writer, d *app.Design) {
 	if d.Notes != "" {
 		fmt.Fprintf(w, "%s\n\n", d.Notes)
 	}
-	for i, r := range d.Roles {
+	d.With(func(roles []*app.DesignRole) { printRoles(w, roles) })
+}
+
+func printRoles(w io.Writer, roles []*app.DesignRole) {
+	for i, r := range roles {
 		fmt.Fprintf(w, "[%d] %s  (module %s)\n", i+1, r.Name, r.Module)
 		if r.Description != "" {
 			fmt.Fprintf(w, "    %s\n", r.Description)
@@ -174,14 +189,14 @@ func indentBlock(s, p string) string {
 	return b.String()
 }
 
-func designLoop(ctx context.Context, d *app.Design, in *bufio.Reader, w, ew io.Writer, interactive, createAll bool) error {
+func designLoop(ctx context.Context, d *app.Design, in *bufio.Reader, w, ew io.Writer, interactive, createAll, acceptWarn bool) error {
 	printDesign(w, d)
 	if !interactive || createAll {
 		if !createAll {
 			fmt.Fprintln(ew, "No terminal: nothing was created. Re-run with --yes-to-create to create the roles that passed the checks.")
 			return nil
 		}
-		return designCreate(d, w, ew, -1)
+		return designCreate(d, w, ew, acceptWarn)
 	}
 	for i := range d.Roles {
 		for {
@@ -192,7 +207,15 @@ func designLoop(ctx context.Context, d *app.Design, in *bufio.Reader, w, ew io.W
 			fmt.Fprintf(ew, "[%d] %s: (c)reate, (e)dit, (s)kip, (q)uit? ", i+1, r.Name)
 			switch strings.ToLower(readLine(in)) {
 			case "c", "create":
-				if err := d.Create(i); err != nil {
+				err := d.Create(i, false)
+				if errors.Is(err, app.ErrNeedsAccept) {
+					fmt.Fprintf(ew, "%s has %d warning(s) (shown above). Type yes to create it anyway: ", r.Name, len(r.Warnings))
+					if !yes(readLine(in)) {
+						continue
+					}
+					err = d.Create(i, true)
+				}
+				if err != nil {
 					fmt.Fprintln(ew, "not created:", err)
 					continue
 				}
@@ -209,7 +232,7 @@ func designLoop(ctx context.Context, d *app.Design, in *bufio.Reader, w, ew io.W
 					continue
 				}
 				_ = d.SetSpec(i, name, desc, spec)
-				printDesign(w, &app.Design{Roles: d.Roles[i : i+1]})
+				d.With(func(roles []*app.DesignRole) { printRoles(w, roles[i:i+1]) })
 				continue
 			case "s", "skip":
 			case "q", "quit", "":
@@ -223,18 +246,23 @@ func designLoop(ctx context.Context, d *app.Design, in *bufio.Reader, w, ew io.W
 	return nil
 }
 
-func designCreate(d *app.Design, w, ew io.Writer, only int) error {
+func designCreate(d *app.Design, w, ew io.Writer, accept bool) error {
 	var failed int
-	for i, r := range d.Roles {
-		if only >= 0 && i != only {
-			continue
+	n := 0
+	d.With(func(roles []*app.DesignRole) { n = len(roles) })
+	for i := 0; i < n; i++ {
+		var name string
+		d.With(func(roles []*app.DesignRole) { name = roles[i].Name })
+		err := d.Create(i, accept)
+		if errors.Is(err, app.ErrNeedsAccept) {
+			err = fmt.Errorf("%w: re-run with --accept-warnings if you accept them", err)
 		}
-		if err := d.Create(i); err != nil {
-			fmt.Fprintf(ew, "not created: %s: %v\n", r.Name, err)
+		if err != nil {
+			fmt.Fprintf(ew, "not created: %s: %v\n", name, err)
 			failed++
 			continue
 		}
-		fmt.Fprintf(w, "created role %s\n", r.Name)
+		fmt.Fprintf(w, "created role %s\n", name)
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d role(s) not created", failed)
