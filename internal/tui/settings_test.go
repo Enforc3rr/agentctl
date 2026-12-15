@@ -274,10 +274,9 @@ func TestLaunchHappyPathWithRole(t *testing.T) {
 	typeText(t, m, "scout")
 	press(t, m, "tab", "right") // access: read
 	wantIn(t, m.View(), "look at files but not change")
-	press(t, m, "tab", "tab")
+	m.form.setFocus(lfWorkdir)
 	typeText(t, m, wd)
-	press(t, m, "tab", "tab", "tab", "tab") // provider, model, task, roles
-	typeText(t, m, "")
+	m.form.setFocus(lfRoles)
 	press(t, m, " ")
 	wantIn(t, m.View(), "[x] reader")
 	press(t, m, "ctrl+s")
@@ -305,7 +304,8 @@ func TestLaunchDeclinedBindStopsWithNextStep(t *testing.T) {
 	m := start(t, a)
 	press(t, m, "L", "tab")
 	typeText(t, m, "scout2")
-	press(t, m, "tab", "tab", "tab", "tab", "tab", "tab", "tab", " ")
+	m.form.setFocus(lfRoles)
+	press(t, m, " ")
 	press(t, m, "ctrl+s", "esc") // esc on the plan declines it
 	if m.form == nil || !strings.Contains(m.form.err, "agentctl bind scout2 reader") {
 		t.Fatalf("form %+v", m.form)
