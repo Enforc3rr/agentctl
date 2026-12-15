@@ -285,14 +285,16 @@ Imports: `internal/runtime`
   - const `CredDirName` - CredDirName is the folder (next to the token file) the files go to.
   - var `ErrRateLimited` - ErrRateLimited is the server's answer when an agent asks too often.
   - func `ValidateCreds` - ValidateCreds checks a payload before anything is written (T5 of plan 0029).
-  - func `SafeFileName` - SafeFileName reports whether name is a plain file name this package may write into the credentials…
+  - func `SafeFileName` - SafeFileName reports whether name is a file this package may write into the credentials folder.
   - func `FetchCreds` - FetchCreds asks the server named by AGENTCTL_CONTROL_URL for this agent's credentials (module "" me…
+  - func `PrepareDir` - PrepareDir makes sure dir is a private folder of ours.
   - func `WriteCreds` - WriteCreds writes the payload into dir (created 0700; files 0600, replaced atomically) and returns…
   - func `RemoveCreds` - RemoveCreds deletes what WriteCreds wrote into dir (the files in its manifest, credentials.env and…
   - type `SyncOpts` - SyncOpts drives SyncCreds.
   - var `ErrRevoked` - ErrRevoked is returned by SyncCreds when the server says the token is dead.
-  - func `RefreshAt` - RefreshAt returns when to fetch again: two thirds of the way from now to expiry, but never later th…
-  - func `SyncCreds` - SyncCreds is the remote supervisor loop: fetch, write, sleep until RefreshAt, repeat.
+  - const `MinRefreshWait` - MinRefreshWait is the least time between two full fetches of --watch, whatever the clocks say.
+  - func `RefreshAfter` - RefreshAfter is how long to wait before fetching again for credentials that live ttl more: two thir…
+  - func `SyncCreds` - SyncCreds is the remote supervisor loop: fetch, write, sleep, repeat.
   - func `AWSCredentialProcess` - AWSCredentialProcess renders the aws-credentials file of c as the JSON an AWS SDK expects from a `c…
 - `server.go`
   - const `MaxLine` - MaxLine is the longest request line the server accepts.
@@ -579,6 +581,8 @@ Imports: `internal/model`
   - method `(*Workspace).Load` - Load decrypts the state.
   - method `(*Workspace).Save` - Save encrypts the state to every recipient in the config.
   - method `(*Workspace).Update` - Update locks the workspace, loads the state, runs fn, and saves if fn succeeds.
+  - var `ErrBusy` - ErrBusy is returned by UpdateWithin when the workspace lock stays taken.
+  - method `(*Workspace).UpdateWithin` - UpdateWithin is Update that gives up with ErrBusy if the workspace lock is not free within wait, so…
 
 ### `github.com/Enforc3rr/agentctl/internal/app`
 
