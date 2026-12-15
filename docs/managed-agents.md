@@ -137,7 +137,7 @@ At start the key goes only into the supervisor's environment: `ANTHROPIC_API_KEY
 
 - The network listener: `agentctl config set control.listen :7443` and `agentctl serve` ([remote agents](remote-agents.md)). The supervisor in the container clocks in and chats over TLS through `host.docker.internal`. Without it `launch` and `agent start` stop with a hint before anything is created or issued.
 - A stored provider key for the kind: `agentctl provider set openai` (byok) or `anthropic` (claude-code) or `openai` (codex). **Your own login (`~/.claude`, `~/.codex`) is not mounted, so claude-code and codex in Docker always use a stored key**; without one the start fails and says so.
-- An image. byok defaults to `runtime.docker_image` (alpine; it only needs `sh` for `run_command`). claude-code and codex need `--image` with the CLI installed: build one from [examples/docker/claude-code](../examples/docker/claude-code) or [examples/docker/codex](../examples/docker/codex) (node slim, the CLI from npm, a non-root user; see [examples/docker/README.md](../examples/docker/README.md)). agentctl never builds or pulls these for you.
+- An image. byok defaults to `runtime.docker_image` (alpine; it only needs `sh` for `run_command`). claude-code and codex default to `agentctl/claude-code:local` and `agentctl/codex:local`, which `agentctl image build claude-code|codex` builds from Dockerfiles embedded in the binary (a node base image pinned by digest, the CLI pinned to a version, a non-root user; the same files are in [examples/docker](../examples/docker/README.md)). `launch` stops with that command when the image is missing, and the TUI offers to build it. `--image` uses any other image. agentctl never pulls or builds anything unless you ask (`image build`, or "build it now" in the TUI).
 
 **The agentctl binary in the container.** `agent start` picks it in this order and prints which one:
 
@@ -176,6 +176,33 @@ agentctl serve &                       # if it is not running
 agentctl chat helper -m "hello" --wait
 agentctl launch coder --kind claude-code --runtime docker --image my-claude:latest --access full --workdir ~/code/app
 ```
+
+## Codex in Docker with AWS read-only, from the TUI
+
+Goal: a Codex running in a container whose AWS calls are read-only, in one form.
+
+1. Set up AWS once: `S` (Settings), the AWS module (region, and the operator credentials agentctl uses to create IAM roles). Store an OpenAI key in Settings, Providers (a container cannot use your `~/.codex` login).
+2. Press `L`. Choose kind `codex`, runtime `docker`, type a name. In **roles**, move to `preset:aws-read-all` and press `space`.
+3. Submit. The form asks, only if they are missing:
+   - to enable the network listener: it proposes `control.listen = <docker bridge address>:7443`, reachable only by containers on this machine (on Docker Desktop that address does not exist on the host, so it proposes `:7443` and says to firewall it), and offers to restart the built-in serve;
+   - to build the `agentctl/codex:local` image ("build it now", with the build output shown as it runs);
+   - a warning that `ReadOnlyAccess` can read your data (S3 objects, DynamoDB items, logs), not only metadata, before anything is created. Pick `preset:aws-view-only` for metadata only.
+4. The launch creates the role `aws-read-all` (or reuses an identical one), shows the plan of the IAM changes and asks to apply them, creates the agent, binds the role and starts the container. Press `c` in its screen to chat.
+
+Inside the container, `AWS_SHARED_CREDENTIALS_FILE` is `/run/agentctl/aws-credentials` (the container path, not the host one) and `AWS_PROFILE` is the role's name. The credentials folder is mounted read-only as a directory and `agentctl refresh` (or `serve`'s refresh loop) replaces the files by atomic rename, so the new short-lived keys appear in the running container without a restart. The AWS CLI and SDKs in the image pick the file up with no configuration; the Codex image itself has no AWS CLI, so install one in your own image if the agent should call `aws`.
+
+The same from the CLI:
+
+```sh
+agentctl role presets                                   # what is shipped
+agentctl image build codex
+agentctl config set control.listen 172.17.0.1:7443      # the docker bridge address (docker network inspect bridge)
+agentctl launch coder --kind codex --runtime docker --preset aws-read-all --workdir ~/code/app
+```
+
+Presets: `aws-read-all` (ReadOnlyAccess), `aws-view-only` (ViewOnlyAccess), `gcp-viewer` (roles/viewer), `github-read-contents` (`--preset-param repositories=api,web`), `k8s-view` (`--preset-param namespace=default`). A preset needs its module configured; if the role name is already taken by a role with a different spec, the launch stops rather than overwrite it. `--preset` may be repeated and combined with `--role`.
+
+One thing to know about emulators: `modules.aws.endpoint` (LocalStack, moto) is passed to the agent as `AWS_ENDPOINT_URL` unchanged, so a container cannot reach an emulator that listens on the host's `127.0.0.1`. Real AWS is not affected.
 
 ## Security notes
 

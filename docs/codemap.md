@@ -34,6 +34,7 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `doctor` | `internal/cli/doctor.go` (doctorCmd) |
 | `expire` | `internal/cli/expire.go` (expireCmd) |
 | `heartbeat` | `internal/cli/serve.go` (heartbeatCmd) |
+| `image` | `internal/cli/presets.go` (imageCmd) |
 | `inbox` | `internal/cli/chat.go` (inboxCmd) |
 | `init` | `internal/cli/misc.go` (initCmd) |
 | `join` | `internal/cli/join.go` (joinCmd) |
@@ -59,6 +60,7 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `role delete` | `internal/cli/roles.go` (roleDeleteCmd) |
 | `role design` | `internal/cli/roledesign.go` (roleDesignCmd) |
 | `role list` | `internal/cli/roles.go` (roleListCmd) |
+| `role presets` | `internal/cli/presets.go` (rolePresetsCmd) |
 | `role remove` | `internal/cli/roles.go` (roleRemoveCmd) |
 | `role show` | `internal/cli/roles.go` (roleShowCmd) |
 | `role update` | `internal/cli/roles.go` (roleUpdateCmd) |
@@ -528,6 +530,85 @@ Imports: `internal/control`, `internal/model`, `internal/module`
   - method `(*Supervisor).Run` - Run serves the agent until ctx ends (nil) or the token is rejected.
   - func `FormatReply` - FormatReply makes a driver's reply fit the chat: cleaned, never empty, cut at Limit bytes.
 
+### `github.com/Enforc3rr/agentctl/internal/images`
+
+Package images holds the Dockerfiles of the agent images agentctl can build (`agentctl image build`).
+
+- `images.go`
+  - func `Kinds` - Kinds are the agent kinds that have an image.
+  - func `Tag` - Tag is the local image tag for a kind, or "" when the kind has no image.
+  - func `Dockerfile` - Dockerfile returns the Dockerfile text for a kind.
+
+### `github.com/Enforc3rr/agentctl/internal/runtime`
+
+Package runtime starts and stops agents in their sandbox: a Docker container, a local process, or nothing at all ("none").
+
+Imports: `internal/model`
+
+- `agentbin.go`
+  - const `SourceOverride` - Where the agentctl binary for a container came from.
+  - const `SourceExecutable` - Where the agentctl binary for a container came from.
+  - const `SourceDownload` - Where the agentctl binary for a container came from.
+  - type `Fetcher` - Fetcher gets a Linux agentctl release binary for a version and CPU architecture and returns the pat…
+  - type `BinarySelector` - BinarySelector picks the Linux agentctl binary a managed agent's container runs as its supervisor.
+  - method `(BinarySelector).Select` - Select returns the binary path and its source for a container of arch (amd64 or arm64).
+  - func `CheckLinuxBinary` - CheckLinuxBinary refuses a file that is not a Linux ELF executable for arch.
+  - const `ReleaseBase` - ReleaseBase is where GitHubFetcher reads releases from.
+  - type `GitHubFetcher` - GitHubFetcher downloads a release archive, checks it against the release's checksums.txt (as instal…
+  - method `(GitHubFetcher).Fetch` - Fetch implements Fetcher.
+- `envfmt.go`
+  - func `ValidEnvKey` - ValidEnvKey reports whether k is a portable environment variable name.
+  - func `SortedKeys` - SortedKeys returns the map's keys in order.
+  - func `DotenvLine` - DotenvLine renders KEY=VALUE for a .env file.
+- `runtime.go`
+  - const `ContainerCredDir` - ContainerCredDir is where the credentials folder is mounted in containers.
+  - const `CredDirVar` - CredDirVar is the placeholder modules use in env values for file paths.
+  - type `Spec` - Spec is what Start needs.
+  - const `ContainerBinary` - Container paths for managed agents in docker.
+  - const `ContainerWorkdir` - Container paths for managed agents in docker.
+  - const `StopTimeout` - StopTimeout is how long `docker stop` waits for the supervisor to finish (its SIGTERM handling) bef…
+  - func `ContainerAgentDir` - ContainerAgentDir is where a managed agent's folder is mounted.
+  - type `ManagedMounts` - ManagedMounts describes what a managed agent's container may see: its own folder (read-write), the…
+  - type `Runtime` - Runtime is a sandbox backend.
+  - func `Get` - Get returns the runtime by name.
+  - func `DockerBin` - DockerBin is the docker CLI ($AGENTCTL_DOCKER or "docker").
+  - func `ExpandEnv` - ExpandEnv replaces CredDirVar with dir in every value.
+  - func `EnvList` - EnvList turns a map into sorted KEY=VALUE pairs.
+  - type `Local` - Local runs the agent as a detached local process.
+  - method `(Local).Name`
+  - method `(Local).Available`
+  - method `(Local).CredDir`
+  - method `(Local).Start`
+  - method `(Local).Stop`
+  - method `(Local).Status`
+  - method `(Local).Logs`
+  - type `Docker` - Docker runs the agent in a container, using the docker CLI.
+  - method `(Docker).Name`
+  - method `(Docker).CredDir`
+  - method `(Docker).Available`
+  - method `(Docker).Start`
+  - method `(Docker).Stop`
+  - method `(Docker).ImageArch` - ImageArch is the CPU architecture (amd64, arm64) of an image, falling back to the daemon's when the…
+  - method `(Docker).Status`
+  - method `(Docker).Logs`
+  - type `None` - None is for agents agentctl does not run (they run elsewhere and only fetch credentials with `agent…
+  - method `(None).Name`
+  - method `(None).Available`
+  - method `(None).CredDir`
+  - method `(None).Start`
+  - method `(None).Stop`
+  - method `(None).Status`
+  - method `(None).Logs`
+  - type `Remote` - Remote is an agent on another machine that enrols with `agentctl agent enroll` and clocks in over t…
+  - method `(Remote).Name`
+  - method `(Remote).Available`
+  - method `(Remote).CredDir`
+  - method `(Remote).Start`
+  - method `(Remote).Stop`
+  - method `(Remote).Status`
+  - method `(Remote).Logs`
+  - func `AgentBaseEnv` - AgentBaseEnv filters the operator's environment (KEY=VALUE pairs) down to an allowlist, so agents n…
+
 ### `github.com/Enforc3rr/agentctl/internal/workspace`
 
 Package workspace finds, loads and saves an agentctl workspace: a folder with agentctl.yaml (plain config, safe to commit), state.age (the encrypted state) and .agentctl/ (local files and lock files).
@@ -589,7 +670,7 @@ Imports: `internal/model`
 
 Package app holds the operations shared by the CLI and the TUI.
 
-Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/module`, `internal/runtime`, `internal/workspace`
+Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/runtime`, `internal/workspace`
 
 - `agentlogs.go`
   - method `(*App).AgentLogs` - AgentLogs returns the tail (at most max bytes) of the agent's output.
@@ -720,6 +801,11 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - method `(*Design).Create` - Create stores role i after checking it once more, exactly as it will be stored.
   - method `(*DesignRole).SpecYAML` - SpecYAML renders a role's editable document (name, description, spec).
   - func `ParseSpecYAML` - ParseSpecYAML reads what SpecYAML wrote after an edit.
+- `dockerlistener.go`
+  - const `DefaultDockerPort` - DefaultDockerPort is the port the launch form proposes for the listener.
+  - type `DockerListenerPlan` - DockerListenerPlan is what "enable the listener for Docker" would set.
+  - method `(*App).PlanDockerListener` - PlanDockerListener picks control.listen for Docker agents: the docker bridge gateway on port 7443 (…
+  - method `(*App).EnableDockerListener` - EnableDockerListener applies PlanDockerListener when control.listen is empty and returns the plan.
 - `doctor.go`
   - const `DocOK` - Doctor statuses.
   - const `DocWarn` - Doctor statuses.
@@ -738,6 +824,13 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - method `(*App).RevokeAgent` - RevokeAgent removes an agent's control token, old tokens and join token, whatever its runtime, and…
   - method `(*App).JoinCheck` - JoinCheck is the check inside the join transaction: the agent must still exist and be remote.
   - method `(*App).RecordJoin` - RecordJoin writes the agent.join audit entry: where the join came from and whether it replaced an e…
+- `images.go`
+  - var `ErrImageNotBuilt` - ErrImageNotBuilt is wrapped by the error for a default agent image that has not been built yet; the…
+  - type `ImageNotBuilt` - ImageNotBuilt is the typed form of that error.
+  - method `(*ImageNotBuilt).Error`
+  - method `(*ImageNotBuilt).Unwrap`
+  - method `(*App).ImageExists` - ImageExists reports whether the local docker daemon has the image.
+  - method `(*App).BuildImage` - BuildImage builds the embedded Dockerfile for kind (claude-code or codex) as images.Tag(kind), call…
 - `interrupt.go`
   - func `SetInterruptHold` - SetInterruptHold turns the hold on or off.
   - func `Interrupted` - Interrupted reports whether an interrupt arrived during a guarded operation.
@@ -750,7 +843,7 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - method `(*App).Launch` - Launch validates everything that can be checked, then creates the agent, binds each role and starts…
   - func `LaunchBindNext` - LaunchBindNext is the hint after a failed bind: the commands to finish by hand.
 - `managed_docker.go`
-  - method `(*App).ManagedImage` - ManagedImage is the image a managed agent of kind uses in docker: the one given, else (byok only) t…
+  - method `(*App).ManagedImage` - ManagedImage is the image a managed agent of kind uses in docker: the one given, else the workspace…
   - method `(*App).PreflightManaged` - PreflightManaged checks, before anything is created or issued, that a managed agent could start: fo…
   - method `(*App).BinaryInfo` - BinaryInfo describes where a docker managed agent's agentctl would come from, for `doctor`, without…
   - method `(*App).StaleSecrets` - StaleSecrets lists agents whose secret folder is left over: the agent is not running (a crash or re…
@@ -774,6 +867,15 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
   - method `(*App).CheckNewPermissions` - CheckNewPermissions is CheckPermissions for an updated spec: ids already in old are not checked aga…
   - method `(UnknownPermission).Describe` - Describe formats an unknown permission for an error message.
   - method `(*App).CheckAddedPermissions` - CheckAddedPermissions checks the ids that adding them to a role would add against the module's cata…
+- `presets.go`
+  - type `Preset` - Preset is a named role spec for one module, shipped in code, so "AWS: read everything" is one choic…
+  - func `Presets` - Presets lists the shipped presets in a stable order.
+  - func `PresetByID` - PresetByID finds a preset.
+  - method `(Preset).RoleName` - RoleName is the name of the role the preset creates for param.
+  - method `(Preset).Resolve` - Resolve applies the default and checks the parameter.
+  - method `(*App).PresetReady` - PresetReady says whether the preset's module has any configuration.
+  - method `(*App).EnsurePreset` - EnsurePreset creates the role for a preset, or reuses an existing role with the same name, module a…
+  - method `(Preset).Spec` - Spec is the role spec the preset creates for param (after Resolve).
 - `providers.go`
   - type `ProviderKeyStatus` - ProviderKeyStatus says whether a provider's API key is stored.
   - method `(*App).ProviderKeys` - ProviderKeys lists every provider with whether its key is set and when it was last set or rotated (…
@@ -853,7 +955,7 @@ Imports: `internal/agentrun`, `internal/control`, `internal/model`, `internal/mo
 
 Package cli wires the agentctl commands with cobra.
 
-Imports: `internal/agentrun`, `internal/app`, `internal/control`, `internal/model`, `internal/module`, `internal/runtime`, `internal/workspace`
+Imports: `internal/agentrun`, `internal/app`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/runtime`, `internal/workspace`
 
 - `exit.go`
   - type `ExitError` - ExitError makes the process exit with Code.
@@ -975,7 +1077,7 @@ Imports: `internal/modules/aws`, `internal/modules/gcp`, `internal/modules/githu
 
 Package tui is the interactive terminal UI for agentctl, built on Bubble Tea.
 
-Imports: `internal/agentrun`, `internal/app`, `internal/control`, `internal/model`, `internal/module`, `internal/workspace`
+Imports: `internal/agentrun`, `internal/app`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/workspace`
 
 - `anim.go`
   - method `(*Model).SetAnimations` - SetAnimations turns animations on or off (tests, options).

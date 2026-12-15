@@ -837,6 +837,28 @@ s10_listener() {
 }
 
 # ---------- 11. managed agent (byok) in Docker, chat over the TLS listener ----------
+# docker_hostnet makes `docker run` use host networking when
+# AGENTCTL_E2E_HOSTNET=1 (and host.docker.internal point at the host), by
+# exporting AGENTCTL_DOCKER as a wrapper script. Call it inside a section.
+docker_hostnet() {
+	[ "${AGENTCTL_E2E_HOSTNET:-}" = 1 ] || return 0
+	cat >"$WORK/docker-hostnet" <<'WRAP'
+#!/bin/sh
+if [ "$1" = run ]; then
+	shift; a=""
+	while [ $# -gt 0 ]; do
+		if [ "$1" = --add-host ]; then shift; shift; continue; fi
+		a="$a '$1'"; shift
+	done
+	eval "set -- $a"
+	exec docker run --network host --add-host host.docker.internal:127.0.0.1 "$@"
+fi
+exec docker "$@"
+WRAP
+	chmod 755 "$WORK/docker-hostnet"
+	export AGENTCTL_DOCKER="$WORK/docker-hostnet"
+}
+
 # The fake provider runs inside the container: the image's entrypoint starts
 # test/fakellm on 127.0.0.1, which the byok base-URL rule allows (http only to
 # loopback), so no TLS or test CA is needed and the rule is not weakened. Only
@@ -857,24 +879,7 @@ s11_managed_docker() {
 	printf 'FROM alpine:3\nCOPY fakellm entry.sh /\nENTRYPOINT ["/entry.sh"]\n' >"$dir/Dockerfile"
 	img="agentctl-e2e-byok:$$"
 	docker build -q -t "$img" "$dir" >/dev/null || fail "building the test image"
-	if [ "${AGENTCTL_E2E_HOSTNET:-}" = 1 ]; then
-		# Wrapper: host networking, and host.docker.internal pointing at the host.
-		cat >"$WORK/docker-hostnet" <<'WRAP'
-#!/bin/sh
-if [ "$1" = run ]; then
-	shift; a=""
-	while [ $# -gt 0 ]; do
-		if [ "$1" = --add-host ]; then shift; shift; continue; fi
-		a="$a '$1'"; shift
-	done
-	eval "set -- $a"
-	exec docker run --network host --add-host host.docker.internal:127.0.0.1 "$@"
-fi
-exec docker "$@"
-WRAP
-		chmod 755 "$WORK/docker-hostnet"
-		export AGENTCTL_DOCKER="$WORK/docker-hostnet"
-	fi
+	docker_hostnet
 	ac config set control.listen ":$port" >/dev/null
 	printf %s "$key" | ac provider set openai >/dev/null
 	( cd "$WS" && exec "$BIN" serve ) >"$LOGS/serve-dk.log" 2>&1 &
@@ -887,7 +892,7 @@ WRAP
 	has "$LAST_OUT" "control.listen" "the error names control.listen"
 	ac config set control.listen ":$port" >/dev/null
 	must_fail "claude-code in docker without an image" launch e2e-dk0 --kind claude-code --runtime docker
-	has "$LAST_OUT" "examples/docker/claude-code" "the error points at the example Dockerfile"
+	has "$LAST_OUT" "agentctl image build claude-code" "the error points at agentctl image build"
 	ac launch e2e-dk --kind byok --provider openai --model fake --base-url http://127.0.0.1:18080 \
 		--runtime docker --image "$img" --agentctl-binary "$WORK/agentctl-linux-$arch" --yes >/dev/null
 	cid=$(docker ps -q --filter label=agentctl.name=e2e-dk)
@@ -938,6 +943,98 @@ WRAP
 	docker rmi -f "$img" >/dev/null 2>&1 || true
 }
 
+# ---------- 12. codex in docker with AWS read-only from a preset ----------
+# The user story: `agentctl launch NAME --kind codex --runtime docker --preset
+# aws-read-all`. A fake `codex` (a script in a small image; real OpenAI is never
+# called) answers each turn with what it can see: it reads the credentials file
+# named by AWS_SHARED_CREDENTIALS_FILE and calls STS GetCallerIdentity on moto
+# with the access key from that file, so the reply proves the per-agent identity
+# (not the operator's "test" key) is the one the container uses.
+# moto does not enforce IAM policies, so "read-only" is checked as "ReadOnlyAccess
+# is attached to the agent's role", not as a denied write.
+s12_codex_aws_preset() {
+	if [ "$DOCKER" != 1 ] || [ "$AWS" != 1 ]; then echo "    SKIP: needs docker and the AWS emulator"; return 0; fi
+	local port spid cid arch img dir out agid before after
+	port=$(freeport)
+	arch=$(docker version --format '{{.Server.Arch}}')
+	dir="$WORK/cx-image"
+	mkdir -p "$dir"
+	CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$WORK/agentctl-linux-$arch" ./cmd/agentctl
+	cat >"$dir/codex" <<'FAKE'
+#!/bin/sh
+# Fake codex: `codex exec ... --output-last-message FILE -` (prompt on stdin).
+out=""; while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out=$2; shift; done
+cat >/dev/null
+f=${AWS_SHARED_CREDENTIALS_FILE:-}
+akid=$(sed -n 's/^aws_access_key_id *= *//p' "$f" 2>/dev/null | head -1)
+who=$(wget -q -O- --header "Authorization: AWS4-HMAC-SHA256 Credential=$akid/20260101/us-east-1/sts/aws4_request, SignedHeaders=host, Signature=x" \
+	--post-data "Action=GetCallerIdentity&Version=2011-06-15" "${AWS_ENDPOINT_URL:-http://127.0.0.1:1}/" 2>&1 | sed -n 's/.*<Arn>\(.*\)<\/Arn>.*/\1/p')
+echo "credfile=$f profile=${AWS_PROFILE:-} akid=${akid%"${akid#????}"}... arn=$who" >"$out"
+FAKE
+	chmod 755 "$dir/codex"
+	printf 'FROM alpine:3\nCOPY codex /usr/local/bin/codex\n' >"$dir/Dockerfile"
+	img="agentctl-e2e-codex:$$"
+	docker build -q -t "$img" "$dir" >/dev/null || fail "building the fake codex image"
+	docker_hostnet
+	ac config set control.listen ":$port" >/dev/null
+	printf %s sk-e2e-not-a-real-key | ac provider set openai >/dev/null
+	( cd "$WS" && exec "$BIN" serve ) >"$LOGS/serve-cx.log" 2>&1 &
+	spid=$!
+	trap 'kill "$spid" 2>/dev/null; docker rm -f "$(docker ps -aq --filter label=agentctl.name=e2e-cx)" >/dev/null 2>&1; docker rmi -f "$img" >/dev/null 2>&1' EXIT
+	waitport "$port" || { cat "$LOGS/serve-cx.log"; fail "serve did not listen on $port"; }
+
+	out=$(ac role presets)
+	has "$out" "aws-read-all" "role presets lists aws-read-all"
+	has "$out" "can read your data" "the ReadOnlyAccess warning is printed"
+	must_fail "unknown preset" launch e2e-cx0 --kind codex --runtime docker --image "$img" --preset nope
+	[ -z "$(ac agents --json | python3 -c 'import json,sys;print("".join(a["name"] for a in json.load(sys.stdin) if a["name"]=="e2e-cx0"))')" ] || fail "a failed launch created an agent"
+	out=$(ac launch e2e-cx --kind codex --runtime docker --image "$img" --preset aws-read-all \
+		--agentctl-binary "$WORK/agentctl-linux-$arch" --yes 2>&1) || { echo "$out" >&2; fail "launch with the preset"; }
+	has "$out" "Created role aws-read-all from preset aws-read-all" "the preset created its role"
+	has "$out" "can read your data" "launch warned about ReadOnlyAccess"
+	jcheck "$(ac role list --json)" 'any(r["name"]=="aws-read-all" and "e2e-cx" in r["agents"] for r in d)' "the preset role is bound to the agent"
+	[ "$(aws_role_exists agentctl-e2e-cx--aws-read-all)" = yes ] || fail "the IAM role was not created in the emulator"
+	has "$(curl -s "$AWS_URL/" -H 'Authorization: AWS4-HMAC-SHA256 Credential=test/20260101/us-east-1/iam/aws4_request, SignedHeaders=host, Signature=x' --data 'Action=ListAttachedRolePolicies&Version=2010-05-08&RoleName=agentctl-e2e-cx--aws-read-all')" "policy/ReadOnlyAccess" "ReadOnlyAccess is attached to the agent's IAM role"
+	# Launching again reuses the role instead of failing.
+	ac agent stop e2e-cx >/dev/null
+	ac agent delete e2e-cx --delete-resources -y >/dev/null
+	out=$(ac launch e2e-cx --kind codex --runtime docker --image "$img" --preset aws-read-all \
+		--agentctl-binary "$WORK/agentctl-linux-$arch" --yes 2>&1) || { echo "$out" >&2; fail "second launch"; }
+	has "$out" "Using the existing role aws-read-all" "an identical role is reused"
+
+	cid=$(docker ps -q --filter label=agentctl.name=e2e-cx)
+	[ -n "$cid" ] || fail "e2e-cx container not running"
+	# The path in the container is the container path, never the host path.
+	has "$(docker exec "$cid" printenv AWS_SHARED_CREDENTIALS_FILE)" "/run/agentctl/aws-credentials" "AWS_SHARED_CREDENTIALS_FILE is the container path"
+	hasnt "$(docker exec "$cid" env)" "$WS" "no host path in the container env"
+	before=$(docker exec "$cid" cat /run/agentctl/aws-credentials)
+	has "$before" "aws_access_key_id" "the credentials file is mounted in the container"
+	hasnt "$before" "aws_access_key_id = test" "the file holds the agent's key, not the operator's"
+	if ! docker exec "$cid" sh -c "nc -z -w 3 host.docker.internal $port" >/dev/null 2>&1; then
+		echo "    SKIP: the container cannot reach the host (set AGENTCTL_E2E_HOSTNET=1 here; CI reaches it): chat and identity checks skipped"
+	else
+		out=$(ac chat e2e-cx -m "who are you" --wait 60s 2>&1) || { echo "$out" >&2; docker logs "$cid" >&2; fail "chat with the codex agent"; }
+		has "$out" "credfile=/run/agentctl/aws-credentials" "the fake codex read the container path"
+		has "$out" "arn:aws:sts::" "STS answered for the agent's credentials"
+		has "$out" "assumed-role/agentctl-e2e-cx--aws-read-all/" "the identity is the agent's own IAM role session"
+		hasnt "$out" "user/" "it is not the operator's identity"
+		# A refresh on the host is visible in the running container.
+		ac refresh >/dev/null
+		after=$(docker exec "$cid" cat /run/agentctl/aws-credentials)
+		[ "$before" != "$after" ] || fail "the refreshed credentials did not reach the container"
+		ok "a host refresh is visible in the container"
+		out=$(ac chat e2e-cx -m "again" --wait 60s 2>&1) || fail "chat after refresh"
+		has "$out" "assumed-role/agentctl-e2e-cx--aws-read-all/" "still the agent's identity after refresh"
+	fi
+	ac agent stop e2e-cx >/dev/null
+	[ -z "$(docker ps -aq --filter label=agentctl.name=e2e-cx)" ] || fail "container left behind after stop"
+	ac agent delete e2e-cx --delete-resources -y >/dev/null
+	[ "$(aws_role_exists agentctl-e2e-cx--aws-read-all)" = no ] || fail "the IAM role was left in the emulator"
+	kill "$spid" 2>/dev/null || true
+	trap - EXIT
+	docker rmi -f "$img" >/dev/null 2>&1 || true
+}
+
 section "1. workspace and team" s1_team
 section "2. module config" s2_config
 section "3. agents" s3_agents
@@ -949,6 +1046,7 @@ section "8. non-interactive safety" s8_safety
 section "9. TUI" s9_tui
 section "10. network listener (docker agent over TLS)" s10_listener
 section "11. managed agent in docker (byok chat over TLS)" s11_managed_docker
+section "12. codex in docker with an AWS preset" s12_codex_aws_preset
 
 echo
 echo "== summary"

@@ -33,6 +33,8 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
   - [`agentctl doctor`](agentctl_doctor.md) Check your identity, workspace, modules and runtimes
   - [`agentctl expire`](agentctl_expire.md) Remove bindings whose time is up and delete their cloud resources
   - [`agentctl heartbeat`](agentctl_heartbeat.md) Clock in from inside an agent (needs agentctl serve running)
+  - [`agentctl image`](agentctl_image.md) Docker images for managed agents
+    - [`agentctl image build`](agentctl_image_build.md) Build the local Docker image for claude-code or codex agents
   - [`agentctl inbox`](agentctl_inbox.md) From inside an agent: print new messages from the operator
   - [`agentctl init`](agentctl_init.md) Create a workspace (agentctl.yaml + encrypted state.age)
   - [`agentctl join`](agentctl_join.md) Join this machine to an operator's agentctl serve as a remote agent
@@ -58,6 +60,7 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
     - [`agentctl role delete`](agentctl_role_delete.md) Delete a role that no agent is bound to
     - [`agentctl role design`](agentctl_role_design.md) Ask an AI to design least-privilege roles from a plain-words request
     - [`agentctl role list`](agentctl_role_list.md) List roles
+    - [`agentctl role presets`](agentctl_role_presets.md) List the ready-made permission presets for `launch --preset`
     - [`agentctl role remove`](agentctl_role_remove.md) Remove permissions from a role (then run `agentctl sync`)
     - [`agentctl role show`](agentctl_role_show.md) Show a role's spec and the agents bound to it
     - [`agentctl role update`](agentctl_role_update.md) Replace a role's spec (then run `agentctl sync` to apply it to bound agents)

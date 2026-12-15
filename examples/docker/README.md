@@ -8,7 +8,7 @@
 | `claude-code` | [claude-code/Dockerfile](claude-code/Dockerfile): node slim plus `npm i -g @anthropic-ai/claude-code`, non-root user |
 | `codex` | [codex/Dockerfile](codex/Dockerfile): node slim plus `npm i -g @openai/codex`, non-root user |
 
-These are examples, not published images. CI does not build them. Build and use one:
+These Dockerfiles are embedded in agentctl: `agentctl image build codex` (or `claude-code`) builds the same file as `agentctl/codex:local`, which `launch --runtime docker` uses by default, and the launch form in the TUI offers to build it when it is missing. The base image is pinned by digest and the CLI by version; a test keeps these copies identical to the embedded ones. They are not published images and CI does not build them. Build by hand if you want to change them:
 
 ```sh
 docker build -t my-claude examples/docker/claude-code

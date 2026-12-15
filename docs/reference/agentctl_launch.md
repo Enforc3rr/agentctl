@@ -19,24 +19,27 @@ agentctl launch NAME --kind claude-code|codex|byok [flags]
   agentctl launch helper --kind byok --provider openai --model gpt-4.1
   agentctl launch helper --kind byok --provider openai --model gpt-4.1 --runtime docker   # in a container (needs control.listen)
   agentctl launch coder --kind codex --runtime docker --image my-codex:latest
+  agentctl image build codex && agentctl launch coder --kind codex --runtime docker --preset aws-read-all   # AWS read-only in a container
 ```
 
 ## Flags
 
 ```
-      --access string            the agent's own tool access: read, edit (default) or full
-      --agentctl-binary string   Linux agentctl binary to run in the container (default: this binary on Linux, else the matching release; config runtime.agentctl_binary)
-      --arg stringArray          extra argument for the claude/codex command line (repeatable)
-      --base-url string          API address for byok agents (compatible endpoints; https, or http to localhost)
-      --container-user string    UID[:GID] the container runs as (docker; default: you, or a non-root user if you are root)
-      --image string             container image for --runtime docker (byok: default is runtime.docker_image; claude-code and codex need one with the CLI, see examples/docker)
-      --kind string              claude-code, codex or byok (required)
-      --model string             model name (optional for claude-code, codex and byok anthropic; required for byok openai and openrouter)
-      --provider string          LLM provider for byok agents: anthropic, openai, openrouter
-      --role stringArray         role to bind (repeatable)
-      --runtime string           local, or docker (the agent runs in a container; needs control.listen, see docs/managed-agents.md) (default "local")
-      --task string              first instruction, run once when the agent first starts
-      --workdir string           folder the agent works in (default: a private folder in the agent's state)
+      --access string                  the agent's own tool access: read, edit (default) or full
+      --agentctl-binary string         Linux agentctl binary to run in the container (default: this binary on Linux, else the matching release; config runtime.agentctl_binary)
+      --arg stringArray                extra argument for the claude/codex command line (repeatable)
+      --base-url string                API address for byok agents (compatible endpoints; https, or http to localhost)
+      --container-user string          UID[:GID] the container runs as (docker; default: you, or a non-root user if you are root)
+      --image agentctl image build     container image for --runtime docker (byok: default is runtime.docker_image; claude-code and codex: agentctl/<kind>:local, see agentctl image build)
+      --kind string                    claude-code, codex or byok (required)
+      --model string                   model name (optional for claude-code, codex and byok anthropic; required for byok openai and openrouter)
+      --preset agentctl role presets   permission preset to create (or reuse) and bind, e.g. aws-read-all (repeatable; list with agentctl role presets)
+      --preset-param stringArray       parameter for a preset, key=value: repositories=api,web (github) or namespace=default (kubernetes)
+      --provider string                LLM provider for byok agents: anthropic, openai, openrouter
+      --role stringArray               role to bind (repeatable)
+      --runtime string                 local, or docker (the agent runs in a container; needs control.listen, see docs/managed-agents.md) (default "local")
+      --task string                    first instruction, run once when the agent first starts
+      --workdir string                 folder the agent works in (default: a private folder in the agent's state)
 ```
 
 ## Global flags

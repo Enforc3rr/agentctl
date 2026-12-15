@@ -18,13 +18,13 @@
 
 ## Items
 
-- [ ] 1. This plan and the index row.
-- [ ] 2. Presets in `internal/app` with tests; `launch --preset`, `role presets`.
-- [ ] 3. Embedded Dockerfiles, `agentctl image build`, default image tags.
-- [ ] 4. Docker listener helper.
-- [ ] 5. TUI launch form: presets, image, build-now, enable listener.
-- [ ] 6. e2e section: fake codex in docker with moto AWS.
-- [ ] 7. Docs: managed-agents walkthrough, tui.md, examples/docker/README.md, generated reference, codemap.
+- [x] 1. This plan and the index row.
+- [x] 2. Presets in `internal/app` with tests; `launch --preset`, `role presets`.
+- [x] 3. Embedded Dockerfiles, `agentctl image build`, default image tags.
+- [x] 4. Docker listener helper.
+- [x] 5. TUI launch form: presets, image, build-now, enable listener.
+- [x] 6. e2e section: fake codex in docker with moto AWS.
+- [x] 7. Docs: managed-agents walkthrough, tui.md, examples/docker/README.md, generated reference, codemap.
 
 ## Out of scope
 
@@ -32,11 +32,16 @@ Credentials for agents on other machines (PR #29; `internal/control` delivery is
 
 ## Review and fixes
 
-(none yet)
+- The first e2e run showed `agent delete` refusing an agent that still has IAM resources; the script now deletes with `--delete-resources` before relaunching, which also proves the preset role is reused afterwards.
+- Existing tests expected claude-code/codex in docker to need `--image`; they now default to the local tag and the error moved to "not built".
+- Finding, not fixed: `modules.aws.endpoint` (an emulator on the host's 127.0.0.1) reaches the container unchanged as `AWS_ENDPOINT_URL`, so a bridge-network container cannot use it. Real AWS is unaffected. The e2e runs that part with `AGENTCTL_E2E_HOSTNET=1` and skips it otherwise. Documented in managed-agents.md.
 
 ## Verification
 
-(filled in at the end)
+- Unit tests: presets (create, reuse, conflicting role, unconfigured module, parameters, nothing created on error), the docker listener plan, embedded Dockerfiles equal the examples and are pinned, TUI launch (preset module missing, missing parameter, warning then role created and bind error path, listener offer, build now, failed build).
+- e2e section 12 against moto and a fake codex image, with and without `AGENTCTL_E2E_HOSTNET=1`: launch with `--preset aws-read-all`; the IAM role has ReadOnlyAccess attached; inside the container `AWS_SHARED_CREDENTIALS_FILE=/run/agentctl/aws-credentials`; the fake codex called STS GetCallerIdentity on moto with the key from that file and got the agent's assumed-role ARN, not the operator; a host `agentctl refresh` changed the file in the running container; second launch reuses the role. On the plain bridge only the path and file checks run (the container cannot reach moto on the host's loopback).
+- `agentctl image build codex` really built (pinned digest, codex-cli 0.177.4, runs as `node`). claude-code image: same Dockerfile shape, built in the second smoke below.
+- Not verified: real Codex or Claude CLIs, real AWS (moto does not enforce IAM, so read-only is checked as "policy attached", not as a denied write), Docker Desktop (bridge fallback is unit-tested only), GCP/GitHub/Kubernetes presets (spec shape only).
 
 ## Follow-ups
 
