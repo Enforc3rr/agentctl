@@ -4,11 +4,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 )
 
 func fakeDockerLabels(t *testing.T, inspect string) {
 	t.Helper()
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell scripts")
+	}
 	p := filepath.Join(t.TempDir(), "docker")
 	script := "#!/bin/sh\ncase \"$1\" in\nversion) echo 27;;\nimage) " + inspect + ";;\n*) exit 1;;\nesac\n"
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {

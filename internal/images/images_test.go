@@ -18,6 +18,7 @@ func TestExamplesMatchEmbedded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		ex = bytes.ReplaceAll(ex, []byte("\r\n"), []byte("\n")) // a Windows checkout may use CRLF
 		if !bytes.Equal(emb, ex) {
 			t.Errorf("examples/docker/%s/Dockerfile differs from internal/images/%s/Dockerfile", k, k)
 		}
@@ -41,5 +42,12 @@ func TestPinned(t *testing.T) {
 	}
 	if Tag("codex") != "agentctl/codex:local" || Tag("byok") != "" {
 		t.Error("tags")
+	}
+}
+
+func TestCRLFIsNormalised(t *testing.T) {
+	b, _ := Dockerfile("codex")
+	if bytes.Contains(b, []byte("\r")) {
+		t.Fatal("Dockerfile() must return LF only")
 	}
 }

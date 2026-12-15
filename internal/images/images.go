@@ -4,6 +4,7 @@
 package images
 
 import (
+	"bytes"
 	"embed"
 	"fmt"
 	"sort"
@@ -34,5 +35,11 @@ func Dockerfile(kind string) ([]byte, error) {
 	if Tag(kind) == "" {
 		return nil, fmt.Errorf("no image for kind %q (have %v)", kind, Kinds())
 	}
-	return files.ReadFile(kind + "/Dockerfile")
+	b, err := files.ReadFile(kind + "/Dockerfile")
+	if err != nil {
+		return nil, err
+	}
+	// A Windows checkout can turn LF into CRLF (see .gitattributes). Docker
+	// and the label hash must not depend on that.
+	return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n")), nil
 }

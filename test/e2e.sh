@@ -954,12 +954,25 @@ s11_managed_docker() {
 # is attached to the agent's role", not as a denied write.
 s12_codex_aws_preset() {
 	if [ "$DOCKER" != 1 ] || [ "$AWS" != 1 ]; then echo "    SKIP: needs docker and the AWS emulator"; return 0; fi
-	local port spid cid arch img dir out agid before after
+	local port spid cid arch img dir out agid before after moto motoip orig_aws=$AWS_URL
 	port=$(freeport)
 	arch=$(docker version --format '{{.Server.Arch}}')
 	dir="$WORK/cx-image"
 	mkdir -p "$dir"
 	CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$WORK/agentctl-linux-$arch" ./cmd/agentctl
+	# The agent's own moto. The host reaches it on a published 127.0.0.1 port (the
+	# AWS module refuses plain http to anything but loopback). A container cannot
+	# use that loopback, so the fake codex's image carries E2E_STS_URL: the moto
+	# container's bridge IP, which other containers reach on the default bridge
+	# (as CI does) and on host networking. No flag or env of agentctl is bent for this.
+	local mport
+	mport=$(freeport)
+	moto=$(docker run -d --rm --name "agentctl-e2e-moto-$$" -p "127.0.0.1:$mport:5000" -e MOTO_IAM_LOAD_MANAGED_POLICIES=true motoserver/moto 2>/dev/null) || fail "could not start moto for this section"
+	for _ in $(seq 1 150); do curl -fsS -m 2 "http://127.0.0.1:$mport/moto-api/" >/dev/null 2>&1 && break; sleep 0.2; done
+	motoip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$moto")
+	AWS_URL="http://127.0.0.1:$mport"
+	ac config set modules.aws.endpoint "$AWS_URL" >/dev/null
+	ok "moto for this section: host $AWS_URL, containers http://$motoip:5000"
 	cat >"$dir/codex" <<'FAKE'
 #!/bin/sh
 # Fake codex: `codex exec ... --output-last-message FILE -` (prompt on stdin).
@@ -968,11 +981,11 @@ cat >/dev/null
 f=${AWS_SHARED_CREDENTIALS_FILE:-}
 akid=$(sed -n 's/^aws_access_key_id *= *//p' "$f" 2>/dev/null | head -1)
 who=$(wget -q -O- --header "Authorization: AWS4-HMAC-SHA256 Credential=$akid/20260101/us-east-1/sts/aws4_request, SignedHeaders=host, Signature=x" \
-	--post-data "Action=GetCallerIdentity&Version=2011-06-15" "${AWS_ENDPOINT_URL:-http://127.0.0.1:1}/" 2>&1 | sed -n 's/.*<Arn>\(.*\)<\/Arn>.*/\1/p')
+	--post-data "Action=GetCallerIdentity&Version=2011-06-15" "${E2E_STS_URL:-${AWS_ENDPOINT_URL:-http://127.0.0.1:1}}/" 2>&1 | sed -n 's/.*<Arn>\(.*\)<\/Arn>.*/\1/p')
 echo "credfile=$f profile=${AWS_PROFILE:-} akid=${akid%"${akid#????}"}... arn=$who" >"$out"
 FAKE
 	chmod 755 "$dir/codex"
-	printf 'FROM alpine:3\nCOPY codex /usr/local/bin/codex\n' >"$dir/Dockerfile"
+	printf 'FROM alpine:3\nCOPY codex /usr/local/bin/codex\nENV E2E_STS_URL=http://%s:5000\n' "$motoip" >"$dir/Dockerfile"
 	img="agentctl-e2e-codex:$$"
 	docker build -q -t "$img" "$dir" >/dev/null || fail "building the fake codex image"
 	docker_hostnet
@@ -984,6 +997,7 @@ FAKE
 	# it; one cleanup function serves the failure (trap) and success paths.
 	cleanup_cx() {
 		kill "$spid" 2>/dev/null || true
+		[ -z "${moto:-}" ] || docker rm -f "$moto" >/dev/null 2>&1 || true
 		docker rm -f "$(docker ps -aq --filter label=agentctl.name=e2e-cx)" >/dev/null 2>&1 || true
 		docker rmi -f "$img" >/dev/null 2>&1 || true
 	}
@@ -1024,8 +1038,8 @@ FAKE
 	before=$(docker exec "$cid" cat /run/agentctl/aws-credentials)
 	has "$before" "aws_access_key_id" "the credentials file is mounted in the container"
 	hasnt "$before" "aws_access_key_id = test" "the file holds the agent's key, not the operator's"
-	if ! docker exec "$cid" sh -c "nc -z -w 3 host.docker.internal $port" >/dev/null 2>&1; then
-		echo "    SKIP: the container cannot reach the host (set AGENTCTL_E2E_HOSTNET=1 here; CI reaches it): chat and identity checks skipped"
+	if ! docker exec "$cid" sh -c "nc -z -w 3 host.docker.internal $port && wget -q -O- -T 3 http://$motoip:5000/moto-api/ >/dev/null" >/dev/null 2>&1; then
+		echo "    SKIP: the container cannot reach serve or the AWS emulator at http://$motoip:5000 (set AGENTCTL_E2E_HOSTNET=1 here): chat and identity checks skipped"
 	else
 		out=$(ac chat e2e-cx -m "who are you" --wait 60s 2>&1) || { echo "$out" >&2; docker logs "$cid" >&2; fail "chat with the codex agent"; }
 		has "$out" "credfile=/run/agentctl/aws-credentials" "the fake codex read the container path"
@@ -1045,6 +1059,7 @@ FAKE
 	ac agent delete e2e-cx --delete-resources -y >/dev/null
 	[ "$(aws_role_exists agentctl-e2e-cx--aws-read-all)" = no ] || fail "the IAM role was left in the emulator"
 	cleanup_cx
+	ac config set modules.aws.endpoint "$orig_aws" >/dev/null
 	trap - EXIT
 }
 

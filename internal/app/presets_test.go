@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -100,6 +101,9 @@ func TestLaunchPresetErrorsBeforeCreatingAnything(t *testing.T) {
 }
 
 func TestLaunchPresetCreatesRoleThenBindErrorKeepsAgent(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell scripts")
+	}
 	a := newApp(t)
 	bin := t.TempDir()
 	_ = os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\n"), 0o755)
