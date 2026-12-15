@@ -64,6 +64,7 @@ func (a *App) StartBuiltinServe(logf func(format string, args ...any)) (*Builtin
 	srv.Lock = held.ForServer()
 	srv.JoinCheck = a.JoinCheck
 	srv.JoinAudit = a.RecordJoin
+	a.RegisterCreds(srv)
 	b := &BuiltinServe{a: a, srv: srv, done: make(chan struct{})}
 	// The per-machine listener setting (control.json) applies as in serve.
 	if cc := a.WS.LiveControl(); cc.Listen != "" {

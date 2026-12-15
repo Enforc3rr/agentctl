@@ -51,6 +51,10 @@ type App struct {
 	silenceRetry time.Time     // CheckSilence does nothing before this
 	builtin      *BuiltinServe // the in-process serve, if the TUI started one
 
+	creds credsGate // rate limit of credential issuance over the control channel
+	// credsAudit replaces the audit write of credential issuance (tests).
+	credsAudit func(agentID, action, detail string) error
+
 	mu      sync.Mutex
 	plugins map[string]pluginEntry // trusted plugins by path, so their info is asked once
 }
@@ -1018,6 +1022,16 @@ type Issued struct {
 	// requested for; Failed how many of them had an error.
 	Attempted, Failed int
 	Partial           bool // issued for one module only: WriteCredentials must not prune other files
+	// Roles lists the bindings that were issued (no values), and FailedRoles the
+	// "module/role" of those that were not.
+	Roles       []IssuedRole
+	FailedRoles []string
+}
+
+// IssuedRole is one issued binding.
+type IssuedRole struct {
+	Module, Role string
+	Expires      *time.Time
 }
 
 // IssueCredentials mints fresh credentials for every binding of the agent.
@@ -1052,19 +1066,23 @@ func (a *App) IssueCredentials(agentRef, onlyModule string) (*model.Agent, *Issu
 		if err != nil {
 			is.Errors = append(is.Errors, err.Error())
 			is.Failed++
+			is.FailedRoles = append(is.FailedRoles, r.Module+"/"+r.Name)
 			continue
 		}
 		c, err := m.Credentials(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State})
 		if err != nil {
 			is.Errors = append(is.Errors, fmt.Sprintf("%s/%s: %v", r.Module, r.Name, err))
 			is.Failed++
+			is.FailedRoles = append(is.FailedRoles, r.Module+"/"+r.Name)
 			continue
 		}
+		is.Roles = append(is.Roles, IssuedRole{Module: r.Module, Role: r.Name, Expires: c.Expires})
 		badKey := false
 		for k, v := range c.Env {
 			if !runtime.ValidEnvKey(k) {
 				if !badKey {
 					is.Failed++
+					is.FailedRoles = append(is.FailedRoles, r.Module+"/"+r.Name)
 					badKey = true
 				}
 				is.Errors = append(is.Errors, fmt.Sprintf("%s/%s: invalid environment variable name %q", r.Module, r.Name, k))
