@@ -166,7 +166,7 @@ func copyTree(t *testing.T, src, dst string) {
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		if ext := filepath.Ext(p); ext != ".go" && ext != ".tmpl" && ext != ".mod" && ext != ".sum" && ext != ".json" && ext != ".md" && ext != ".txt" {
+		if ext := filepath.Ext(p); ext != ".go" && ext != ".tmpl" && ext != ".mod" && ext != ".sum" && ext != ".json" && ext != ".md" && ext != ".txt" && filepath.Base(p) != "Dockerfile" {
 			return nil
 		}
 		b, err := os.ReadFile(p)

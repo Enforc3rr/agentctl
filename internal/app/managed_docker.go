@@ -11,6 +11,7 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/agentrun"
 	"github.com/Enforc3rr/agentctl/internal/control"
+	"github.com/Enforc3rr/agentctl/internal/images"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/runtime"
 )
@@ -21,8 +22,8 @@ import (
 // provider key file, the agentctl binary and the mounts.
 
 // ManagedImage is the image a managed agent of kind uses in docker: the one
-// given, else (byok only) the workspace default. claude-code and codex need an
-// image with their CLI installed, so there is no default for them.
+// given, else the workspace default (byok), else the local image built by
+// `agentctl image build` (claude-code and codex; see internal/images).
 func (a *App) ManagedImage(kind, image string) (string, error) {
 	if image != "" {
 		return image, nil
@@ -33,8 +34,10 @@ func (a *App) ManagedImage(kind, image string) (string, error) {
 		}
 		return "", errors.New("no docker image: pass --image or set runtime.docker_image")
 	}
-	dir := map[string]string{model.KindClaudeCode: "claude-code", model.KindCodex: "codex"}[kind]
-	return "", fmt.Errorf("%s agents in docker need --image with the %s CLI installed (an example Dockerfile is in examples/docker/%s of the agentctl repository; see docs/managed-agents.md)", kind, kind, dir)
+	if tag := images.Tag(kind); tag != "" {
+		return tag, nil
+	}
+	return "", fmt.Errorf("no docker image for %s agents", kind)
 }
 
 // PreflightManaged checks, before anything is created or issued, that a managed
@@ -46,8 +49,14 @@ func (a *App) PreflightManaged(kind, runtimeType, image string, spec model.Manag
 		env, err = agentrun.Preflight(kind, spec, secrets)
 		return env, "", err
 	}
-	if _, err = a.ManagedImage(kind, image); err != nil {
+	img, err := a.ManagedImage(kind, image)
+	if err != nil {
 		return nil, "", err
+	}
+	if tag := images.Tag(kind); tag != "" && img == tag {
+		if err := a.CheckImage(kind); err != nil {
+			return nil, "", err
+		}
 	}
 	if control.ListenPort(a.WS.LiveControl().Listen) == 0 {
 		return nil, "", errors.New("managed agents in docker need the network listener, because the supervisor inside the container reaches `agentctl serve` over TLS: run `agentctl config set control.listen :7443` and `agentctl serve` (see docs/remote-agents.md)")

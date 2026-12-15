@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -8,6 +9,8 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/agentrun"
 	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/control"
+	"github.com/Enforc3rr/agentctl/internal/images"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
 )
@@ -27,12 +30,19 @@ const (
 	lfName
 	lfAccess
 	lfRuntime
+	lfImage
 	lfWorkdir
 	lfProvider
 	lfModel
 	lfTask
 	lfRoles
+	lfRepos
+	lfNamespace
 )
+
+// presetPrefix marks a preset among the choices of the roles field; role names
+// cannot contain a colon, so it never clashes with a role.
+const presetPrefix = "preset:"
 
 // launchRun connects the app.Launch goroutine (which asks to confirm each
 // role's plan) with the UI.
@@ -57,6 +67,16 @@ type (
 		run *launchRun
 		f   *form
 		ask launchAsk
+	}
+	buildLineMsg struct {
+		run  *buildRun
+		f    *form
+		line string
+	}
+	buildDoneMsg struct {
+		f    *form
+		kind string
+		err  error
 	}
 	launchDoneMsg struct {
 		f    *form
@@ -105,6 +125,18 @@ func (launchScreen) View(m *Model) (string, string)                     { return
 
 func (launchScreen) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
+	case buildLineMsg:
+		m.busy = "building: " + clip(msg.line, 70)
+		return waitBuild(msg.run, msg.f, msg.run.kind), true
+	case buildDoneMsg:
+		m.busy = ""
+		msg.f.busy = false
+		if msg.err != nil {
+			msg.f.err = msg.err.Error()
+			return nil, true
+		}
+		m.setFlash(true, "Built %s.", images.Tag(msg.kind))
+		return msg.f.trySubmit(), true
 	case launchAskMsg:
 		m.askBind(msg)
 		return nil, true
@@ -130,7 +162,18 @@ func (m *Model) launchForm() {
 		}
 		return "edit: the agent may change files in its working folder (default)"
 	}
-	f.addChoice("runtime", "local runs on this machine; docker runs in a container and needs the network listener (Settings, Network)", "local", "docker")
+	f.addChoice("runtime", "local runs on this machine; docker runs in a container and needs the network listener (offered when launching)", "local", "docker")
+	img := f.add("image", "", "", false)
+	img.hintFn = func(*field) string {
+		k := f.value(lfKind)
+		if f.value(lfRuntime) != "docker" {
+			return "docker only"
+		}
+		if t := images.Tag(k); t != "" {
+			return "empty: " + t + " (built here with `agentctl image build " + k + "`, offered when missing)"
+		}
+		return "empty: the workspace default image (runtime.docker_image)"
+	}
 	f.add("workdir", "~/code/app", "folder the agent works in; ~ is expanded. Empty: a private folder", false)
 	prov := f.addChoice("provider", "byok only (anthropic by default): whose API key to use", model.Providers...)
 	mdl := f.add("model", agentrun.DefaultAnthropicModel, "byok only: required for openai and openrouter; anthropic defaults to "+agentrun.DefaultAnthropicModel, false)
@@ -148,7 +191,25 @@ func (m *Model) launchForm() {
 			roles = append(roles, r.Name)
 		}
 	}
-	f.addMulti("roles", "cloud roles to bind before it starts (each shows its plan first); none is fine", roles...)
+	for _, p := range app.Presets() {
+		roles = append(roles, presetPrefix+p.ID)
+	}
+	rf := f.addMulti("roles", "", roles...)
+	rf.hintFn = func(fl *field) string {
+		c := fl.choices[fl.choice]
+		if id, ok := strings.CutPrefix(c, presetPrefix); ok {
+			if p, ok := app.PresetByID(id); ok {
+				h := p.Title + ": " + p.Description + " (space picks; a role is created if needed)"
+				if p.Warning != "" {
+					h = "WARNING " + p.Warning + " " + h
+				}
+				return h
+			}
+		}
+		return "space picks roles to bind before it starts (each shows its plan first); presets create the role for you; none is fine"
+	}
+	f.add("repositories", "api, web", "github-read-contents preset only: repository names, comma separated", false)
+	f.add("namespace", "default", "k8s-view preset only: the namespace (default: default)", false)
 	f.submit = func() tea.Cmd { return m.submitLaunch(f) }
 	m.form = f
 }
@@ -172,30 +233,68 @@ func (m *Model) submitLaunch(f *form) tea.Cmd {
 		f.err = err.Error()
 		return f.setFocus(lfWorkdir)
 	}
-	var roles []string
-	if v := f.value(lfRoles); v != "" {
-		roles = strings.Split(v, ",")
-	}
-	opts := app.LaunchOpts{Name: name, Kind: kind, Runtime: rt, Workdir: workdir, Roles: roles, Spec: spec}
-
-	if rt == "docker" && m.app.WS.LiveControl().Listen == "" {
-		m.modal = &modal{
-			title: "Docker agents need the network listener",
-			body:  []string{"The supervisor in the container reaches serve over TLS.", "Turn the listener on in Settings, then launch again."},
-			opts: []option{
-				{"o", "open Network settings", func() tea.Cmd { m.form = nil; return m.open(scrSetNetwork) }},
-				{"c", "cancel", nil},
-			},
+	var roles, presets []string
+	for _, v := range strings.Split(f.value(lfRoles), ",") {
+		if id, ok := strings.CutPrefix(v, presetPrefix); ok {
+			presets = append(presets, id)
+		} else if v != "" {
+			roles = append(roles, v)
 		}
-		return nil
+	}
+	opts := app.LaunchOpts{Name: name, Kind: kind, Runtime: rt, Workdir: workdir, Roles: roles, Presets: presets, Spec: spec,
+		PresetParams: map[string]string{"repositories": f.value(lfRepos), "namespace": f.value(lfNamespace)}}
+	if rt == "docker" {
+		opts.Image = f.value(lfImage)
+	} else if f.value(lfImage) != "" {
+		f.err = "an image only applies with the docker runtime"
+		return f.setFocus(lfImage)
+	}
+
+	// Presets: check them here so a missing parameter or module is fixed in
+	// the form, and an unconfigured module sends the user to Settings.
+	var warnings []string
+	for _, id := range presets {
+		p, _ := app.PresetByID(id)
+		if _, err := p.Resolve(opts.PresetParams[p.Param]); err != nil {
+			f.err = err.Error()
+			if p.Param == "repositories" {
+				return f.setFocus(lfRepos)
+			}
+			return f.setFocus(lfNamespace)
+		}
+		if err := m.app.PresetReady(p); err != nil {
+			m.modal = &modal{
+				title: "The " + p.Module + " module is not set up",
+				body:  []string{"Preset " + p.ID + " needs " + p.Module + " configured first.", "Settings (S) has a screen for it."},
+				opts: []option{
+					{"s", "open Settings", func() tea.Cmd { m.form = nil; return m.open(scrSettings) }},
+					{"c", "cancel", nil},
+				},
+			}
+			return nil
+		}
+		if p.Warning != "" {
+			warnings = append(warnings, p.Warning)
+		}
+	}
+
+	if rt == "docker" && control.ListenPort(m.app.WS.LiveControl().Listen) == 0 {
+		return m.offerDockerListener(f)
 	}
 	proceed := func() tea.Cmd { return m.launchKey(f, opts) }
-	if spec.Access == model.AccessFull && f.confirmed != f.signature() {
+	if spec.Access == model.AccessFull {
+		warnings = append(warnings, "Full access: no tool restrictions, the agent can run any command as your user, inside its folder or not.")
+	}
+	if len(warnings) > 0 && f.confirmed != f.signature() {
+		body := []string{}
+		for _, w := range warnings {
+			body = append(body, errStyle.Render(w), "")
+		}
 		m.modal = &modal{
-			title: "Full access",
-			body:  []string{errStyle.Render("This agent gets no tool restrictions."), "It can run any command as your user, inside its folder or not."},
+			title: "Before launching",
+			body:  body,
 			opts: []option{
-				{"y", "launch with full access", func() tea.Cmd { f.confirmed = f.signature(); return proceed() }},
+				{"y", "launch anyway", func() tea.Cmd { f.confirmed = f.signature(); return proceed() }},
 				{"n", "go back", nil},
 			},
 			cursor: 1,
@@ -205,9 +304,49 @@ func (m *Model) submitLaunch(f *form) tea.Cmd {
 	return proceed()
 }
 
+// offerDockerListener explains that docker agents need the listener and offers
+// to turn it on, on the docker bridge address when this machine has one.
+func (m *Model) offerDockerListener(f *form) tea.Cmd {
+	plan := m.app.PlanDockerListener()
+	m.modal = &modal{
+		title: "Docker agents need the network listener",
+		body: []string{"The supervisor in the container reaches `agentctl serve` over TLS.",
+			"Enable it with control.listen = " + plan.Listen + "?", plan.Note + "."},
+		opts: []option{
+			{"e", "enable " + plan.Listen, func() tea.Cmd {
+				if _, err := m.app.EnableDockerListener(); err != nil {
+					f.err = err.Error()
+					return nil
+				}
+				m.setFlash(true, "Listener set to %s. Launch again once serve has restarted.", plan.Listen)
+				if m.app.HasBuiltinServe() {
+					return m.offerServeRestart()
+				}
+				f.err = "listener saved: restart `agentctl serve`, then launch again"
+				return nil
+			}},
+			{"o", "open Network settings", func() tea.Cmd { m.form = nil; return m.open(scrSetNetwork) }},
+			{"c", "cancel", nil},
+		},
+	}
+	return nil
+}
+
 // launchKey asks for the provider key when the agent needs one and none is
 // stored, in a masked field, then carries on.
 func (m *Model) launchKey(f *form, o app.LaunchOpts) tea.Cmd {
+	if o.Runtime == "docker" {
+		if tag := images.Tag(o.Kind); tag != "" && (o.Image == "" || o.Image == tag) {
+			if err := m.app.CheckImage(o.Kind); err != nil {
+				var nb *app.ImageNotBuilt
+				if errors.As(err, &nb) {
+					return m.offerBuild(f, o.Kind, tag, nb.Untrusted)
+				}
+				f.err = err.Error()
+				return nil
+			}
+		}
+	}
 	provider := o.Spec.Provider
 	if provider == "" {
 		provider = model.ProviderForKind(o.Kind)
@@ -291,4 +430,61 @@ func (m *Model) onLaunched(msg launchDoneMsg) tea.Cmd {
 
 func init() {
 	register(launchScreen{})
+}
+
+// buildRun streams the output of an image build to the UI.
+type buildRun struct {
+	kind  string
+	lines chan string
+	done  chan error
+}
+
+func waitBuild(run *buildRun, f *form, kind string) tea.Cmd {
+	return func() tea.Msg {
+		select {
+		case l := <-run.lines:
+			return buildLineMsg{run, f, l}
+		case err := <-run.done:
+			return buildDoneMsg{f, kind, err}
+		}
+	}
+}
+
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
+// offerBuild asks to build the default image for a kind when it is missing.
+func (m *Model) offerBuild(f *form, kind, tag string, untrusted bool) tea.Cmd {
+	title := "The " + kind + " image is not built"
+	if untrusted {
+		title = "The " + kind + " image was not built by agentctl"
+	}
+	m.modal = &modal{
+		title: title,
+		body: []string{tag + " is not on this machine. agentctl can build it now from its embedded Dockerfile",
+			"(a pinned node image plus the " + kind + " CLI; needs network, about a minute)."},
+		opts: []option{
+			{"b", "build it now", func() tea.Cmd {
+				run := &buildRun{kind: kind, lines: make(chan string, 256), done: make(chan error, 1)}
+				a := m.app
+				go func() {
+					_, err := a.BuildImage(kind, func(l string) {
+						select {
+						case run.lines <- l:
+						default: // progress only: drop lines when the UI is behind
+						}
+					})
+					run.done <- err
+				}()
+				f.busy = true
+				return tea.Batch(waitBuild(run, f, kind), m.startBusy("building "+tag+"…", nil))
+			}},
+			{"c", "cancel", nil},
+		},
+	}
+	return nil
 }

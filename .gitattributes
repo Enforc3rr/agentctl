@@ -1,0 +1,3 @@
+# Embedded Dockerfiles must stay LF: docker build and the image label hash use them.
+internal/images/*/Dockerfile text eol=lf
+examples/docker/*/Dockerfile text eol=lf

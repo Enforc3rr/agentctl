@@ -35,6 +35,7 @@ agentctl
 - [`agentctl doctor`](agentctl_doctor.md) Check your identity, workspace, modules and runtimes
 - [`agentctl expire`](agentctl_expire.md) Remove bindings whose time is up and delete their cloud resources
 - [`agentctl heartbeat`](agentctl_heartbeat.md) Clock in from inside an agent (needs agentctl serve running)
+- [`agentctl image`](agentctl_image.md) Docker images for managed agents
 - [`agentctl inbox`](agentctl_inbox.md) From inside an agent: print new messages from the operator
 - [`agentctl init`](agentctl_init.md) Create a workspace (agentctl.yaml + encrypted state.age)
 - [`agentctl join`](agentctl_join.md) Join this machine to an operator's agentctl serve as a remote agent
