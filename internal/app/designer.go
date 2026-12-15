@@ -146,7 +146,10 @@ var (
 	// credentials: they hand out access, so never read-only
 	credentialIDs = []string{"sts:getsessiontoken", "sts:getfederationtoken", "sts:assumerole*", "sts:assume*", "ecr:getauthorizationtoken",
 		"ecr-public:getauthorizationtoken", "codeartifact:getauthorizationtoken", "ec2:getpassworddata", "iam:passrole", "eks:accesskubernetesapi",
-		"cognito-identity:getcredentialsforidentity", "rds-db:connect", "iam:createaccesskey", "iam:getcredentialreport"}
+		"cognito-identity:getcredentialsforidentity", "rds-db:connect", "iam:createaccesskey", "iam:getcredentialreport",
+		"redshift:getclustercredentials*", "rds:generatedbauthtoken", "eks:gettoken", "sso:getrolecredentials", "lightsail:getinstanceaccessdetails"}
+	// any other action whose name says it hands out a credential
+	credentialName = regexp.MustCompile(`credential|password|authtoken|authorizationtoken|accessdetails|sessiontoken|federationtoken|securitytoken`)
 	// data and secrets: allowed under read-only, but need an explicit yes
 	dataIDs = []string{"s3:getobject*", "s3:selectobjectcontent", "ssm:getparameter*", "secretsmanager:getsecretvalue", "secretsmanager:batchgetsecretvalue",
 		"kms:decrypt", "dynamodb:scan", "dynamodb:query", "dynamodb:getitem", "dynamodb:batchgetitem", "logs:getlogevents", "logs:filterlogevents",
@@ -183,6 +186,9 @@ func classify(id string, perms []module.Permission) (accessClass, string) {
 			return classCredential, "hands out credentials or lets the holder act as another identity"
 		}
 	}
+	if i := strings.Index(l, ":"); i >= 0 && credentialName.MatchString(l[i+1:]) {
+		return classCredential, "hands out credentials or lets the holder act as another identity"
+	}
 	for _, p := range dataIDs {
 		if idGlob(p, l) {
 			return classData, "reads data or secrets, not only metadata"
@@ -213,7 +219,7 @@ func classify(id string, perms []module.Permission) (accessClass, string) {
 	if act == "read" {
 		return classRead, ""
 	}
-	if act == "write" || act == "admin" || act == "" || svc == "*" || act == "*" {
+	if act == "write" || act == "admin" || act == "" || strings.ContainsAny(svc, "*?") || act == "*" {
 		return classWrite, ""
 	}
 	for _, p := range perms {
@@ -226,8 +232,9 @@ func classify(id string, perms []module.Permission) (accessClass, string) {
 			}
 		}
 	}
-	if strings.Contains(act, "*") {
-		if readWild.MatchString(act) && !strings.HasPrefix(act, "*") {
+	if strings.ContainsAny(act, "*?") {
+		// ? is refused outright: only a prefix wildcard on Describe or List counts as a read
+		if !strings.Contains(act, "?") && readWild.MatchString(act) && !strings.HasPrefix(act, "*") {
 			return classRead, ""
 		}
 		return classWrite, ""
@@ -467,6 +474,12 @@ func (d *Design) review(r *DesignRole, edited bool) {
 	r.Warnings, r.Errors, r.Permissions = nil, nil, nil
 	fail := func(f string, args ...any) { r.Errors = append(r.Errors, fmt.Sprintf(f, args...)) }
 	warn := func(f string, args ...any) { r.Warnings = append(r.Warnings, fmt.Sprintf(f, args...)) }
+	if dups := caseDupKeys(r.Spec, "spec"); len(dups) > 0 {
+		for _, x := range dups {
+			fail("%s", x)
+		}
+		return
+	}
 	if err := model.ValidName(r.Name); err != nil {
 		fail("%v", err)
 	} else if st, err := a.Load(); err == nil {
@@ -607,7 +620,7 @@ func (d *Design) review(r *DesignRole, edited bool) {
 		if u := unknown[id]; u != "" {
 			p.Flags = append(p.Flags, u)
 		}
-		if strings.Contains(id, "*") {
+		if strings.ContainsAny(id, "*?") {
 			p.Flags = append(p.Flags, "wildcard: grants more than listed")
 		}
 		switch classes[id] {
@@ -644,7 +657,7 @@ func specResourceWarnings(spec map[string]any) []string {
 			out = append(out, "resources not set: the actions apply to every resource (*); scope them with ARNs if you can")
 		}
 		for _, x := range res {
-			if strings.TrimSpace(x) == "*" {
+			if x = strings.TrimSpace(x); x == "*" || strings.Contains(x, "?") {
 				out = append(out, "Resource * : scope it to specific ARNs if you can")
 			}
 		}
@@ -682,12 +695,50 @@ func strsOf(v any) []string {
 	return out
 }
 
-func lowerKeys(m map[string]any) map[string]any {
-	o := map[string]any{}
-	for k, v := range m {
-		o[strings.ToLower(k)] = v
+// caseDupKeys reports keys that differ only in case anywhere in v: what the
+// checks read and what the module uses could otherwise differ.
+func caseDupKeys(v any, path string) []string {
+	var out []string
+	switch t := v.(type) {
+	case map[string]any:
+		seen := map[string]string{}
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			l := strings.ToLower(k)
+			if o, ok := seen[l]; ok {
+				out = append(out, fmt.Sprintf("%s has keys %q and %q that differ only in case: refused, because the checks and the module could read different ones", path, o, k))
+			}
+			seen[l] = k
+			out = append(out, caseDupKeys(t[k], path+"."+k)...)
+		}
+	case []any:
+		for i, x := range t {
+			out = append(out, caseDupKeys(x, fmt.Sprintf("%s[%d]", path, i))...)
+		}
+	case []map[string]any:
+		for i, x := range t {
+			out = append(out, caseDupKeys(x, fmt.Sprintf("%s[%d]", path, i))...)
+		}
 	}
-	return o
+	return out
+}
+
+func keyIn(m map[string]any, allowed ...string) (unknown []string) {
+	ok := map[string]bool{}
+	for _, a := range allowed {
+		ok[a] = true
+	}
+	for k := range m {
+		if !ok[k] {
+			unknown = append(unknown, k)
+		}
+	}
+	sort.Strings(unknown)
+	return
 }
 
 // checkStatements checks raw IAM statements (the aws "statements" key): each
@@ -706,31 +757,40 @@ func checkStatements(spec map[string]any) (ids, errs, warns []string) {
 			errs = append(errs, fmt.Sprintf("statement %d is not a mapping", n))
 			continue
 		}
-		st := lowerKeys(mp)
-		for k, shown := range map[string]string{"notaction": "NotAction", "notresource": "NotResource", "notprincipal": "NotPrincipal", "principal": "Principal"} {
-			if _, has := st[k]; has {
-				errs = append(errs, fmt.Sprintf("statement %d: %s is not allowed: it grants broad or cross-account access that the designer cannot check", n, shown))
-			}
+		st := mp // checked exactly as stored: no key is normalised
+		for _, k := range keyIn(st, "Sid", "Effect", "Action", "Resource", "Condition") {
+			errs = append(errs, fmt.Sprintf("statement %d: key %q is not allowed (NotAction, NotResource, Principal and NotPrincipal grant access the designer cannot check; keys are case-sensitive: Effect, Action, Resource, Condition, Sid)", n, k))
 		}
-		if e := strings.TrimSpace(fmt.Sprint(st["effect"])); !strings.EqualFold(e, "Allow") {
-			errs = append(errs, fmt.Sprintf("statement %d: only Effect Allow is supported (got %q)", n, e))
+		if e, _ := st["Effect"].(string); e != "Allow" {
+			errs = append(errs, fmt.Sprintf("statement %d: only Effect \"Allow\" is supported (got %v)", n, st["Effect"]))
 		}
-		acts := strsOf(st["action"])
+		acts := strsOf(st["Action"])
 		if len(acts) == 0 {
 			errs = append(errs, fmt.Sprintf("statement %d has no Action", n))
 		}
 		ids = append(ids, acts...)
-		res := strsOf(st["resource"])
+		res := strsOf(st["Resource"])
 		if len(res) == 0 {
 			errs = append(errs, fmt.Sprintf("statement %d has no Resource", n))
 		}
 		for _, r := range res {
-			if r == "*" {
+			if r == "*" || strings.Contains(r, "?") {
 				warns = append(warns, fmt.Sprintf("statement %d: Resource * : scope it to specific ARNs if you can", n))
 			}
 		}
 	}
 	return
+}
+
+// k8sExec says a resource (or subresource) executes, attaches, forwards ports,
+// proxies or mints tokens.
+func k8sExec(r string) bool {
+	for _, suf := range []string{"/exec", "/attach", "/portforward", "/proxy", "/token"} {
+		if strings.HasSuffix(r, suf) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkRules checks inline Kubernetes rules: under read-only only get, list
@@ -748,13 +808,16 @@ func checkRules(spec map[string]any, readOnly bool) (errs, warns []string) {
 			errs = append(errs, fmt.Sprintf("rule %d is not a mapping", n))
 			continue
 		}
-		ru := lowerKeys(mp)
+		ru := mp
+		for _, k := range keyIn(ru, "apiGroups", "resources", "resourceNames", "verbs", "nonResourceURLs") {
+			errs = append(errs, fmt.Sprintf("rule %d: key %q is not allowed (keys are case-sensitive: apiGroups, resources, resourceNames, verbs, nonResourceURLs)", n, k))
+		}
 		verbs := strsOf(ru["verbs"])
 		if len(verbs) == 0 {
 			errs = append(errs, fmt.Sprintf("rule %d has no verbs", n))
 		}
 		for _, v := range verbs {
-			lv := strings.ToLower(v)
+			lv := v // verbs are case-sensitive in Kubernetes: "GET" is not "get"
 			switch {
 			case readOnly && !k8sReadVerbs[lv]:
 				errs = append(errs, fmt.Sprintf("rule %d: verb %q is refused for a read-only request (only get, list and watch are allowed)%s", n, v, useRoleCreate))
@@ -767,22 +830,29 @@ func checkRules(spec map[string]any, readOnly bool) (errs, warns []string) {
 			}
 		}
 		for _, r := range strsOf(ru["resources"]) {
-			switch strings.ToLower(r) {
-			case "*":
-				warns = append(warns, fmt.Sprintf("rule %d: resources * covers every resource type, secrets included", n))
-			case "secrets":
-				warns = append(warns, fmt.Sprintf("rule %d: secrets: reads or changes secret data", n))
+			lr := strings.ToLower(r)
+			switch {
+			case readOnly && (strings.ContainsAny(lr, "*?")):
+				errs = append(errs, fmt.Sprintf("rule %d: resources %q is refused for a read-only request (it covers resource types the designer cannot check)%s", n, r, useRoleCreate))
+			case readOnly && k8sExec(lr):
+				errs = append(errs, fmt.Sprintf("rule %d: resource %q executes, proxies or mints tokens: refused for a read-only request%s", n, r, useRoleCreate))
+			case strings.ContainsAny(lr, "*?"):
+				warns = append(warns, fmt.Sprintf("rule %d: resources %q covers every resource type, secrets included", n, r))
+			case k8sExec(lr):
+				warns = append(warns, fmt.Sprintf("rule %d: resource %s executes, proxies or mints tokens", n, r))
+			case lr == "secrets" || strings.HasPrefix(lr, "secrets/"):
+				warns = append(warns, fmt.Sprintf("rule %d: secrets: reads secret data (a data read: accept it explicitly)", n))
 			}
 		}
-		for _, g := range strsOf(ru["apigroups"]) {
+		for _, g := range strsOf(ru["apiGroups"]) {
 			if g == "*" {
 				warns = append(warns, fmt.Sprintf("rule %d: apiGroups * covers every API group", n))
 			}
 		}
-		if len(strsOf(ru["resourcenames"])) > 0 {
+		if len(strsOf(ru["resourceNames"])) > 0 {
 			warns = append(warns, fmt.Sprintf("rule %d: resourceNames limit the rule to named objects: check the names", n))
 		}
-		if len(strsOf(ru["nonresourceurls"])) > 0 {
+		if len(strsOf(ru["nonResourceURLs"])) > 0 {
 			warns = append(warns, fmt.Sprintf("rule %d: nonResourceURLs give access to API server endpoints", n))
 		}
 	}

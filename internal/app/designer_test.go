@@ -250,11 +250,11 @@ func TestDesignEditKeepsRefusals(t *testing.T) {
 
 func TestDesignStatements(t *testing.T) {
 	cases := map[string]string{
-		`{"statements":[{"Effect":"Allow","NotAction":"iam:*","Resource":"arn:aws:s3:::b"}]}`:                      "NotAction is not allowed",
-		`{"statements":[{"Effect":"Allow","Action":"eks:ListClusters","NotResource":"*","Resource":"x"}]}`:         "NotResource is not allowed",
-		`{"statements":[{"Effect":"Allow","Action":"eks:ListClusters","Principal":"*","Resource":"x"}]}`:           "Principal is not allowed",
-		`{"statements":[{"Effect":"Allow","Action":"eks:ListClusters","NotPrincipal":"x","Resource":"x"}]}`:        "NotPrincipal is not allowed",
-		`{"statements":[{"Effect":"Deny","Action":"eks:ListClusters","Resource":"x"}]}`:                            "only Effect Allow",
+		`{"statements":[{"Effect":"Allow","NotAction":"iam:*","Resource":"arn:aws:s3:::b"}]}`:                      `key "NotAction" is not allowed`,
+		`{"statements":[{"Effect":"Allow","Action":"eks:ListClusters","NotResource":"*","Resource":"x"}]}`:         `key "NotResource" is not allowed`,
+		`{"statements":[{"Effect":"Allow","Action":"eks:ListClusters","Principal":"*","Resource":"x"}]}`:           `key "Principal" is not allowed`,
+		`{"statements":[{"Effect":"Allow","Action":"eks:ListClusters","NotPrincipal":"x","Resource":"x"}]}`:        `key "NotPrincipal" is not allowed`,
+		`{"statements":[{"Effect":"Deny","Action":"eks:ListClusters","Resource":"x"}]}`:                            `only Effect "Allow"`,
 		`{"statements":[{"Effect":"Allow","Action":"eks:Magic","Resource":"x"}]}`:                                  "possibly made up",
 		`{"statements":[{"Effect":"Allow","Action":["eks:ListClusters","eks:DeleteCluster"],"Resource":"arn:x"}]}`: "refused for a read-only request",
 		`{"statements":[{"Effect":"Allow","Action":"*","Resource":"arn:x"}]}`:                                      "refused for a read-only request",
@@ -301,7 +301,6 @@ func TestDesignKubernetesRules(t *testing.T) {
 		{`{"apiGroups":[""],"resources":["secrets"],"verbs":["get"]}`, "secrets"},
 		{`{"apiGroups":[""],"resources":["pods"],"resourceNames":["a"],"verbs":["get"]}`, "resourceNames"},
 		{`{"apiGroups":["*"],"resources":["pods"],"verbs":["get"]}`, "apiGroups *"},
-		{`{"apiGroups":[""],"resources":["*"],"verbs":["list"]}`, "resources *"},
 		{`{"nonResourceURLs":["/healthz"],"verbs":["get"]}`, "nonResourceURLs"},
 	} {
 		_, d, _ := designReq(t, "read-only pods", rule(c.rule))
@@ -482,7 +481,9 @@ func TestClassify(t *testing.T) {
 		"eks:*": classWrite, "*": classWrite, "*:Get*": classWrite, "s3:Get*": classWrite, "eks:DeleteCluster": classWrite, "ec2:RunInstances": classWrite,
 		"s3:GetObject": classData, "s3:GetObjectVersion": classData, "ssm:GetParameter": classData, "ssm:GetParametersByPath": classData,
 		"secretsmanager:GetSecretValue": classData, "kms:Decrypt": classData, "dynamodb:Scan": classData, "logs:GetLogEvents": classData,
-		"sts:GetSessionToken": classCredential, "sts:GetFederationToken": classCredential, "sts:AssumeRole": classCredential, "sts:AssumeRoleWithWebIdentity": classCredential,
+		"sts:GetSessionToken": classCredential, "redshift:GetClusterCredentials": classCredential, "sso:GetRoleCredentials": classCredential, "lightsail:GetInstanceAccessDetails": classCredential,
+		"xyz:GetDBPassword": classCredential, "foo:CreateAuthToken": classCredential, "rds:GenerateDBAuthToken": classCredential, "eks:GetToken": classCredential, "codeartifact:GetAuthorizationToken": classCredential,
+		"eks:Describe?luster": classWrite, "eks:Lis?Clusters": classWrite, "e?s:ListClusters": classWrite, "sts:GetFederationToken": classCredential, "sts:AssumeRole": classCredential, "sts:AssumeRoleWithWebIdentity": classCredential,
 		"ecr:GetAuthorizationToken": classCredential, "ec2:GetPasswordData": classCredential, "iam:PassRole": classCredential, "eks:AccessKubernetesApi": classCredential,
 		"roles/viewer": classData, "roles/storage.admin": classWrite, "contents:read": classRead, "contents:write": classWrite, "view": classRead, "edit": classWrite,
 		"arn:aws:iam::aws:policy/AmazonEKSReadOnlyAccess": classData, "arn:aws:iam::aws:policy/AdministratorAccess": classWrite,
@@ -512,5 +513,77 @@ func TestDesignBadAnswerAndUnknownModule(t *testing.T) {
 	}
 	if d.Roles[1].Creatable() || d.Create(1, true) == nil {
 		t.Error("role of a module outside the request was creatable")
+	}
+}
+
+func TestDesignCaseDuplicateKeysRefused(t *testing.T) {
+	for _, c := range []struct{ mod, spec string }{
+		{"dsgnaws", `{"statements":[{"Effect":"Allow","Action":"eks:ListClusters","action":"s3:*","Resource":"arn:x"}]}`},
+		{"dsgnaws", `{"actions":["eks:ListClusters"],"Actions":["eks:DeleteCluster"],"resources":["arn:x"]}`},
+		{"dsgnk8s", `{"namespace":"default","rules":[{"resources":["pods"],"verbs":["get"],"Verbs":["*"]}]}`},
+		{"dsgnk8s", `{"namespace":"default","rules":[{"resources":["pods"],"verbs":["get"],"verbs ":["get"]}],"Rules":[]}`},
+	} {
+		_, d, _ := designReq(t, "read-only eks", one(c.mod, c.spec))
+		r := d.Roles[0]
+		if r.Creatable() || !hasErr(r, "differ only in case") {
+			t.Errorf("%s: %v", c.spec, r.Errors)
+		}
+		if len(r.Errors) != 1 && len(r.Errors) != 2 {
+			t.Errorf("checks ran before the duplicate-key refusal: %v", r.Errors)
+		}
+	}
+	// the same through an edit, and a lowercase key is not read as the real one
+	a, d, _ := designReq(t, "read-only eks", eksAnswer)
+	_ = d.SetSpec(0, "eks-ro", "", map[string]any{"actions": []any{"eks:ListClusters"}, "resources": []any{"arn:x"}, "Actions": []any{"eks:DeleteCluster"}})
+	if d.Roles[0].Creatable() || d.Create(0, true) == nil || roleCount(t, a) != 0 {
+		t.Error("edit with duplicate keys created")
+	}
+	_, d, _ = designReq(t, "read-only eks", one("dsgnaws", `{"statements":[{"effect":"Allow","action":"s3:*","resource":"arn:x"}]}`))
+	if d.Roles[0].Creatable() || !hasErr(d.Roles[0], "is not allowed") {
+		t.Errorf("lowercase statement keys accepted: %v", d.Roles[0].Errors)
+	}
+	_, d, _ = designReq(t, "read-only pods", one("dsgnk8s", `{"namespace":"default","rules":[{"resources":["pods"],"Verbs":["get"]}]}`))
+	if d.Roles[0].Creatable() {
+		t.Error("rule key in the wrong case accepted")
+	}
+}
+
+func TestDesignQuestionMarkWildcard(t *testing.T) {
+	for _, id := range []string{"eks:Describe?luster", "eks:Lis?Clusters", "e?s:ListClusters", "eks:?"} {
+		_, d, _ := designReq(t, "read-only eks", one("dsgnaws", `{"actions":["`+id+`","eks:ListClusters"],"resources":["arn:x"]}`))
+		r := d.Roles[0]
+		for _, p := range r.Permissions {
+			if p.ID == id {
+				t.Errorf("%s survived read-only: %v", id, r.Permissions)
+			}
+		}
+		// outside read-only it is flagged as a wildcard (and not found in the catalogue)
+		_, d2, _ := designReq(t, "manage eks", one("dsgnaws", `{"actions":["`+id+`"],"resources":["arn:x"]}`))
+		if d2.Roles[0].Creatable() && !hasWarn(d2.Roles[0], "wildcard") {
+			t.Errorf("%s: not flagged: %v", id, d2.Roles[0].Warnings)
+		}
+	}
+	_, d, _ := designReq(t, "manage eks", one("dsgnaws", `{"actions":["eks:ListClusters"],"resources":["arn:aws:eks:?:1:cluster/p?","arn:ok"]}`))
+	if !hasWarn(d.Roles[0], "Resource") {
+		t.Errorf("? in a resource not flagged: %v", d.Roles[0].Warnings)
+	}
+}
+
+func TestDesignKubernetesExecAndSecrets(t *testing.T) {
+	for _, res := range []string{"*", "*/*", "pods/*", "pods/exec", "pods/attach", "pods/portforward", "nodes/proxy", "services/proxy", "serviceaccounts/token", "PODS/EXEC"} {
+		_, d, _ := designReq(t, "read-only pods", one("dsgnk8s", `{"namespace":"default","rules":[{"apiGroups":[""],"resources":["`+res+`"],"verbs":["get"]}]}`))
+		if r := d.Roles[0]; r.Creatable() || !hasErr(r, "refused for a read-only request") && !hasErr(r, "executes, proxies") {
+			t.Errorf("%s: %v", res, r.Errors)
+		}
+		// outside read-only: a warning to accept, never silent
+		_, d, _ = designReq(t, "manage pods", one("dsgnk8s", `{"namespace":"default","rules":[{"apiGroups":[""],"resources":["`+res+`"],"verbs":["get"]}]}`))
+		if r := d.Roles[0]; !r.Creatable() || len(r.Warnings) == 0 || d.Create(0, false) == nil {
+			t.Errorf("%s outside read-only: errors %v warnings %v", res, r.Errors, r.Warnings)
+		}
+	}
+	_, d, _ := designReq(t, "read-only secrets", one("dsgnk8s", `{"namespace":"default","rules":[{"apiGroups":[""],"resources":["secrets"],"verbs":["get"]}]}`))
+	r := d.Roles[0]
+	if !r.Creatable() || !hasWarn(r, "secrets") || !errors.Is(d.Create(0, false), ErrNeedsAccept) {
+		t.Errorf("secrets must need an explicit yes: %v %v", r.Errors, r.Warnings)
 	}
 }

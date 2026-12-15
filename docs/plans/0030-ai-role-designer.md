@@ -50,6 +50,12 @@ Review of the pushed PR, with the scenario and the fix:
 7. **`--yes-to-create` created roles with warnings.** Fix: refused unless `--accept-warnings`; interactive create and the TUI ask for an explicit accept.
 8. **Races and duplicates:** `Design` has a mutex (`Create`, `SetSpec`, `With`), `Create` re-reviews right before storing, `PrepareDesign` builds the context once so the preview is what is sent and each catalogue loads once; auto backend skips openrouter and openai without `--model`.
 
+Re-review of 12c7f2b:
+
+9. **Keys differing only in case** (`verbs` and `Verbs`, `Action` and `action`): the checks read one key and the module could use the other. Fix: `caseDupKeys` refuses any spec with such keys at any depth, before any other check; statements and rules are then checked exactly as stored (case-sensitive keys, `Effect` exactly `Allow`, verbs exactly as written), so nothing is normalised for checking while the original is stored.
+10. **`?` wildcard** passed as a literal action. Fix: `?` counts as a wildcard everywhere (ids, resources) and an action with `?` is classed as a write, so it is refused under read-only (the simplest acceptable rule).
+11. **Smaller gaps:** under read-only, Kubernetes resources `*`, `*/*`, `pods/*` and exec, attach, portforward, proxy and token subresources are refused (warnings elsewhere); secrets are a data-read warning needing an explicit yes; more credential Gets (`redshift:GetClusterCredentials`, `sso:GetRoleCredentials`, `eks:GetToken`, `lightsail:GetInstanceAccessDetails`, `rds:GenerateDBAuthToken`...) plus a name rule (credential, password, authtoken, authorizationtoken, accessdetails, sessiontoken, federationtoken, securitytoken) for new ones.
+
 Not changed: the audit hash is an unsalted 12-hex SHA-256 prefix of the prompt (a low-entropy prompt is guessable); GCP custom roles and Kubernetes ClusterRoles beyond `view` are unchecked.
 
 ## Verification
