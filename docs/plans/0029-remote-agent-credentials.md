@@ -54,13 +54,13 @@ Not defended: a thief who holds the token and the machine for the whole life of 
 
 ## Items
 
-- [ ] 1. Plan committed (this file)
-- [ ] 2. `control`: `Request.Module`, `Response.Creds`, validation, `FetchCreds`, `WriteCreds`, `RemoveCreds`, `SyncCreds`, AWS `credential_process` output
-- [ ] 3. `app`: `IssueForControl` with rate limit, single flight, fail-closed audit; registered in both serve paths
-- [ ] 4. `internal/fakes`: strict STS fake (AssumeRole, GetCallerIdentity) for control-channel tests
-- [ ] 5. CLI: `agentctl creds` on a joined machine (`--write`, `--watch`, `--format`, `--profile`, `--agent-dir`, `--dir`)
-- [ ] 6. Tests: control-channel tests with the fakes, client writer and loop tests, real-binary end to end against moto
-- [ ] 7. Docs (`docs/remote-agents.md`, `docs/codemap.md`, reference), index row
+- [x] 1. Plan committed (this file)
+- [x] 2. `control`: `Request.Module`, `Response.Creds`, validation, `FetchCreds`, `WriteCreds`, `RemoveCreds`, `SyncCreds`, AWS `credential_process` output
+- [x] 3. `app`: `IssueForControl` with rate limit, single flight, fail-closed audit; registered in both serve paths
+- [x] 4. `internal/fakes`: strict STS fake (AssumeRole, GetCallerIdentity) for control-channel tests
+- [x] 5. CLI: `agentctl creds` on a joined machine (`--write`, `--watch`, `--format`, `--profile`, `--agent-dir`, `--dir`)
+- [x] 6. Tests: control-channel tests with the fakes, client writer and loop tests, real-binary end to end against moto
+- [x] 7. Docs (`docs/remote-agents.md`, `docs/codemap.md`, reference), index row
 
 ## Out of scope
 
@@ -68,12 +68,30 @@ The TUI launch presets and Docker images (PR #28). Credentials for Docker and lo
 
 ## Review and fixes
 
-(none yet)
+Self-review while building (no external review yet).
+
+1. **Failed-binding text.** Failure scenario: an AWS `AccessDenied` answer carries the operator's role ARN and account id; returning it would show them to the remote machine. Fix: the answer carries `module/role` names only, the cause goes to the audit entry (clipped to 400 bytes). Test: `TestCredsPartialFailureLeaksNoCause`.
+2. **Revoke during a mint.** Failure scenario: a revoke lands while AssumeRole is in flight; the token check happened before. Fix: the control token is checked again after minting. The credential minted in that window still lives its TTL, which is stated in the docs.
+3. **Audit failure.** Handled fail closed (T8) through the `credsAudit` hook so a test can force it: `TestCredsFailClosedWhenAuditFails`.
+4. **Cleanup of unrelated files.** Failure scenario: `--dir` pointed at a folder that already holds the user's files; "prune everything not in the answer" would delete them. Fix: removal is driven by a manifest of what was written, and the manifest name and `credentials.env` are refused as payload file names. Test: `TestWriteCredsModesLayoutAndRemoval`.
+5. **Test race in the watch loop test.** A cancelled context and a ready timer both fired in `select`, so the test sometimes ran a fourth fetch. The fake timer no longer fires after cancel.
+6. **Rate limit memory.** The per-agent hit list is trimmed on every call, and agents that stop asking cost one small slice; a `serve` restart resets it (by design, see design item 3).
 
 ## Verification
 
-(to be filled in)
+Tests added:
+
+- `internal/app/remotecreds_test.go` (real control server on a Unix socket, strict fakes: STS fake, GCP, Kubernetes and GitHub fakes): an agent gets exactly its own roles for all four modules and the other agent's role is never assumed; the answer and the audit contain none of the operator's secrets (AWS key and secret, GCP admin token, kube admin token, GitHub App key) and no issued value; module filter; audit entry has agent, roles, expiry and source; a revoked agent gets `unauthorized` and causes no mint; unbind and an expired binding stop issuing; non-remote agents are refused; a failing binding is reported by name only, cause in the audit; rate limit (10 per 10 minutes per agent, refusals do not mint, one `creds.limited` entry for any number of refusals, other agent unaffected, allowance returns after the window); audit failure issues nothing.
+- `internal/control/creds_test.go`: hostile payload refusal (path tricks, reserved names, `LD_*`, `PATH`, `BASH_ENV`, oversize, ...), folder and file modes, `${AGENTCTL_CREDENTIALS_DIR}` expansion, unbound role's file removed, a partial answer keeps files, removal leaves unrelated files; refresh timing (`RefreshAt`) and the loop (refresh at 40 of 60 minutes, files present between refreshes and gone after stop, revoke removes at once, retry backoff 30s doubling to 5m, expired files removed while the server is unreachable, rate limit waits a minute); `credential_process` JSON.
+- `internal/cli/creds_remote_test.go`: flag checks, `agent.env` loading (only `AGENTCTL_*`, environment wins).
+- `internal/cli/remote_creds_e2e_test.go` (real binary, real TLS listener, real moto container): operator creates an AWS role and binds it; a "remote machine" with no workspace and no AWS keys joins, runs `creds --write` (0600/0700, env lines), uses the credential against moto (`GetCallerIdentity` returns `assumed-role/agentctl-rem--s3-read`), runs `credential_process` with only `--agent-dir`, runs `--watch` and stops it with SIGTERM (files gone), then the operator revokes and the next request is `unauthorized` with no files written; the audit has `creds.issue` and neither it nor serve's stderr holds a secret value.
+
+Commands run: `gofmt -l .`, `go vet ./...` with GOOS linux, windows and darwin, `go test -race ./...`, `make lint`, `make codemap`, `make codemap-check`, `go run ./docs/gen docs/reference`.
+
+Not verified: the live refresh at two thirds of the lifetime against a real clock (covered with a fake clock; the e2e only ran the first fetch and the stop); Windows (modes and signals); Docker agents (not served by design); GCP, GitHub and Kubernetes through the real binary (fakes in the app tests only; moto covers AWS); GitHub `pat` roles (no expiry, documented).
 
 ## Follow-ups
 
-(to be filled in)
+- An operator-side cap on credential lifetime for remote agents (`control.creds_max_ttl`), so a long role TTL cannot outlive an incident.
+- `agentctl doctor` could warn when a remote agent is bound to a `pat` GitHub role.
+- A TUI status line for the last `creds.issue` of a remote agent (left out: PR #28 is editing the TUI).

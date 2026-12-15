@@ -7,6 +7,7 @@ This is part 1 of Phase 3 (plan [0021](plans/0021-network-listener.md)):
 - **#21, this page:** the listener, certificates, pinning, Docker agents that clock in and chat.
 - **#22:** managed agents (Claude Code, Codex, BYOK) inside Docker (done; see [managed agents](managed-agents.md#running-in-docker)).
 - **#23, [enrolling agents on other machines](#enrolling-a-remote-agent) with one-time join tokens** (plan [0023](plans/0023-remote-enrolment.md)).
+- **#29, [cloud credentials for remote agents](#cloud-credentials-for-remote-agents)** over the same channel (plan [0029](plans/0029-remote-agent-credentials.md)).
 
 ## Turn it on
 
@@ -134,11 +135,51 @@ Rotation does not evict a thief who already holds the current token. Whoever use
 - The CA fingerprint is what stops a man in the middle: the client sends the join token only to a server whose certificate chains to the pinned CA, and the control token comes back over that same connection. The fingerprint is not secret, but it needs integrity: it must reach the remote machine from you, not from the network path the join will use. An attacker who can rewrite your message (both the host and the fingerprint) can impersonate the server and capture the join token. The command printed by `enroll` has both, so send it as one message over a channel you trust, and if the channel is weak, read the fingerprint back over a second one (`agentctl serve ca --fingerprint` shows it).
 - A failed pin means nothing was sent: the client verifies the server certificate before it writes the token.
 - A guessed join token is infeasible (256 bits) and guessing is throttled. A token that is not 64 hex digits is refused before any file is read.
-- After the join the remote machine holds a control token with the same power as any agent token (see below): it can only clock in and read and write its own conversation. It does not get cloud credentials from this feature (see the follow-up in the plan).
+- After the join the remote machine holds a control token with the same power as any agent token (see below): it can only clock in and read and write its own conversation. Cloud credentials are a separate, per-request grant: see the next section.
+
+## Cloud credentials for remote agents
+
+A remote agent gets the same short-lived credentials as a local agent (AWS STS sessions, GCP access tokens, GitHub installation tokens, Kubernetes tokens), over its own authenticated connection, with no file copied by hand and no long-lived secret on the remote machine. Run this on the joined machine (load `agent.env` first, or pass `--agent-dir`):
+
+```sh
+agentctl creds --write                  # one shot: writes the folder, prints nothing secret
+agentctl creds --watch                  # keeps the files fresh; removes them when stopped or revoked
+eval "$(agentctl creds)"                # one shot, then export AWS_SHARED_CREDENTIALS_FILE, AWS_PROFILE, ...
+```
+
+The folder is `credentials/` next to the token file (`--dir` changes it), mode 0700 with 0600 files, with the same names and layout as for a local agent (`aws-credentials`, `kubeconfig`, `gcp-access-token`, `github-token`, ...) and a `credentials.env` that points `AWS_SHARED_CREDENTIALS_FILE`, `KUBECONFIG` and the rest at it. A `.agentctl-creds.json` manifest (file names and expiry, no values) lets it clean up exactly what it wrote. `--module aws` limits the request to one module. For a program that is not under `--watch`, use AWS `credential_process`; the SDK caches the answer until `Expiration`:
+
+```ini
+# ~/.aws/config on the remote machine
+[profile s3-read]
+credential_process = agentctl creds --format aws-credential-process --profile s3-read --agent-dir /home/me/.config/agentctl/agents/builder
+```
+
+What the server does with a `creds` request:
+
+- The agent is the one the control token belongs to; the request has no agent field and cannot name another. Only agents with runtime `remote` are served; local and Docker agents keep reading the files agentctl writes.
+- It issues for every binding of that agent that has not expired, minting fresh each time through the same code as `agentctl creds AGENT` (AssumeRole, service-account impersonation, an installation token, a TokenRequest). The operator's own credentials are only used to mint; they are never in the answer. A binding that fails comes back as its `module/role` name only, with no cause (a cause can name your accounts); the cause is in the audit log.
+- It is rate limited per agent: 10 issuances per 10 minutes, one at a time. Over the limit the answer is `rate limited: retry in Ns` and the first refusal per window is audited as `creds.limited`, so a stolen token cannot fill the log (at most about 11 entries per agent per 10 minutes).
+- Every issuance is audited as `creds.issue` (actor `agent:NAME`, source address, each `module/role` with its expiry, never a value). If the entry cannot be written, nothing is issued.
+
+Refresh and removal on the remote side (`--watch`): fetch, write, sleep until two thirds of the remaining life has passed (a 1 hour credential refreshes at 40 minutes, a 15 minute one at 10; never later than a minute before expiry), repeat. After an error it retries after 30 seconds, doubling up to 5 minutes, and removes files that expired in the meantime. SIGINT or SIGTERM removes them and exits 0. `unauthorized` (revoked) removes them at once and exits 1. A `kill -9` leaves the files until they expire, and there is no protection against root on the remote machine. On Windows the file modes are not enforced.
+
+### Lifetimes and revocation
+
+| Module | Credential lifetime (default) | Set by |
+|---|---|---|
+| aws | 3600 s | role `session_seconds` or `modules.aws.max_session_seconds`; 900 to 43200 |
+| gcp | 3600 s | role `token_lifetime_seconds`; 60 to 43200 (above 3600 needs an org policy exception) |
+| github | 1 hour | fixed by GitHub for installation tokens (a `pat` role has no expiry: avoid it for remote agents) |
+| kubernetes | 3600 s | role `token_seconds`; minimum 600 |
+
+`agent revoke`, `agent delete`, an unbind and an expired binding stop new issuance at once: the token or the binding is checked on every request, and a revoke that lands while a credential is being minted wins. A credential that was already issued works until its own lifetime ends, so lower the lifetime of sensitive roles. Rotation follows the normal rules above: the old token keeps issuing until the new one is first used or the grace period ends. A silent agent still gets credentials (callers of `credential_process` send no heartbeats), and there is no approval step or source-address binding: the audit log has the source address, and revoke is the control.
+
+Threats and rejected alternatives (shipping operator keys, long-lived per-agent keys, minting on the remote side) are in plan [0029](plans/0029-remote-agent-credentials.md).
 
 ## What the network listener serves
 
-- Agent requests: heartbeat, send (reply), chat.delta, recv (inbox), plus the one pre-auth request `join` (above). Operator requests (`chat.send`, `chat.history`) are refused there, even with a valid operator token. Chat from the operator, the TUI and `agentctl chat` use the local socket, so they need to run on the machine that runs `serve`.
+- Agent requests: heartbeat, send (reply), chat.delta, recv (inbox), `creds` (remote agents only, above), plus the one pre-auth request `join` (above). Operator requests (`chat.send`, `chat.history`) are refused there, even with a valid operator token. Chat from the operator, the TUI and `agentctl chat` use the local socket, so they need to run on the machine that runs `serve`.
 - The same per-agent tokens, so an agent can only read and write its own conversation; the same 2 second pre-auth deadline, 64 KiB line limit and long-poll slot limits.
 - Its own connection cap: 32 network connections, separate from the socket's 64, so nobody on the network can use up the slots of local agents and `agentctl chat`. One source may also hold at most 8 connections that have not authenticated yet (2 once it is blocked).
 - Failed-auth throttling per source: 10 failures within a minute block the source for a minute. A failure is a wrong token, a refused join, an operator request, bad JSON, a failed TLS handshake, a pre-auth timeout, or a hang-up before authenticating. A source is an IPv4 address (IPv4-mapped IPv6 counts as IPv4) or an IPv6 /64. The table of sources is bounded; when it is full the oldest idle entry is evicted, so new sources are still tracked and expired entries are pruned on a timer.
