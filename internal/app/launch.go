@@ -26,7 +26,12 @@ type LaunchOpts struct {
 	Image      string // docker only
 	Workdir    string // "" means the agent's private folder; ~ is expanded
 	Roles      []string
-	Spec       model.ManagedSpec
+	// Presets are preset ids (see Presets); each creates or reuses a role and
+	// binds it after Roles. PresetParams holds their parameters by name
+	// ("repositories", "namespace").
+	Presets      []string
+	PresetParams map[string]string
+	Spec         model.ManagedSpec
 	// ConfirmBind is called with the plan of each role before it is applied;
 	// return false (or an error) to stop. Nil applies without asking.
 	ConfirmBind func(role string, plan []module.Change) (bool, error)
@@ -88,6 +93,25 @@ func (a *App) Launch(o LaunchOpts) (*model.Agent, error) {
 			return nil, err
 		}
 	}
+	type resolved struct {
+		p     Preset
+		param string
+	}
+	var presets []resolved
+	for _, id := range o.Presets {
+		p, ok := PresetByID(id)
+		if !ok {
+			return nil, fmt.Errorf("unknown preset %q (see `agentctl role presets`)", id)
+		}
+		param, err := p.Resolve(o.PresetParams[p.Param])
+		if err != nil {
+			return nil, err
+		}
+		if err := a.PresetReady(p); err != nil {
+			return nil, err
+		}
+		presets = append(presets, resolved{p, param})
+	}
 	probe := spec
 	probe.Normalize()
 	if err := model.ValidateManaged(o.Kind, o.Runtime, false, &probe); err != nil {
@@ -102,7 +126,32 @@ func (a *App) Launch(o LaunchOpts) (*model.Agent, error) {
 	if _, err := st.Agent(o.Name); err == nil {
 		return nil, fmt.Errorf("agent %q already exists", o.Name)
 	}
-	ag, err := a.CreateAgent(CreateAgentOpts{Name: o.Name, Kind: o.Kind, Runtime: model.Runtime{Type: o.Runtime, Image: o.Image, Workdir: workdir}, Managed: &spec})
+	image := o.Image
+	if o.Runtime == "docker" {
+		if image, err = a.ManagedImage(o.Kind, o.Image); err != nil {
+			return nil, err
+		}
+	}
+	roles := append([]string(nil), o.Roles...)
+	for _, r := range presets {
+		if r.p.Warning != "" {
+			say("warning: " + r.p.Warning)
+		}
+		name, created, err := a.EnsurePreset(r.p.ID, r.param)
+		if err != nil {
+			return nil, err
+		}
+		if created {
+			say(fmt.Sprintf("Created role %s from preset %s.", name, r.p.ID))
+		} else {
+			say(fmt.Sprintf("Using the existing role %s (same spec as preset %s).", name, r.p.ID))
+		}
+		if !contains(roles, name) {
+			roles = append(roles, name)
+		}
+	}
+	o.Roles = roles
+	ag, err := a.CreateAgent(CreateAgentOpts{Name: o.Name, Kind: o.Kind, Runtime: model.Runtime{Type: o.Runtime, Image: image, Workdir: workdir}, Managed: &spec})
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +189,15 @@ func (a *App) Launch(o LaunchOpts) (*model.Agent, error) {
 		return nil, stuck("starting", err, "fix that, then `agentctl agent start "+o.Name+"`")
 	}
 	return started, nil
+}
+
+func contains(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }
 
 // LaunchBindNext is the hint after a failed bind: the commands to finish by hand.

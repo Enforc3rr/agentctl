@@ -280,7 +280,7 @@ func warnArgs(w io.Writer, args []string) {
 
 func launchCmd() *cobra.Command {
 	var kind, workdir, rt, image, binary, cuser string
-	var roles []string
+	var roles, presets, presetParams []string
 	var mf managedFlags
 	c := &cobra.Command{
 		Use:   "launch NAME --kind claude-code|codex|byok",
@@ -293,7 +293,8 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
   agentctl launch coder --kind codex --task "fix the failing tests" --yes
   agentctl launch helper --kind byok --provider openai --model gpt-4.1
   agentctl launch helper --kind byok --provider openai --model gpt-4.1 --runtime docker   # in a container (needs control.listen)
-  agentctl launch coder --kind codex --runtime docker --image my-codex:latest`,
+  agentctl launch coder --kind codex --runtime docker --image my-codex:latest
+  agentctl image build codex && agentctl launch coder --kind codex --runtime docker --preset aws-read-all   # AWS read-only in a container`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
@@ -317,10 +318,18 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 				}
 			}
 			spec := mf.spec(cmd, kind, true, false)
+			pp := map[string]string{}
+			for _, kv := range presetParams {
+				k, v, ok := strings.Cut(kv, "=")
+				if !ok || k == "" {
+					return fmt.Errorf("--preset-param %q: want key=value", kv)
+				}
+				pp[k] = v
+			}
 			w, ew := cmd.OutOrStdout(), cmd.ErrOrStderr()
 			warnArgs(ew, spec.ExtraArgs)
 			started, err := a.Launch(app.LaunchOpts{
-				Name: name, Kind: kind, Runtime: rt, Image: image, Workdir: workdir, Roles: roles, Spec: *spec,
+				Name: name, Kind: kind, Runtime: rt, Image: image, Workdir: workdir, Roles: roles, Presets: presets, PresetParams: pp, Spec: *spec,
 				Progress: func(s string) { fmt.Fprintln(ew, s) },
 				ConfirmBind: func(role string, plan []module.Change) (bool, error) {
 					if !g.json {
@@ -353,9 +362,11 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 	c.Flags().StringVar(&kind, "kind", "", "claude-code, codex or byok (required)")
 	_ = c.MarkFlagRequired("kind")
 	c.Flags().StringArrayVar(&roles, "role", nil, "role to bind (repeatable)")
+	c.Flags().StringArrayVar(&presets, "preset", nil, "permission preset to create (or reuse) and bind, e.g. aws-read-all (repeatable; list with `agentctl role presets`)")
+	c.Flags().StringArrayVar(&presetParams, "preset-param", nil, "parameter for a preset, key=value: repositories=api,web (github) or namespace=default (kubernetes)")
 	c.Flags().StringVar(&workdir, "workdir", "", "folder the agent works in (default: a private folder in the agent's state)")
 	c.Flags().StringVar(&rt, "runtime", "local", "local, or docker (the agent runs in a container; needs control.listen, see docs/managed-agents.md)")
-	c.Flags().StringVar(&image, "image", "", "container image for --runtime docker (byok: default is runtime.docker_image; claude-code and codex need one with the CLI, see examples/docker)")
+	c.Flags().StringVar(&image, "image", "", "container image for --runtime docker (byok: default is runtime.docker_image; claude-code and codex: agentctl/<kind>:local, see `agentctl image build`)")
 	c.Flags().StringVar(&binary, "agentctl-binary", "", "Linux agentctl binary to run in the container (default: this binary on Linux, else the matching release; config runtime.agentctl_binary)")
 	c.Flags().StringVar(&cuser, "container-user", "", "UID[:GID] the container runs as (docker; default: you, or a non-root user if you are root)")
 	mf.bind(c)
