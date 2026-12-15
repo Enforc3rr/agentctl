@@ -353,14 +353,22 @@ func catalogCmd() *cobra.Command {
 func credsCmd() *cobra.Command {
 	var mod, format string
 	var write bool
+	var rf remoteCredsFlags
 	c := &cobra.Command{
-		Use:   "creds AGENT",
+		Use:   "creds [AGENT]",
 		Short: "Issue short-lived credentials for an agent",
 		Long: `Mints fresh credentials for every role the agent holds (AWS STS, GCP
 access tokens, GitHub App tokens, Kubernetes service-account tokens).
---format env prints export lines: eval "$(agentctl creds my-agent)"`,
-		Args: cobra.ExactArgs(1),
+--format env prints export lines: eval "$(agentctl creds my-agent)"
+
+On a machine joined with 'agentctl join' (a remote agent) run it without an
+agent name: it asks the operator's 'agentctl serve' for this agent's own
+credentials over the TLS control channel. See docs/remote-agents.md.`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return runRemoteCreds(cmd, mod, format, write, rf)
+			}
 			a, err := openApp(cmd)
 			if err != nil {
 				return err
@@ -423,7 +431,8 @@ access tokens, GitHub App tokens, Kubernetes service-account tokens).
 		},
 	}
 	c.Flags().StringVarP(&mod, "module", "m", "", "only this module")
-	c.Flags().StringVar(&format, "format", "env", "env | dotenv | json")
+	c.Flags().StringVar(&format, "format", "env", "env | dotenv | json (on a joined machine also aws-credential-process)")
+	rf.bind(c)
 	c.Flags().BoolVar(&write, "write", false, "only write the credential files to the agent's folder (files of bindings that succeeded are written, a failed role's previous files are kept, exit is non-zero if any binding failed)")
 	return c
 }
