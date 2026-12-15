@@ -1,7 +1,7 @@
 # AI role designer: describe the access, get a least-privilege role
 
 - **PR:** #30 (branch `role-designer`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-15)
 - **Area:** `internal/app` (designer.go), `internal/cli` (role design), `internal/tui` (roles screen `g`), `docs/role-designer.md`, `docs/tui.md`, `docs/reference`
 
 ## Goal
@@ -63,5 +63,10 @@ Not changed: the audit hash is an unsalted 12-hex SHA-256 prefix of the prompt (
 Fake backends only (scripted `AssistBackend`s; BYOK paths are covered by #27); no real LLM, claude, codex or cloud.
 
 ## Follow-ups
+
+- Classify by an allowlist of known read actions instead of name patterns: `lambda:GetFunctionConfiguration` (shows environment variables), `ecr:BatchGetImage` (pulls image layers) and `apigateway:GET` still count as plain reads (re-review of da189fb).
+- Trim and refuse a trailing newline or whitespace inside action ids.
+- The audit entry's prompt hash is an unsalted 12-hex SHA-256 prefix; a short prompt could be guessed by someone who can already read the state. Use a keyed hash or drop it.
+- A test for the partial-catalogue path (an empty pool for one id kind).
 
 Launch-form link to the designer; richer Kubernetes rules checking.
