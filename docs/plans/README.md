@@ -44,4 +44,3 @@ Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a
 | [#27](https://github.com/Enforc3rr/agentctl/pull/27) | [AI setup assistant (TUI and `agentctl assist`)](0027-ai-setup-assistant.md) | merged (2026-12-14) |
 | [#29](https://github.com/Enforc3rr/agentctl/pull/29) | [Cloud credentials for remote agents over the control channel](0029-remote-agent-credentials.md) | merged (2026-12-15) |
 | [#30](https://github.com/Enforc3rr/agentctl/pull/30) | [AI role designer](0030-ai-role-designer.md) | ready for review |
-| [#30](https://github.com/Enforc3rr/agentctl/pull/30) | [AI role designer](0030-ai-role-designer.md) | ready for review |
