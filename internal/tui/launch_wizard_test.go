@@ -9,8 +9,26 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
-	_ "github.com/Enforc3rr/agentctl/internal/modules/all" // the built-in modules the wizard lists
+	"github.com/Enforc3rr/agentctl/internal/module"
 )
+
+// namedFake stands in for a built-in module (aws, github, ...) so the wizard
+// has them to list; the real ones are not linked into this test binary.
+type namedFake struct {
+	editFake
+	name string
+}
+
+func (n namedFake) Info() module.Info { return module.Info{Name: n.name} }
+
+// withModules registers stand-ins for built-in modules for one test.
+func withModules(t *testing.T, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		module.Register(namedFake{name: n})
+		t.Cleanup(func() { module.Unregister(n) })
+	}
+}
 
 // configure marks modules as set up (the wizard only offers their roles).
 func configure(a *app.App, mods ...string) {
@@ -65,6 +83,7 @@ func toggleOpt(t *testing.T, m *Model, title string) {
 
 func TestWizardStep1ListsModulesAndInstructions(t *testing.T) {
 	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
 	configure(a, "aws")
 	m := start(t, a)
 	press(t, m, "n")
@@ -83,6 +102,7 @@ func TestWizardStep1ListsModulesAndInstructions(t *testing.T) {
 
 func TestWizardNoModulesLaunchesAtOnce(t *testing.T) {
 	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
 	got := capture(t)
 	m := start(t, a)
 	press(t, m, "n")
@@ -96,6 +116,7 @@ func TestWizardNoModulesLaunchesAtOnce(t *testing.T) {
 
 func TestWizardUnconfiguredModuleOffersSettings(t *testing.T) {
 	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
 	m := start(t, a)
 	press(t, m, "L")
 	tickModule(t, m, "aws")
@@ -111,6 +132,7 @@ func TestWizardUnconfiguredModuleOffersSettings(t *testing.T) {
 
 func TestWizardStep2ListsRolesThenPresets(t *testing.T) {
 	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
 	configure(a, "echo", "aws")
 	mustRole(t, a, "reader", "echo:read")
 	mustRole(t, a, "bound-one", "echo:write")
@@ -138,6 +160,7 @@ func TestWizardStep2ListsRolesThenPresets(t *testing.T) {
 
 func TestWizardBackKeepsStep1(t *testing.T) {
 	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
 	configure(a, "echo")
 	m := start(t, a)
 	press(t, m, "n")
@@ -155,6 +178,7 @@ func TestWizardBackKeepsStep1(t *testing.T) {
 
 func TestWizardSeveralRolesBound(t *testing.T) {
 	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
 	fakeManaged(t)
 	configure(a, "echo")
 	mustRole(t, a, "reader", "echo:read")
@@ -186,6 +210,7 @@ func TestWizardSeveralRolesBound(t *testing.T) {
 
 func TestWizardDeclinedBindKeepsAgentAndNamesRole(t *testing.T) {
 	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
 	fakeManaged(t)
 	configure(a, "echo")
 	mustRole(t, a, "reader", "echo:read")
@@ -207,6 +232,7 @@ func TestWizardDeclinedBindKeepsAgentAndNamesRole(t *testing.T) {
 
 func TestWizardPresetWarningAndLaunchOpts(t *testing.T) {
 	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
 	configure(a, "aws")
 	got := capture(t)
 	m := start(t, a)
@@ -226,6 +252,7 @@ func TestWizardPresetWarningAndLaunchOpts(t *testing.T) {
 
 func TestWizardPresetParameterInline(t *testing.T) {
 	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
 	configure(a, "github", "kubernetes")
 	got := capture(t)
 	m := start(t, a)
@@ -256,6 +283,7 @@ func TestWizardPresetParameterInline(t *testing.T) {
 
 func TestWizardNewRoleComesBackTicked(t *testing.T) {
 	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
 	configure(a, "echo")
 	m := start(t, a)
 	press(t, m, "n")
@@ -284,6 +312,7 @@ func TestWizardNewRoleComesBackTicked(t *testing.T) {
 
 func TestWizardNoRolesChosenCreatesAgentWithoutAccess(t *testing.T) {
 	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
 	fakeManaged(t)
 	configure(a, "echo")
 	got := capture(t)
@@ -301,6 +330,7 @@ func TestWizardNoRolesChosenCreatesAgentWithoutAccess(t *testing.T) {
 
 func TestWizardDockerListenerOnStep2(t *testing.T) {
 	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
 	fakeManaged(t)
 	configure(a, "echo")
 	m := start(t, a)
@@ -312,6 +342,7 @@ func TestWizardDockerListenerOnStep2(t *testing.T) {
 
 func TestWizardFitsSmallAndLarge(t *testing.T) {
 	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
 	configure(a, "echo", "aws", "gcp", "github", "kubernetes")
 	for i := 0; i < 6; i++ {
 		mustRole(t, a, "role-number-"+string(rune('a'+i)), "echo:read")
@@ -351,6 +382,7 @@ func TestWizardFitsSmallAndLarge(t *testing.T) {
 
 func TestWizardCustomStillOpensOldForm(t *testing.T) {
 	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
 	m := start(t, a)
 	openCustom(t, m)
 	wantNotIn(t, m.View(), "modules")

@@ -478,6 +478,7 @@ Imports: `internal/model`
   - func `RemoveFromListBy` - RemoveFromListBy is RemoveFromList comparing by key (nil: exactly).
   - func `NotInRole` - NotInRole is the error for removing ids the role does not have.
   - func `SetList` - SetList stores list under key as []any (the shape specs have after YAML decoding), or deletes the k…
+  - func `Unregister` - Unregister removes a built-in module (for tests that register their own).
 
 ### `github.com/Enforc3rr/agentctl/internal/agentrun`
 

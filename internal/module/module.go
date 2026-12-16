@@ -412,3 +412,10 @@ func SetList(spec map[string]any, key string, list []string) {
 	}
 	spec[key] = v
 }
+
+// Unregister removes a built-in module (for tests that register their own).
+func Unregister(name string) {
+	mu.Lock()
+	defer mu.Unlock()
+	delete(builtins, name)
+}
