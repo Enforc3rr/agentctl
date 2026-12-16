@@ -47,3 +47,4 @@ Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a
 | [#31](https://github.com/Enforc3rr/agentctl/pull/31) | [Simple new-agent flow](0031-simple-new-agent.md) | merged (2026-12-16) |
 | [#32](https://github.com/Enforc3rr/agentctl/pull/32) | [TUI visual refresh and motion](0032-tui-refresh.md) | merged (2026-12-16) |
 | [#28](https://github.com/Enforc3rr/agentctl/pull/28) | [Launch with permission presets and Docker agent images](0028-quick-launch-presets-images.md) | merged (2026-12-15) |
+| [#35](https://github.com/Enforc3rr/agentctl/pull/35) | [TUI: make every screen more intuitive](0035-tui-intuitive.md) | in progress |
