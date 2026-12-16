@@ -54,7 +54,7 @@ var presetList = []Preset{
 		ID: "aws-read-all", Module: "aws", Title: "AWS: read everything",
 		Hint:        "read-only access to everything in the AWS account, including S3 objects and Lambda settings",
 		Description: "managed policy ReadOnlyAccess: list and read in every service",
-		Warning:     "ReadOnlyAccess can read your data: S3 objects, DynamoDB items, logs, and also Lambda environment variables (often secrets), SSM parameters, CloudFormation outputs and more. aws-view-only reads much less, but it is not metadata only.",
+		Warning:     "ReadOnlyAccess can read your data: S3 objects, DynamoDB items, logs, and also Lambda environment variables (often secrets), SSM parameters, CloudFormation outputs and more. AWS: view settings only (aws-view-only) reads much less, but it is not metadata only.",
 		spec: func(string) map[string]any {
 			return map[string]any{"managed_policies": []any{"arn:aws:iam::aws:policy/ReadOnlyAccess"}}
 		},

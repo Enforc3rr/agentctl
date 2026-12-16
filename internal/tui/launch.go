@@ -216,7 +216,7 @@ func (m *Model) launchForm() {
 			if p, ok := app.PresetByID(id); ok {
 				h := p.Hint
 				if p.Warning != "" {
-					h += " WARNING " + p.Warning
+					h += "\nWarning: " + p.Warning
 				}
 				return h
 			}

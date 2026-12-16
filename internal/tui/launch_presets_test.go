@@ -37,7 +37,7 @@ func TestLaunchPresetUnconfiguredModuleOffersSettings(t *testing.T) {
 	wantIn(t, m.View(), "AWS: read everything")
 	nameIt(t, m, "pre1")
 	pickRole(t, m, "preset:aws-read-all")
-	wantIn(t, m.View(), "WARNING ReadOnlyAccess can read your data")
+	wantIn(t, m.View(), "Warning: ReadOnlyAccess can read your data")
 	press(t, m, "ctrl+s")
 	wantIn(t, m.View(), "The aws module is not set up", "open Settings")
 	press(t, m, "s")
