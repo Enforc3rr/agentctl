@@ -299,8 +299,26 @@ func (p *permsStep) submit() tea.Cmd {
 	return p.m.startLaunch(p.f, o)
 }
 
+// footer lists the least important key last: the footer drops from the end.
 func (p *permsStep) footer() string {
-	return hints("↑/↓", "move", "space", "toggle", "tab", "next module", "ctrl+s", "create agent", "esc", "back")
+	return hints("space", "toggle", "tab", "next module", "ctrl+s", "create agent", "esc", "back", "↑/↓", "move")
+}
+
+// summary is "NAME will get: a, b" over everything ticked, or "no cloud access".
+func (p *permsStep) summary() string {
+	var names []string
+	for _, sec := range p.secs {
+		for _, o := range sec.opts {
+			if o.picked {
+				names = append(names, o.ID)
+			}
+		}
+	}
+	got := "no cloud access"
+	if len(names) > 0 {
+		got = strings.Join(names, ", ")
+	}
+	return p.base.Name + " will get: " + got
 }
 
 func (o *permOpt) detail() string {
@@ -317,51 +335,52 @@ func (o *permOpt) detail() string {
 	return d
 }
 
-func (p *permsStep) note(sec *permSection, w int) []string {
-	var titles, warns []string
-	for _, o := range sec.opts {
-		if o.picked {
-			titles = append(titles, o.Title)
-			if o.Warning != "" {
-				warns = append(warns, "Warning: "+o.Warning)
-			}
+// layout is the widths of the name and kind columns.
+func (p *permsStep) nameWidth() int {
+	n := 8
+	for _, sec := range p.secs {
+		for _, o := range sec.opts {
+			n = max(n, lipgloss.Width(o.ID))
 		}
 	}
-	var out []string
-	if len(titles) == 0 {
-		out = append(out, faintStyle.Render("  none selected: no "+sec.mod.Label+" access"))
-	} else {
-		for _, l := range wrapHint("allows: "+strings.Join(titles, ", "), w-2, 2) {
-			out = append(out, dimStyle.Render("  "+l))
-		}
-	}
-	for _, wn := range warns {
-		for _, l := range wrapHint(wn, w-2, 2) {
-			out = append(out, errStyle.Render("  "+l))
-		}
-	}
-	return out
+	return min(n, 26)
 }
 
 func (p *permsStep) rowLine(r permRow, sel bool, w int) string {
-	return renderBar(w, sel, 1, func(base lipgloss.Style) string {
+	a := 0.0
+	if sel {
+		a = 1 // only the cursor row gets the selection bar
+	}
+	nw := p.nameWidth()
+	return renderBar(w, sel, a, func(base lipgloss.Style) string {
 		switch {
 		case r.param:
 			r.opt.in.Width = max(8, w-6-lipgloss.Width(r.opt.Param)-4)
 			return base.Render("      "+r.opt.Param+": ") + r.opt.in.View()
 		case r.opt == nil:
-			return base.Foreground(accent).Render("[+] ") + base.Render("New role…")
+			return base.Foreground(accent).Render("+ New " + r.sec.mod.Label + " role…")
 		}
+		o := r.opt
 		box := base.Foreground(faint).Render("[ ] ")
-		if r.opt.picked {
+		name := base.Render(pad(o.ID, nw))
+		if o.picked {
 			box = base.Foreground(accent).Render("[x] ")
+			name = base.Bold(true).Render(pad(o.ID, nw))
 		}
-		room := w - 2 - 4 - lipgloss.Width(r.opt.Title) - 2
-		d := r.opt.detail()
-		if lipgloss.Width(d) > room {
-			d = ansi.Truncate(d, max(0, room), "…")
+		kind := "role"
+		desc := o.Detail
+		if o.Preset {
+			kind, desc = "preset", o.Title
 		}
-		return box + base.Render(r.opt.Title) + base.Foreground(muted).Render("  "+d)
+		used := ""
+		if o.Agents > 0 {
+			used = " · used by " + plural(o.Agents, "agent", "agents")
+		}
+		room := w - 2 - 4 - nw - 2 - 6 - 2 - lipgloss.Width(used)
+		if lipgloss.Width(desc) > room {
+			desc = ansi.Truncate(desc, max(0, room), "…")
+		}
+		return box + name + "  " + base.Foreground(faint).Render(pad(kind, 6)) + "  " + base.Foreground(muted).Render(desc) + base.Foreground(faint).Render(used)
 	})
 }
 
@@ -387,15 +406,11 @@ func (p *permsStep) view(width, height int) string {
 	var lines []string
 	curLine := 0
 	var prev *permSection
-	flush := func() {
-		if prev != nil {
-			lines = append(lines, p.note(prev, w)...)
-			lines = append(lines, "")
-		}
-	}
 	for i, r := range rows {
 		if r.sec != prev {
-			flush()
+			if prev != nil {
+				lines = append(lines, "")
+			}
 			prev = r.sec
 			n := 0
 			for _, o := range r.sec.opts {
@@ -405,7 +420,7 @@ func (p *permsStep) view(width, height int) string {
 			}
 			head := titleStyle.Render(r.sec.mod.Label)
 			if n > 0 {
-				head += dimStyle.Render(fmt.Sprintf("  %d selected", n))
+				head += keyStyle.Render(fmt.Sprintf("   %d selected", n))
 			}
 			lines = append(lines, head)
 		}
@@ -413,18 +428,20 @@ func (p *permsStep) view(width, height int) string {
 			curLine = len(lines)
 		}
 		lines = append(lines, p.rowLine(r, i == p.cur, w))
-	}
-	flush()
-	if len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
+		if r.opt != nil && !r.param && r.opt.Preset && r.opt.Warning != "" {
+			for _, l := range wrapHint("! "+r.opt.Warning, w-6, 1) {
+				lines = append(lines, "      "+warnStyle.Render(l))
+			}
+		}
 	}
 
 	var errLines []string
 	if p.f.err != "" {
 		errLines = append(errLines, errStyle.Render("✕ "+p.f.err), "")
 	}
-	hl := wrapHint(p.hint(rows[p.cur]), w, 3)
-	fixed := 6 + len(errLines) + strings.Count(p.f.err, "\n")
+	hl := wrapHint(p.hint(rows[p.cur]), w, 2)
+	sum := wrapHint(p.summary(), w, 2)
+	fixed := 6 + len(errLines) + strings.Count(p.f.err, "\n") + 1 + len(sum)
 	if len(hl) > 0 {
 		fixed += 1 + len(hl)
 	}
@@ -445,6 +462,18 @@ func (p *permsStep) view(width, height int) string {
 		b.WriteString(l + "\n")
 	}
 	b.WriteString(strings.Join(lines, "\n"))
+	b.WriteString("\n\n")
+	for i, l := range sum {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		if i == 0 {
+			head := p.base.Name + " will get: "
+			b.WriteString(dimStyle.Render(head) + inkStyle.Render(strings.TrimPrefix(l, head)))
+		} else {
+			b.WriteString(inkStyle.Render(l))
+		}
+	}
 	if len(hl) > 0 {
 		b.WriteString("\n\n")
 		for i, l := range hl {
@@ -454,5 +483,6 @@ func (p *permsStep) view(width, height int) string {
 			b.WriteString(faintStyle.Render(l))
 		}
 	}
-	return renderCard(width, p.f.title, false, []string{"Pick the roles each module gives this agent. Several are fine."}, b.String())
+	sub := keyStyle.Render("Step 2 of 2  ● ●") + "   " + dimStyle.Render("Pick roles. An agent can have several.")
+	return renderCard(width, p.f.title, false, []string{sub}, b.String())
 }

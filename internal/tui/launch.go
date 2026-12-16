@@ -154,6 +154,7 @@ func (launchScreen) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 // "Custom program…" hands over to the full form (newAgentForm).
 func (m *Model) launchForm() {
 	f := newForm("New agent")
+	f.intro = []string{keyStyle.Render("Step 1 of 2  ● ○")}
 	agents := app.LaunchAgents()
 	labels := make([]string, 0, len(agents)+1)
 	for _, ag := range agents {
@@ -211,14 +212,20 @@ func (m *Model) launchForm() {
 		byName[mc.Name] = mc
 		names = append(names, mc.Name)
 		display[mc.Name] = mc.Label
-		if !mc.Configured {
-			display[mc.Name] = mc.Label + " (not set up)"
-		}
 	}
 	mf := f.addMulti("modules", "", names...)
 	mf.display = display
 	mf.hidden = custom
 	mf.dimmed = func(c string) bool { return !byName[c].Configured }
+	mf.tag = func(c string) string {
+		switch mc := byName[c]; {
+		case !mc.Configured:
+			return "not set up"
+		case mc.Plugin:
+			return "(plugin)"
+		}
+		return ""
+	}
 	mf.hintFn = func(fl *field) string {
 		if len(fl.choices) == 0 {
 			return "no modules available"
@@ -239,17 +246,53 @@ func (m *Model) launchForm() {
 		}
 		m.modal = &modal{
 			title: "The " + mc.Label + " module is not set up",
-			body:  []string{"An agent can only get " + mc.Label + " roles once the module is configured.", "Settings (S) has a screen for it."},
+			body: []string{"An agent can only get " + mc.Label + " roles once the module is configured.",
+				"Settings (S) has a screen for it. Opening it closes this form and what you entered is lost."},
 			opts: []option{
-				{"s", "open Settings", func() tea.Cmd { m.form = nil; return m.open(scrSettings) }},
-				{"c", "cancel", nil},
+				{"s", "open Settings and leave", func() tea.Cmd { m.form = nil; return m.open(scrSettings) }},
+				{"c", "stay here", nil},
 			},
+			cursor: 1,
 		}
 		return false
 	}
 
 	task := f.add("instructions", "e.g. Review open PRs in acme/api and list risks", "optional: what the agent should do first; run once when it first starts", false)
 	task.hidden = custom
+
+	ticked := func() []string {
+		var l []string
+		for _, n := range mf.pickedValues() {
+			l = append(l, byName[n].Label)
+		}
+		return l
+	}
+	f.enterSubmits = true
+	f.note = func() string {
+		if custom() {
+			return ""
+		}
+		if l := ticked(); len(l) > 0 {
+			return "Next: choose roles for " + joinAnd(l)
+		}
+		return "No modules ticked: enter creates the agent now."
+	}
+	f.footerFn = func() string {
+		enter := "create agent"
+		if len(ticked()) > 0 {
+			enter = "next: permissions"
+		}
+		if custom() {
+			enter = "open the full form"
+		}
+		switch fl := f.fields[f.focus]; {
+		case fl.multi:
+			return hints("enter", enter, "space", "toggle", "←/→", "move", "tab", "next field", "esc", "cancel")
+		case len(fl.choices) > 0:
+			return hints("enter", enter, "←/→", "choose", "tab", "next field", "esc", "cancel")
+		}
+		return hints("enter", enter, "tab", "next field", "esc", "cancel")
+	}
 
 	auto := ""
 	suggest := func() {
@@ -347,11 +390,13 @@ func (m *Model) startLaunch(f *form, opts app.LaunchOpts) tea.Cmd {
 		if err := m.app.PresetReady(p); err != nil {
 			m.modal = &modal{
 				title: "The " + p.Module + " module is not set up",
-				body:  []string{"Preset " + p.ID + " needs " + p.Module + " configured first.", "Settings (S) has a screen for it."},
+				body: []string{"Preset " + p.ID + " needs " + p.Module + " configured first.",
+					"Settings (S) has a screen for it. Opening it closes this form and what you entered is lost."},
 				opts: []option{
-					{"s", "open Settings", func() tea.Cmd { m.form = nil; return m.open(scrSettings) }},
-					{"c", "cancel", nil},
+					{"s", "open Settings and leave", func() tea.Cmd { m.form = nil; return m.open(scrSettings) }},
+					{"c", "stay here", nil},
 				},
+				cursor: 1,
 			}
 			return nil
 		}
@@ -567,4 +612,15 @@ func (m *Model) offerBuild(f *form, kind, tag string, untrusted bool) tea.Cmd {
 		},
 	}
 	return nil
+}
+
+// joinAnd lists names as "a", "a and b", "a, b and c".
+func joinAnd(l []string) string {
+	switch len(l) {
+	case 0:
+		return ""
+	case 1:
+		return l[0]
+	}
+	return strings.Join(l[:len(l)-1], ", ") + " and " + l[len(l)-1]
 }

@@ -39,6 +39,8 @@ type field struct {
 	onToggle func(i int) bool
 	// dimmed, if set, draws the choices it returns true for in the muted colour.
 	dimmed func(choice string) bool
+	// tag, if set, adds a faint tag after a choice ("(plugin)", "not set up").
+	tag func(choice string) string
 }
 
 func (fl *field) shownChoice(c string) string {
@@ -105,6 +107,12 @@ type form struct {
 	ext formExt
 	// onClose runs after esc closed the form.
 	onClose func() tea.Cmd
+	// note, if set, is a muted line at the bottom of the card; footerFn, if
+	// set, replaces the footer keys.
+	note     func() string
+	footerFn func() string
+	// enterSubmits makes enter submit from any field (not just the last).
+	enterSubmits bool
 }
 
 // formExt is a custom body for a form.
@@ -227,7 +235,7 @@ func (f *form) update(k tea.KeyMsg) (bool, tea.Cmd) {
 	case "ctrl+s":
 		return false, f.trySubmit()
 	case "enter":
-		if v := f.shown(); len(v) == 0 || f.focus == v[len(v)-1] {
+		if v := f.shown(); f.enterSubmits || len(v) == 0 || f.focus == v[len(v)-1] {
 			return false, f.trySubmit()
 		}
 		return false, f.step(1)
@@ -292,6 +300,12 @@ func (f *form) view(width, height int) string {
 		hint = fn(f.fields[f.focus])
 	}
 	fixed := 5 + len(f.intro) // border, title, blank and a spare row
+	var noteText string
+	if f.note != nil {
+		if noteText = f.note(); noteText != "" {
+			fixed += 2
+		}
+	}
 	if f.err != "" {
 		fixed += strings.Count(f.err, "\n") + 2
 	}
@@ -342,6 +356,9 @@ func (f *form) view(width, height int) string {
 			val = lipgloss.NewStyle().Background(surface).Padding(0, 1).Width(boxW).Render(txt)
 		default:
 			fl.in.Width = max(6, boxW-3)
+			if ph := lipgloss.Width(fl.in.Placeholder); fl.in.Value() == "" && ph > 0 && ph < fl.in.Width {
+				fl.in.Width = ph // no unstyled padding after a short placeholder
+			}
 			val = lipgloss.NewStyle().Background(surface).Padding(0, 1).Width(boxW).Render(fl.in.View())
 		}
 		if i == f.focus {
@@ -358,6 +375,9 @@ func (f *form) view(width, height int) string {
 		for _, l := range hintLines {
 			b.WriteString(faintStyle.Render(l) + "\n")
 		}
+	}
+	if noteText != "" {
+		b.WriteString("\n" + dimStyle.Render(noteText) + "\n")
 	}
 	return renderCard(width, f.title, false, f.intro, strings.TrimRight(b.String(), "\n"))
 }
@@ -421,12 +441,21 @@ func multiView(fl *field, focused bool, width, indent int) string {
 			box = "[x] "
 		}
 		t := box + fl.shownChoice(c)
-		if focused && i == fl.choice {
-			toks = append(toks, tok{t, selStyle.Render(t)})
-		} else if fl.dimmed != nil && fl.dimmed(c) {
-			toks = append(toks, tok{t, faintStyle.Render(t)})
-		} else {
-			toks = append(toks, tok{t, t})
+		tag := ""
+		if fl.tag != nil {
+			tag = fl.tag(c)
+		}
+		plain, tagOut := t, ""
+		if tag != "" {
+			plain, tagOut = t+"  "+tag, "  "+faintStyle.Render(tag)
+		}
+		switch {
+		case focused && i == fl.choice:
+			toks = append(toks, tok{plain, selStyle.Render(t) + tagOut})
+		case fl.dimmed != nil && fl.dimmed(c):
+			toks = append(toks, tok{plain, faintStyle.Render(t) + tagOut})
+		default:
+			toks = append(toks, tok{plain, t + tagOut})
 		}
 	}
 	if width < 20 {
@@ -555,6 +584,9 @@ func splitCommand(s string) ([]string, error) {
 
 // footer is the key line under the form; a focused multi-select shows its own keys.
 func (f *form) footer() string {
+	if f.footerFn != nil {
+		return f.footerFn()
+	}
 	if f.ext != nil {
 		return f.ext.footer()
 	}

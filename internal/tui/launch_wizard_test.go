@@ -84,11 +84,11 @@ func toggleOpt(t *testing.T, m *Model, title string) {
 func TestWizardStep1ListsModulesAndInstructions(t *testing.T) {
 	a := setup(t)
 	withModules(t, "aws", "gcp", "github", "kubernetes")
-	configure(a, "aws")
+	configure(a, "aws", "echo")
 	m := start(t, a)
 	press(t, m, "n")
 	v := stripANSI(m.View())
-	wantIn(t, v, "name", "agent", "runs in", "modules", "instructions", "AWS", "GCP (not set up)", "GitHub", "e.g. Review open PRs")
+	wantIn(t, v, "name", "agent", "runs in", "modules", "instructions", "AWS", "GCP", "not set up", "(plugin)", "Step 1 of 2", "No modules ticked", "e.g. Review open PRs")
 	wantNotIn(t, v, "permissions")
 	// Field order: name, agent, runs in, modules, instructions.
 	var got []string
@@ -146,7 +146,7 @@ func TestWizardStep2ListsRolesThenPresets(t *testing.T) {
 	tickModule(t, m, "aws")
 	press(t, m, "ctrl+s")
 	p := perms(t, m)
-	wantIn(t, stripANSI(m.View()), "Permissions for claude-code-1", "echo", "AWS", "bound-one", "reader", "AWS: read everything", "preset: creates role aws-read-all", "New role…")
+	wantIn(t, stripANSI(m.View()), "Permissions for claude-code-1", "echo", "AWS", "bound-one", "reader", "AWS: read everything", "aws-read-all", "preset", "+ New AWS role…", "Step 2 of 2", "will get:")
 	var titles []string
 	for _, r := range p.rows() {
 		if r.sec.mod.Name == "echo" && r.opt != nil {
@@ -187,11 +187,11 @@ func TestWizardSeveralRolesBound(t *testing.T) {
 	press(t, m, "L")
 	m.form.fields[lfRuntime].setChoice(runLocal)
 	tickModule(t, m, "echo")
-	press(t, m, "enter") // modules is not last: enter moves on
-	press(t, m, "ctrl+s")
+	wantIn(t, stripANSI(m.View()), "Next: choose roles for echo")
+	press(t, m, "enter") // enter goes to step 2 from any field
 	toggleOpt(t, m, "reader")
 	toggleOpt(t, m, "writer")
-	wantIn(t, stripANSI(m.View()), "[x] reader", "[x] writer", "2 selected")
+	wantIn(t, stripANSI(m.View()), "[x] reader", "[x] writer", "2 selected", "will get: reader, writer")
 	press(t, m, "ctrl+s")
 	wantIn(t, m.View(), "Bind claude-code-1 to reader")
 	press(t, m, "y")
@@ -241,7 +241,7 @@ func TestWizardPresetWarningAndLaunchOpts(t *testing.T) {
 	tickModule(t, m, "aws")
 	press(t, m, "ctrl+s")
 	toggleOpt(t, m, "AWS: read everything")
-	wantIn(t, stripANSI(m.View()), "Warning: ReadOnlyAccess can read your data")
+	wantIn(t, stripANSI(m.View()), "! ReadOnlyAccess can read")
 	press(t, m, "ctrl+s")
 	wantIn(t, m.View(), "Before launching")
 	press(t, m, "y")
@@ -321,7 +321,7 @@ func TestWizardNoRolesChosenCreatesAgentWithoutAccess(t *testing.T) {
 	m.form.fields[lfRuntime].setChoice(runLocal)
 	tickModule(t, m, "echo")
 	press(t, m, "ctrl+s")
-	wantIn(t, stripANSI(m.View()), "none selected: no echo access")
+	wantIn(t, stripANSI(m.View()), "claude-code-1 will get: no cloud access")
 	press(t, m, "ctrl+s")
 	if got.Name != "claude-code-1" || len(got.Roles) != 0 {
 		t.Fatalf("opts %+v", *got)
