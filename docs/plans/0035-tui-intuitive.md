@@ -39,6 +39,9 @@ launch.go, create.go, design.go, form.go widgets. The modal title "Bind X to Y" 
 
 ## Review and fixes
 
+Independent review (no blockers). Fixed: docs/tui.md said `e` is always edit, but on agent detail it enrolls a remote agent; the doc now says so. Left as nits: the agents footer drops `/ filter` at 80x24 (it is under `?`); the bind modal title still says "Bind X to Y" until #33 lands; secrets and team frames only showed loading in tuishots.
+
+
 - Wrapped empty-state text showed up truncated behind the help card; fixed by wrapping and shortening.
 - Delete modal options overflowed horizontally; they now render one per line.
 
