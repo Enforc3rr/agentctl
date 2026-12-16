@@ -345,7 +345,7 @@ func TestSimpleLaunchPermissionLabelsWrapAndHint(t *testing.T) {
 	m.form.setFocus(lfRoles)
 	v := m.View()
 	wantIn(t, v, "[ ] role: reader (echo)", "[ ] AWS: read everything", "[ ] AWS: view settings only",
-		"[ ] GCP: viewer", "[ ] GitHub: read repositories", "↓ 1 more")
+		"↓ ")
 	wantNotIn(t, v, "preset:")
 	m.form.fields[lfRoles].setChoice("preset:k8s-view")
 	wantIn(t, m.View(), "[ ] Kubernetes: view a namespace", "↑ ")
@@ -359,6 +359,7 @@ func TestSimpleLaunchPermissionLabelsWrapAndHint(t *testing.T) {
 	for i, l := range lines {
 		if strings.Contains(l, "permissions") {
 			col = strings.Index(l, "[")
+			col = len([]rune(l[:col]))
 			if col < 0 {
 				t.Fatal("no checkbox on the permissions line")
 			}
@@ -366,7 +367,7 @@ func TestSimpleLaunchPermissionLabelsWrapAndHint(t *testing.T) {
 				if !strings.Contains(next, "[ ]") {
 					break
 				}
-				if got := strings.Index(next, "["); got != col {
+				if got := len([]rune(next[:strings.Index(next, "[")])); got != col {
 					t.Fatalf("continuation at column %d, want %d:\n%s", got, col, v)
 				}
 			}

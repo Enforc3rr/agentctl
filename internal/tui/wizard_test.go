@@ -54,7 +54,7 @@ func TestWizardCreatesWorkspaceAndShowsChecklist(t *testing.T) {
 	if cmd := m.Init(); cmd != nil {
 		t.Fatal("setup Init must not load anything")
 	}
-	wantIn(t, m.View(), "Welcome to agentctl", "manages your AI agents", "create a workspace here", "welcome")
+	wantIn(t, m.View(), "Welcome to agentctl", "manages your AI agents", "create a workspace here", "Welcome")
 	if _, err := os.Stat(filepath.Join(env, "id.txt")); err == nil {
 		t.Fatal("identity created before the user agreed to anything")
 	}

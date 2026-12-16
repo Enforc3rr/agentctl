@@ -1,0 +1,74 @@
+package tui
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+)
+
+// Every colour comes from the tokens in styles.go.
+func TestNoHexLiteralsOutsideStyles(t *testing.T) {
+	re := regexp.MustCompile(`"#[0-9A-Fa-f]{6}"`)
+	files, _ := filepath.Glob("*.go")
+	for _, f := range files {
+		if f == "styles.go" || strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if re.Match(b) {
+			t.Errorf("%s has a hex colour literal: use a token from styles.go", f)
+		}
+	}
+}
+
+// Every main screen fits 80x24: no line wider than 80, a hairline under the
+// top bar and above the footer, and a footer with "all keys".
+func TestMainScreensFit80x24(t *testing.T) {
+	a := setup(t)
+	mustAgent(t, a, "alpha-agent", "none")
+	for _, k := range []string{"", "R", "a", "S", "c", "T", "H", "Y", "O", "I", "K"} {
+		m := start(t, a)
+		m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+		if k != "" {
+			press(t, m, k)
+		}
+		lines := strings.Split(stripANSI(m.View()), "\n")
+		if len(lines) != 24 {
+			t.Errorf("key %q: %d lines, want 24", k, len(lines))
+		}
+		for i, l := range lines {
+			if w := lipgloss.Width(l); w > 80 {
+				t.Errorf("key %q line %d is %d wide: %q", k, i, w, l)
+			}
+		}
+		if len(lines) == 24 {
+			if !strings.HasPrefix(lines[1], "──") || !strings.HasPrefix(lines[22], "──") {
+				t.Errorf("key %q: hairlines missing:\n%s", k, strings.Join(lines, "\n"))
+			}
+			if !strings.Contains(lines[23], "all keys") {
+				t.Errorf("key %q: footer lacks '? all keys': %q", k, lines[23])
+			}
+		}
+	}
+}
+
+func TestFooterNeverCutsAHint(t *testing.T) {
+	foot := hints("enter", "open", "n", "new", "s", "start", "x", "stop", "?", "help")
+	for w := 20; w < 80; w += 3 {
+		out := stripANSI(fitFooter(foot, w, true))
+		if lipgloss.Width(out) > w {
+			t.Fatalf("width %d: %q too wide", w, out)
+		}
+		if strings.Contains(out, "…") || !strings.HasSuffix(strings.TrimSpace(out), "all keys") {
+			t.Fatalf("width %d: %q", w, out)
+		}
+	}
+}

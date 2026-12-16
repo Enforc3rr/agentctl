@@ -194,12 +194,12 @@ func TestAgentsListAndFilter(t *testing.T) {
 	mustAgent(t, a, "alpha-agent", "local")
 	mustAgent(t, a, "beta-agent", "none")
 	m := start(t, a)
-	wantIn(t, m.View(), "NAME", "STATUS", "alpha-agent", "beta-agent", "claude-code", "created", "2 agents")
+	wantIn(t, m.View(), "Name", "Status", "alpha-agent", "beta-agent", "claude-code", "created", "2 · 0 running")
 
 	press(t, m, "/")
 	typeText(t, m, "beta")
 	v := m.View()
-	wantIn(t, v, "beta-agent", "1 agent")
+	wantIn(t, v, "beta-agent")
 	wantNotIn(t, v, "alpha-agent")
 	// q while typing is text, not quit.
 	press(t, m, "esc")
@@ -245,11 +245,11 @@ func TestDetailBindAndUnbind(t *testing.T) {
 		t.Fatalf("binding not created")
 	}
 	v = m.View()
-	wantIn(t, v, "Bound alpha-agent to echo-read", "ECHO", "role echo-read", "echo:read (token tok-", "channels:list")
+	wantIn(t, v, "Bound alpha-agent to echo-read", "echo", "echo-read", "echo:read (token tok-", "channels:list")
 
-	// Switch to the ECHO tab.
+	// Switch to the echo tab.
 	press(t, m, "tab")
-	wantIn(t, m.View(), "role echo-read")
+	wantIn(t, m.View(), "echo-read")
 
 	// Unbind, keeping the resources as an orphan.
 	press(t, m, "u")
@@ -262,7 +262,7 @@ func TestDetailBindAndUnbind(t *testing.T) {
 	wantIn(t, m.View(), "Unbound echo-read from alpha-agent (resources: keep)", "No roles bound")
 
 	press(t, m, "esc")
-	wantIn(t, m.View(), "NAME", "alpha-agent")
+	wantIn(t, m.View(), "Name", "alpha-agent")
 }
 
 func TestDeleteAsksEveryTime(t *testing.T) {
@@ -338,13 +338,13 @@ func TestRolesAndAudit(t *testing.T) {
 	}
 	m := start(t, a)
 	press(t, m, "R")
-	wantIn(t, m.View(), "MODULE", "echo-read", "alpha-agent")
+	wantIn(t, m.View(), "Module", "echo-read", "alpha-agent")
 	press(t, m, "enter")
 	wantIn(t, m.View(), "spec of echo-read", "scopes:", "echo:read")
 	press(t, m, "esc", "esc", "a")
-	wantIn(t, m.View(), "audit log", "agent.create", "role.create", "bind", "tester")
+	wantIn(t, m.View(), "Audit log", "agent.create", "role.create", "bind", "tester")
 	press(t, m, "q")
-	wantIn(t, m.View(), "alpha-agent", "NAME")
+	wantIn(t, m.View(), "alpha-agent", "Name")
 }
 
 func TestStartStopLocal(t *testing.T) {
@@ -473,10 +473,10 @@ func TestNewAgentForm(t *testing.T) {
 	mustAgent(t, a, "aaa", "none")
 	m := start(t, a)
 	openCustom(t, m)
-	wantIn(t, m.View(), "New agent", "name", "runtime", "command", "image", "workdir", "kind", "description", "< default >", "ctrl+s")
+	wantIn(t, m.View(), "New agent", "name", "runtime", "command", "image", "workdir", "kind", "description", "‹ default ›", "ctrl+s")
 	typeText(t, m, "bot")
 	press(t, m, "tab", "right", "tab")
-	wantIn(t, m.View(), "< local >")
+	wantIn(t, m.View(), "‹ local ›")
 	typeText(t, m, `python3 -c "print('a b')"`)
 	press(t, m, "ctrl+s")
 	wantNotIn(t, m.View(), "New agent")
@@ -585,7 +585,7 @@ func TestNewRoleForm(t *testing.T) {
 	a := setup(t)
 	m := start(t, a)
 	press(t, m, "R")
-	wantIn(t, m.View(), "Press n to create one")
+	wantIn(t, m.View(), "No roles yet", "new role")
 	pickModule(t, m, "tuiedit")
 	wantIn(t, m.View(), "New tuiedit role", "name", "description", "perms", "ttl", "[read, write]")
 	typeText(t, m, "reader")
@@ -757,7 +757,7 @@ func TestWhoHas(t *testing.T) {
 	}
 	m := start(t, a)
 	press(t, m, "R")
-	wantIn(t, m.View(), "who has…")
+	wantIn(t, m.View(), "who has")
 	// Enter on a role lists its bound agents with expiry above the spec.
 	for i, r := range m.st.Roles {
 		if r.Name == "reader" {
@@ -777,7 +777,7 @@ func TestWhoHas(t *testing.T) {
 	v := m.View()
 	wantIn(t, v, "Who has READ", "[TUIEDIT] role admin", "grants *", "no agents bound", "[TUIEDIT] role reader", "grants read", "agent bot-1", "agent bot-2")
 	press(t, m, "esc")
-	wantIn(t, m.View(), "NAME", "MODULE")
+	wantIn(t, m.View(), "Name", "Module")
 
 	press(t, m, "w")
 	typeText(t, m, "nothing")

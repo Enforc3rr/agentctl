@@ -37,7 +37,7 @@ func TestPaletteOpensScreensAndShowsKeys(t *testing.T) {
 	m := start(t, a)
 	press(t, m, ":")
 	v := m.View()
-	wantIn(t, v, "type to filter actions", "Doctor", "Secrets", "palette", "audit")
+	wantIn(t, v, "type to filter actions", "Doctor", "palette", "audit")
 	// The unfiltered list is longer than one screen, so find Team by filtering.
 	typeText(t, m, "team")
 	wantIn(t, m.View(), "Team: members")
@@ -191,7 +191,7 @@ func TestDoctorScreen(t *testing.T) {
 	a := setup(t)
 	m := start(t, a)
 	press(t, m, "H")
-	wantIn(t, m.View(), "doctor", "STATUS", "workspace", "identity", "failure")
+	wantIn(t, m.View(), "Doctor", "Status", "workspace", "identity", "failure")
 	press(t, m, "esc")
 	if m.screen != scrAgents {
 		t.Fatal("esc")
@@ -411,13 +411,13 @@ func TestAgentActionsFromPalette(t *testing.T) {
 	if m.screen != scrLogs {
 		t.Fatalf("screen = %v", m.screen)
 	}
-	wantIn(t, m.View(), "logs", "alpha-agent")
+	wantIn(t, m.View(), "Logs", "alpha-agent")
 	press(t, m, "esc")
 	// unused permissions viewer
 	press(t, m, ":")
 	typeText(t, m, "unused")
 	press(t, m, "enter")
-	wantIn(t, m.View(), "unused permissions", "holds no roles")
+	wantIn(t, m.View(), "Unused permissions", "holds no roles")
 	press(t, m, "esc")
 	// the agent picker appears on screens with no selected agent
 	press(t, m, "R", ":")

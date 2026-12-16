@@ -271,7 +271,7 @@ func TestChatPaneCursorIgnoresAnimationSetting(t *testing.T) {
 		m.SetAnimations(anim)
 		m.Update(key("c"))
 		m.Update(chatPollMsg{gen: m.chat.gen, stream: &control.StreamInfo{ID: "s", Seq: 1, Text: "typing"}})
-		views = append(views, m.View())
+		views = append(views, stripANSI(m.View()))
 		if !strings.Contains(views[len(views)-1], "typing"+streamCursor) {
 			t.Fatalf("anim=%v:\n%s", anim, views[len(views)-1])
 		}
