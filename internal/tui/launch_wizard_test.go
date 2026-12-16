@@ -193,9 +193,9 @@ func TestWizardSeveralRolesBound(t *testing.T) {
 	toggleOpt(t, m, "writer")
 	wantIn(t, stripANSI(m.View()), "[x] reader", "[x] writer", "2 selected", "will get: reader, writer")
 	press(t, m, "ctrl+s")
-	wantIn(t, m.View(), "Bind claude-code-1 to reader")
+	wantIn(t, m.View(), "Give role reader to claude-code-1")
 	press(t, m, "y")
-	wantIn(t, m.View(), "Bind claude-code-1 to writer")
+	wantIn(t, m.View(), "Give role writer to claude-code-1")
 	press(t, m, "y")
 	defer a.StopAgent("claude-code-1")
 	if m.screen != scrDetail || m.form != nil {

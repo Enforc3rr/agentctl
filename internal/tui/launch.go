@@ -520,7 +520,7 @@ func (m *Model) runLaunch(f *form, o app.LaunchOpts) tea.Cmd {
 }
 
 func (m *Model) askBind(msg launchAskMsg) {
-	md := &modal{title: fmt.Sprintf("Bind %s to %s", msg.run.name, msg.ask.role)}
+	md := &modal{title: fmt.Sprintf("Give role %s to %s", msg.ask.role, msg.run.name)}
 	md.body = append([]string{"Plan:"}, planLines(msg.ask.plan)...)
 	md.body = append(md.body, "", "Apply these changes?")
 	answer := func(ok bool) func() tea.Cmd {
