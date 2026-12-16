@@ -1,7 +1,7 @@
 # 0031: Simple new-agent flow
 
 - **PR:** #31 (branch `simple-new-agent`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-16)
 - **Area:** `internal/tui`, `internal/app`, `docs/tui.md`
 
 ## Goal
