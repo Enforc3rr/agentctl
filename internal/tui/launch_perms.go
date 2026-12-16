@@ -54,7 +54,20 @@ func (m *Model) permsStep(back *form, base app.LaunchOpts, mods []string) {
 	for _, mc := range m.app.LaunchModules() {
 		labels[mc.Name] = mc
 	}
+	old, _ := back.stash.(*permsStep)
 	for _, name := range mods {
+		if old != nil { // back and forward again: keep ticks and typed parameters
+			var keep *permSection
+			for _, sec := range old.secs {
+				if sec.mod.Name == name {
+					keep = sec
+				}
+			}
+			if keep != nil {
+				p.secs = append(p.secs, keep)
+				continue
+			}
+		}
 		mc, ok := labels[name]
 		if !ok {
 			mc = app.ModuleChoice{Name: name, Label: app.ModuleLabel(name)}
@@ -67,6 +80,7 @@ func (m *Model) permsStep(back *form, base app.LaunchOpts, mods []string) {
 	}
 	f := newForm("Permissions for " + base.Name)
 	f.ext, f.submit, p.f = p, p.submit, f
+	back.stash = p
 	m.form = f
 	p.syncFocus()
 }
@@ -227,8 +241,12 @@ func (p *permsStep) newRole(sec *permSection) tea.Cmd {
 		p.addCreated(sec, role)
 		return nil
 	})
-	if nf := m.form; nf != nil && nf != f && nf.onClose == nil {
+	if nf := m.form; nf != nil && nf != f {
+		prev := nf.onClose
 		nf.onClose = func() tea.Cmd {
+			if prev != nil {
+				prev()
+			}
 			if m.form == nil {
 				m.form = f
 			}
@@ -268,7 +286,7 @@ func (p *permsStep) addCreated(sec *permSection, role string) {
 // submit collects the ticked roles and presets and launches.
 func (p *permsStep) submit() tea.Cmd {
 	o := p.base
-	o.PresetParams = map[string]string{}
+	o.PresetArgs = map[string]map[string]string{}
 	for _, sec := range p.secs {
 		for _, op := range sec.opts {
 			if !op.picked {
@@ -293,7 +311,7 @@ func (p *permsStep) submit() tea.Cmd {
 				}
 				return p.syncFocus()
 			}
-			o.PresetParams[op.Param] = v
+			o.PresetArgs[op.ID] = map[string]string{op.Param: v}
 		}
 	}
 	return p.m.startLaunch(p.f, o)

@@ -360,6 +360,10 @@ func (m *Model) submitLaunch(f *form) tea.Cmd {
 		f.err = err.Error()
 		return f.setFocus(lfName)
 	}
+	if n := len(f.value(lfTask)); n > model.MaxTask {
+		f.err = fmt.Sprintf("instructions are %d bytes; the most is %d", n, model.MaxTask)
+		return f.setFocus(lfTask)
+	}
 	spec := model.ManagedSpec{Provider: pick.Provider, Task: f.value(lfTask)}
 	if pick.API() {
 		spec.Model = f.value(lfModel)
@@ -383,7 +387,7 @@ func (m *Model) startLaunch(f *form, opts app.LaunchOpts) tea.Cmd {
 	var warnings []string
 	for _, id := range opts.Presets {
 		p, _ := app.PresetByID(id)
-		if _, err := p.Resolve(opts.PresetParams[p.Param]); err != nil {
+		if _, err := p.Resolve(opts.PresetParam(p)); err != nil {
 			f.err = err.Error()
 			return nil
 		}
@@ -538,6 +542,16 @@ func (m *Model) onLaunched(msg launchDoneMsg) tea.Cmd {
 		m.st = st
 	}
 	if msg.res.err != nil {
+		if st := m.st; st != nil && m.form == msg.f && strings.Contains(msg.res.err.Error(), "was not deleted") {
+			if ag, err := st.Agent(msg.name); err == nil {
+				// The agent exists: close the wizard so nothing can create it twice.
+				m.form = nil
+				body := append(strings.Split(msg.res.err.Error(), "\n"), "", "Give the missing roles from the agent's page (b).")
+				m.modal = &modal{title: "Agent " + msg.name + " was created, but not finished", body: body,
+					opts: []option{{"o", "open the agent", func() tea.Cmd { return m.openDetail(ag.ID) }}, {"c", "close", nil}}}
+				return loadCmd(m.app)
+			}
+		}
 		if m.form == msg.f {
 			msg.f.busy = false
 			msg.f.err = msg.res.err.Error()

@@ -221,13 +221,107 @@ func TestWizardDeclinedBindKeepsAgentAndNamesRole(t *testing.T) {
 	press(t, m, "ctrl+s")
 	toggleOpt(t, m, "reader")
 	press(t, m, "ctrl+s", "esc") // esc on the plan declines it
-	if m.form == nil || !strings.Contains(m.form.err, "agentctl bind claude-code-1 reader") || !strings.Contains(m.form.err, "reader failed") {
-		t.Fatalf("form %+v", m.form)
+	if m.form != nil || m.modal == nil {
+		t.Fatalf("the wizard should close with a result: form %+v", m.form)
 	}
+	v := stripANSI(m.View())
+	wantIn(t, v, "was created, but not finished", "agent's page (b)")
+	wantIn(t, strings.Join(m.modal.body, "\n"), "agentctl bind claude-code-1 reader", "reader failed")
 	st, _ := a.Load()
 	if _, err := st.Agent("claude-code-1"); err != nil {
 		t.Fatal("the agent was not kept")
 	}
+	press(t, m, "ctrl+s") // nothing to create twice
+	if m.form != nil {
+		t.Fatal("a form is open again")
+	}
+}
+
+func TestWizardBackAndForwardKeepsTicks(t *testing.T) {
+	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
+	configure(a, "echo", "github", "kubernetes")
+	mustRole(t, a, "reader", "echo:read")
+	m := start(t, a)
+	press(t, m, "n")
+	tickModule(t, m, "echo")
+	tickModule(t, m, "github")
+	tickModule(t, m, "kubernetes")
+	press(t, m, "ctrl+s")
+	toggleOpt(t, m, "reader")
+	toggleOpt(t, m, "GitHub: read repositories")
+	typeText(t, m, "acme/api")
+	toggleOpt(t, m, "Kubernetes: view a namespace")
+	press(t, m, "esc")
+	tickModule(t, m, "kubernetes") // untick one module
+	press(t, m, "ctrl+s")
+	p := perms(t, m)
+	if len(p.secs) != 2 {
+		t.Fatalf("sections %d", len(p.secs))
+	}
+	for _, r := range p.rows() {
+		if r.opt == nil || r.param {
+			continue
+		}
+		switch r.opt.Title {
+		case "reader":
+			if !r.opt.picked {
+				t.Fatal("reader tick lost")
+			}
+		case "GitHub: read repositories":
+			if !r.opt.picked || r.opt.in.Value() != "acme/api" {
+				t.Fatalf("github preset lost: %v %q", r.opt.picked, r.opt.in.Value())
+			}
+		}
+	}
+	// A module ticked again starts fresh.
+	press(t, m, "esc")
+	tickModule(t, m, "kubernetes")
+	press(t, m, "ctrl+s")
+	for _, r := range perms(t, m).rows() {
+		if r.opt != nil && r.opt.Title == "Kubernetes: view a namespace" && r.opt.picked {
+			t.Fatal("dropped module kept its tick")
+		}
+	}
+}
+
+func TestLaunchPresetArgsAreKeyedByPreset(t *testing.T) {
+	// Two presets sharing a parameter name keep their own values.
+	p1, p2 := app.Preset{ID: "one", Param: "repositories"}, app.Preset{ID: "two", Param: "repositories"}
+	o := app.LaunchOpts{PresetArgs: map[string]map[string]string{"one": {"repositories": "a"}, "two": {"repositories": "b"}}, PresetParams: map[string]string{"repositories": "z"}}
+	if o.PresetParam(p1) != "a" || o.PresetParam(p2) != "b" {
+		t.Fatalf("%q %q", o.PresetParam(p1), o.PresetParam(p2))
+	}
+	if (app.LaunchOpts{PresetParams: map[string]string{"repositories": "z"}}).PresetParam(p1) != "z" {
+		t.Fatal("PresetParams fallback lost")
+	}
+}
+
+func TestWizardInstructionsTooLongInline(t *testing.T) {
+	a := setup(t)
+	m := start(t, a)
+	press(t, m, "n")
+	m.form.fields[lfTask].in.SetValue(strings.Repeat("x", model.MaxTask+1))
+	press(t, m, "ctrl+s")
+	if !strings.Contains(m.form.err, "instructions") || m.form.focus != lfTask {
+		t.Fatalf("err %q focus %d", m.form.err, m.form.focus)
+	}
+}
+
+func TestWizardCancelledRoleFormDropsHook(t *testing.T) {
+	a := setup(t)
+	withModules(t, "aws", "gcp", "github", "kubernetes")
+	configure(a, "echo")
+	m := start(t, a)
+	press(t, m, "n")
+	tickModule(t, m, "echo")
+	press(t, m, "ctrl+s")
+	toggleOpt(t, m, "New role…")
+	press(t, m, "esc")
+	if len(newRoleHooks) != 0 {
+		t.Fatalf("hooks leaked: %d", len(newRoleHooks))
+	}
+	perms(t, m)
 }
 
 func TestWizardPresetWarningAndLaunchOpts(t *testing.T) {
@@ -273,7 +367,7 @@ func TestWizardPresetParameterInline(t *testing.T) {
 	wantIn(t, stripANSI(m.View()), "needs repositories")
 	typeText(t, m, "acme/api")
 	press(t, m, "ctrl+s", "y")
-	if got.PresetParams["repositories"] != "acme/api" || got.PresetParams["namespace"] != "default" || len(got.Presets) != 2 {
+	if got.PresetArgs["github-read-contents"]["repositories"] != "acme/api" || got.PresetArgs["k8s-view"]["namespace"] != "default" || len(got.Presets) != 2 {
 		t.Fatalf("opts %+v", *got)
 	}
 	// Unticking drops the row again.

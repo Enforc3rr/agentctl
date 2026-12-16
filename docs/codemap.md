@@ -775,6 +775,7 @@ Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/m
   - var `ErrLaunchRuntime` - Errors Launch returns for bad options; the CLI words them with flag names.
   - var `ErrLaunchImage` - Errors Launch returns for bad options; the CLI words them with flag names.
   - type `LaunchOpts` - LaunchOpts describe `agentctl launch` (and the TUI launch screen): create a managed agent, bind rol…
+  - method `(LaunchOpts).PresetParam` - PresetParam is the parameter value given for preset p.
   - func `ExpandWorkdir` - ExpandWorkdir expands a leading ~, makes the path absolute and checks that it is an existing folder.
   - method `(*App).Launch` - Launch validates everything that can be checked, then creates the agent, binds each role and starts…
   - func `LaunchBindNext` - LaunchBindNext is the hint after a failed bind: the commands to finish by hand.

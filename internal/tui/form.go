@@ -113,6 +113,9 @@ type form struct {
 	footerFn func() string
 	// enterSubmits makes enter submit from any field (not just the last).
 	enterSubmits bool
+	// stash keeps a later step's state with the form before it (the wizard
+	// keeps its permissions while you go back to step 1).
+	stash any
 }
 
 // formExt is a custom body for a form.

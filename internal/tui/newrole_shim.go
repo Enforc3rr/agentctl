@@ -19,7 +19,9 @@ func (m *Model) openNewRole(module string, onCreated func(role string) tea.Cmd) 
 	for _, mod := range m.app.Modules() {
 		if in := mod.Info(); in.Name == module {
 			m.newRoleForm(in)
-			newRoleHooks[m.form] = onCreated
+			f := m.form
+			newRoleHooks[f] = onCreated
+			f.onClose = func() tea.Cmd { delete(newRoleHooks, f); return nil } // cancelled
 			return nil
 		}
 	}
