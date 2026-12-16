@@ -131,3 +131,40 @@ func TestEmptyAgentsFooterOnlyWorkingKeys(t *testing.T) {
 		t.Fatalf("footer = %q", foot)
 	}
 }
+
+func TestHelpScrollsAndWrapsWithoutCutting(t *testing.T) {
+	a := setup(t)
+	m := start(t, a)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	press(t, m, "?")
+	v := stripANSI(m.View())
+	if strings.Contains(v, "…") || !strings.Contains(v, "↓ more") || !strings.Contains(v, "scroll") {
+		t.Fatalf("help should scroll and not cut:\n%s", v)
+	}
+	if m.helpMax == 0 {
+		t.Fatal("helpMax not set")
+	}
+	press(t, m, "pgdown")
+	if m.helpOff == 0 || !strings.Contains(stripANSI(m.View()), "↑ more") {
+		t.Fatal("pgdown did not scroll")
+	}
+	press(t, m, "x") // any other key closes
+	if m.help {
+		t.Fatal("help still open")
+	}
+}
+
+func TestBackdropHasNoSelectionBar(t *testing.T) {
+	a := setup(t)
+	mustAgent(t, a, "alpha-agent", "none")
+	m := start(t, a)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if !strings.Contains(stripANSI(m.View()), "▌") {
+		t.Fatal("no bar on the plain screen")
+	}
+	press(t, m, "d")
+	m.modal = testModal()
+	if strings.Contains(stripANSI(m.View()), "▌ alpha") {
+		t.Fatal("selection bar still drawn behind a card")
+	}
+}

@@ -27,16 +27,19 @@ type Model struct {
 	width, height int
 	screen        screen
 
-	st      *model.State
-	act     map[string]control.Activity // clock-in activity of running agents
-	loadErr error
-	flash   string
-	flashOK bool
-	busy    string
-	spin    spinner.Model
-	help    bool
-	modal   *modal
-	form    *form
+	st         *model.State
+	act        map[string]control.Activity // clock-in activity of running agents
+	loadErr    error
+	flash      string
+	flashOK    bool
+	busy       string
+	spin       spinner.Model
+	help       bool
+	helpOff    int  // scroll of the help card
+	helpMax    int  // its largest scroll, set when drawn
+	inBackdrop bool // drawing the screen behind a card: no selection bar
+	modal      *modal
+	form       *form
 	// selectAgent / selectRole name an item to put the cursor on once the
 	// reloaded state contains it (after creating one).
 	selectAgent, selectRole string
@@ -244,13 +247,25 @@ func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	if m.help {
-		m.help = false
+		switch k.String() {
+		case "up", "k":
+			m.helpOff--
+		case "down", "j":
+			m.helpOff++
+		case "pgup":
+			m.helpOff -= m.bodyTotal() - 6
+		case "pgdown":
+			m.helpOff += m.bodyTotal() - 6
+		default:
+			m.help = false
+		}
+		m.helpOff = max(0, min(m.helpOff, m.helpMax))
 		return m, nil
 	}
 	if !m.typing() {
 		switch k.String() {
 		case "?":
-			m.help = true
+			m.help, m.helpOff = true, 0
 			return m, nil
 		case ":", "ctrl+p":
 			if cmd := m.openPalette(); cmd != nil {
@@ -332,11 +347,16 @@ func (m *Model) View() string {
 	scr := m.cur()
 	base := scr
 	var card, foot string
+	carded := false
 	if c, ok := scr.(Carded); ok {
+		carded = true
 		base = c.Under(m)
 		card, foot = scr.View(m)
 	}
+	m.inBackdrop = m.modal != nil || m.form != nil || m.help || carded ||
+		(m.fx() && m.anim.lastCard != "" && m.anim.clock-m.anim.closeAt < closeDur)
 	body, bfoot := base.View(m)
+	m.inBackdrop = false
 	if foot == "" {
 		foot = bfoot
 	}
@@ -348,7 +368,7 @@ func (m *Model) View() string {
 	case m.form != nil:
 		card, foot = m.form.view(m.width, m.bodyTotal()), m.form.footer()
 	case m.help:
-		card, foot = m.helpCard(), hints("any key", "close")
+		card, foot = m.helpCard(), hints("↑/↓", "scroll", "esc", "close")
 	}
 
 	top, hair := m.topBar(), hairline(m.width)

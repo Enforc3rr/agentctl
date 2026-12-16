@@ -133,6 +133,9 @@ func renderBar(w int, selected bool, a float64, build func(base lipgloss.Style) 
 // selRow is renderBar for the table or list id, with the bar fade of the
 // current clock.
 func (m *Model) selRow(id string, idx, cur int, w int, build func(base lipgloss.Style) string) string {
+	if m.inBackdrop { // behind a card: no bar, no edge
+		return renderBar(w, false, 0, build)
+	}
 	s := m.noteSel(id, cur)
 	a := m.selAlpha(s, idx)
 	if idx == cur && !m.fx() {
