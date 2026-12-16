@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 
@@ -42,6 +43,22 @@ func hintWidth(key, label string) int { return lipgloss.Width(key) + 2 + 1 + lip
 // last hints that do not fit (never cutting one mid-word). With help set,
 // "? all keys" is always last and always visible.
 func fitFooter(foot string, width int, help bool) string {
+	k := fmt.Sprintf("%d|%v|%v|%d|%s", width, help, darkBG(), colorProfile(), foot)
+	if out, ok := footMemo[k]; ok {
+		return out
+	}
+	out := fitFooterRaw(foot, width, help)
+	if len(footMemo) > 256 {
+		footMemo = map[string]string{}
+	}
+	footMemo[k] = out
+	return out
+}
+
+// footMemo remembers footers: they change only with the screen.
+var footMemo = map[string]string{}
+
+func fitFooterRaw(foot string, width int, help bool) string {
 	if !strings.Contains(foot, hintKV) {
 		return trunc(foot, width)
 	}
@@ -136,10 +153,12 @@ func (m *Model) selRow(id string, idx, cur int, w int, build func(base lipgloss.
 	if m.inBackdrop { // behind a card: no bar, no edge
 		return renderBar(w, false, 0, build)
 	}
-	s := m.noteSel(id, cur)
-	a := m.selAlpha(s, idx)
-	if idx == cur && !m.fx() {
+	a := 0.0
+	if idx == cur {
 		a = 1
+	}
+	if s := m.anim.sels[id]; s != nil && s.cur == cur && m.fx() {
+		a = m.selAlpha(s, idx)
 	}
 	return renderBar(w, idx == cur, a, build)
 }
@@ -187,6 +206,10 @@ func (m *Model) table(t tableSpec) string {
 	}
 	for i := off; i < len(t.rows) && i < off+vis; i++ {
 		i := i
+		if line, ok := m.restingRow(t, i, w); ok {
+			b.WriteString(bleed + line + "\n")
+			continue
+		}
 		line := m.selRow(t.id, i, t.sel, w, func(base lipgloss.Style) string {
 			var cells []string
 			for c := range t.head {
@@ -208,8 +231,47 @@ func (m *Model) table(t tableSpec) string {
 			return strings.Join(cells, base.Render("  "))
 		})
 		b.WriteString(bleed + line + "\n")
+		m.memoRow(t, i, w, line)
 	}
 	return b.String()
+}
+
+// rowKey is the cache key of an unselected row with no bar on it, or "" when
+// the row cannot be cached (its bar is showing or fading, or its dot breathes).
+func (m *Model) rowKey(t tableSpec, i, w int) string {
+	if t.id != "agents" || i == t.sel || t.rows[i] == nil { // agents: the cells carry all that styles a row
+		return ""
+	}
+	if s := m.anim.sels[t.id]; s != nil && m.fx() && m.selAlpha(s, i) > 0 {
+		return ""
+	}
+	cells := strings.Join(t.rows[i], "\x00")
+	k := fmt.Sprintf("%s|%d|%v|%v|%v|%s", t.id, w, m.inBackdrop, darkBG(), m.fx(), cells)
+	if m.fx() && strings.Contains(cells, "running") {
+		k += fmt.Sprint("|", m.anim.clock/breatheTick)
+	}
+	return k
+}
+
+// restingRow returns the remembered line of a row at rest, so holding a key
+// on a long list renders only the rows that changed.
+func (m *Model) restingRow(t tableSpec, i, w int) (string, bool) {
+	if k := m.rowKey(t, i, w); k != "" {
+		line, ok := m.anim.rowMemo[k]
+		return line, ok
+	}
+	return "", false
+}
+
+func (m *Model) memoRow(t tableSpec, i, w int, line string) {
+	k := m.rowKey(t, i, w)
+	if k == "" {
+		return
+	}
+	if m.anim.rowMemo == nil || len(m.anim.rowMemo) > 2048 {
+		m.anim.rowMemo = map[string]string{}
+	}
+	m.anim.rowMemo[k] = line
 }
 
 // ---- empty state ----

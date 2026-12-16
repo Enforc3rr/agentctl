@@ -3,6 +3,8 @@ package tui
 import (
 	"math"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -240,7 +242,7 @@ func TestInputDuringAnimationAppliesAtOnce(t *testing.T) {
 func TestSelectionBarFades(t *testing.T) {
 	m := animModel()
 	m.st = &model.State{Agents: []*model.Agent{{ID: "1", Name: "a", Status: model.StatusStopped}, {ID: "2", Name: "b", Status: model.StatusStopped}}}
-	m.View()
+	m.track()
 	m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	if !m.moving() {
 		t.Fatal("a cursor move must animate the bars")
@@ -397,7 +399,7 @@ func TestCardCloseFadesAndKeyFinishesIt(t *testing.T) {
 	tickUntilIdle(t, m)
 	m.View()
 	m.modal = nil
-	if _, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30}); cmd == nil {
+	if _, cmd := m.Update(struct{}{}); cmd == nil {
 		t.Fatal("closing a card runs a fade-out")
 	}
 	if !strings.Contains(stripANSI(m.View()), "Delete?") {
@@ -416,7 +418,7 @@ func TestCardCloseFadesAndKeyFinishesIt(t *testing.T) {
 	tickUntilIdle(t, m)
 	m.View()
 	m.modal = nil
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(struct{}{})
 	m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	if strings.Contains(stripANSI(m.View()), "Delete?") {
 		t.Fatal("a key must finish the close at once")
@@ -428,5 +430,179 @@ func TestMotionDurations(t *testing.T) {
 		cardDur != 320*time.Millisecond || closeDur != 160*time.Millisecond || selDur != 200*time.Millisecond ||
 		toastIn != 250*time.Millisecond || toastOut != 500*time.Millisecond || startBarDur != 300*time.Millisecond {
 		t.Fatal("durations changed: update docs/tui.md too")
+	}
+}
+
+// ---- fadeANSI forms, clamping, fuzz ----
+
+func TestFadeANSIColonFormsAndClamp(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"\x1b[38:2::200:100:50mx", "38;2;100;50;25"},
+		{"\x1b[38:2:200:100:50mx", "38;2;100;50;25"},
+		{"\x1b[48:2::100:100:100mx", "48;2;50;50;50"},
+		{"\x1b[38:5:99mx", "38;5;99"},
+		{"\x1b[38;5;99mx", "38;5;99"},
+	}
+	for _, c := range cases {
+		if got := fadeANSI(c.in, 0.5, "#000000"); !strings.Contains(got, c.want) {
+			t.Errorf("%q: missing %q in %q", c.in, c.want, got)
+		}
+	}
+	got := fadeANSI("\x1b[38;2;999;300;0mx", 0.5, "#000000")
+	if !strings.Contains(got, "38;2;") || strings.Contains(got, ";256") || strings.Contains(got, "999") {
+		t.Errorf("components must stay in 0..255: %q", got)
+	}
+	// an out-of-range value still gives a valid 0..255 triple
+	re := regexp.MustCompile(`38;2;(\d+);(\d+);(\d+)`)
+	for _, m := range re.FindAllStringSubmatch(got, -1) {
+		for _, v := range m[1:] {
+			if n, _ := strconv.Atoi(v); n > 255 {
+				t.Errorf("component %s > 255 in %q", v, got)
+			}
+		}
+	}
+}
+
+var sgrRE = regexp.MustCompile("\x1b\\[[0-9;:]*m")
+
+func FuzzFadeANSI(f *testing.F) {
+	for _, s := range []string{"plain", "\x1b[38;2;1;2;3mhi\x1b[0m", "\x1b[38:2::1:2:3m\x1b[48:2:4:5:6mx", "\x1b[38;5;1m\x1b[m", "\x1b[", "\x1b[38;2;999;999;999m", "\x1b[1;2", "\x1b[38:2:::::::m"} {
+		f.Add(s, 0.5)
+	}
+	f.Fuzz(func(t *testing.T, s string, tt float64) {
+		if tt != tt { // NaN
+			return
+		}
+		out := fadeANSI(s, tt, "#101010")
+		if sgrRE.ReplaceAllString(out, "") != sgrRE.ReplaceAllString(s, "") {
+			t.Fatalf("visible text changed:\n in %q\nout %q", s, out)
+		}
+	})
+}
+
+func TestReplacedTickKeepsItsElapsedTime(t *testing.T) {
+	fake := time.Unix(1000, 0)
+	old := now
+	now = func() time.Time { return fake }
+	defer func() { now = old }()
+	m := animModel()
+	m.setFlash(true, "saved")
+	m.anim.flashAt = m.anim.clock
+	m.anim.clock += toastIn // in the hold
+	m.track()               // a wake tick for the end of the hold
+	if !m.anim.ticking {
+		t.Fatal("expected a wake tick")
+	}
+	before := m.anim.clock
+	fake = fake.Add(900 * time.Millisecond)
+	m.modal = testModal() // a fast animation replaces the slow tick
+	m.track()
+	if got := m.anim.clock - before; got != 900*time.Millisecond {
+		t.Fatalf("replaced tick lost its time: clock moved %v, want 900ms", got)
+	}
+}
+
+// ---- light background, NO_COLOR, ASCII ----
+
+func TestLightBackground(t *testing.T) {
+	darkBG = func() bool { return false }
+	defer func() { darkBG = func() bool { return true } }()
+	if fadeBG() != "#FFFFFF" {
+		t.Fatalf("light canvas = %s", fadeBG())
+	}
+	out := fadeANSI("text", 0, fadeBG())
+	if !strings.Contains(out, "38;2;255;255;255") {
+		t.Fatalf("a fully faded light frame is the light background: %q", out)
+	}
+	if half := fadeANSI("text", 0.5, fadeBG()); strings.Contains(half, "230;232;235") || !strings.Contains(half, "136;137;") {
+		t.Fatalf("light ink (#111316) at 50%% over white expected, got %q", half)
+	}
+	m := animModel()
+	m.st = running()
+	v := stripANSI(m.View())
+	if !strings.Contains(v, "Agents") || !strings.Contains(v, "all keys") {
+		t.Fatalf("light frame unreadable:\n%s", v)
+	}
+}
+
+func TestNoColorGivesSettledPlainFrames(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("AGENTCTL_NO_ANIMATION", "")
+	m := New(nil)
+	m.width, m.height = 100, 30
+	m.st = running()
+	m.modal = testModal()
+	if m.fx() {
+		t.Fatal("NO_COLOR must turn the fades off")
+	}
+	if _, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30}); cmd != nil {
+		t.Fatal("no ticks without fades")
+	}
+	v := m.View()
+	if strings.Contains(v, "38;2;") || strings.Contains(v, "48;2;") {
+		t.Fatalf("NO_COLOR frame has colour codes: %q", v)
+	}
+	if !containsAll(v, "Delete?", "Agents") {
+		t.Fatalf("unreadable:\n%s", v)
+	}
+}
+
+func TestASCIIGlyphs(t *testing.T) {
+	old := useASCII
+	defer func() { useASCII = old }()
+	for _, on := range []bool{false, true} {
+		useASCII = func() bool { return on }
+		m := animModel()
+		m.SetAnimations(false)
+		m.st = &model.State{Agents: []*model.Agent{
+			{ID: "1", Name: "a", Status: model.StatusRunning}, {ID: "2", Name: "b", Status: model.StatusStopped}, {ID: "3", Name: "c", Status: model.StatusExited}}}
+		m.modal = testModal()
+		v := m.View()
+		ascii := true
+		for _, r := range v {
+			if r > 126 {
+				ascii = false
+			}
+		}
+		if ascii == !on {
+			t.Fatalf("ascii=%v but the frame is ascii-only=%v:\n%s", on, ascii, v)
+		}
+		if on {
+			for _, want := range []string{"* running", "o stopped", "x exited", "+-", "-+"} {
+				if !strings.Contains(v, want) {
+					t.Errorf("ASCII frame lacks %q:\n%s", want, v)
+				}
+			}
+		} else if !strings.Contains(v, "● running") || !strings.Contains(v, "╭") {
+			t.Errorf("Unicode frame lacks its glyphs:\n%s", v)
+		}
+	}
+	// the triggers
+	t.Setenv("AGENTCTL_ASCII", "1")
+	if !old() {
+		t.Fatal("AGENTCTL_ASCII=1 must turn ASCII glyphs on")
+	}
+	t.Setenv("AGENTCTL_ASCII", "")
+	colorProfile = func() termenv.Profile { return termenv.Ascii }
+	defer func() { colorProfile = func() termenv.Profile { return termenv.TrueColor } }()
+	if !old() {
+		t.Fatal("an Ascii colour profile must turn ASCII glyphs on")
+	}
+}
+
+func TestHelpKeysCloseExceptScrolling(t *testing.T) {
+	m := animModel()
+	m.SetAnimations(false)
+	for _, k := range []string{"j", "k", "x", "enter"} {
+		m.help = true
+		m.Update(key(k))
+		if m.help {
+			t.Errorf("%q must close help", k)
+		}
+	}
+	m.help = true
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if !m.help {
+		t.Error("down scrolls, it must not close help")
 	}
 }

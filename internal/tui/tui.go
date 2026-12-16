@@ -129,9 +129,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.anim.lastCard = "" // a key during the close finishes it at once
 	}
 	_, cmd := m.update(msg)
-	if _, ok := msg.(tea.KeyMsg); ok && m.fx() {
-		m.View() // notes a moved cursor, so its bar fades from this very key
-	}
 	return m, tea.Batch(cmd, m.track())
 }
 
@@ -139,6 +136,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.anim.lastCard = "" // drawn at the old size
 		return m, nil
 	case spinner.TickMsg:
 		if m.busy == "" && !m.detail.loading && !m.cat.loading {
@@ -248,9 +246,9 @@ func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.help {
 		switch k.String() {
-		case "up", "k":
+		case "up":
 			m.helpOff--
-		case "down", "j":
+		case "down":
 			m.helpOff++
 		case "pgup":
 			m.helpOff -= m.bodyTotal() - 6
@@ -342,6 +340,38 @@ func (m *Model) bodyLines(s Screen, body string) []string {
 	return lines
 }
 
+// cardString is the card that is open (modal, form, help, palette), or "".
+func (m *Model) cardString() string {
+	switch {
+	case m.modal != nil:
+		return m.modal.view(m.width, m.bodyTotal())
+	case m.form != nil:
+		return m.form.view(m.width, m.bodyTotal())
+	case m.help:
+		return m.helpCard()
+	}
+	if _, ok := m.cur().(Carded); ok {
+		card, _ := m.cur().View(m)
+		return card
+	}
+	return ""
+}
+
+// dimSettled is a backdrop line at the settled dim; the result is remembered,
+// so holding a key over an open card does not fade the same lines again.
+func (m *Model) dimSettled(line string) string {
+	a := &m.anim
+	if out, ok := a.dimMemo[line]; ok {
+		return out
+	}
+	if a.dimMemo == nil || len(a.dimMemo) > 512 {
+		a.dimMemo = map[string]string{}
+	}
+	out := fadeANSI(line, cardDim, fadeBG())
+	a.dimMemo[line] = out
+	return out
+}
+
 // View renders the screen: top bar, hairline, body, status line, footer.
 func (m *Model) View() string {
 	scr := m.cur()
@@ -391,7 +421,11 @@ func (m *Model) View() string {
 			bg := fadeBG()
 			t := 1 - (1-cardDim)*e
 			for i := range lines {
-				lines[i] = fadeANSI(lines[i], t, bg)
+				if e >= 1 {
+					lines[i] = m.dimSettled(lines[i])
+				} else {
+					lines[i] = fadeANSI(lines[i], t, bg)
+				}
 			}
 			card = fadeANSI(card, e, bg)
 		}
@@ -403,7 +437,6 @@ func (m *Model) View() string {
 			}
 		}
 		lines = overlay(lines, card, m.width, dy)
-		m.anim.lastCard = card
 	} else if m.fx() && m.anim.lastCard != "" {
 		if p := m.progress(m.anim.closeAt, closeDur); p < 1 {
 			e := ease(p)
@@ -422,6 +455,9 @@ func (m *Model) View() string {
 	b.WriteString(trunc(m.statusLine(), m.width) + "\n")
 	b.WriteString(hairline(m.width) + "\n")
 	b.WriteString(fitFooter(foot, m.width, canHelp))
+	if useASCII() {
+		return asciify(b.String())
+	}
 	return b.String()
 }
 

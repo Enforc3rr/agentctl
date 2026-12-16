@@ -28,10 +28,15 @@ Motion (`anim.go`): `ease()` solves the bezier with Newton steps; `fadeANSI` ble
 - [x] 5. `tools/tuishots` (settled screens at 120x36 and 80x24; `-frames` for every animation frame).
 - [x] 6. Tests: ease, fadeANSI, idle ticks, running-dot ticks, input during animation, reduced motion and 256-colour, selection fade, toast, no hex literals, 80x24 fit, footer; existing tests updated to the new rendering.
 - [x] 7. `docs/tui.md`.
+- [x] 8. Review round (2026-12-16): View is pure (Update and `track` note cursors and the open card); only mid-fade lines are faded (settled backdrop dim, resting agent rows and footers are cached); `fadeANSI` is one builder and handles colon forms and clamps to 0..255 (`FuzzFadeANSI`); ASCII glyph fallback; a replaced slow tick keeps its elapsed time; light-background and NO_COLOR tests.
+
+Scrollable help: the help card scrolls with `↑` `↓` `pgup` `pgdown` (markers `↑ more` and `↓ more`). It keeps main's "any key closes" with this one key change: those four keys scroll instead of closing; `j` and `k` still close.
+
+Glyph fallback: with `AGENTCTL_ASCII=1`, an Ascii colour profile, or a Windows console whose output code page is not 65001, every glyph is replaced from one table in `styles.go` (`*` running, `o` stopped, `x` exited, `~` starting, `|` edge, `-` rules, `+-|` borders, `v more` and `^ more`).
 
 ## Out of scope
 
-Mouse support, themes beyond light and dark, changing keys or behaviour (only the `>` cursor is gone).
+Mouse support, themes beyond light and dark, changing keys or behaviour (the `>` cursor is gone, and `↑` `↓` `pgup` `pgdown` scroll the help instead of closing it).
 
 ## Review and fixes
 
@@ -46,5 +51,4 @@ Mouse support, themes beyond light and dark, changing keys or behaviour (only th
 
 ## Follow-ups
 
-- Help is cut to the screen height; a scrollable help.
 - List screens say "N items"; give each a real unit.

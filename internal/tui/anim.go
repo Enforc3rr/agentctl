@@ -56,10 +56,13 @@ type animState struct {
 	clock   time.Duration
 	step    time.Duration // interval of the tick in flight
 
-	enterAt  time.Duration // screen enter (and startup)
-	enterTB  bool          // the enter includes the top bar (startup)
-	closeAt  time.Duration // a card closed (its last picture fades out)
-	lastCard string        // the card as last drawn, for the close fade
+	enterAt  time.Duration     // screen enter (and startup)
+	enterTB  bool              // the enter includes the top bar (startup)
+	closeAt  time.Duration     // a card closed (its last picture fades out)
+	lastCard string            // the card as last drawn, for the close fade
+	schedAt  time.Time         // when the tick in flight was scheduled
+	rowMemo  map[string]string // table rows at rest, by content
+	dimMemo  map[string]string // the settled dim of backdrop lines
 	tabAt    time.Duration
 	tabFrom  int
 	cardAt   time.Duration
@@ -81,6 +84,9 @@ func reducedMotion() bool {
 	}
 	return os.Getenv("NO_COLOR") != ""
 }
+
+// now is the wall clock, only used to keep the time a replaced tick had waited.
+var now = time.Now
 
 // colorProfile is lipgloss's detected profile (a variable so tests can fake it).
 var colorProfile = lipgloss.ColorProfile
@@ -204,20 +210,23 @@ func resolve(c lipgloss.AdaptiveColor) string {
 // fadeANSI rewrites a rendered string so it looks t (0..1) opaque over the
 // terminal background bg (#rrggbb): every truecolor foreground is blended
 // toward bg, text with no colour set gets the ink token (blended too), and
-// every truecolor background is blended toward bg. 256-colour and basic
-// colours cannot be blended and pass through. t >= 1 returns s unchanged.
+// every truecolor background is blended toward bg. Both the `38;2;r;g;b` and
+// the colon forms (`38:2::r:g:b`, `38:2:r:g:b`) are handled, components are
+// clamped to 0..255. 256-colour and basic colours cannot be blended and pass
+// through. t >= 1 returns s unchanged. One pass, one builder.
 func fadeANSI(s string, t float64, bg string) string {
 	if t >= 1 {
 		return s
 	}
 	t = max(0, t)
-	inkSeq := "\x1b[38;2;" + rgbParams(mixHex(bg, resolve(ink), t)) + "m"
-	var out strings.Builder
-	out.Grow(len(s) + 32)
-	out.WriteString(inkSeq)
+	f := fader{t: t, bg: parseHex(bg), ink: parseHex(resolve(ink))}
+	f.b.Grow(len(s) + len(s)/3 + 64)
+	f.fg(38, f.ink)
+	f.end()
+	f.inkSeq = f.b.String() // "\x1b[38;2;r;g;bm" for resets
 	for i := 0; i < len(s); {
 		if s[i] != 0x1b || i+1 >= len(s) || s[i+1] != '[' {
-			out.WriteByte(s[i])
+			f.b.WriteByte(s[i])
 			i++
 			continue
 		}
@@ -225,89 +234,210 @@ func fadeANSI(s string, t float64, bg string) string {
 		for j < len(s) && (s[j] == ';' || s[j] == ':' || (s[j] >= '0' && s[j] <= '9')) {
 			j++
 		}
-		if j >= len(s) || s[j] != 'm' { // not an SGR: copy the sequence
-			k := j
-			for k < len(s) && !(s[k] >= 0x40 && s[k] <= 0x7e) {
-				k++
-			}
-			if k < len(s) {
-				k++
-			}
-			out.WriteString(s[i:k])
-			i = k
+		if j >= len(s) || s[j] != 'm' { // not an SGR: keep the escape byte, go on
+			f.b.WriteByte(s[i])
+			i++
 			continue
 		}
-		out.WriteString(fadeSGR(s[i+2:j], t, bg, inkSeq))
+		f.sgr(s[i+2 : j])
 		i = j + 1
 	}
-	return out.String()
+	return f.b.String()
 }
 
-func rgbParams(hex string) string {
-	c := parseHex(hex)
-	return fmt.Sprintf("%d;%d;%d", c[0], c[1], c[2])
+type fader struct {
+	b      strings.Builder
+	t      float64
+	bg     [3]int
+	ink    [3]int
+	inkSeq string
+	open   bool // inside an escape sequence being written
 }
 
-// fadeSGR rewrites the parameters of one SGR sequence.
-func fadeSGR(params string, t float64, bg, inkSeq string) string {
-	if params == "" {
-		return "\x1b[0m" + inkSeq
+// param starts or continues the current escape sequence.
+func (f *fader) param() {
+	if f.open {
+		f.b.WriteByte(';')
+	} else {
+		f.b.WriteString("\x1b[")
+		f.open = true
 	}
-	parts := strings.Split(params, ";")
-	var sb strings.Builder
-	var keep []string
-	flush := func() {
-		if len(keep) > 0 {
-			sb.WriteString("\x1b[" + strings.Join(keep, ";") + "m")
-			keep = nil
+}
+
+func (f *fader) end() {
+	if f.open {
+		f.b.WriteByte('m')
+		f.open = false
+	}
+}
+
+func (f *fader) num(n int) {
+	var buf [20]byte
+	f.b.Write(strconv.AppendInt(buf[:0], int64(n), 10))
+}
+
+// fg writes `38;2;r;g;b` (or 48/58) with c blended toward the background.
+func (f *fader) fg(kind int, c [3]int) {
+	f.param()
+	f.num(kind)
+	f.b.WriteString(";2")
+	for i := 0; i < 3; i++ {
+		v := float64(f.bg[i])*(1-f.t) + float64(c[i])*f.t + 0.5
+		f.b.WriteByte(';')
+		f.num(int(max(0, min(255, v))))
+	}
+}
+
+// sgrField reads the next number of p from k up to a ';' or ':'; it returns the
+// value (empty = 0, clamped), the separator (0 at the end) and the new k.
+func sgrField(p string, k int) (n int, sep byte, next int) {
+	for k < len(p) && p[k] != ';' && p[k] != ':' {
+		if n < 100000 && p[k] >= '0' && p[k] <= '9' {
+			n = n*10 + int(p[k]-'0')
 		}
+		k++
 	}
-	for i := 0; i < len(parts); i++ {
-		p := parts[i]
+	if k < len(p) {
+		return n, p[k], k + 1
+	}
+	return n, 0, k
+}
+
+// sgr rewrites the parameters of one SGR sequence, in place.
+func (f *fader) sgr(p string) {
+	if p == "" {
+		f.b.WriteString("\x1b[0m")
+		f.b.WriteString(f.inkSeq)
+		return
+	}
+	for k := 0; k <= len(p); {
+		n, sep, nk := sgrField(p, k)
+		k = nk
 		switch {
-		case (p == "38" || p == "48") && i+4 < len(parts) && parts[i+1] == "2":
-			hex := fmt.Sprintf("#%02X%02X%02X", atoi(parts[i+2]), atoi(parts[i+3]), atoi(parts[i+4]))
-			keep = append(keep, p, "2")
-			keep = append(keep, strings.Split(rgbParams(mixHex(bg, hex, t)), ";")...)
-			i += 4
-		case (p == "38" || p == "48") && i+2 < len(parts) && parts[i+1] == "5":
-			keep = append(keep, p, "5", parts[i+2])
-			i += 2
-		case p == "0" || p == "00":
-			flush()
-			sb.WriteString("\x1b[0m" + inkSeq) // a reset: default text is ink again
-		case p == "39":
-			keep = append(keep, "38", "2")
-			keep = append(keep, strings.Split(rgbParams(mixHex(bg, resolve(ink), t)), ";")...)
+		case n == 38 || n == 48 || n == 58:
+			mode, sep2, nk2 := 0, byte(0), k
+			if sep != 0 {
+				mode, sep2, nk2 = sgrField(p, k)
+			}
+			k = nk2
+			switch {
+			case mode == 2 && sep == ':':
+				// 38:2:r:g:b or 38:2::r:g:b (a colour-space id first)
+				var v [4]int
+				cnt := 0
+				for sep2 == ':' && cnt < 4 {
+					v[cnt], sep2, k = sgrField(p, k)
+					cnt++
+				}
+				var c [3]int
+				if cnt >= 3 {
+					c = [3]int{v[cnt-3], v[cnt-2], v[cnt-1]}
+				}
+				f.fg(n, c)
+				for sep2 == ':' { // skip any further sub-parameters
+					_, sep2, k = sgrField(p, k)
+				}
+			case mode == 2:
+				var c [3]int
+				for i := 0; i < 3 && k <= len(p); i++ {
+					c[i], sep2, k = sgrField(p, k)
+				}
+				f.fg(n, c)
+			case mode == 5:
+				var idx int
+				idx, sep2, k = sgrField(p, k)
+				f.param()
+				f.num(n)
+				f.b.WriteString(";5;")
+				f.num(idx)
+			default:
+				f.param()
+				f.num(n)
+				if sep != 0 {
+					f.param()
+					f.num(mode)
+				}
+			}
+			sep = sep2
+		case n == 0:
+			f.end()
+			f.b.WriteString("\x1b[0m")
+			f.b.WriteString(f.inkSeq) // a reset: default text is ink again
+		case n == 39:
+			f.fg(38, f.ink)
 		default:
-			keep = append(keep, p)
+			f.param()
+			f.num(n)
+		}
+		if sep == 0 {
+			break
 		}
 	}
-	flush()
-	return sb.String()
+	f.end()
 }
-
-func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
 
 // fadeBG is the background to fade toward (the terminal's, assumed).
 func fadeBG() string { return resolve(canvas) }
 
 // ---- selection bars ----
 
-// noteSel records the cursor of table id; a change starts the bar fade.
-func (m *Model) noteSel(id string, sel int) *selAnim {
+// noteSel records the cursor of table id; a change starts the bar fade. It
+// runs from track (after Update), never from View.
+func (m *Model) noteSel(id string, sel int) {
 	if m.anim.sels == nil {
 		m.anim.sels = map[string]*selAnim{}
 	}
 	s := m.anim.sels[id]
 	if s == nil {
-		s = &selAnim{cur: sel, from: -1, at: -selDur}
-		m.anim.sels[id] = s
+		m.anim.sels[id] = &selAnim{cur: sel, from: -1, at: -selDur}
+		return
 	}
 	if s.cur != sel {
 		s.from, s.cur, s.at = s.cur, sel, m.anim.clock
 	}
-	return s
+}
+
+// noteCursors records the cursors of the tables of the current screen.
+func (m *Model) noteCursors() {
+	id, pos := m.cursorOf()
+	if id != "" {
+		m.noteSel(id, pos)
+	}
+}
+
+// cursorOf is the id (as given to table or selRow) and cursor of the current
+// screen's list, or "".
+func (m *Model) cursorOf() (string, int) {
+	switch m.screen {
+	case scrAgents:
+		return "agents", m.cursor
+	case scrRoles:
+		return "roles", m.roles.cursor
+	case scrDetail:
+		if p := m.detail.picker; p != nil {
+			return "picker", p.cursor
+		}
+		return "detail", m.detail.cursor
+	case scrCatalog:
+		if m.cat.stage == 0 {
+			return "catalog-modules", m.cat.modCursor
+		}
+		return "catalog", m.cat.cursor
+	case scrSettings:
+		return "settings", setState(m).cursor
+	case scrSetModules:
+		return "settings-modules", modState(m).cursor
+	case scrSetProviders:
+		return "settings-providers", provState(m).cursor
+	case scrChecklist:
+		return "checklist", wizState(m).cursor
+	case scrPalette:
+		return "palette", paletteOf(m).cursor
+	}
+	if ls, ok := screens[m.screen].(*listScreen); ok {
+		return string(m.screen), ls.st(m).cursor
+	}
+	return "", 0
 }
 
 // selAlpha is how opaque the bar of row idx is (0..1) at the current clock.
@@ -475,6 +605,9 @@ func (m *Model) track() tea.Cmd {
 	if m.cardID() == nil && a.lastCard != "" && a.clock-a.closeAt >= closeDur {
 		a.lastCard = ""
 	}
+	if m.fx() && m.cardID() != nil {
+		a.lastCard = m.cardString() // for the close fade
+	}
 	if m.screen != a.seenScr {
 		old := a.seenScr
 		a.seenScr = m.screen
@@ -482,6 +615,9 @@ func (m *Model) track() tea.Cmd {
 			a.enterAt, a.enterTB = a.clock, false
 			a.sels = nil
 		}
+	}
+	if m.fx() {
+		m.noteCursors()
 	}
 	if tab := m.tabIndex(); tab != a.seenTab {
 		a.tabFrom, a.seenTab, a.tabAt = a.seenTab, tab, a.clock
@@ -510,9 +646,11 @@ func (m *Model) track() tea.Cmd {
 		if step >= a.step {
 			return nil
 		}
+		// The replaced tick had already waited a while: keep that time.
+		a.clock += min(a.step, max(0, now().Sub(a.schedAt)))
 		a.gen++
 	}
-	a.step, a.ticking = step, true
+	a.step, a.ticking, a.schedAt = step, true, now()
 	gen := a.gen
 	return tea.Tick(step, func(time.Time) tea.Msg { return animMsg{gen} })
 }

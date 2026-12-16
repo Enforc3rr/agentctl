@@ -148,7 +148,7 @@ func TestHelpScrollsAndWrapsWithoutCutting(t *testing.T) {
 	if m.helpOff == 0 || !strings.Contains(stripANSI(m.View()), "↑ more") {
 		t.Fatal("pgdown did not scroll")
 	}
-	press(t, m, "x") // any other key closes
+	press(t, m, "j") // any other key closes (j and k too, as on main)
 	if m.help {
 		t.Fatal("help still open")
 	}

@@ -2,10 +2,12 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
@@ -109,7 +111,7 @@ func colWidths(header []string, rows [][]string, max []int, total int) []int {
 	for _, r := range rows {
 		for i, c := range r {
 			if i < len(w) {
-				if n := lipgloss.Width(c); n > w[i] {
+				if n := cellWidth(c); n > w[i] {
 					w[i] = n
 				}
 			}
@@ -149,4 +151,49 @@ func plural(n int, one, many string) string {
 		return fmt.Sprintf("%d %s", n, one)
 	}
 	return fmt.Sprintf("%d %s", n, many)
+}
+
+// Glyphs. The Unicode glyphs are used in the code; with ASCII mode on, View
+// replaces every one with its entry here (all single-cell, so widths hold).
+// ASCII mode: AGENTCTL_ASCII=1, a colour profile of Ascii, or a Windows
+// console whose output code page is not 65001.
+var asciiGlyphs = map[rune]rune{
+	'●': '*', '○': 'o', '✕': 'x', '◐': '~', // running, stopped, exited, starting
+	'▌': '|', '▍': '|', // selection edge, stream cursor
+	'─': '-', '╭': '+', '╮': '+', '╰': '+', '╯': '+', '│': '|', // hairlines and card borders
+	'↑': '^', '↓': 'v', '←': '<', '→': '>', // "^ more", "v more", key labels
+	'…': '.', '·': '-', '›': '>', '‹': '<', '◆': '*', '✓': '+', '•': '*',
+	'⠋': '|', '⠙': '/', '⠹': '-', '⠸': '\\', '⠼': '|', '⠴': '/', '⠦': '-', '⠧': '\\', '⠇': '|', '⠏': '/', // spinner
+}
+
+// useASCII reports whether glyphs must be ASCII (a variable for tests).
+var useASCII = func() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENTCTL_ASCII"))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return colorProfile() == termenv.Ascii || osLacksUnicode()
+}
+
+// asciify replaces the glyphs of asciiGlyphs.
+func asciify(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if a, ok := asciiGlyphs[r]; ok {
+			r = a
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// cellWidth is lipgloss.Width with a fast path for plain ASCII text.
+func cellWidth(s string) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x7f || s[i] < 0x20 {
+			return lipgloss.Width(s)
+		}
+	}
+	return len(s)
 }

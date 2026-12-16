@@ -29,6 +29,8 @@ One type system, lots of space, nothing shouting. The chrome is neutral and colo
 - **Empty states.** Centred: a bold line, a muted sentence and a keycap for the action.
 - **Status line** (above the footer): `✓` and the text for a success, `✕ error:` and the text for an error, a spinner while busy.
 - **Footer.** A hairline and key hints as keycaps, most important first. It shows as many as fit, never cuts one mid-word, and `? all keys` is always last.
+- **Help** (`?`): a card with two columns of keys; `↑` `↓` `pgup` `pgdown` scroll it (`↑ more` and `↓ more` mark the cut), any other key closes it, `j` and `k` included.
+- **ASCII glyphs**: set `AGENTCTL_ASCII=1` (it is also used with `NO_COLOR`-style Ascii terminals and on a Windows console whose code page is not 65001) to draw `*` `o` `x` `~` for the status dots and `+-|` for borders.
 - **Cards** (forms, confirmations, help, the palette): centred, at most 76 cells wide, a rounded border in the line colour, a bold title (red for a destructive confirmation), muted hints. In forms the focused label has a `▌` in the accent colour and the inputs sit on a raised background.
 
 The colours are a fixed set of tokens in `internal/tui/styles.go` (light and dark variants, picked by the terminal): ink, muted, faint, line, surface, select, accent, ok, warn and bad. A test fails if a hex colour appears anywhere else in the package.
