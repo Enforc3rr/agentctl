@@ -343,7 +343,7 @@ func (p *permsStep) nameWidth() int {
 			n = max(n, lipgloss.Width(o.ID))
 		}
 	}
-	return min(n, 26)
+	return min(n, 18)
 }
 
 func (p *permsStep) rowLine(r permRow, sel bool, w int) string {
@@ -362,10 +362,11 @@ func (p *permsStep) rowLine(r permRow, sel bool, w int) string {
 		}
 		o := r.opt
 		box := base.Foreground(faint).Render("[ ] ")
-		name := base.Render(pad(o.ID, nw))
+		id := pad(ansi.Truncate(o.ID, nw, "…"), nw)
+		name := base.Render(id)
 		if o.picked {
 			box = base.Foreground(accent).Render("[x] ")
-			name = base.Bold(true).Render(pad(o.ID, nw))
+			name = base.Bold(true).Render(id)
 		}
 		kind := "role"
 		desc := o.Detail
@@ -380,7 +381,8 @@ func (p *permsStep) rowLine(r permRow, sel bool, w int) string {
 		if lipgloss.Width(desc) > room {
 			desc = ansi.Truncate(desc, max(0, room), "…")
 		}
-		return box + name + "  " + base.Foreground(faint).Render(pad(kind, 6)) + "  " + base.Foreground(muted).Render(desc) + base.Foreground(faint).Render(used)
+		gap := base.Render("  ")
+		return box + name + gap + base.Foreground(faint).Render(pad(kind, 6)) + gap + base.Foreground(muted).Render(desc) + base.Foreground(faint).Render(used)
 	})
 }
 
@@ -429,8 +431,14 @@ func (p *permsStep) view(width, height int) string {
 		}
 		lines = append(lines, p.rowLine(r, i == p.cur, w))
 		if r.opt != nil && !r.param && r.opt.Preset && r.opt.Warning != "" {
+			a := 0.0
+			if i == p.cur {
+				a = 1 // the warning belongs to the focused row: same bar
+			}
 			for _, l := range wrapHint("! "+r.opt.Warning, w-6, 1) {
-				lines = append(lines, "      "+warnStyle.Render(l))
+				lines = append(lines, renderBar(w, false, a, func(base lipgloss.Style) string {
+					return base.Render("      ") + base.Foreground(warnCol).Render(l)
+				}))
 			}
 		}
 	}
