@@ -253,16 +253,22 @@ func (m *Model) onRoleCreated(msg roleCreatedMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	var after tea.Cmd
+	forAgent := false
 	if rb, ok := msg.f.hook.(*roleBuilder); ok && rb.onCreated != nil {
 		after = rb.onCreated(msg.name)
+		forAgent = true
 	}
 	if m.form == msg.f {
 		m.form = nil
 		m.selectRole = msg.name
 	}
-	text := fmt.Sprintf("Created %s role %s. Bind it from an agent's detail screen with b.", msg.module, msg.name)
+	next := "Give it to an agent from the agent's page (b)."
+	if forAgent {
+		next = "It is ticked for the new agent."
+	}
+	text := fmt.Sprintf("Created %s role %s. %s", msg.module, msg.name, next)
 	if msg.warn != "" {
-		text = fmt.Sprintf("Created %s role %s (warning: %s). Bind it from an agent's detail screen with b.", msg.module, msg.name, msg.warn)
+		text = fmt.Sprintf("Created %s role %s (warning: %s). %s", msg.module, msg.name, msg.warn, next)
 	}
 	m.setFlash(true, "%s", text)
 	return m, tea.Batch(loadCmd(m.app), after)
