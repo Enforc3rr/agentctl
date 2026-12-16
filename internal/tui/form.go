@@ -105,6 +105,9 @@ func (f *form) add(label, placeholder, hint string, required bool) *field {
 	in.Prompt = ""
 	in.Placeholder = placeholder
 	in.Cursor.SetMode(cursor.CursorStatic)
+	on := lipgloss.NewStyle().Background(surface)
+	in.TextStyle, in.PlaceholderStyle, in.PromptStyle = on.Foreground(ink), on.Foreground(faint), on.Foreground(accent)
+	in.Cursor.TextStyle = on.Foreground(ink)
 	fl := &field{label: label, hint: hint, required: required, in: in}
 	f.fields = append(f.fields, fl)
 	if len(f.fields) == 1 {
@@ -247,13 +250,7 @@ func (f *form) trySubmit() tea.Cmd {
 }
 
 func (f *form) view(width, height int) string {
-	w := width - 4
-	if w > 90 {
-		w = 90
-	}
-	if w < 30 {
-		w = 30
-	}
+	w := max(26, min(cardMaxOuter, width-2)-6) // the card's inner width
 	lw := 0
 	vis := f.shown()
 	for _, fl := range f.fields {
@@ -262,25 +259,18 @@ func (f *form) view(width, height int) string {
 		}
 	}
 	var b strings.Builder
-	b.WriteString(titleStyle.Render(f.title) + "\n")
-	for _, l := range f.intro {
-		b.WriteString(dimStyle.Render(l) + "\n")
-	}
 	if f.err != "" {
-		// Above the fields, so a short terminal never hides why saving stopped.
-		b.WriteString(errStyle.Render(f.err) + "\n")
+		b.WriteString(errStyle.Render("✕ "+f.err) + "\n\n")
 	}
-	b.WriteString("\n")
 	hint := f.fields[f.focus].hint
 	if fn := f.fields[f.focus].hintFn; fn != nil {
 		hint = fn(f.fields[f.focus])
 	}
-	// Chrome: border (2), title, intro, error, blank, hint and its blank.
-	fixed := 4 + len(f.intro)
+	fixed := 5 + len(f.intro) // border, title, blank and a spare row
 	if f.err != "" {
-		fixed += strings.Count(f.err, "\n") + 1
+		fixed += strings.Count(f.err, "\n") + 2
 	}
-	hintLines := wrapHint(hint, w-2, 3)
+	hintLines := wrapHint(hint, w, 3)
 	if len(hintLines) > 0 {
 		fixed += 1 + len(hintLines)
 	}
@@ -305,6 +295,7 @@ func (f *form) view(width, height int) string {
 	if first > 0 {
 		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↑ %d more", first)) + "\n")
 	}
+	boxW := max(10, w-(lw+4))
 	for _, i := range vis[first:last] {
 		fl := f.fields[i]
 		label := pad(fl.label, lw)
@@ -314,19 +305,22 @@ func (f *form) view(width, height int) string {
 			label += " "
 		}
 		var val string
-		if fl.multi {
+		switch {
+		case fl.multi:
 			val = multiView(fl, i == f.focus, w-2-(lw+4), lw+4)
-		} else if len(fl.choices) > 0 {
-			val = "< " + fl.shownChoice(fl.choices[fl.choice]) + " >"
-		} else {
-			fl.in.Width = w - lw - 10
-			if fl.in.Width < 8 {
-				fl.in.Width = 8
+		case len(fl.choices) > 0:
+			arrow := faintStyle.Background(surface)
+			if i == f.focus {
+				arrow = lipgloss.NewStyle().Foreground(accent).Background(surface)
 			}
-			val = fl.in.View()
+			txt := arrow.Render("‹ ") + lipgloss.NewStyle().Foreground(ink).Background(surface).Render(fl.shownChoice(fl.choices[fl.choice])) + arrow.Render(" ›")
+			val = lipgloss.NewStyle().Background(surface).Padding(0, 1).Width(boxW).Render(txt)
+		default:
+			fl.in.Width = max(6, boxW-3)
+			val = lipgloss.NewStyle().Background(surface).Padding(0, 1).Width(boxW).Render(fl.in.View())
 		}
 		if i == f.focus {
-			b.WriteString(selStyle.Render("> "+label) + " " + val + "\n")
+			b.WriteString(lipgloss.NewStyle().Foreground(accent).Render("▌ "+label) + " " + val + "\n")
 		} else {
 			b.WriteString(dimStyle.Render("  "+label) + " " + val + "\n")
 		}
@@ -337,10 +331,10 @@ func (f *form) view(width, height int) string {
 	if len(hintLines) > 0 {
 		b.WriteString("\n")
 		for _, l := range hintLines {
-			b.WriteString(dimStyle.Render(l) + "\n")
+			b.WriteString(faintStyle.Render(l) + "\n")
 		}
 	}
-	return modalStyle.Width(w).Render(strings.TrimRight(b.String(), "\n"))
+	return renderCard(width, f.title, false, f.intro, strings.TrimRight(b.String(), "\n"))
 }
 
 // multiRows is the most rows a multi-select takes; longer lists scroll.
@@ -477,9 +471,9 @@ func multiView(fl *field, focused bool, width, indent int) string {
 }
 
 // multiFormHints replace formHints while a multi-select is focused.
-var multiFormHints = hints("←/→", "move", "space", "toggle", "tab", "next", "ctrl+s", "save", "esc", "cancel")
+var multiFormHints = hints("←/→", "move", "space", "toggle", "esc", "cancel", "ctrl+s", "save", "tab", "next")
 
-var formHints = hints("tab", "next", "shift+tab", "prev", "←/→", "choose", "enter", "next / save", "ctrl+s", "save", "esc", "cancel")
+var formHints = hints("tab", "next", "esc", "cancel", "ctrl+s", "save", "←/→", "choose", "enter", "next / save", "shift+tab", "prev")
 
 // splitCommand splits a command line into arguments like a minimal shell:
 // whitespace separates words; single quotes keep everything literally;

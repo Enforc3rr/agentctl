@@ -161,7 +161,22 @@ type ScreenFuncs struct {
 	TypeFn  func(m *Model) bool
 	MsgFn   func(m *Model, msg tea.Msg) (tea.Cmd, bool)
 	OtherFn func(m *Model, msg tea.Msg) tea.Cmd
+	// SummaryFn is the muted text after the title row; NoTitle says the
+	// screen draws its own header (no title row).
+	SummaryFn func(m *Model) string
+	NoTitle   bool
 }
+
+// Summary implements Summarizer.
+func (f ScreenFuncs) Summary(m *Model) string {
+	if f.SummaryFn == nil {
+		return ""
+	}
+	return f.SummaryFn(m)
+}
+
+// Headed implements Headed.
+func (f ScreenFuncs) Headed() bool { return f.NoTitle }
 
 func (f ScreenFuncs) ID() screen          { return f.Id }
 func (f ScreenFuncs) Title(*Model) string { return f.Name }

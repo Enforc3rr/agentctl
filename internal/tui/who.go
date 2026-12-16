@@ -127,7 +127,7 @@ func (m *Model) whoView() (string, string) {
 
 func init() {
 	register(ScreenFuncs{
-		Id: scrWho, Name: "who has",
+		Id: scrWho, Name: "who has", NoTitle: true,
 		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.whoKey(k) },
 		ViewFn: func(m *Model) (string, string) { return m.whoView() },
 		MsgFn: func(m *Model, msg tea.Msg) (tea.Cmd, bool) {

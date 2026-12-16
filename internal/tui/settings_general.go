@@ -13,7 +13,14 @@ type generalKey struct{ key, label string }
 
 var generalKeys = []generalKey{
 	{"runtime.default", "runtime"}, {"runtime.docker_image", "docker image"}, {"runtime.container_user", "container user"},
-	{"clock_in.interval", "clock-in interval"}, {"clock_in.token_grace", "token grace"}, {"tui.serve", "tui serve"},
+	{"clock_in.interval", "clock-in interval"}, {"clock_in.token_grace", "token grace"}, {"tui.serve", "tui serve"}, {"tui.animations", "animations"},
+}
+
+func animationsText(t workspace.TUIConfig) string {
+	if t.AnimationsOn() {
+		return "on"
+	}
+	return "off"
 }
 
 func generalValues(m *Model) []string {
@@ -22,7 +29,7 @@ func generalValues(m *Model) []string {
 	if rt == "" {
 		rt = "local"
 	}
-	return []string{rt, c.Runtime.DockerImage, c.Runtime.ContainerUser, c.ClockIn.IntervalDuration().String(), c.ClockIn.GraceDuration().String(), c.TUI.ServePolicy()}
+	return []string{rt, c.Runtime.DockerImage, c.Runtime.ContainerUser, c.ClockIn.IntervalDuration().String(), c.ClockIn.GraceDuration().String(), c.TUI.ServePolicy(), animationsText(c.TUI)}
 }
 
 type settingsGeneral struct{}
@@ -55,6 +62,7 @@ func (m *Model) generalForm() {
 	f.add("clock-in interval", "30s", "how often agents are expected to clock in, e.g. 30s or 1m", false).in.SetValue(cur[3])
 	f.add("token grace", "10m", "how long a rotated-out control token still works, e.g. 10m", false).in.SetValue(cur[4])
 	f.addChoice("tui serve", "auto: start serve in the TUI; off: never; background: keep it running after you quit", workspace.ServeAuto, workspace.ServeOff, workspace.ServeBackground).setChoice(cur[5])
+	f.addChoice("animations", "fades and slides in the TUI (AGENTCTL_NO_ANIMATION=1 also turns them off)", "on", "off").setChoice(cur[6])
 	f.submit = func() tea.Cmd {
 		type change struct{ key, val string }
 		var changes []change
@@ -81,14 +89,13 @@ func (m *Model) generalForm() {
 
 func (settingsGeneral) View(m *Model) (string, string) {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("General") + "\n\n")
 	for i, v := range generalValues(m) {
 		if v == "" {
-			v = dimStyle.Render("-")
+			v = faintStyle.Render("-")
 		}
-		b.WriteString("  " + pad(generalKeys[i].label, 18) + v + "\n")
+		b.WriteString(dimStyle.Render(pad(generalKeys[i].label, 20)) + v + "\n")
 	}
-	return b.String(), hints("e", "edit", "esc", "back", "?", "help", "q", "agents")
+	return b.String(), hints("e", "edit", "esc", "back")
 }
 
 func init() { register(settingsGeneral{}) }

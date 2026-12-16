@@ -559,6 +559,7 @@ Imports: `internal/model`
   - method `(ClockInConfig).GraceDuration` - GraceDuration is how long a rotated-out control token keeps working.
   - method `(*Workspace).LiveClockIn` - LiveClockIn re-reads only the clock-in settings from agentctl.yaml, for long-running processes; on…
   - type `TUIConfig` - TUIConfig holds settings of the terminal UI.
+  - method `(TUIConfig).AnimationsOn` - AnimationsOn is tui.animations with the default (on) applied.
   - const `ServeAuto` - TUI serve policies.
   - const `ServeOff` - TUI serve policies.
   - const `ServeBackground` - TUI serve policies.
@@ -1024,6 +1025,25 @@ Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`
   - method `(*Model).SetAnimations` - SetAnimations turns animations on or off (tests, options).
 - `palette.go`
   - type `Action` - Action is one entry of the palette.
+- `preview.go`
+  - func `NewPreview` - NewPreview builds a model for a (a throwaway workspace) showing st, at the given size, with the ser…
+  - func `NewSetupPreview` - NewSetupPreview is the first-run wizard's model, settled.
+  - method `(*Model).PreviewKey` - PreviewKey sends a key by name: "down", "enter", "esc", "tab", or a single character such as "n" or…
+  - method `(*Model).PreviewAdvance` - PreviewAdvance moves the virtual clock forward by d.
+  - method `(*Model).PreviewSettle` - PreviewSettle runs the clock until every fade and slide has finished (the running dot keeps breathi…
+  - method `(*Model).PreviewMoving` - PreviewMoving reports whether something other than the idle breathing moves.
+  - method `(*Model).PreviewFlash` - PreviewFlash shows a status line message.
+  - method `(*Model).PreviewDeleteConfirm` - PreviewDeleteConfirm opens the delete confirmation of an agent that holds no roles (as the d key do…
+  - method `(*Model).PreviewDetail` - PreviewDetail opens the agent detail screen with the given permissions already loaded.
+  - method `(*Model).PreviewScreen` - PreviewScreen opens a screen by id.
+  - method `(*Model).PreviewSetCursor` - PreviewSetCursor moves the agents cursor without an animation.
+  - func `SampleState` - SampleState is the demo data of the screenshot tool: three agents (one running), four roles and an…
+  - func `SamplePerms` - SamplePerms is a plausible permission listing for the sample agent.
+  - method `(*Model).PreviewText` - PreviewText is View with the escape sequences removed (for tests and tools).
+  - method `(*Model).PreviewStartup` - PreviewStartup restarts the startup fade-in (screen rows and top bar) from the current clock.
+  - method `(*Model).PreviewSettleKeepToast` - PreviewSettleKeepToast settles fades and slides without letting a success toast run out.
+  - method `(*Model).PreviewToastShown` - PreviewToastShown reports whether the status line message is still up.
+  - method `(*Model).PreviewEmpty` - PreviewEmpty drops every agent from the sample state.
 - `registry.go`
   - type `OpenKey` - OpenKey opens a screen from another one with a key.
   - type `HelpRow` - HelpRow is one row of the `?` view: a key and what it does.
@@ -1033,6 +1053,8 @@ Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`
   - type `Fallback` - Fallback receives messages nobody handled (cursor blink, ...) while the screen is current, typicall…
   - type `Rooted` - Rooted is implemented by screens that have no "back": q quits from them, as it does from the agents…
   - type `ScreenFuncs` - ScreenFuncs builds a Screen from functions; nil fields do nothing.
+  - method `(ScreenFuncs).Summary` - Summary implements Summarizer.
+  - method `(ScreenFuncs).Headed` - Headed implements Headed.
   - method `(ScreenFuncs).ID`
   - method `(ScreenFuncs).Title`
   - method `(ScreenFuncs).Keys`
@@ -1046,12 +1068,16 @@ Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`
 - `serve.go`
   - func `Run` - Run starts the TUI on the terminal.
   - func `RunSetup` - RunSetup starts the TUI in first-run mode: there is no workspace to open (or no identity for it), s…
+- `topbar.go`
+  - type `Summarizer` - Summarizer is implemented by screens that show a muted summary after the title ("3 · 1 running").
+  - type `Headed` - Headed is implemented by screens that draw their own header (agent detail, the wizard, chat): View…
 - `tui.go`
   - type `Model` - Model is the TUI state.
   - func `New` - New builds the model.
   - method `(*Model).Init` - Init loads the state and starts the refresh timer.
   - method `(*Model).Update` - Update handles messages, then starts the animation clock if needed.
-  - method `(*Model).View` - View renders the screen.
+  - type `Carded` - Carded is implemented by screens drawn as a card over another screen (the command palette): View re…
+  - method `(*Model).View` - View renders the screen: top bar, hairline, body, status line, footer.
 - `wizard.go`
   - type `ChecklistItem` - ChecklistItem is one row of the "Next" checklist.
   - func `NewSetup` - NewSetup builds the model of the first-run wizard.
@@ -1118,3 +1144,10 @@ Command newmodule scaffolds a new agentctl module.
 - `newmodule.go`
   - func `ValidateName` - ValidateName reports why name cannot be a module name.
   - func `Scaffold` - Scaffold writes the files for a new module under root and returns their paths relative to root.
+
+### `github.com/Enforc3rr/agentctl/tools/tuishots`
+
+Command tuishots writes the screens and animations of the TUI to files, from in-memory sample data, so the look can be judged without a terminal:
+
+Imports: `internal/app`, `internal/tui`
+

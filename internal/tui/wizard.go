@@ -11,6 +11,7 @@ import (
 
 	"filippo.io/age"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/workspace"
@@ -131,6 +132,7 @@ func (wizardWelcome) Init(*Model) tea.Cmd { return nil }
 func (wizardWelcome) Keys() []OpenKey     { return nil }
 func (wizardWelcome) Help() []HelpRow     { return nil }
 func (wizardWelcome) Root() bool          { return true }
+func (wizardWelcome) Headed() bool        { return true }
 
 func (wizardWelcome) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
@@ -203,16 +205,16 @@ func (wizardWelcome) View(m *Model) (string, string) {
 		return b.String(), hints("enter", "create my identity", "q", "quit")
 	}
 	b.WriteString(titleStyle.Render("Welcome to agentctl") + "\n\n")
-	b.WriteString("agentctl manages your AI agents (Claude Code, Codex, your own) and what each one\n")
-	b.WriteString("may do in AWS, GCP, GitHub and Kubernetes, as reusable roles. It runs each agent in a sandbox.\n\n")
+	b.WriteString(dimStyle.Render("agentctl manages your AI agents (Claude Code, Codex, your own) and what each one") + "\n")
+	b.WriteString(dimStyle.Render("may do in AWS, GCP, GitHub and Kubernetes, as reusable roles. It runs each agent in a sandbox.") + "\n\n")
 	b.WriteString("There is no agentctl workspace in " + dimStyle.Render(w.info.Dir) + " or above it.\n")
-	b.WriteString("A workspace is a folder with agentctl.yaml and an encrypted state.age; keep it in a git repo to share it.\n\n")
-	b.WriteString(keyStyle.Render("enter") + "  create a workspace here\n")
-	b.WriteString(keyStyle.Render("p") + "      create it in another folder\n")
+	b.WriteString(dimStyle.Render("A workspace is a folder with agentctl.yaml and an encrypted state.age; keep it in a git repo to share it.") + "\n\n")
+	b.WriteString(keycap("enter") + " " + footerStyle.Render("create a workspace here") + "\n\n")
+	b.WriteString(keycap("p") + " " + footerStyle.Render("create it in another folder") + "\n")
 	if w.err != "" {
-		b.WriteString("\n" + errStyle.Render(w.err) + "\n")
+		b.WriteString("\n" + errStyle.Render("✕ "+w.err) + "\n")
 	}
-	return b.String(), hints("enter", "create here", "p", "other folder", "?", "help", "q", "quit")
+	return b.String(), hints("enter", "create here", "p", "other folder", "q", "quit")
 }
 
 // wizardForm asks for the workspace details. dir "" asks for the folder too.
@@ -248,7 +250,6 @@ func (m *Model) wizardForm(dir string) {
 		// Cursor on the name: the folder is already right.
 		_ = f.setFocus(1)
 	}
-	m.anim.formAt = m.anim.clock
 }
 
 func (m *Model) onWizCreated(msg wizCreatedMsg) tea.Cmd {
@@ -323,32 +324,36 @@ func (wizardChecklist) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (wizardChecklist) Headed() bool { return true }
+
 func (wizardChecklist) View(m *Model) (string, string) {
 	w := wizState(m)
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("You are set up. Next:") + "\n\n")
+	b.WriteString(titleStyle.Render("You are set up") + "   " + dimStyle.Render("Next steps") + "\n\n")
 	items := checklistItems()
+	var rows [][]string
 	for i, it := range items {
-		cur := "  "
-		if i == w.cursor {
-			cur = selStyle.Render("▸ ")
+		label := fmt.Sprintf("%d. %s", i+1, it.Label)
+		if !it.enabled() {
+			label += " (coming soon)"
 		}
-		label := it.Label
-		if it.enabled() {
-			b.WriteString(cur + fmt.Sprintf("%d. ", i+1) + label + "\n")
-			b.WriteString("     " + dimStyle.Render(it.Hint) + "\n")
-		} else {
-			b.WriteString(cur + dimStyle.Render(fmt.Sprintf("%d. %s  (coming soon)", i+1, label)) + "\n")
-			b.WriteString("     " + dimStyle.Render(it.Hint) + "\n")
-		}
+		rows = append(rows, []string{label, it.Hint})
 	}
-	cur := "  "
-	if w.cursor >= len(items) {
-		cur = selStyle.Render("▸ ")
-	}
-	b.WriteString("\n" + cur + "Go to the agents screen\n")
-	b.WriteString("     " + dimStyle.Render("create an agent with n; everything here is also on the command line (agentctl --help)") + "\n")
-	return b.String(), hints("↑/↓", "move", "enter", "open", "?", "help", "q", "quit")
+	rows = append(rows, []string{"Go to the agents screen", "create an agent with n; everything here is also on the command line (agentctl --help)"})
+	off := 0
+	b.WriteString(m.table(tableSpec{
+		id: "checklist", head: []string{"Step", "About"}, rows: rows, max: []int{34, 100}, sel: w.cursor, offset: &off, visible: max(1, m.bodyHeight()-2),
+		cell: func(r, c int, txt string, base lipgloss.Style) string {
+			if r < len(items) && !items[r].enabled() {
+				return base.Foreground(faint).Render(txt)
+			}
+			if c == 0 {
+				return base.Render(txt)
+			}
+			return base.Foreground(muted).Render(txt)
+		},
+	}))
+	return b.String(), hints("enter", "open", "↑/↓", "move", "q", "quit")
 }
 
 // ---------- not a member ----------
@@ -361,6 +366,7 @@ func (wizardNotMember) Init(*Model) tea.Cmd { return nil }
 func (wizardNotMember) Keys() []OpenKey     { return nil }
 func (wizardNotMember) Help() []HelpRow     { return nil }
 func (wizardNotMember) Root() bool          { return true }
+func (wizardNotMember) Headed() bool        { return true }
 
 func (wizardNotMember) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	w := wizState(m)
@@ -425,7 +431,7 @@ func (wizardNotMember) View(m *Model) (string, string) {
 	if w.err != "" {
 		b.WriteString("\n" + errStyle.Render(w.err) + "\n")
 	}
-	return b.String(), hints("r", "check again", "?", "help", "q", "quit")
+	return b.String(), hints("r", "check again", "q", "quit")
 }
 
 // ---------- shared ----------

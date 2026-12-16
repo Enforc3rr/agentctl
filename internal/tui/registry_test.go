@@ -12,7 +12,7 @@ type dummyScreen struct{ inited, keys int }
 const scrDummy screen = "dummy"
 
 func (d *dummyScreen) ID() screen          { return scrDummy }
-func (d *dummyScreen) Title(*Model) string { return "dummy crumb" }
+func (d *dummyScreen) Title(*Model) string { return "Dummy crumb" }
 func (d *dummyScreen) Init(*Model) tea.Cmd { d.inited++; return nil }
 func (d *dummyScreen) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	d.keys++
@@ -39,7 +39,7 @@ func TestRegistryDummyScreenOpensByKey(t *testing.T) {
 		t.Fatalf("screen = %v, inits = %d", m.screen, d.inited)
 	}
 	v := m.View()
-	if !strings.Contains(v, "hello from dummy") || !strings.Contains(v, "dummy crumb") {
+	if !strings.Contains(v, "hello from dummy") || !strings.Contains(v, "Dummy crumb") {
 		t.Fatalf("view:\n%s", v)
 	}
 	m.Update(key("x"))

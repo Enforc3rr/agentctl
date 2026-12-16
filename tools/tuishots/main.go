@@ -1,0 +1,212 @@
+// Command tuishots writes the screens and animations of the TUI to files, from
+// in-memory sample data, so the look can be judged without a terminal:
+//
+//	go run ./tools/tuishots -out DIR            settled frames: DIR/NAME-120x36.ansi, DIR/NAME-80x24.ansi
+//	go run ./tools/tuishots -out DIR -frames    every animation frame: DIR/anim-NAME/0001.ansi, one per 33ms
+//
+// It builds a throwaway workspace in a temp folder with a temp identity (the
+// settings screens read the config); the agents, roles and audit log are made
+// up and never saved. It is a tool, so it does not ship in the binary. View
+// the files with `cat`, or turn them into images with any ANSI renderer.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
+
+	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/tui"
+)
+
+type size struct{ w, h int }
+
+var sizes = []size{{120, 36}, {80, 24}}
+
+func main() {
+	out := flag.String("out", "", "folder to write into (required)")
+	frames := flag.Bool("frames", false, "write animation frames instead of settled screens")
+	flag.Parse()
+	if *out == "" {
+		flag.Usage()
+		os.Exit(2)
+	}
+	if err := run(*out, *frames); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func run(out string, frames bool) error {
+	tmp, err := os.MkdirTemp("", "tuishots")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	for _, k := range []string{"AGENTCTL_IDENTITY", "AGENTCTL_WORKSPACE", "AGENTCTL_NO_ANIMATION", "NO_COLOR"} {
+		os.Unsetenv(k)
+	}
+	os.Setenv("AGENTCTL_IDENTITY_FILE", filepath.Join(tmp, "id.txt"))
+	os.Setenv("AGENTCTL_CACHE_DIR", filepath.Join(tmp, "cache"))
+	os.Setenv("AGENTCTL_USER", "prateek")
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	lipgloss.SetHasDarkBackground(true)
+	res, err := app.CreateWorkspace(context.Background(), app.NewWorkspaceOpts{Dir: filepath.Join(tmp, "acme"), Name: "acme", Member: "prateek"})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	now := time.Date(2026, 12, 16, 9, 30, 0, 0, time.Local)
+	fresh := func(s size) *tui.Model { return tui.NewPreview(res.App, tui.SampleState(now), s.w, s.h) }
+	if frames {
+		return writeFrames(out, fresh)
+	}
+	return writeShots(out, res.App, fresh)
+}
+
+func write(path, s string) error {
+	return os.WriteFile(path, []byte(s+"\x1b[0m\n"), 0o644)
+}
+
+type shot struct {
+	name string
+	set  func(m *tui.Model)
+}
+
+func writeShots(out string, a *app.App, fresh func(size) *tui.Model) error {
+	shots := []shot{
+		{"agents", func(m *tui.Model) {}},
+		{"detail", func(m *tui.Model) { m.PreviewDetail("ag_7f3k2q", tui.SamplePerms()) }},
+		{"roles", func(m *tui.Model) { m.PreviewKey("R") }},
+		{"audit", func(m *tui.Model) { m.PreviewKey("a") }},
+		{"settings", func(m *tui.Model) { m.PreviewKey("S") }},
+		{"new-agent", func(m *tui.Model) { m.PreviewKey("n") }},
+		{"delete-confirm", func(m *tui.Model) { m.PreviewDeleteConfirm("triage-bot") }},
+		{"help", func(m *tui.Model) { m.PreviewKey("?") }},
+		{"palette", func(m *tui.Model) { m.PreviewKey(":") }},
+		{"toast", func(m *tui.Model) {
+			m.PreviewFlash(true, "Started reviewer.")
+			m.PreviewAdvance(400 * time.Millisecond)
+		}},
+		{"error", func(m *tui.Model) { m.PreviewFlash(false, "docker is not running: start Docker and try again") }},
+	}
+	for _, s := range sizes {
+		for _, sh := range shots {
+			m := fresh(s)
+			sh.set(m)
+			m.PreviewSettleKeepToast()
+			if err := write(filepath.Join(out, fmt.Sprintf("%s-%dx%d.ansi", sh.name, s.w, s.h)), m.View()); err != nil {
+				return err
+			}
+		}
+		// the empty agents screen
+		m := tui.NewPreview(a, tui.SampleState(time.Now()), s.w, s.h)
+		m.PreviewEmpty()
+		if err := write(filepath.Join(out, fmt.Sprintf("agents-empty-%dx%d.ansi", s.w, s.h)), m.View()); err != nil {
+			return err
+		}
+		// the first-run wizard
+		w := tui.NewSetupPreview(app.SetupInfo{Dir: "/home/prateek/projects/acme"}, s.w, s.h)
+		if err := write(filepath.Join(out, fmt.Sprintf("wizard-welcome-%dx%d.ansi", s.w, s.h)), w.View()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// recorder writes one frame per 33ms of virtual clock.
+type recorder struct {
+	dir string
+	n   int
+	m   *tui.Model
+}
+
+func newRecorder(out, name string, m *tui.Model) (*recorder, error) {
+	dir := filepath.Join(out, "anim-"+name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	return &recorder{dir: dir, m: m}, nil
+}
+
+func (r *recorder) frame() error {
+	r.n++
+	return write(filepath.Join(r.dir, fmt.Sprintf("%04d.ansi", r.n)), r.m.View())
+}
+
+// until records frames while more() holds (at most max), then one last frame.
+func (r *recorder) until(more func() bool, max int) error {
+	for i := 0; i < max; i++ {
+		if err := r.frame(); err != nil {
+			return err
+		}
+		if !more() {
+			return nil
+		}
+		r.m.PreviewAdvance(33 * time.Millisecond)
+	}
+	return nil
+}
+
+func writeFrames(out string, fresh func(size) *tui.Model) error {
+	big := sizes[0]
+	moving := func(m *tui.Model) func() bool { return m.PreviewMoving }
+	type anim struct {
+		name string
+		run  func(r *recorder) error
+		prep func(m *tui.Model)
+	}
+	anims := []anim{
+		{"startup", func(r *recorder) error { return r.until(moving(r.m), 60) }, func(m *tui.Model) { m.PreviewStartup() }},
+		{"tab-switch", func(r *recorder) error { r.m.PreviewKey("R"); return r.until(moving(r.m), 60) }, nil},
+		{"cursor-move", func(r *recorder) error { r.m.PreviewKey("down"); return r.until(moving(r.m), 60) }, nil},
+		{"form-open", func(r *recorder) error { r.m.PreviewKey("n"); return r.until(moving(r.m), 60) }, nil},
+		{"form-close", func(r *recorder) error {
+			r.m.PreviewKey("n")
+			r.m.PreviewSettle()
+			r.m.PreviewKey("esc")
+			return r.until(moving(r.m), 60)
+		}, nil},
+		{"form-close", func(r *recorder) error {
+			r.m.PreviewKey("n")
+			r.m.PreviewSettle()
+			r.m.PreviewKey("esc")
+			return r.until(moving(r.m), 60)
+		}, nil},
+		{"toast", func(r *recorder) error {
+			r.m.PreviewFlash(true, "Started reviewer.")
+			return r.until(r.m.PreviewToastShown, 200)
+		}, nil},
+		{"running-dot", func(r *recorder) error {
+			for i := 0; i < 91; i++ { // 3 seconds
+				if err := r.frame(); err != nil {
+					return err
+				}
+				r.m.PreviewAdvance(33 * time.Millisecond)
+			}
+			return nil
+		}, nil},
+	}
+	for _, an := range anims {
+		m := fresh(big)
+		if an.prep != nil {
+			an.prep(m)
+		}
+		r, err := newRecorder(out, an.name, m)
+		if err != nil {
+			return err
+		}
+		if err := an.run(r); err != nil {
+			return err
+		}
+	}
+	return nil
+}

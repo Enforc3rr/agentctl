@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 )
@@ -191,34 +192,49 @@ func (m *Model) moduleForm(r modRow) tea.Cmd {
 func (settingsModules) View(m *Model) (string, string) {
 	s := modState(m)
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("Modules") + "\n")
 	b.WriteString(dimStyle.Render("Connect the clouds and services agents get permissions in.") + "\n\n")
 	if !s.loaded {
-		b.WriteString(m.spin.View() + " loading…\n")
+		b.WriteString(m.spin.View() + " " + dimStyle.Render("loading…") + "\n")
 		return b.String(), hints("esc", "back")
 	}
-	for i, r := range s.rows {
-		cur := "  "
-		if i == s.cursor {
-			cur = selStyle.Render("▸ ")
-		}
-		conf := dimStyle.Render("not configured")
+	var rows [][]string
+	for _, r := range s.rows {
+		conf := "○ not configured"
 		if r.configured {
-			conf = okStyle.Render("configured")
+			conf = "● configured"
 		}
-		extra := ""
+		note := ""
 		if r.untrusted {
-			extra = warnStyle.Render("  untrusted: agentctl module trust " + r.name)
+			note = "untrusted: agentctl module trust " + r.name
 		}
-		b.WriteString(fmt.Sprintf("%s%s %s  %s%s\n", cur, pad(r.name, 12), pad(r.source, 9), pad(conf, 14), extra))
+		rows = append(rows, []string{r.name, r.source, conf, note})
 	}
+	off := 0
+	b.WriteString(m.table(tableSpec{
+		id: "settings-modules", head: []string{"Module", "Source", "Status", "Note"}, rows: rows, max: []int{14, 10, 18, 60},
+		sel: s.cursor, offset: &off, visible: max(1, m.bodyHeight()-6),
+		cell: func(r, c int, txt string, base lipgloss.Style) string {
+			switch c {
+			case 0:
+				return base.Render(txt)
+			case 2:
+				if s.rows[r].configured {
+					return base.Foreground(okColor).Render(txt)
+				}
+				return base.Foreground(faint).Render(txt)
+			case 3:
+				return base.Foreground(warnCol).Render(txt)
+			}
+			return base.Foreground(muted).Render(txt)
+		},
+	}))
 	// Results of the checks, with the fix hint of a failure.
 	var shown bool
 	for _, r := range s.rows {
 		res, ok := s.checks[r.name]
 		switch {
 		case s.pending[r.name]:
-			b.WriteString("\n" + m.spin.View() + " checking " + r.name + "…")
+			b.WriteString("\n" + m.spin.View() + " " + dimStyle.Render("checking "+r.name+"…"))
 		case ok:
 			if !shown {
 				b.WriteString("\n")
@@ -226,16 +242,16 @@ func (settingsModules) View(m *Model) (string, string) {
 			}
 			switch res.Status {
 			case app.CheckOK:
-				b.WriteString(okStyle.Render("ok   "+r.name) + "  " + res.Message + "\n")
+				b.WriteString(okStyle.Render("✓ "+r.name) + "  " + dimStyle.Render(res.Message) + "\n")
 			default:
-				b.WriteString(errStyle.Render(res.Status+" "+r.name) + "  " + res.Message + "\n")
+				b.WriteString(errStyle.Render("✕ "+r.name) + "  " + dimStyle.Render(res.Status+": "+res.Message) + "\n")
 				if res.Hint != "" {
 					b.WriteString(dimStyle.Render("     fix: "+res.Hint) + "\n")
 				}
 			}
 		}
 	}
-	return b.String(), hints("enter", "configure", "c", "check", "esc", "back", "?", "help", "q", "agents")
+	return b.String(), hints("enter", "configure", "c", "check", "esc", "back")
 }
 
 func init() { register(settingsModules{}) }

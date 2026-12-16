@@ -4,6 +4,57 @@ Run `agentctl` with no arguments in a terminal, or `agentctl tui`, to open the i
 
 Press `?` anywhere for the key list, `q` to go back, and `ctrl+c` to quit.
 
+## The look
+
+One type system, lots of space, nothing shouting. The chrome is neutral and colour lives only where it means something. The terminal background is never painted: backgrounds mark only the selected row, pills, keycaps and input fields.
+
+```
+  ◆ agentctl   acme    Agents   Roles   Audit   Settings                        ● serve on   prateek
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Agents   3 · 1 running
+
+  Name         Kind         Status     Activity  Runtime  Modules     Roles
+▌ reviewer     claude-code  ● running  -         docker   aws,github  2
+  triage-bot   codex        ○ stopped  -         local    -           0
+  nightly-etl  custom       ✕ exited   -         docker   gcp         1
+
+  ✓ Started reviewer.
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  enter  open   n  new   s  start   x  stop   /  filter   ?  all keys
+```
+
+- **Top bar.** `◆ agentctl`, the workspace, the main screens as tabs (Agents, Roles, Audit, Settings), serve status and your name, then a hairline. The active tab is a pill. A deeper screen keeps the nearest tab active and adds a muted crumb (`› reviewer`). Narrow terminals drop the user, then the crumb, then the inactive tabs; the serve status stays.
+- **Body.** A 2-cell gutter, a bold title with a muted summary, a blank line, then the content.
+- **Tables.** One renderer for every table: faint header, the selected row as a full-width bar with a `▌` edge in the accent colour (there is no `>` cursor). Status cells are glyph plus word, never colour alone: `● running`, `○ created`, `◐ starting`, `✕ exited`.
+- **Empty states.** Centred: a bold line, a muted sentence and a keycap for the action.
+- **Status line** (above the footer): `✓` and the text for a success, `✕ error:` and the text for an error, a spinner while busy.
+- **Footer.** A hairline and key hints as keycaps, most important first. It shows as many as fit, never cuts one mid-word, and `? all keys` is always last.
+- **Help** (`?`): a card with two columns of keys; `↑` `↓` `pgup` `pgdown` scroll it (`↑ more` and `↓ more` mark the cut), any other key closes it, `j` and `k` included.
+- **ASCII glyphs**: set `AGENTCTL_ASCII=1` (it is also used with `NO_COLOR`-style Ascii terminals and on a Windows console whose code page is not 65001) to draw `*` `o` `x` `~` for the status dots and `+-|` for borders.
+- **Cards** (forms, confirmations, help, the palette): centred, at most 76 cells wide, a rounded border in the line colour, a bold title (red for a destructive confirmation), muted hints. In forms the focused label has a `▌` in the accent colour and the inputs sit on a raised background.
+
+The colours are a fixed set of tokens in `internal/tui/styles.go` (light and dark variants, picked by the terminal): ink, muted, faint, line, surface, select, accent, ok, warn and bad. A test fails if a hex colour appears anywhere else in the package.
+
+## Motion
+
+Short, eased, and only while something changes. Everything uses one curve, `cubic-bezier(.2, .8, .2, 1)`, and runs at 30 fps. All durations are constants at the top of `internal/tui/anim.go`. When nothing moves there are no ticks at all, apart from the slow breathing of the dot of a running agent.
+
+| What | Motion |
+|---|---|
+| Screen enter | Rows fade in, each 30ms after the one above (the first 12 rows), 350ms each. Plays on every screen switch. At startup the top bar fades in first (300ms), then the rows. |
+| Tab pill | On switching between main screens the pill slides from the old tab to the new one over 380ms; the label inside the pill is always the bright one (the text colours swap when the pill passes the midpoint). |
+| Selection bar | The new row's bar and the old one's cross-fade over 200ms. The `▌` edge moves at once, so holding `↓` never lags. |
+| Cards | Open over 320ms: a fade, a rise (two rows lower, then one, then in place) and the content behind dims to 25%. Closing fades out over 160ms while the backdrop brightens; a key during the close finishes it at once. |
+| Status line | A success fades in (250ms), stays for 4 seconds, fades out (500ms) and clears. An error appears at once and stays until the next action. |
+| Running dot | The `●` of a running agent breathes on a 2.4 second period, sinking 55% toward the background (the word does not). |
+| Spinner | Braille dots in the accent colour, for busy states. |
+
+Keys are never delayed: a key during an animation applies at once and the animation re-targets or jumps to its end.
+
+Fades need a truecolor terminal. On 256-colour, ASCII or `NO_COLOR` terminals every frame is the settled one (the spinner still spins). Turn the animations off with `AGENTCTL_NO_ANIMATION=1`, or in the workspace with `agentctl config set tui.animations off` (also in Settings, General); `on` brings them back.
+
+To look at the screens and every animation frame without a terminal: `go run ./tools/tuishots -out DIR` writes the settled screens as ANSI files (`NAME-120x36.ansi`, `NAME-80x24.ansi`), and with `-frames` one file per 33ms of every animation under `DIR/anim-NAME/`. It uses made-up data, so it needs no real workspace.
+
 ## First run
 
 Outside a workspace, in a terminal, the TUI opens a welcome screen instead of exiting. (Without a terminal, `agentctl` still prints its help and `agentctl tui` still says `run agentctl init`.)
@@ -16,11 +67,11 @@ If the folder holds a workspace but this machine has no identity, the wizard off
 
 ## Serve
 
-Chat and heartbeats need `agentctl serve`. When the TUI starts and no serve runs for the workspace, it starts the control server inside its own process and shows the state in the header: `serve: built-in`, `serve: running (pid N)` (another process) or `serve: off`. The per-machine listener settings (`control.listen` in `.agentctl/control.json`) apply as for `agentctl serve`. The TUI never writes to the terminal behind your back: stray warnings go to `.agentctl/tui.log` (and show as a flash), and a serve that cannot start shows its reason in the header.
+Chat and heartbeats need `agentctl serve`. When the TUI starts and no serve runs for the workspace, it starts the control server inside its own process and shows the state at the right of the top bar: `● serve on` (the built-in one, or another process: the pid is in the screen state) or `○ serve off`. The per-machine listener settings (`control.listen` in `.agentctl/control.json`) apply as for `agentctl serve`. The TUI never writes to the terminal behind your back: stray warnings go to `.agentctl/tui.log` (and show on the status line), and a serve that cannot start shows its reason on the status line.
 
 When you quit and agents are running, the TUI asks: `s` stops the built-in serve, `k` keeps it running in the background, `c` cancels. Keeping it starts a detached `agentctl serve --wait-lock` (its own session, log in `.agentctl/serve.log`). serve takes the serve lock before it binds the socket or the `control.listen` port, so the new process simply waits while the built-in server still holds them. Once it is alive the TUI stops the built-in server, which frees the lock, the socket and the port, and waits until the new server answers on the socket (and the port); the gap is a few tens of milliseconds, and if the new server never comes up the TUI says so and points at `serve.log`. Stop it with `kill <pid>` (the TUI prints the pid). `ctrl+c` quits at once without the question and stops serve (under the `background` policy it keeps it).
 
-A second TUI on the same workspace shows `serve: running (pid N)`; every 3 seconds it re-checks and starts the built-in serve itself if nothing runs any more (policy `auto` or `background`). No serve starts in a workspace your identity cannot read. The status check dials the socket and never takes the serve lock. The pid is shown only if that process is alive and has the start time serve recorded (Linux; elsewhere liveness only). On Windows the lock is a real `LockFileEx` lock, like `flock` on Unix.
+A second TUI on the same workspace shows `● serve on` too (it sees another process running serve); every 3 seconds it re-checks and starts the built-in serve itself if nothing runs any more (policy `auto` or `background`). No serve starts in a workspace your identity cannot read. The status check dials the socket and never takes the serve lock. The pid is shown only if that process is alive and has the start time serve recorded (Linux; elsewhere liveness only). On Windows the lock is a real `LockFileEx` lock, like `flock` on Unix.
 
 While the TUI runs, file descriptor 2 itself points at `.agentctl/tui.log` (Unix `dup`, Windows `SetStdHandle`), so Go runtime panics and child processes cannot paint over the screen either; it is restored on exit and on a panic. The first-run wizard logs to the null device until the workspace exists, then switches to its `tui.log`.
 
@@ -38,7 +89,7 @@ Every screen registers itself; `internal/tui/tui.go` only dispatches. A screen i
 
 ## Agents
 
-The first screen lists every agent with its kind, status, activity, runtime, modules and number of roles. The activity column (`working 2m ago`, `silent 15m`, `-`) comes from [clock-in](clock-in.md) heartbeats. Statuses and activity refresh every 3 seconds: running is green, stopped and exited are grey or red.
+The first screen lists every agent with its kind, status, activity, runtime, modules and number of roles. The activity column (`working 2m ago`, `silent 15m`, `-`) comes from [clock-in](clock-in.md) heartbeats. Statuses and activity refresh every 3 seconds: a running agent is a green `●`, stopped and created are a faint `○`, exited a red `✕`.
 
 | Key | Action |
 |---|---|
@@ -69,7 +120,7 @@ Deleting asks every time. If the agent has cloud resources, the dialog shows the
 | Modules | Lists the built-in modules and installed plugins. `enter` opens a form with one field per config key of that module (taken from the module's own info: the keys and examples `agentctl module info` prints, so plugins work too; required keys are marked, an empty value removes a key, lists and maps are YAML). Saving writes `agentctl.yaml`, then runs the module's check and shows it under the list: green `ok`, or red with a `fix:` hint. `c` re-runs the check. An untrusted plugin is not run: trust it first. | `config set modules.NAME.KEY`, `module info`, `doctor` |
 | Provider API keys | `anthropic`, `openai`, `openrouter` as `set` or `not set`. `s` stores a key in a masked field, `x` removes one after a confirmation. A key is never shown, logged or echoed, before or after saving. | `provider set`, `list`, `remove` |
 | Network listener | `control.listen`, TLS hosts, your own certificate, key and CA paths (per machine, `.agentctl/control.json`), and the CA fingerprint remote machines pin. `serve` binds the port when it starts, so after a change the TUI offers to restart the built-in serve (`y`); with a separate `agentctl serve` it tells you to restart that. | `config set control.*`, `doctor` |
-| General | `runtime.default`, `runtime.docker_image`, `runtime.container_user`, `clock_in.interval`, `clock_in.token_grace`, `tui.serve`. | `config set` |
+| General | `runtime.default`, `runtime.docker_image`, `runtime.container_user`, `clock_in.interval`, `clock_in.token_grace`, `tui.serve`, `tui.animations`. | `config set` |
 
 ## Launch
 
@@ -179,9 +230,7 @@ The audit log, newest entry first. `↑` `↓` scroll, `r` reloads, `esc` goes b
 
 ## Animations
 
-The TUI uses a few short, cheap animations: modals and forms reveal top-down in about 180 ms, success messages type in and fade from bright to normal, the header crumb sweeps from the accent colour after a screen switch, and the status of running agents pulses gently. The animation clock only ticks while something is animating (60 ms for the short effects, 300 ms for the pulse alone), so an idle TUI uses no extra CPU.
-
-Set `AGENTCTL_NO_ANIMATION` to `1`, `true`, `yes` or `on` (or set a non-empty `NO_COLOR`) to turn them all off; empty, `0`, `false`, `no` and `off` keep them on. The pulse is also skipped when the terminal has no colour, or when no running agent is visible after filtering; every screen then renders its final frame immediately.
+See [Motion](#motion) above. `AGENTCTL_NO_ANIMATION` set to `1`, `true`, `yes` or `on` (or a non-empty `NO_COLOR`) turns them off; empty, `0`, `false`, `no` and `off` keep them on. `tui.animations off` in `agentctl.yaml` does the same per workspace.
 
 ## Narrow terminals
 

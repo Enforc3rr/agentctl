@@ -34,7 +34,7 @@ func (m *Model) secretSetForm(name string) {
 
 func init() {
 	registerList(&listScreen{
-		id: scrSecrets, title: "secrets", empty: "No secrets yet. Press s to store one.",
+		id: scrSecrets, title: "secrets", empty: "No secrets yet", emptySub: "Secrets are stored encrypted and handed to agents by name.", emptyKey: "n", emptyLabel: "new secret",
 		opens: []OpenKey{{Key: "K"}},
 		help: []HelpRow{
 			{"More", "K", "secrets: names only; s sets or replaces (masked input), x removes"},

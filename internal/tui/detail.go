@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
@@ -208,7 +209,7 @@ func (m *Model) onUnbindPlan(msg unbindPlanMsg) (tea.Model, tea.Cmd) {
 			}))
 		}
 	}
-	md := &modal{title: fmt.Sprintf("Unbind %s from %s", role, agent)}
+	md := &modal{title: fmt.Sprintf("Unbind %s from %s", role, agent), danger: true}
 	md.body = append([]string{"Deleting the cloud resources made for this binding would:"}, planLines(msg.changes)...)
 	md.body = append(md.body, "", "What should happen to these cloud resources?")
 	md.opts = []option{
@@ -243,32 +244,18 @@ func (m *Model) detailView() (string, string) {
 		b.WriteString(titleStyle.Render("Bind a role to "+ag.Name) + "\n\n")
 		if len(p.roles) == 0 {
 			b.WriteString(dimStyle.Render("No unbound roles. Create one with: agentctl role create <name> -m <module> ...") + "\n")
+			return b.String(), hints("esc", "cancel")
 		}
-		// Keep the cursor visible when there are more roles than lines.
-		first, last := 0, len(p.roles)
-		if room := m.bodyHeight() - 1; last > room {
-			first = max(0, p.cursor-room+2)
-			last = min(len(p.roles), first+room-1)
-			if first > 0 {
-				b.WriteString(dimStyle.Render(fmt.Sprintf("  ↑ %d more", first)) + "\n")
-			}
+		var rows [][]string
+		for _, r := range p.roles {
+			rows = append(rows, []string{r.Name, r.Module, r.Description})
 		}
-		for i := first; i < last; i++ {
-			r := p.roles[i]
-			line := pad(r.Name, 28) + "  " + pad(r.Module, 12) + "  " + dimStyle.Render(r.Description)
-			if i == p.cursor {
-				b.WriteString(selStyle.Render("> "+pad(r.Name, 28)+"  "+pad(r.Module, 12)) + "  " + dimStyle.Render(r.Description) + "\n")
-			} else {
-				b.WriteString("  " + line + "\n")
-			}
-		}
-		if last < len(p.roles) {
-			b.WriteString(dimStyle.Render(fmt.Sprintf("  ↓ %d more", len(p.roles)-last)) + "\n")
-		}
+		off := 0
+		b.WriteString(m.table(tableSpec{id: "picker", head: []string{"Role", "Module", "Description"}, rows: rows, max: []int{30, 12, 60}, sel: p.cursor, offset: &off, visible: max(1, m.bodyHeight()-2)}))
 		return b.String(), hints("enter", "plan", "esc", "cancel")
 	}
 	var b strings.Builder
-	b.WriteString(titleStyle.Render(ag.Name) + "  " + statusStyle(ag.Status).Render(ag.Status) + dimStyle.Render("  "+ag.ID) + "\n")
+	b.WriteString(titleStyle.Render(ag.Name) + "   " + m.dotStyle(ag.Status).Render(statusGlyph(ag.Status)) + statusStyle(ag.Status).Render(" "+ag.Status) + faintStyle.Render("   "+ag.ID) + "\n")
 	rt := ag.Runtime.Type
 	if ag.Runtime.Image != "" {
 		rt += " " + ag.Runtime.Image
@@ -276,46 +263,42 @@ func (m *Model) detailView() (string, string) {
 	if len(ag.Runtime.Command) > 0 {
 		rt += " · " + strings.Join(ag.Runtime.Command, " ")
 	}
-	info := fmt.Sprintf("kind %s · runtime %s · created %s by %s", ag.Kind, rt, ag.CreatedAt.Format("2006-01-02"), ag.CreatedBy)
+	info := fmt.Sprintf("%s · %s · created %s by %s", ag.Kind, rt, ag.CreatedAt.Format("2006-01-02"), ag.CreatedBy)
 	if mg := ag.Managed; mg != nil {
-		info = fmt.Sprintf("kind %s (managed, access %s", ag.Kind, mg.Access)
+		kind := fmt.Sprintf("%s (managed, access %s", ag.Kind, mg.Access)
 		if mg.Provider != "" {
-			info += ", " + mg.Provider
+			kind += ", " + mg.Provider
 		}
 		if mg.Model != "" {
-			info += ", " + mg.Model
+			kind += ", " + mg.Model
 		}
-		info += fmt.Sprintf(") · runtime %s · created %s by %s", rt, ag.CreatedAt.Format("2006-01-02"), ag.CreatedBy)
+		info = fmt.Sprintf("%s) · %s · created %s by %s", kind, rt, ag.CreatedAt.Format("2006-01-02"), ag.CreatedBy)
 	}
-	b.WriteString(dimStyle.Render(trunc(info, m.width)) + "\n")
+	b.WriteString(dimStyle.Render(trunc(info, m.width-gutter)) + "\n")
 	if ag.Description != "" {
-		b.WriteString(dimStyle.Render(trunc(ag.Description, m.width)) + "\n")
+		b.WriteString(dimStyle.Render(trunc(ag.Description, m.width-gutter)) + "\n")
 	}
 	if x, ok := m.act[ag.ID]; ok {
 		line := "activity " + x.Short(time.Now())
 		if x.Task != "" {
 			line += " · " + x.Task
 		}
-		b.WriteString(dimStyle.Render(trunc(line, m.width)) + "\n")
+		b.WriteString(dimStyle.Render(trunc(line, m.width-gutter)) + "\n")
 	}
 	b.WriteString("\n")
 	var tabs []string
 	for i, t := range m.tabs() {
-		label := t
-		if t != "All" {
-			label = strings.ToUpper(t)
-		}
 		if i == m.detail.tab {
-			tabs = append(tabs, tabActive.Render(label))
+			tabs = append(tabs, pillStyle.Render(t))
 		} else {
-			tabs = append(tabs, tabStyle.Render(label))
+			tabs = append(tabs, lipgloss.NewStyle().Foreground(muted).Padding(0, 1).Render(t))
 		}
 	}
 	b.WriteString(strings.Join(tabs, " ") + "\n\n")
 
 	roles := m.tabRoles()
 	if len(roles) == 0 {
-		b.WriteString(dimStyle.Render("No roles bound. Press b to bind one.") + "\n")
+		b.WriteString(dimStyle.Render("No roles bound. Press ") + keycap("b") + dimStyle.Render(" to bind one.") + "\n")
 	}
 	if m.detail.err != nil {
 		b.WriteString(errStyle.Render("error: "+m.detail.err.Error()) + "\n")
@@ -325,15 +308,14 @@ func (m *Model) detailView() (string, string) {
 	starts := make([]int, len(roles))
 	for i, br := range roles {
 		starts[i] = len(lines)
-		info := fmt.Sprintf("[%s] bound %s by %s", br.role.Module, br.b.CreatedAt.Format("2006-01-02"), br.b.CreatedBy)
+		info := fmt.Sprintf("bound %s by %s", br.b.CreatedAt.Format("2006-01-02"), br.b.CreatedBy)
+		mod := "[" + br.role.Module + "]"
 		if exp := br.b.ExpiryText(time.Now()); exp != "" {
 			info += ", " + exp
 		}
-		if i == m.detail.cursor {
-			lines = append(lines, selStyle.Render("> role "+br.role.Name)+"  "+dimStyle.Render(info))
-		} else {
-			lines = append(lines, "  role "+br.role.Name+"  "+dimStyle.Render(info))
-		}
+		lines = append(lines, bleed+m.selRow("detail", i, m.detail.cursor, m.width, func(base lipgloss.Style) string {
+			return base.Bold(true).Render(br.role.Name) + base.Foreground(muted).Render(" "+mod) + base.Foreground(faint).Render("  "+info)
+		}))
 		items, errText, ok := m.permsFor(br.role)
 		switch {
 		case !ok && m.detail.loading:
@@ -344,7 +326,7 @@ func (m *Model) detailView() (string, string) {
 			lines = append(lines, "    "+dimStyle.Render("(no permissions reported)"))
 		}
 		for _, it := range items {
-			lines = append(lines, "    - "+trunc(it, m.width-8))
+			lines = append(lines, "    "+dimStyle.Render("· "+trunc(it, m.width-10)))
 		}
 		lines = append(lines, "")
 	}
@@ -371,12 +353,12 @@ func (m *Model) detailView() (string, string) {
 	for _, l := range lines[m.detail.offset:end] {
 		b.WriteString(l + "\n")
 	}
-	return b.String(), hints("tab", "module", "↑/↓", "role", "b", "bind", "u", "unbind", "c", "chat", "s/x", "start/stop", "e", "enroll", "r", "refresh", "esc", "back")
+	return b.String(), hints("tab", "module", "↑/↓", "role", "b", "bind", "u", "unbind", "c", "chat", "s", "start", "x", "stop", "e", "enroll", "r", "refresh", "esc", "back")
 }
 
 func init() {
 	register(ScreenFuncs{
-		Id: scrDetail, Name: "agent",
+		Id: scrDetail, Name: "agent", NoTitle: true,
 		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.detailKey(k) },
 		ViewFn: func(m *Model) (string, string) { return m.detailView() },
 		Rows: []HelpRow{

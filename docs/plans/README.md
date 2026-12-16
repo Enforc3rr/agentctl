@@ -45,4 +45,5 @@ Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a
 | [#29](https://github.com/Enforc3rr/agentctl/pull/29) | [Cloud credentials for remote agents over the control channel](0029-remote-agent-credentials.md) | merged (2026-12-15) |
 | [#30](https://github.com/Enforc3rr/agentctl/pull/30) | [AI role designer](0030-ai-role-designer.md) | merged (2026-12-15) |
 | [#31](https://github.com/Enforc3rr/agentctl/pull/31) | [Simple new-agent flow](0031-simple-new-agent.md) | merged (2026-12-16) |
+| [#32](https://github.com/Enforc3rr/agentctl/pull/32) | [TUI visual refresh and motion](0032-tui-refresh.md) | merged (2026-12-16) |
 | [#28](https://github.com/Enforc3rr/agentctl/pull/28) | [Launch with permission presets and Docker agent images](0028-quick-launch-presets-images.md) | merged (2026-12-15) |

@@ -13,7 +13,7 @@ const scrPlugins screen = "plugins"
 
 func init() {
 	registerList(&listScreen{
-		id: scrPlugins, title: "plugins", empty: "No plugins in the workspace modules/ folder.",
+		id: scrPlugins, title: "plugins", empty: "No plugins", emptySub: "Plugins live in the workspace modules/ folder.",
 		opens: []OpenKey{{Key: "I"}},
 		help:  []HelpRow{{"More", "I", "plugins: trust a workspace plugin on this machine (shows path and sha256)"}},
 		load: func(m *Model) (listResult, error) {

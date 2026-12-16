@@ -96,7 +96,13 @@ type TUIConfig struct {
 	// run), off (never start it), background (start it, and on quit hand it
 	// to a detached `agentctl serve` without asking when agents run).
 	Serve string `yaml:"serve,omitempty" json:"serve,omitempty"`
+	// Animations is "on" (default) or "off": fades and slides in the TUI.
+	// AGENTCTL_NO_ANIMATION=1 turns them off as well.
+	Animations string `yaml:"animations,omitempty" json:"animations,omitempty"`
 }
+
+// AnimationsOn is tui.animations with the default (on) applied.
+func (c TUIConfig) AnimationsOn() bool { return c.Animations != "off" }
 
 // TUI serve policies.
 const (

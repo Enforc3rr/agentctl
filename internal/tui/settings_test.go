@@ -85,7 +85,7 @@ func TestSettingsProviderKeysMasked(t *testing.T) {
 	if st.Secrets["provider/openai"] != key {
 		t.Fatal("key not stored")
 	}
-	if !strings.Contains(m.View(), "set") || strings.Contains(strings.Split(m.View(), "openai")[1], "not set") {
+	if !strings.Contains(m.View(), "openai      ● set") {
 		t.Fatalf("list does not show openai as set:\n%s", m.View())
 	}
 	// Remove asks first; esc keeps it.
@@ -120,7 +120,7 @@ func TestSettingsModuleFormAndCheck(t *testing.T) {
 	v := m.View()
 	wantIn(t, v, "Modules", "tuiedit", "zzfail", "echo", "plugin", "not configured")
 	// Move to echo and configure it from its own config keys.
-	for !strings.Contains(strings.Split(m.View(), "▸")[1][:20], "echo") {
+	for !strings.Contains(strings.Split(m.View(), "▌")[1][:20], "echo") {
 		press(t, m, "down")
 	}
 	press(t, m, "enter")
@@ -133,7 +133,7 @@ func TestSettingsModuleFormAndCheck(t *testing.T) {
 	if got := a.WS.ModuleConfig("echo")["endpoint"]; got != "https://echo.test" {
 		t.Fatalf("endpoint = %v", got)
 	}
-	wantIn(t, m.View(), "ok", "echo endpoint https://echo.test", "configured")
+	wantIn(t, m.View(), "✓ echo", "echo endpoint https://echo.test", "configured")
 	// Unchanged form: says so instead of saving.
 	press(t, m, "e", "ctrl+s")
 	wantIn(t, m.form.view(100, 30), "nothing changed")
@@ -141,20 +141,20 @@ func TestSettingsModuleFormAndCheck(t *testing.T) {
 	// A failing check shows the fix hint in red.
 	press(t, m, "down", "down") // zzfail
 	press(t, m, "c")
-	wantIn(t, m.View(), "fail zzfail", "no token configured", "fix: check modules.zzfail")
+	wantIn(t, m.View(), "✕ zzfail", "no token configured", "fix: check modules.zzfail")
 	// Configuring it makes the check pass: the form comes from its own keys.
 	press(t, m, "e")
 	wantIn(t, m.View(), "Configure zzfail", "token")
 	typeText(t, m, "abc")
 	press(t, m, "ctrl+s")
-	wantIn(t, m.View(), "ok   zzfail", "token ok")
+	wantIn(t, m.View(), "✓ zzfail", "token ok")
 }
 
 func TestSettingsNetwork(t *testing.T) {
 	a := setup(t)
 	m := start(t, a)
 	press(t, m, "S", "down", "down", "enter")
-	wantIn(t, m.View(), "Network listener", "off", "Press e")
+	wantIn(t, m.View(), "Network", "off", "Press e")
 	press(t, m, "e")
 	typeText(t, m, "not an address")
 	press(t, m, "ctrl+s")
@@ -206,7 +206,7 @@ func TestSettingsGeneral(t *testing.T) {
 	a := setup(t)
 	m := start(t, a)
 	press(t, m, "S", "down", "down", "down", "enter")
-	wantIn(t, m.View(), "General", "runtime", "30s", "10m0s", "auto")
+	wantIn(t, m.View(), "General", "runtime", "30s", "10m0s", "auto", "animations")
 	press(t, m, "e", "right") // runtime: docker
 	press(t, m, "tab")
 	for range "alpine:3" {
@@ -259,4 +259,14 @@ func fakeManaged(t *testing.T) {
 	bin := t.TempDir()
 	_ = os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// lineWith is the first line of s containing sub.
+func lineWith(s, sub string) string {
+	for _, l := range strings.Split(s, "\n") {
+		if strings.Contains(l, sub) {
+			return l
+		}
+	}
+	return ""
 }

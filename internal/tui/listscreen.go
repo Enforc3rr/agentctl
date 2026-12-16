@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // A listScreen is a table with row actions, loaded in the background. The
@@ -57,8 +58,11 @@ type listScreen struct {
 	help    []HelpRow
 	load    func(m *Model) (listResult, error)
 	actions []listAction
-	// styleRow colours a row (optional).
-	styleRow func(row []string) func(string) string
+	// empty is the bold line of the empty state, emptySub the muted sentence
+	// under it, emptyKey and emptyLabel the keycap action (optional).
+	emptySub, emptyKey, emptyLabel string
+	// tone colours one cell of a row (a status word): the column, the colour.
+	tone func(row []string) (col int, c lipgloss.AdaptiveColor, ok bool)
 	// detail returns lines shown under the table for the selected row.
 	detail func(d any) []string
 	// msg handles the screen's own messages (optional).
@@ -170,6 +174,30 @@ func (s *listScreen) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// mark is the glyph of a level in a status cell: ok, warn or bad.
+func mark(level string) string {
+	switch level {
+	case "ok":
+		return "●"
+	case "warn":
+		return "◐"
+	case "fail", "bad":
+		return "✕"
+	}
+	return "○"
+}
+
+// normalCase turns "AGENT" into "Agent".
+func normalCase(s string) string { return capitalize(strings.ToLower(s)) }
+
+func (s *listScreen) Summary(m *Model) string {
+	ls := s.st(m)
+	if len(ls.res.rows) == 0 {
+		return ""
+	}
+	return plural(len(ls.res.rows), "item", "items")
+}
+
 func (s *listScreen) View(m *Model) (string, string) {
 	ls := s.st(m)
 	pairs := []string{"↑/↓", "move"}
@@ -183,49 +211,40 @@ func (s *listScreen) View(m *Model) (string, string) {
 		b.WriteString(l + "\n")
 	}
 	if ls.loading && len(ls.res.rows) == 0 {
-		b.WriteString(m.spin.View() + " loading…\n")
+		b.WriteString(m.spin.View() + " " + dimStyle.Render("loading…") + "\n")
 		return b.String(), foot
 	}
 	if ls.err != "" {
-		b.WriteString(errStyle.Render("error: "+ls.err) + "\n")
+		b.WriteString(errStyle.Render("✕ error: ") + ls.err + "\n")
 	}
 	if len(ls.res.rows) == 0 {
 		if ls.err == "" {
-			b.WriteString(dimStyle.Render(s.empty) + "\n")
+			return m.emptyState(s.empty, s.emptySub, s.emptyKey, s.emptyLabel), foot
 		}
 		return b.String(), foot
 	}
-	w := colWidths(ls.res.head, ls.res.rows, nil, m.width)
-	line := "  "
-	for i, h := range ls.res.head {
-		line += pad(h, w[i]) + "  "
+	var head []string
+	for _, h := range ls.res.head {
+		head = append(head, normalCase(h))
 	}
-	b.WriteString(headStyle.Render(strings.TrimRight(line, " ")) + "\n")
-	visible := max(3, m.bodyHeight()-len(ls.res.info)-2)
+	visible := max(2, m.bodyHeight()-len(ls.res.info)-1)
 	if s.detail != nil {
-		visible = max(3, visible-5)
+		visible = max(2, visible-5)
 	}
-	if ls.cursor < ls.offset {
-		ls.offset = ls.cursor
-	}
-	if ls.cursor >= ls.offset+visible {
-		ls.offset = ls.cursor - visible + 1
-	}
-	for i := ls.offset; i < len(ls.res.rows) && i < ls.offset+visible; i++ {
-		var cells []string
-		for c, v := range ls.res.rows[i] {
-			cells = append(cells, pad(v, w[c]))
-		}
-		row := strings.Join(cells, "  ")
-		switch {
-		case i == ls.cursor:
-			b.WriteString(selStyle.Render("> "+row) + "\n")
-		case s.styleRow != nil:
-			b.WriteString("  " + s.styleRow(ls.res.rows[i])(row) + "\n")
-		default:
-			b.WriteString("  " + row + "\n")
-		}
-	}
+	b.WriteString(m.table(tableSpec{
+		id: string(s.id), head: head, rows: ls.res.rows, sel: ls.cursor, offset: &ls.offset, visible: visible,
+		cell: func(r, c int, txt string, base lipgloss.Style) string {
+			if s.tone != nil {
+				if col, tc, ok := s.tone(ls.res.rows[r]); ok && col == c {
+					return base.Foreground(tc).Render(txt)
+				}
+			}
+			if c == 0 {
+				return base.Render(txt)
+			}
+			return base.Foreground(muted).Render(txt)
+		},
+	}))
 	if s.detail != nil && ls.cursor < len(ls.res.data) {
 		b.WriteString("\n")
 		for _, l := range s.detail(ls.res.data[ls.cursor]) {
@@ -247,8 +266,8 @@ func (m *Model) confirmModal(title string, body []string, yes string, run func()
 		body:   body,
 		opts:   []option{{"y", yes, run}, {"n", "cancel", nil}},
 		cursor: 1,
+		danger: true,
 	}
-	m.anim.modalAt = m.anim.clock
 }
 
 // pickModal shows a list of choices; run gets the chosen one.
@@ -263,7 +282,6 @@ func (m *Model) pickModal(title string, body []string, choices []string, run fun
 		md.opts = []option{{"c", "close", nil}}
 	}
 	m.modal = md
-	m.anim.modalAt = m.anim.clock
 }
 
 // registerList registers a list screen and an action that opens it.

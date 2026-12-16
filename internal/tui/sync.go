@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/module"
@@ -97,7 +98,7 @@ func expireModal(m *Model, _ any) tea.Cmd {
 
 func init() {
 	registerList(&listScreen{
-		id: scrSync, title: "sync", empty: "No bindings to check.",
+		id: scrSync, title: "sync", empty: "No bindings to check", emptySub: "Bind a role to an agent and its drift shows up here.",
 		opens: []OpenKey{{Key: "Y"}},
 		help: []HelpRow{
 			{"More", "Y", "sync: drift of every binding; a applies one, e removes expired bindings"},
@@ -121,21 +122,27 @@ func init() {
 				if r.Status != app.DriftInSync {
 					drift++
 				}
-				res.rows = append(res.rows, []string{r.Agent, r.Role, r.Module, r.Status, text})
+				lvl := "ok"
+				switch r.Status {
+				case app.DriftDrift, app.DriftIncomplete, app.DriftExpired:
+					lvl = "warn"
+				case app.DriftError:
+					lvl = "bad"
+				}
+				res.rows = append(res.rows, []string{r.Agent, r.Role, r.Module, mark(lvl) + " " + r.Status, text})
 				res.data = append(res.data, r)
 			}
 			res.info = []string{headStyle.Render(fmt.Sprintf("%d of %d binding(s) need attention", drift, len(rows))), ""}
 			return res, nil
 		},
-		styleRow: func(row []string) func(string) string {
-			st := okStyle
-			switch row[3] {
-			case app.DriftDrift, app.DriftIncomplete, app.DriftExpired:
-				st = warnStyle
-			case app.DriftError:
-				st = errStyle
+		tone: func(row []string) (int, lipgloss.AdaptiveColor, bool) {
+			switch {
+			case strings.HasPrefix(row[3], "◐"):
+				return 3, warnCol, true
+			case strings.HasPrefix(row[3], "✕"):
+				return 3, badCol, true
 			}
-			return func(s string) string { return st.Render(s) }
+			return 3, okColor, true
 		},
 		msg: func(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 			if r, ok := msg.(syncReplanMsg); ok {

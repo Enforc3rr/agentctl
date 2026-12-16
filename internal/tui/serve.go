@@ -136,7 +136,6 @@ func (m *Model) quit(force bool) (tea.Model, tea.Cmd) {
 			{key: "c", label: "cancel"},
 		},
 	}
-	m.anim.modalAt = m.anim.clock
 	return m, nil
 }
 

@@ -197,15 +197,15 @@ func (m *Model) launchForm() {
 
 	var roles []string
 	display := map[string]string{}
+	for _, p := range app.Presets() { // presets first, then your own roles
+		roles = append(roles, presetPrefix+p.ID)
+		display[presetPrefix+p.ID] = p.Title
+	}
 	if m.st != nil {
 		for _, r := range m.st.Roles {
 			roles = append(roles, r.Name)
 			display[r.Name] = "role: " + r.Name + " (" + r.Module + ")"
 		}
-	}
-	for _, p := range app.Presets() {
-		roles = append(roles, presetPrefix+p.ID)
-		display[presetPrefix+p.ID] = p.Title
 	}
 	rf := f.addMulti("permissions", "", roles...)
 	rf.display = display

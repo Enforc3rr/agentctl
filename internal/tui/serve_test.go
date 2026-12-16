@@ -48,11 +48,11 @@ func TestBuiltinServeStartsWithTheTUI(t *testing.T) {
 	if !a.HasBuiltinServe() {
 		t.Fatal("serve not started")
 	}
-	wantIn(t, m.View(), "serve: built-in")
+	wantIn(t, m.View(), "● serve on")
 	// The status line follows reality.
 	a.StopBuiltinServe()
 	drain(t, m, serveStatusCmd(a, true, false)) // nothing may start here
-	wantIn(t, m.View(), "serve: off")
+	wantIn(t, m.View(), "○ serve off")
 	if a.HasBuiltinServe() {
 		t.Fatal("status check started serve although starting was not allowed")
 	}
@@ -67,13 +67,16 @@ func TestSecondTUITakesOverServe(t *testing.T) {
 	b := &app.App{WS: a.WS, Ctx: context.Background()}
 	t.Cleanup(b.StopBuiltinServe)
 	m := serveModel(t, b)
-	wantIn(t, m.View(), "serve: running (pid ")
+	wantIn(t, m.View(), "● serve on")
+	if m.serveSt.Mode != "running" || m.serveSt.PID == 0 {
+		t.Fatalf("serve state = %+v", m.serveSt)
+	}
 	a.StopBuiltinServe() // the first TUI quits
 	drain(t, m, serveStatusCmd(b, true, true))
 	if !b.HasBuiltinServe() {
 		t.Fatal("the second TUI did not take over serve")
 	}
-	wantIn(t, m.View(), "serve: built-in")
+	wantIn(t, m.View(), "● serve on")
 }
 
 func TestNoServeInNotMemberWorkspace(t *testing.T) {
@@ -112,7 +115,7 @@ func TestServeStatusStaysOnNarrowTerminal(t *testing.T) {
 	m := serveModel(t, a)
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 20})
 	first := strings.Split(m.View(), "\n")[0]
-	if !strings.Contains(first, "serve: built-in") {
+	if !strings.Contains(first, "serve on") {
 		t.Fatalf("header = %q", first)
 	}
 }
@@ -124,7 +127,7 @@ func TestServeOffPolicy(t *testing.T) {
 	if a.HasBuiltinServe() {
 		t.Fatal("started although tui.serve is off")
 	}
-	wantIn(t, m.View(), "serve: off")
+	wantIn(t, m.View(), "○ serve off")
 }
 
 func TestServeRunningElsewhereIsNotStartedTwice(t *testing.T) {
@@ -138,7 +141,10 @@ func TestServeRunningElsewhereIsNotStartedTwice(t *testing.T) {
 	if other.HasBuiltinServe() {
 		t.Fatal("started a second serve")
 	}
-	wantIn(t, m.View(), "serve: running (pid ")
+	wantIn(t, m.View(), "● serve on")
+	if m.serveSt.Mode != "running" {
+		t.Fatalf("serve state = %+v", m.serveSt)
+	}
 }
 
 func TestServeStartFailureIsShownNotFatal(t *testing.T) {
@@ -151,7 +157,7 @@ func TestServeStartFailureIsShownNotFatal(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := serveModel(t, a)
-	wantIn(t, m.View(), "serve: off", "not a socket")
+	wantIn(t, m.View(), "○ serve off", "not a socket")
 }
 
 func quits(cmd tea.Cmd) bool { return cmd != nil && cmd() == (tea.QuitMsg{}) }

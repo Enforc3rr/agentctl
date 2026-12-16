@@ -1,10 +1,10 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 )
@@ -86,8 +86,9 @@ func (m *Model) removeKeyModal(p app.ProviderKeyStatus) {
 	}
 	name := p.Name
 	m.modal = &modal{
-		title: "Remove the " + name + " key?",
-		body:  []string{"Managed agents that need it cannot start until you set a key again."},
+		title:  "Remove the " + name + " key?",
+		danger: true,
+		body:   []string{"Managed agents that need it cannot start until you set a key again."},
 		opts: []option{
 			{"y", "remove", func() tea.Cmd {
 				return m.startBusy("removing the "+name+" key…", opCmd("Removed the "+name+" key.", func() error { return m.app.RemoveProviderKey(name) }))
@@ -101,27 +102,37 @@ func (m *Model) removeKeyModal(p app.ProviderKeyStatus) {
 func (settingsProviders) View(m *Model) (string, string) {
 	s := provState(m)
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("Provider API keys") + "\n")
 	b.WriteString(dimStyle.Render("Managed Claude Code uses the anthropic key, Codex the openai key, BYOK agents the one they name.") + "\n\n")
 	rows := providerRows(m)
 	if m.st == nil {
-		b.WriteString(m.spin.View() + " loading…\n")
+		b.WriteString(m.spin.View() + " " + dimStyle.Render("loading…") + "\n")
 	}
-	for i, p := range rows {
-		cur := "  "
-		if i == s.cursor {
-			cur = selStyle.Render("▸ ")
-		}
-		state := warnStyle.Render("not set")
+	var trows [][]string
+	for _, p := range rows {
+		state := "○ not set"
 		if p.Set {
-			state = okStyle.Render("set")
+			state = "● set"
 			if p.SetAt != nil {
-				state += dimStyle.Render(" " + p.SetAt.Local().Format("2006-01-02 15:04"))
+				state += " " + p.SetAt.Local().Format("2006-01-02 15:04")
 			}
 		}
-		b.WriteString(fmt.Sprintf("%s%s  %s\n", cur, pad(p.Name, 11), state))
+		trows = append(trows, []string{p.Name, state})
 	}
-	return b.String(), hints("s", "set key", "x", "remove", "esc", "back", "?", "help", "q", "agents")
+	off := 0
+	b.WriteString(m.table(tableSpec{
+		id: "settings-providers", head: []string{"Provider", "API key"}, rows: trows, max: []int{16, 40},
+		sel: s.cursor, offset: &off, visible: max(1, m.bodyHeight()-4),
+		cell: func(r, c int, txt string, base lipgloss.Style) string {
+			switch {
+			case c == 0:
+				return base.Render(txt)
+			case rows[r].Set:
+				return base.Foreground(okColor).Render(txt)
+			}
+			return base.Foreground(warnCol).Render(txt)
+		},
+	}))
+	return b.String(), hints("s", "set key", "x", "remove", "esc", "back")
 }
 
 func init() { register(settingsProviders{}) }
