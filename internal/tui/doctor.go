@@ -15,7 +15,7 @@ const scrDoctor screen = "doctor"
 
 func init() {
 	registerList(&listScreen{
-		id: scrDoctor, title: "doctor", empty: "No results",
+		id: scrDoctor, title: "doctor", empty: "No results yet", emptySub: "Press r to run the health check.",
 		opens: []OpenKey{{Key: "H"}},
 		help:  []HelpRow{{"More", "H", "health check (doctor): identity, workspace, modules, runtimes, with fix hints"}},
 		load: func(m *Model) (listResult, error) {

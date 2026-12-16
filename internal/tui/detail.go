@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +13,9 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
+
+// tokenRe cuts the raw provider ids (" (token tok-1f...)") out of a grant line.
+var tokenRe = regexp.MustCompile(` \(token [^)]*\)`)
 
 type detailState struct {
 	agentID string
@@ -110,7 +114,7 @@ func (m *Model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			r := p.roles[p.cursor]
 			m.detail.picker = nil
-			return m, m.startBusy("planning "+ag.Name+" → "+r.Name+"…", bindPlanCmd(m.app, ag.Name, r.Name))
+			return m, m.startBusy("checking what giving "+r.Name+" to "+ag.Name+" changes…", bindPlanCmd(m.app, ag.Name, r.Name))
 		}
 		return m, nil
 	}
@@ -165,7 +169,7 @@ func (m *Model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "u":
 		if m.detail.cursor < len(roles) {
 			r := roles[m.detail.cursor].role
-			return m, m.startBusy("planning unbind of "+r.Name+"…", unbindPlanCmd(m.app, ag.Name, r.Name))
+			return m, m.startBusy("checking what removing "+r.Name+" from "+ag.Name+" changes…", unbindPlanCmd(m.app, ag.Name, r.Name))
 		}
 	}
 	return m, nil
@@ -183,7 +187,7 @@ func (m *Model) onBindPlan(msg bindPlanMsg) (tea.Model, tea.Cmd) {
 	md.body = append(md.body, "", "Apply these changes?")
 	md.opts = []option{
 		{"y", "apply", func() tea.Cmd {
-			return m.startBusy("binding…", opCmd(fmt.Sprintf("Bound %s to %s.", agent, role), func() error {
+			return m.startBusy("giving role…", opCmd(fmt.Sprintf("Gave role %s to %s.", role, agent), func() error {
 				_, err := m.app.Bind(agent, role, "")
 				return err
 			}))
@@ -204,22 +208,34 @@ func (m *Model) onUnbindPlan(msg unbindPlanMsg) (tea.Model, tea.Cmd) {
 	agent, role := msg.agent, msg.role
 	run := func(mode app.DeleteMode) func() tea.Cmd {
 		return func() tea.Cmd {
-			return m.startBusy("unbinding…", opCmd(fmt.Sprintf("Unbound %s from %s (resources: %s).", role, agent, mode), func() error {
+			return m.startBusy("removing role…", opCmd(fmt.Sprintf("Removed role %s from %s (resources: %s).", role, agent, mode), func() error {
 				return m.app.Unbind(agent, role, mode)
 			}))
 		}
 	}
-	md := &modal{title: fmt.Sprintf("Unbind %s from %s", role, agent), danger: true}
-	md.body = append([]string{"Deleting the cloud resources made for this binding would:"}, planLines(msg.changes)...)
+	md := &modal{title: fmt.Sprintf("Remove role %s from %s", role, agent), danger: true}
+	md.body = append([]string{"The agent loses this access. Deleting the cloud resources made for it would:"}, planLines(msg.changes)...)
 	md.body = append(md.body, "", "What should happen to these cloud resources?")
 	md.opts = []option{
-		{"d", "delete them", run(app.ModeDelete)},
-		{"k", "keep as orphan", run(app.ModeKeep)},
-		{"c", "cancel", nil},
+		{"d", "remove role, delete its resources", run(app.ModeDelete)},
+		{"k", "remove role, keep resources as orphans", run(app.ModeKeep)},
+		{"c", "cancel, keep the role", nil},
 	}
 	md.cursor = 2
+	md.list = true
 	m.modal = md
 	return m, nil
+}
+
+// allBoundRoles is every role given to the agent, whatever the module tab.
+func (m *Model) allBoundRoles() []boundRole {
+	var out []boundRole
+	for _, b := range m.st.BindingsForAgent(m.detail.agentID) {
+		if r := m.st.RoleByID(b.RoleID); r != nil {
+			out = append(out, boundRole{r, b})
+		}
+	}
+	return out
 }
 
 func (m *Model) permsFor(r *model.Role) (items []string, errText string, ok bool) {
@@ -241,18 +257,20 @@ func (m *Model) detailView() (string, string) {
 	}
 	if p := m.detail.picker; p != nil {
 		var b strings.Builder
-		b.WriteString(titleStyle.Render("Bind a role to "+ag.Name) + "\n\n")
+		b.WriteString(titleStyle.Render("Give a role to "+ag.Name) + "\n")
+		b.WriteString(dimStyle.Render("Pick a role. You see what changes before anything is applied.") + "\n\n")
 		if len(p.roles) == 0 {
-			b.WriteString(dimStyle.Render("No unbound roles. Create one with: agentctl role create <name> -m <module> ...") + "\n")
-			return b.String(), hints("esc", "cancel")
+			b.WriteString(dimStyle.Render("Every role is already given to this agent, or no roles exist yet.") + "\n")
+			b.WriteString(dimStyle.Render("Press esc, then R to open Roles and n to create one.") + "\n")
+			return b.String(), hints("esc", "back")
 		}
 		var rows [][]string
 		for _, r := range p.roles {
 			rows = append(rows, []string{r.Name, r.Module, r.Description})
 		}
 		off := 0
-		b.WriteString(m.table(tableSpec{id: "picker", head: []string{"Role", "Module", "Description"}, rows: rows, max: []int{30, 12, 60}, sel: p.cursor, offset: &off, visible: max(1, m.bodyHeight()-2)}))
-		return b.String(), hints("enter", "plan", "esc", "cancel")
+		b.WriteString(m.table(tableSpec{id: "picker", head: []string{"Role", "Module", "Description"}, rows: rows, max: []int{30, 12, 60}, sel: p.cursor, offset: &off, visible: max(1, m.bodyHeight()-4)}))
+		return b.String(), hints("enter", "give role", "↑/↓", "move", "esc", "back")
 	}
 	var b strings.Builder
 	b.WriteString(titleStyle.Render(ag.Name) + "   " + m.dotStyle(ag.Status).Render(statusGlyph(ag.Status)) + statusStyle(ag.Status).Render(" "+ag.Status) + faintStyle.Render("   "+ag.ID) + "\n")
@@ -285,6 +303,15 @@ func (m *Model) detailView() (string, string) {
 		}
 		b.WriteString(dimStyle.Render(trunc(line, m.width-gutter)) + "\n")
 	}
+	// The important line first: what the agent can do right now.
+	all := m.allBoundRoles()
+	switch {
+	case len(all) == 0:
+		b.WriteString(warnStyle.Render("No access yet") + dimStyle.Render(": it can not touch any cloud. Press ") + keycap("b") + dimStyle.Render(" to give it a role.") + "\n")
+	default:
+		mods := m.st.ModulesForAgent(ag.ID)
+		b.WriteString(dimStyle.Render("Access: ") + lipgloss.NewStyle().Render(plural(len(all), "role", "roles")) + dimStyle.Render(" in "+strings.Join(mods, ", ")) + "\n")
+	}
 	b.WriteString("\n")
 	var tabs []string
 	for i, t := range m.tabs() {
@@ -294,41 +321,57 @@ func (m *Model) detailView() (string, string) {
 			tabs = append(tabs, lipgloss.NewStyle().Foreground(muted).Padding(0, 1).Render(t))
 		}
 	}
-	b.WriteString(strings.Join(tabs, " ") + "\n\n")
+	if len(tabs) > 2 {
+		b.WriteString(strings.Join(tabs, " ") + "\n\n")
+	}
 
 	roles := m.tabRoles()
-	if len(roles) == 0 {
-		b.WriteString(dimStyle.Render("No roles bound. Press ") + keycap("b") + dimStyle.Render(" to bind one.") + "\n")
+	if len(roles) == 0 && len(all) > 0 {
+		b.WriteString(dimStyle.Render("No roles in this module. Press tab to switch.") + "\n")
 	}
 	if m.detail.err != nil {
-		b.WriteString(errStyle.Render("error: "+m.detail.err.Error()) + "\n")
+		b.WriteString(errStyle.Render("error: "+m.detail.err.Error()+". Press r to try again.") + "\n")
 	}
-	// Build lines, remembering where each role starts for scrolling.
+	// Build lines, remembering where each role starts for scrolling. Roles
+	// are grouped by module; each role is one line: name, then what it grants.
 	var lines []string
 	starts := make([]int, len(roles))
+	prev := ""
 	for i, br := range roles {
-		starts[i] = len(lines)
-		info := fmt.Sprintf("bound %s by %s", br.b.CreatedAt.Format("2006-01-02"), br.b.CreatedBy)
-		mod := "[" + br.role.Module + "]"
-		if exp := br.b.ExpiryText(time.Now()); exp != "" {
-			info += ", " + exp
+		if br.role.Module != prev {
+			if prev != "" {
+				lines = append(lines, "")
+			}
+			lines = append(lines, "  "+headStyle.Render(strings.ToUpper(br.role.Module)))
+			prev = br.role.Module
 		}
-		lines = append(lines, bleed+m.selRow("detail", i, m.detail.cursor, m.width, func(base lipgloss.Style) string {
-			return base.Bold(true).Render(br.role.Name) + base.Foreground(muted).Render(" "+mod) + base.Foreground(faint).Render("  "+info)
-		}))
+		starts[i] = len(lines)
+		grants := ""
 		items, errText, ok := m.permsFor(br.role)
 		switch {
 		case !ok && m.detail.loading:
-			lines = append(lines, "    "+m.spin.View()+dimStyle.Render(" loading permissions"))
+			grants = "loading what it grants…"
 		case errText != "":
-			lines = append(lines, "    "+errStyle.Render(trunc("! "+errText, m.width-6)))
+			grants = "! " + errText
 		case ok && len(items) == 0:
-			lines = append(lines, "    "+dimStyle.Render("(no permissions reported)"))
+			grants = "(nothing reported)"
+		default:
+			grants = tokenRe.ReplaceAllString(strings.Join(items, "; "), "")
 		}
-		for _, it := range items {
-			lines = append(lines, "    "+dimStyle.Render("· "+trunc(it, m.width-10)))
+		if grants == "" {
+			grants = br.role.Description
 		}
-		lines = append(lines, "")
+		exp := br.b.ExpiryText(time.Now())
+		lines = append(lines, bleed+m.selRow("detail", i, m.detail.cursor, m.width, func(base lipgloss.Style) string {
+			l := base.Bold(true).Render(br.role.Name) + base.Foreground(muted).Render("  "+trunc(grants, max(10, m.width-gutter-lipgloss.Width(br.role.Name)-4-len(exp))))
+			if exp != "" {
+				l += base.Foreground(warnCol).Render("  " + exp)
+			}
+			return l
+		}))
+		if i == m.detail.cursor {
+			lines = append(lines, "    "+faintStyle.Render(fmt.Sprintf("given %s by %s", br.b.CreatedAt.Format("2006-01-02"), br.b.CreatedBy)))
+		}
 	}
 	avail := m.bodyHeight() - strings.Count(b.String(), "\n")
 	if avail < 3 {
@@ -353,7 +396,7 @@ func (m *Model) detailView() (string, string) {
 	for _, l := range lines[m.detail.offset:end] {
 		b.WriteString(l + "\n")
 	}
-	return b.String(), hints("tab", "module", "↑/↓", "role", "b", "bind", "u", "unbind", "c", "chat", "s", "start", "x", "stop", "e", "enroll", "r", "refresh", "esc", "back")
+	return b.String(), hints("b", "give role", "u", "remove role", "s", "start", "x", "stop", "c", "chat", "esc", "back")
 }
 
 func init() {
@@ -364,8 +407,10 @@ func init() {
 		Rows: []HelpRow{
 			{"Agent", "tab ←/→", "switch module tab"},
 			{"Agent", "c", "chat with the agent (needs agentctl serve)"},
-			{"Agent", "b", "bind a role (shows the plan first)"},
-			{"Agent", "u", "unbind the selected role"},
+			{"Agent", "b", "give the agent a role (shows what changes first)"},
+			{"Agent", "u", "remove the selected role from the agent"},
+			{"Agent", "s / x / e", "start / stop / enroll the agent"},
+			{"Agent", "r", "refresh"},
 			{"Agent", "esc", "back"},
 		},
 		// The chat pane lives inside this screen (chat.go).

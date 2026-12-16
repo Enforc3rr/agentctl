@@ -281,7 +281,10 @@ func (m *Model) memoRow(t tableSpec, i, w int, line string) {
 func (m *Model) emptyState(title, sub, key, action string) string {
 	lines := []string{titleStyle.Render(title)}
 	if sub != "" {
-		lines = append(lines, dimStyle.Render(sub))
+		// Long hints wrap instead of running off a narrow terminal.
+		for _, l := range strings.Split(lipgloss.NewStyle().Width(max(20, min(64, m.width-gutter-4))).Render(sub), "\n") {
+			lines = append(lines, dimStyle.Render(strings.TrimRight(l, " ")))
+		}
 	}
 	if key != "" {
 		lines = append(lines, "", keycap(key)+" "+footerStyle.Render(action))

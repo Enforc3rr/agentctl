@@ -128,7 +128,7 @@ func (m *Model) onDeletePlan(msg deletePlanMsg) (tea.Model, tea.Cmd) {
 	md := &modal{title: "Delete agent " + name + "?", danger: true}
 	if len(msg.plans) == 0 {
 		md.body = []string{"It has no roles, so nothing in the cloud changes."}
-		md.opts = []option{{"y", "delete", del(app.ModeDelete)}, {"n", "cancel", nil}}
+		md.opts = []option{{"y", "delete agent " + name, del(app.ModeDelete)}, {"n", "cancel, keep it", nil}}
 		md.cursor = 1
 	} else {
 		var roles []string
@@ -136,18 +136,19 @@ func (m *Model) onDeletePlan(msg deletePlanMsg) (tea.Model, tea.Cmd) {
 			roles = append(roles, r)
 		}
 		sort.Strings(roles)
-		md.body = append(md.body, "Roles survive and can be bound to other agents.", "Deleting the cloud resources made for this agent would:", "")
+		md.body = append(md.body, "Roles survive and can be given to other agents.", "Deleting the cloud resources made for this agent would:", "")
 		for _, r := range roles {
 			md.body = append(md.body, headStyle.Render("role "+r))
 			md.body = append(md.body, planLines(msg.plans[r])...)
 		}
 		md.body = append(md.body, "", "What should happen to these cloud resources?")
 		md.opts = []option{
-			{"d", "delete them", del(app.ModeDelete)},
-			{"k", "keep as orphans", del(app.ModeKeep)},
-			{"c", "cancel", nil},
+			{"d", "delete agent and its cloud resources", del(app.ModeDelete)},
+			{"k", "delete agent, keep resources as orphans", del(app.ModeKeep)},
+			{"c", "cancel, keep the agent", nil},
 		}
 		md.cursor = 2
+		md.list = true // long labels: one per line
 	}
 	m.modal = md
 	return m, nil
@@ -189,7 +190,7 @@ func agentsSummary(m *Model) string {
 }
 
 func (m *Model) agentsView() (string, string) {
-	foot := hints("enter", "open", "n", "new", "s", "start", "x", "stop", "/", "filter", "d", "delete", "e", "enroll", "R", "roles", "a", "audit", "c", "catalogue")
+	foot := hints("enter", "open", "n", "new", "s", "start", "x", "stop", "d", "delete", "/", "filter")
 	var b strings.Builder
 	if m.filtering || m.filter.Value() != "" {
 		b.WriteString(m.filter.View() + "\n\n")
@@ -202,11 +203,11 @@ func (m *Model) agentsView() (string, string) {
 	}
 	agents := m.visibleAgents()
 	if len(m.st.Agents) == 0 {
-		foot = hints("n", "new", "R", "roles", "a", "audit")
-		return m.emptyState("No agents yet", "An agent runs in a sandbox and gets only the roles you bind to it.", "n", "new agent"), foot
+		foot = hints("n", "new", "R", "roles")
+		return m.emptyState("No agents yet", "A sandboxed AI tool that can only do what its roles allow.", "n", "new agent"), foot
 	}
 	if len(agents) == 0 {
-		b.WriteString(dimStyle.Render("No agents match the filter.") + "\n")
+		b.WriteString(dimStyle.Render("No agent matches the filter. Press esc to clear it.") + "\n")
 		return b.String(), foot
 	}
 	header := []string{"Name", "Kind", "Status", "Activity", "Runtime", "Modules", "Roles"}

@@ -51,7 +51,7 @@ func (settingsProviders) Init(m *Model) tea.Cmd {
 }
 func (settingsProviders) Keys() []OpenKey { return nil }
 func (settingsProviders) Help() []HelpRow {
-	return []HelpRow{{"Settings", "s / x", "set / remove the provider key under the cursor (masked field)"}}
+	return []HelpRow{{"Settings", "s / d", "set / delete the provider key under the cursor (masked field)"}}
 }
 
 func (settingsProviders) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -71,7 +71,7 @@ func (settingsProviders) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if s.cursor < len(rows) {
 			m.setKeyForm(rows[s.cursor].Name, nil)
 		}
-	case "x":
+	case "d", "x":
 		if s.cursor < len(rows) {
 			m.removeKeyModal(rows[s.cursor])
 		}
@@ -132,7 +132,7 @@ func (settingsProviders) View(m *Model) (string, string) {
 			return base.Foreground(warnCol).Render(txt)
 		},
 	}))
-	return b.String(), hints("s", "set key", "x", "remove", "esc", "back")
+	return b.String(), hints("s", "set key", "d", "delete key", "esc", "back")
 }
 
 func init() { register(settingsProviders{}) }

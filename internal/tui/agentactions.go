@@ -171,7 +171,7 @@ func init() {
 			roles = append(roles, r.Name)
 		}
 		sort.Strings(roles)
-		m.pickModal("Bind "+name+" to which role?", nil, roles, func(role string) tea.Cmd {
+		m.pickModal("Give "+name+" which role?", nil, roles, func(role string) tea.Cmd {
 			return m.startBusy("planning "+name+" → "+role+"…", bindPlanCmd(m.app, name, role))
 		})
 		return nil

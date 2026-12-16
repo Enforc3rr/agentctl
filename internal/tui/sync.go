@@ -98,7 +98,7 @@ func expireModal(m *Model, _ any) tea.Cmd {
 
 func init() {
 	registerList(&listScreen{
-		id: scrSync, title: "sync", empty: "No bindings to check", emptySub: "Bind a role to an agent and its drift shows up here.",
+		id: scrSync, title: "sync", empty: "No bindings to check", emptySub: "Give a role to an agent (b on its page) and any difference from the cloud shows up here.",
 		opens: []OpenKey{{Key: "Y"}},
 		help: []HelpRow{
 			{"More", "Y", "sync: drift of every binding; a applies one, e removes expired bindings"},

@@ -88,10 +88,10 @@ func (m *Model) teamSelfRemoveForm(name string) {
 
 func init() {
 	registerList(&listScreen{
-		id: scrTeam, title: "team", empty: "No members",
+		id: scrTeam, title: "team", empty: "Just you so far", emptySub: "Add a teammate with their public key (n); they send it to you from their Team screen.", emptyKey: "n", emptyLabel: "add member",
 		opens: []OpenKey{{Key: "T"}},
 		help: []HelpRow{
-			{"More", "T", "team: members, add (name and public key), remove"},
+			{"More", "T", "team: members; n adds one (name and public key), d removes"},
 		},
 		load: func(m *Model) (listResult, error) {
 			res := listResult{head: []string{"NAME", "PUBLIC KEY", ""}}
@@ -112,11 +112,11 @@ func init() {
 			return res, nil
 		},
 		actions: []listAction{
-			{key: "a", label: "add", global: true, run: func(m *Model, _ any) tea.Cmd { m.teamAddForm(); return nil }},
-			{key: "x", label: "remove", run: teamRemoveModal},
+			{key: "n", label: "add member", global: true, run: func(m *Model, _ any) tea.Cmd { m.teamAddForm(); return nil }},
+			{key: "d", label: "remove", run: teamRemoveModal},
 		},
 	}, "Team: members and my public key", "Team")
-	registerAction(Action{Name: "Team: add a member", Group: "Team", Key: "T, a", Run: func(m *Model) tea.Cmd {
+	registerAction(Action{Name: "Team: add a member", Group: "Team", Key: "T, n", Run: func(m *Model) tea.Cmd {
 		m.screen = scrTeam
 		m.teamAddForm()
 		return m.open(scrTeam)

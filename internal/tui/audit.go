@@ -78,7 +78,7 @@ func (m *Model) auditKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.audit.offset < n-1 {
 			m.audit.offset++
 		}
-	case "f":
+	case "f", "/":
 		m.auditFilterForm()
 	case "x":
 		m.audit.f, m.audit.offset = app.AuditFilter{}, 0
@@ -89,7 +89,7 @@ func (m *Model) auditKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) auditView() (string, string) {
-	foot := hints("↑/↓", "scroll", "f", "filter", "x", "clear", "r", "refresh", "esc", "back")
+	foot := hints("/", "filter", "x", "clear filter", "↑/↓", "scroll", "r", "refresh", "esc", "back")
 	if m.st == nil {
 		return dimStyle.Render("loading…"), foot
 	}
@@ -98,7 +98,7 @@ func (m *Model) auditView() (string, string) {
 		if len(m.st.Audit) > 0 {
 			return m.emptyState("No entry matches", "The filter hides every entry.", "x", "clear filter"), foot
 		}
-		return m.emptyState("The audit log is empty", "Every change agentctl makes is recorded here.", "", ""), foot
+		return m.emptyState("The audit log is empty", "Every change agentctl makes, such as creating an agent or giving a role, is recorded here.", "", ""), foot
 	}
 	var rows [][]string
 	for i := len(shown) - 1 - m.audit.offset; i >= 0; i-- {

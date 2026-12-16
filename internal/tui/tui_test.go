@@ -243,10 +243,10 @@ func TestDetailBindAndUnbind(t *testing.T) {
 
 	press(t, m, "enter")
 	v := m.View()
-	wantIn(t, v, "alpha-agent", "All", "No roles bound")
+	wantIn(t, v, "alpha-agent", "No access yet")
 
 	press(t, m, "b")
-	wantIn(t, m.View(), "Bind a role to alpha-agent", "echo-admin", "echo-read")
+	wantIn(t, m.View(), "Give a role to alpha-agent", "echo-admin", "echo-read")
 	press(t, m, "down", "enter") // echo-read
 	v = m.View()
 	wantIn(t, v, "Bind alpha-agent to echo-read", "create", "echo token", "apply")
@@ -258,7 +258,7 @@ func TestDetailBindAndUnbind(t *testing.T) {
 		t.Fatalf("binding not created")
 	}
 	v = m.View()
-	wantIn(t, v, "Bound alpha-agent to echo-read", "echo", "echo-read", "echo:read (token tok-", "channels:list")
+	wantIn(t, v, "Gave role echo-read to alpha-agent", "echo", "echo-read", "echo:read;", "channels:list")
 
 	// Switch to the echo tab.
 	press(t, m, "tab")
@@ -266,13 +266,13 @@ func TestDetailBindAndUnbind(t *testing.T) {
 
 	// Unbind, keeping the resources as an orphan.
 	press(t, m, "u")
-	wantIn(t, m.View(), "Unbind echo-read from alpha-agent", "delete", "keep as orphan")
+	wantIn(t, m.View(), "Remove role echo-read from alpha-agent", "delete its resources", "keep resources as orphans")
 	press(t, m, "k")
 	st, _ = a.Load()
 	if len(st.Bindings) != 0 || len(st.Orphans) != 1 {
 		t.Fatalf("bindings=%d orphans=%d", len(st.Bindings), len(st.Orphans))
 	}
-	wantIn(t, m.View(), "Unbound echo-read from alpha-agent (resources: keep)", "No roles bound")
+	wantIn(t, m.View(), "Removed role echo-read from alpha-agent (resources: keep)", "No access yet")
 
 	press(t, m, "esc")
 	wantIn(t, m.View(), "Name", "alpha-agent")
@@ -290,7 +290,7 @@ func TestDeleteAsksEveryTime(t *testing.T) {
 
 	press(t, m, "d")
 	v := m.View()
-	wantIn(t, v, "Delete agent alpha-agent?", "role echo-read", "delete them", "keep as orphans", "cancel")
+	wantIn(t, v, "Delete agent alpha-agent?", "role echo-read", "delete agent and its cloud resources", "keep resources as orphans", "cancel")
 	press(t, m, "c")
 	if _, err := mustLoad(t, a).Agent("alpha-agent"); err != nil {
 		t.Fatal("cancel deleted the agent")
@@ -353,7 +353,7 @@ func TestRolesAndAudit(t *testing.T) {
 	press(t, m, "R")
 	wantIn(t, m.View(), "Module", "echo-read", "alpha-agent")
 	press(t, m, "enter")
-	wantIn(t, m.View(), "spec of echo-read", "scopes:", "echo:read")
+	wantIn(t, m.View(), "What echo-read allows", "scopes:", "echo:read")
 	press(t, m, "esc", "esc", "a")
 	wantIn(t, m.View(), "Audit log", "agent.create", "role.create", "bind", "tester")
 	press(t, m, "q")
@@ -778,7 +778,7 @@ func TestWhoHas(t *testing.T) {
 		}
 	}
 	press(t, m, "enter")
-	wantIn(t, m.View(), "spec of reader", "bound agents of reader", "bot-1", "bot-2  (expires in ")
+	wantIn(t, m.View(), "What reader allows", "Agents that have reader", "bot-1", "bot-2  (expires in ")
 	press(t, m, "enter")
 
 	press(t, m, "w")
