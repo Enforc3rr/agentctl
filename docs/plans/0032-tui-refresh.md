@@ -23,6 +23,7 @@ Motion (`anim.go`): `ease()` solves the bezier with Newton steps; `fadeANSI` ble
 - [x] 1. Tokens and styles; shared components (table, cards, keycaps, status line, empty state, top bar, hairlines).
 - [x] 2. Every screen moved onto them (agents, detail, roles, audit, catalogue, settings and its sections, list screens, palette, help, wizard, forms and modals).
 - [x] 3. Motion rewrite: screen enter stagger, tab pill slide, selection bar fade, card fade-and-rise with dimmed backdrop, toast lifecycle, breathing dot, braille spinner. Removed `revealLines`, the typewriter, `crumbStyle` and the 4-step pulse.
+- [x] 3b. Motion tuned after review (2026-12-16, "more motion"): enter 350ms/30ms stagger/12 rows, startup bar 300ms first, pill 380ms, cards 320ms with a 2-row rise and a 160ms close fade, bars 200ms, toast 250ms/4s/500ms, dot sinks 55%.
 - [x] 4. `tui.animations` config key (`on`/`off`), shown in Settings, General.
 - [x] 5. `tools/tuishots` (settled screens at 120x36 and 80x24; `-frames` for every animation frame).
 - [x] 6. Tests: ease, fadeANSI, idle ticks, running-dot ticks, input during animation, reduced motion and 256-colour, selection fade, toast, no hex literals, 80x24 fit, footer; existing tests updated to the new rendering.

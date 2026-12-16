@@ -25,17 +25,19 @@ const (
 	frameTick    = 33 * time.Millisecond  // 30 fps while something moves
 	breatheTick  = 100 * time.Millisecond // the running dot
 	breathePerio = 2400 * time.Millisecond
-	breatheDepth = 0.35 // how far the dot sinks toward the background
-	enterDur     = 200 * time.Millisecond
-	enterStagger = 18 * time.Millisecond
-	enterRows    = 10
-	tabDur       = 220 * time.Millisecond
-	selDur       = 120 * time.Millisecond
-	cardDur      = 180 * time.Millisecond
-	cardDim      = 0.25 // opacity of the content behind a card
-	toastIn      = 150 * time.Millisecond
+	breatheDepth = 0.55                   // how far the dot sinks toward the background
+	startBarDur  = 300 * time.Millisecond // startup: the top bar fades in first
+	enterDur     = 350 * time.Millisecond // each row of a screen enter
+	enterStagger = 30 * time.Millisecond  // between rows
+	enterRows    = 12                     // rows that stagger; later rows start with row 12
+	tabDur       = 380 * time.Millisecond // the tab pill slide
+	selDur       = 200 * time.Millisecond // selection bar cross-fade
+	cardDur      = 320 * time.Millisecond // card open (and the backdrop dim)
+	closeDur     = 160 * time.Millisecond // card close
+	cardDim      = 0.25                   // opacity of the content behind a card
+	toastIn      = 250 * time.Millisecond
 	toastHold    = 4 * time.Second
-	toastOut     = 400 * time.Millisecond
+	toastOut     = 500 * time.Millisecond
 )
 
 // animMsg is the animation clock tick. It only runs while something animates.
@@ -54,12 +56,14 @@ type animState struct {
 	clock   time.Duration
 	step    time.Duration // interval of the tick in flight
 
-	enterAt time.Duration // screen enter (and startup)
-	enterTB bool          // the enter includes the top bar (startup)
-	tabAt   time.Duration
-	tabFrom int
-	cardAt  time.Duration
-	flashAt time.Duration
+	enterAt  time.Duration // screen enter (and startup)
+	enterTB  bool          // the enter includes the top bar (startup)
+	closeAt  time.Duration // a card closed (its last picture fades out)
+	lastCard string        // the card as last drawn, for the close fade
+	tabAt    time.Duration
+	tabFrom  int
+	cardAt   time.Duration
+	flashAt  time.Duration
 
 	sels map[string]*selAnim
 
@@ -405,6 +409,9 @@ func (m *Model) moving() bool {
 	if m.cardID() != nil && a.clock-a.cardAt < cardDur {
 		return true
 	}
+	if a.lastCard != "" && a.clock-a.closeAt < closeDur {
+		return true
+	}
 	for _, s := range a.sels {
 		if a.clock-s.at < selDur {
 			return true
@@ -420,7 +427,22 @@ func (m *Model) moving() bool {
 }
 
 // enterTotal is how long the staggered screen enter runs.
-func (m *Model) enterTotal() time.Duration { return enterDur + enterRows*enterStagger }
+func (m *Model) enterTotal() time.Duration {
+	d := enterDur + enterRows*enterStagger
+	if m.anim.enterTB {
+		d += startBarDur
+	}
+	return d
+}
+
+// rowDelay is when row i of a screen enter starts, after the clock origin.
+func (m *Model) rowDelay(i int) time.Duration {
+	d := time.Duration(min(i, enterRows)) * enterStagger
+	if m.anim.enterTB {
+		d += startBarDur
+	}
+	return d
+}
 
 // cardID identifies the open card (modal, form, help, palette), or nil.
 func (m *Model) cardID() any {
@@ -442,10 +464,16 @@ func (m *Model) cardID() any {
 func (m *Model) track() tea.Cmd {
 	a := &m.anim
 	if id := m.cardID(); id != a.seenCard {
+		if id == nil && a.seenCard != nil {
+			a.closeAt = a.clock
+		}
 		a.seenCard = id
 		if id != nil {
 			a.cardAt = a.clock
 		}
+	}
+	if m.cardID() == nil && a.lastCard != "" && a.clock-a.closeAt >= closeDur {
+		a.lastCard = ""
 	}
 	if m.screen != a.seenScr {
 		old := a.seenScr

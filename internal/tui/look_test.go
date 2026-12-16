@@ -85,8 +85,8 @@ func TestCursorMoveAnimatesSeveralFrames(t *testing.T) {
 		n++
 		m.PreviewAdvance(frameTick)
 	}
-	if n < 3 || n > 6 {
-		t.Fatalf("cursor move took %d frames, want about 4", n)
+	if n < 5 || n > 8 {
+		t.Fatalf("cursor move took %d frames, want about 7", n)
 	}
 }
 

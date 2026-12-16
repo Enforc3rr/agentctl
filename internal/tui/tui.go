@@ -83,7 +83,7 @@ func New(a *app.App) *Model {
 	q := textinput.New()
 	q.Prompt = "search: "
 	q.Placeholder = "type to filter permissions"
-	return &Model{app: a, filter: f, spin: sp, cat: catalogState{input: q}, width: 100, height: 30, anim: animState{off: reducedMotion(), enterTB: true, tabAt: -tabDur, cardAt: -cardDur, flashAt: -toastIn, seenScr: scrAgents}, screen: scrAgents}
+	return &Model{app: a, filter: f, spin: sp, cat: catalogState{input: q}, width: 100, height: 30, anim: animState{off: reducedMotion(), enterTB: true, tabAt: -tabDur, cardAt: -cardDur, closeAt: -closeDur, flashAt: -toastIn, seenScr: scrAgents}, screen: scrAgents}
 }
 
 // Init loads the state and starts the refresh timer.
@@ -121,6 +121,9 @@ func (m *Model) typing() bool {
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if am, ok := msg.(animMsg); ok {
 		return m, m.onAnim(am)
+	}
+	if _, ok := msg.(tea.KeyMsg); ok && m.anim.lastCard != "" && m.cardID() == nil {
+		m.anim.lastCard = "" // a key during the close finishes it at once
 	}
 	_, cmd := m.update(msg)
 	if _, ok := msg.(tea.KeyMsg); ok && m.fx() {
@@ -352,13 +355,13 @@ func (m *Model) View() string {
 	if m.fx() {
 		a := &m.anim
 		for i := range lines {
-			d := a.clock - a.enterAt - time.Duration(min(i, enterRows))*enterStagger
+			d := a.clock - a.enterAt - m.rowDelay(i)
 			if t := ease(float64(d) / float64(enterDur)); t < 1 {
 				lines[i] = fadeANSI(lines[i], t, fadeBG())
 			}
 		}
 		if a.enterTB {
-			t := ease(float64(a.clock-a.enterAt) / float64(enterDur))
+			t := ease(float64(a.clock-a.enterAt) / float64(startBarDur))
 			top, hair = fadeANSI(top, t, fadeBG()), fadeANSI(hair, t, fadeBG())
 		}
 	}
@@ -373,10 +376,24 @@ func (m *Model) View() string {
 			card = fadeANSI(card, e, bg)
 		}
 		dy := 0
-		if m.fx() && m.progress(m.anim.cardAt, cardDur) < 0.5 {
-			dy = 1 // the card rises into place
+		if p := m.progress(m.anim.cardAt, cardDur); m.fx() && p < 2.0/3 {
+			dy = 1 // the card rises into place: 2 rows, then 1, then in place
+			if p < 1.0/3 {
+				dy = 2
+			}
 		}
 		lines = overlay(lines, card, m.width, dy)
+		m.anim.lastCard = card
+	} else if m.fx() && m.anim.lastCard != "" {
+		if p := m.progress(m.anim.closeAt, closeDur); p < 1 {
+			e := ease(p)
+			bg := fadeBG()
+			t := cardDim + (1-cardDim)*e
+			for i := range lines {
+				lines[i] = fadeANSI(lines[i], t, bg)
+			}
+			lines = overlay(lines, fadeANSI(m.anim.lastCard, 1-e, bg), m.width, 0)
+		}
 	}
 	canHelp := card == "" && !m.typing()
 	var b strings.Builder

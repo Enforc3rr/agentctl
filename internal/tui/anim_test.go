@@ -389,3 +389,44 @@ func TestBreathingDot(t *testing.T) {
 		t.Fatalf("breathe at a full period = %v", m.breathe())
 	}
 }
+
+func TestCardCloseFadesAndKeyFinishesIt(t *testing.T) {
+	m := animModel()
+	m.modal = testModal()
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	tickUntilIdle(t, m)
+	m.View()
+	m.modal = nil
+	if _, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30}); cmd == nil {
+		t.Fatal("closing a card runs a fade-out")
+	}
+	if !strings.Contains(stripANSI(m.View()), "Delete?") {
+		t.Fatal("the card should still be visible at the start of the close")
+	}
+	n := tickUntilIdle(t, m)
+	if want := int(closeDur/frameTick) + 1; n < want-1 || n > want+2 {
+		t.Errorf("close took %d ticks, want about %d", n, want)
+	}
+	if strings.Contains(stripANSI(m.View()), "Delete?") {
+		t.Fatal("the card must be gone after the close")
+	}
+	// a key during the close finishes it at once
+	m.modal = testModal()
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	tickUntilIdle(t, m)
+	m.View()
+	m.modal = nil
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if strings.Contains(stripANSI(m.View()), "Delete?") {
+		t.Fatal("a key must finish the close at once")
+	}
+}
+
+func TestMotionDurations(t *testing.T) {
+	if enterDur != 350*time.Millisecond || enterStagger != 30*time.Millisecond || enterRows != 12 || tabDur != 380*time.Millisecond ||
+		cardDur != 320*time.Millisecond || closeDur != 160*time.Millisecond || selDur != 200*time.Millisecond ||
+		toastIn != 250*time.Millisecond || toastOut != 500*time.Millisecond || startBarDur != 300*time.Millisecond {
+		t.Fatal("durations changed: update docs/tui.md too")
+	}
+}

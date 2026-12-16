@@ -169,6 +169,18 @@ func writeFrames(out string, fresh func(size) *tui.Model) error {
 		{"tab-switch", func(r *recorder) error { r.m.PreviewKey("R"); return r.until(moving(r.m), 60) }, nil},
 		{"cursor-move", func(r *recorder) error { r.m.PreviewKey("down"); return r.until(moving(r.m), 60) }, nil},
 		{"form-open", func(r *recorder) error { r.m.PreviewKey("n"); return r.until(moving(r.m), 60) }, nil},
+		{"form-close", func(r *recorder) error {
+			r.m.PreviewKey("n")
+			r.m.PreviewSettle()
+			r.m.PreviewKey("esc")
+			return r.until(moving(r.m), 60)
+		}, nil},
+		{"form-close", func(r *recorder) error {
+			r.m.PreviewKey("n")
+			r.m.PreviewSettle()
+			r.m.PreviewKey("esc")
+			return r.until(moving(r.m), 60)
+		}, nil},
 		{"toast", func(r *recorder) error {
 			r.m.PreviewFlash(true, "Started reviewer.")
 			return r.until(r.m.PreviewToastShown, 200)

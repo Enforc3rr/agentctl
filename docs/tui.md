@@ -35,16 +35,16 @@ The colours are a fixed set of tokens in `internal/tui/styles.go` (light and dar
 
 ## Motion
 
-Short, eased, and only while something changes. Everything uses one curve, `cubic-bezier(.2, .8, .2, 1)`, and runs at 30 fps. When nothing moves there are no ticks at all, apart from the slow breathing of the dot of a running agent.
+Short, eased, and only while something changes. Everything uses one curve, `cubic-bezier(.2, .8, .2, 1)`, and runs at 30 fps. All durations are constants at the top of `internal/tui/anim.go`. When nothing moves there are no ticks at all, apart from the slow breathing of the dot of a running agent.
 
 | What | Motion |
 |---|---|
-| Screen enter | Rows fade in, each 18ms after the one above (the first 10 rows), 200ms each. Plays on every screen switch and once at startup, with the top bar. |
-| Tab pill | On switching between main screens the pill slides from the old tab to the new one over 220ms; the text colours swap at the end. |
-| Selection bar | The new row's bar fades in and the old one's fades out over 120ms. The `▌` edge moves at once, so holding `↓` never lags. |
-| Cards | Open with a fade and a one-row rise over 180ms while the content behind dims to 40%. Closing is instant. |
-| Status line | A success fades in (150ms), stays for 4 seconds, fades out (400ms) and clears. An error appears at once and stays until the next action. |
-| Running dot | The `●` of a running agent breathes on a 2.4 second period (the word does not). |
+| Screen enter | Rows fade in, each 30ms after the one above (the first 12 rows), 350ms each. Plays on every screen switch. At startup the top bar fades in first (300ms), then the rows. |
+| Tab pill | On switching between main screens the pill slides from the old tab to the new one over 380ms; the label inside the pill is always the bright one (the text colours swap when the pill passes the midpoint). |
+| Selection bar | The new row's bar and the old one's cross-fade over 200ms. The `▌` edge moves at once, so holding `↓` never lags. |
+| Cards | Open over 320ms: a fade, a rise (two rows lower, then one, then in place) and the content behind dims to 25%. Closing fades out over 160ms while the backdrop brightens; a key during the close finishes it at once. |
+| Status line | A success fades in (250ms), stays for 4 seconds, fades out (500ms) and clears. An error appears at once and stays until the next action. |
+| Running dot | The `●` of a running agent breathes on a 2.4 second period, sinking 55% toward the background (the word does not). |
 | Spinner | Braille dots in the accent colour, for busy states. |
 
 Keys are never delayed: a key during an animation applies at once and the animation re-targets or jumps to its end.
