@@ -33,12 +33,23 @@ type LaunchOpts struct {
 	// ("repositories", "namespace").
 	Presets      []string
 	PresetParams map[string]string
-	Spec         model.ManagedSpec
+	// PresetArgs holds parameters per preset id (preset -> name -> value); it
+	// wins over PresetParams, which is keyed by parameter name alone.
+	PresetArgs map[string]map[string]string
+	Spec       model.ManagedSpec
 	// ConfirmBind is called with the plan of each role before it is applied;
 	// return false (or an error) to stop. Nil applies without asking.
 	ConfirmBind func(role string, plan []module.Change) (bool, error)
 	// Progress receives one line per step ("Created agent ...").
 	Progress func(string)
+}
+
+// PresetParam is the parameter value given for preset p.
+func (o LaunchOpts) PresetParam(p Preset) string {
+	if v, ok := o.PresetArgs[p.ID][p.Param]; ok {
+		return v
+	}
+	return o.PresetParams[p.Param]
 }
 
 // ExpandWorkdir expands a leading ~, makes the path absolute and checks that
@@ -105,7 +116,7 @@ func (a *App) Launch(o LaunchOpts) (*model.Agent, error) {
 		if !ok {
 			return nil, fmt.Errorf("unknown preset %q (see `agentctl role presets`)", id)
 		}
-		param, err := p.Resolve(o.PresetParams[p.Param])
+		param, err := p.Resolve(o.PresetParam(p))
 		if err != nil {
 			return nil, err
 		}

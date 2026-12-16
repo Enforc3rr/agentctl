@@ -478,6 +478,7 @@ Imports: `internal/model`
   - func `RemoveFromListBy` - RemoveFromListBy is RemoveFromList comparing by key (nil: exactly).
   - func `NotInRole` - NotInRole is the error for removing ids the role does not have.
   - func `SetList` - SetList stores list under key as []any (the shape specs have after YAML decoding), or deletes the k…
+  - func `Unregister` - Unregister removes a built-in module (for tests that register their own).
 
 ### `github.com/Enforc3rr/agentctl/internal/agentrun`
 
@@ -774,6 +775,7 @@ Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/m
   - var `ErrLaunchRuntime` - Errors Launch returns for bad options; the CLI words them with flag names.
   - var `ErrLaunchImage` - Errors Launch returns for bad options; the CLI words them with flag names.
   - type `LaunchOpts` - LaunchOpts describe `agentctl launch` (and the TUI launch screen): create a managed agent, bind rol…
+  - method `(LaunchOpts).PresetParam` - PresetParam is the parameter value given for preset p.
   - func `ExpandWorkdir` - ExpandWorkdir expands a leading ~, makes the path absolute and checks that it is an existing folder.
   - method `(*App).Launch` - Launch validates everything that can be checked, then creates the agent, binds each role and starts…
   - func `LaunchBindNext` - LaunchBindNext is the hint after a failed bind: the commands to finish by hand.
@@ -784,6 +786,13 @@ Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/m
   - func `DefaultModel` - DefaultModel is the model the launch form pre-fills for an API provider.
   - func `SuggestAgentName` - SuggestAgentName returns base-N for the first N (from 1) that no agent in st uses.
   - method `(*App).DockerBYOKImage` - DockerBYOKImage is the container image API-key agents use in docker: the workspace's runtime.docker…
+- `launch_modules.go`
+  - type `ModuleChoice` - ModuleChoice is one module the new-agent wizard offers.
+  - func `ModuleLabel` - ModuleLabel is the plain name of a module ("AWS", "GitHub", a plugin's own name).
+  - method `(*App).LaunchModules` - LaunchModules lists the modules a new agent can get roles from: the built-ins first (AWS, GCP, GitH…
+  - type `RoleOption` - RoleOption is one line of the permissions step: a role that exists, or a built-in preset that creat…
+  - func `RoleOptions` - RoleOptions lists, for one module, the roles to offer a new agent: the existing roles (those bound…
+  - func `RoleSummary` - RoleSummary is one line about what a role grants: its description, else its spec as key: value pair…
 - `managed_docker.go`
   - method `(*App).ManagedImage` - ManagedImage is the image a managed agent of kind uses in docker: the one given, else the workspace…
   - method `(*App).PreflightManaged` - PreflightManaged checks, before anything is created or issued, that a managed agent could start: fo…
@@ -1149,5 +1158,5 @@ Command newmodule scaffolds a new agentctl module.
 
 Command tuishots writes the screens and animations of the TUI to files, from in-memory sample data, so the look can be judged without a terminal:
 
-Imports: `internal/app`, `internal/tui`
+Imports: `internal/app`, `internal/modules/all`, `internal/tui`
 

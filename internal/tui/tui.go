@@ -238,9 +238,13 @@ func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	if m.form != nil {
-		closed, cmd := m.form.update(k)
+		cur := m.form
+		closed, cmd := cur.update(k)
 		if closed {
 			m.form = nil
+			if cur.onClose != nil {
+				cmd = tea.Batch(cmd, cur.onClose())
+			}
 		}
 		return m, cmd
 	}
