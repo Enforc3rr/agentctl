@@ -11,8 +11,9 @@ import (
 	"time"
 )
 
-// STS fakes the two AWS STS calls agentctl makes for credentials:
-// AssumeRole and GetCallerIdentity. It is strict: requests must be signed by
+// STS fakes the AWS STS calls agentctl makes for credentials (AssumeRole and
+// GetCallerIdentity, the latter also for the operator's own key, which is how
+// a local profile's account is found). It is strict: requests must be signed by
 // a known access key (the operator's AdminKey for AssumeRole, an issued
 // session key plus its token for GetCallerIdentity), the role must be
 // registered with AddRole, and the duration must be 900 to 43200 seconds.
@@ -30,6 +31,7 @@ type STS struct {
 	// Durations records the DurationSeconds of every AssumeRole call.
 	Durations []int
 }
+type OrgAccount struct{ ID, Name, Status string }
 
 type stsSession struct {
 	token, arn string
@@ -127,6 +129,11 @@ func (s *STS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>%s</AccessKeyId><SecretAccessKey>fakesecret%08d</SecretAccessKey><SessionToken>%s</SessionToken><Expiration>%s</Expiration></Credentials><AssumedRoleUser><AssumedRoleId>AROAFAKE:%s</AssumedRoleId><Arn>%s</Arn></AssumedRoleUser></AssumeRoleResult><ResponseMetadata><RequestId>fake</RequestId></ResponseMetadata></AssumeRoleResponse>`,
 			id, s.seq, sess.token, sess.expires.UTC().Format("2006-01-02T15:04:05Z"), xmlEsc(name), xmlEsc(sess.arn))
 	case "GetCallerIdentity":
+		if key == s.AdminKey { // the operator's own credentials
+			w.Header().Set("Content-Type", "text/xml")
+			fmt.Fprintf(w, `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>arn:aws:iam::%s:user/operator</Arn><UserId>AIDAFAKE</UserId><Account>%s</Account></GetCallerIdentityResult><ResponseMetadata><RequestId>fake</RequestId></ResponseMetadata></GetCallerIdentityResponse>`, s.Account, s.Account)
+			return
+		}
 		sess, ok := s.sessions[key]
 		if !ok || r.Header.Get("X-Amz-Security-Token") != sess.token {
 			stsErr(w, 403, "InvalidClientTokenId", "the security token included in the request is invalid")

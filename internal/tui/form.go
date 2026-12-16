@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // field is one row of a form: a text input, or a fixed list of choices
@@ -41,6 +42,17 @@ type field struct {
 	dimmed func(choice string) bool
 	// tag, if set, adds a faint tag after a choice ("(plugin)", "not set up").
 	tag func(choice string) string
+	// button makes the row an action, not an input: enter runs press, and
+	// text shows the label (an "Advanced ▸" toggle).
+	button bool
+	press  func() tea.Cmd
+	text   func() string
+	// tint, if set and ok, colours the label (a field the AI just filled).
+	tint func() (lipgloss.Color, bool)
+	// marker is drawn inside the input box at its right end (a picker's ▾).
+	marker string
+	// after is drawn faintly after the box (a field the AI filled: "✓ AI").
+	after func() string
 }
 
 func (fl *field) shownChoice(c string) string {
@@ -105,6 +117,17 @@ type form struct {
 	// ext, if set, replaces the fields: it draws the card body and takes the
 	// keys (the permissions step of the new-agent wizard).
 	ext formExt
+	// hook, if set, sees every key first and draws the form around its fields
+	// (the guided role form).
+	hook formHook
+	// afterW is the room kept right of every input box for fl.after.
+	afterW int
+	// below, if set, draws a block under field i (a picker's dropdown); it
+	// gets the column of the input box and its width.
+	below func(i, indent, width int) string
+	// back, if set, is the form shown again when this one is closed with esc
+	// (a side trip such as storing an API key).
+	back *form
 	// onClose runs after esc closed the form.
 	onClose func() tea.Cmd
 	// note, if set, is a muted line at the bottom of the card; footerFn, if
@@ -123,6 +146,17 @@ type formExt interface {
 	update(k tea.KeyMsg) (closed bool, cmd tea.Cmd)
 	view(width, height int) string
 	footer() string
+}
+
+// formHook lets a screen extend a form with panels of its own, keeping the
+// fields.
+type formHook interface {
+	// key handles a key before the form does; handled stops it there.
+	key(f *form, k tea.KeyMsg) (handled bool, cmd tea.Cmd)
+	// view draws the whole card.
+	view(f *form, width, height int) string
+	// footer is the key line under the card.
+	footer(f *form) string
 }
 
 func newForm(title string) *form { return &form{title: title} }
@@ -223,6 +257,11 @@ func (f *form) update(k tea.KeyMsg) (bool, tea.Cmd) {
 	if f.ext != nil {
 		return f.ext.update(k)
 	}
+	if f.hook != nil {
+		if handled, cmd := f.hook.key(f, k); handled {
+			return false, cmd
+		}
+	}
 	if k.String() == "esc" {
 		return true, nil
 	}
@@ -230,6 +269,21 @@ func (f *form) update(k tea.KeyMsg) (bool, tea.Cmd) {
 		return false, nil
 	}
 	fl := f.fields[f.focus]
+	if fl.button {
+		switch k.String() {
+		case "enter", " ", "space", "right", "left":
+			if fl.press != nil {
+				return false, fl.press()
+			}
+		case "tab", "down":
+			return false, f.step(1)
+		case "shift+tab", "up":
+			return false, f.step(-1)
+		case "ctrl+s":
+			return false, f.trySubmit()
+		}
+		return false, nil
+	}
 	switch k.String() {
 	case "tab", "down":
 		return false, f.step(1)
@@ -286,7 +340,16 @@ func (f *form) view(width, height int) string {
 	if f.ext != nil {
 		return f.ext.view(width, height)
 	}
+	if f.hook != nil {
+		return f.hook.view(f, width, height)
+	}
 	w := max(26, min(cardMaxOuter, width-2)-6) // the card's inner width
+	return renderCard(width, f.title, false, f.intro, f.body(w, height))
+}
+
+// body draws the rows of the form (error, fields, hint) at inner width w in
+// at most height rows, card border and title included in the budget.
+func (f *form) body(w, height int) string {
 	lw := 0
 	vis := f.shown()
 	for _, fl := range f.fields {
@@ -328,6 +391,12 @@ func (f *form) view(width, height int) string {
 			extra += strings.Count(multiView(fl, i == f.focus, w-2-(lw+4), lw+4), "\n")
 		}
 	}
+	boxW := max(10, w-(lw+4)-f.afterW)
+	if f.below != nil {
+		if blk := f.below(f.focus, lw+6, boxW); blk != "" {
+			extra += strings.Count(blk, "\n") + 1
+		}
+	}
 	first, last := 0, len(vis)
 	if room := height - fixed - extra; room < len(vis) {
 		win := max(1, room-2)
@@ -337,7 +406,6 @@ func (f *form) view(width, height int) string {
 	if first > 0 {
 		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↑ %d more", first)) + "\n")
 	}
-	boxW := max(10, w-(lw+4))
 	for _, i := range vis[first:last] {
 		fl := f.fields[i]
 		label := pad(fl.label, lw)
@@ -348,6 +416,15 @@ func (f *form) view(width, height int) string {
 		}
 		var val string
 		switch {
+		case fl.button:
+			txt := fl.text()
+			if i == f.focus {
+				txt = lipgloss.NewStyle().Foreground(accent).Render(txt)
+			} else {
+				txt = dimStyle.Render(txt)
+			}
+			b.WriteString(map[bool]string{true: lipgloss.NewStyle().Foreground(accent).Render("▌ "), false: "  "}[i == f.focus] + pad("", lw) + "  " + txt + "\n")
+			continue
 		case fl.multi:
 			val = multiView(fl, i == f.focus, w-2-(lw+4), lw+4)
 		case len(fl.choices) > 0:
@@ -358,16 +435,47 @@ func (f *form) view(width, height int) string {
 			txt := arrow.Render("‹ ") + lipgloss.NewStyle().Foreground(ink).Background(surface).Render(fl.shownChoice(fl.choices[fl.choice])) + arrow.Render(" ›")
 			val = lipgloss.NewStyle().Background(surface).Padding(0, 1).Width(boxW).Render(txt)
 		default:
-			fl.in.Width = max(6, boxW-3)
-			if ph := lipgloss.Width(fl.in.Placeholder); fl.in.Value() == "" && ph > 0 && ph < fl.in.Width {
-				fl.in.Width = ph // no unstyled padding after a short placeholder
+			iw := boxW - 2
+			if fl.marker != "" {
+				iw -= 2
 			}
-			val = lipgloss.NewStyle().Background(surface).Padding(0, 1).Width(boxW).Render(fl.in.View())
+			if w := max(6, iw-1); fl.in.Width != w {
+				fl.in.Width = w
+				p := fl.in.Position()
+				fl.in.SetCursor(len([]rune(fl.in.Value()))) // recompute the scroll for the new width
+				fl.in.SetCursor(p)
+			}
+			marker := ""
+			if fl.marker != "" {
+				marker = faintStyle.Render(fl.marker)
+			}
+			val = surfaceCell(fl.in.View(), boxW, marker)
+		}
+		if f.afterW > 0 {
+			t := ""
+			if fl.after != nil {
+				t = fl.after()
+			}
+			val += " " + faintStyle.Render(pad(t, f.afterW-1))
+		}
+		ls := dimStyle
+		if i == f.focus {
+			ls = lipgloss.NewStyle().Foreground(accent)
+		}
+		if fl.tint != nil {
+			if c, ok := fl.tint(); ok {
+				ls = lipgloss.NewStyle().Foreground(c).Bold(true)
+			}
 		}
 		if i == f.focus {
-			b.WriteString(lipgloss.NewStyle().Foreground(accent).Render("▌ "+label) + " " + val + "\n")
+			b.WriteString(lipgloss.NewStyle().Foreground(accent).Render("▌ ") + ls.Render(label) + " " + val + "\n")
 		} else {
-			b.WriteString(dimStyle.Render("  "+label) + " " + val + "\n")
+			b.WriteString(ls.Render("  "+label) + " " + val + "\n")
+		}
+		if f.below != nil {
+			if blk := f.below(i, lw+6, boxW); blk != "" {
+				b.WriteString(blk + "\n")
+			}
 		}
 	}
 	if rest := len(vis) - last; rest > 0 {
@@ -382,7 +490,39 @@ func (f *form) view(width, height int) string {
 	if noteText != "" {
 		b.WriteString("\n" + dimStyle.Render(noteText) + "\n")
 	}
-	return renderCard(width, f.title, false, f.intro, strings.TrimRight(b.String(), "\n"))
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// surfaceOpen is the escape sequence that starts the surface background ("" when
+// the terminal has no colour).
+func surfaceOpen() string {
+	r := lipgloss.NewStyle().Background(surface).Render("x")
+	return r[:strings.Index(r, "x")]
+}
+
+// surfaceCell draws content as one block of the surface colour, exactly w
+// cells wide, with one cell of padding each side and marker (if any) at the
+// right end. The background is re-applied after every reset inside content,
+// so the input's own unstyled padding and cursor cell do not leave gaps.
+func surfaceCell(content string, w int, marker string) string {
+	mw := 0
+	if marker != "" {
+		mw = lipgloss.Width(marker) + 1
+	}
+	inner := max(1, w-2-mw)
+	content = ansi.Truncate(content, inner, "")
+	s := " " + content + strings.Repeat(" ", max(0, inner-lipgloss.Width(content)))
+	if marker != "" {
+		s += " " + marker
+	}
+	s += " "
+	open := surfaceOpen()
+	if open == "" {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\x1b[0m", "\x1b[0m"+open)
+	s = strings.ReplaceAll(s, "\x1b[m", "\x1b[m"+open)
+	return open + s + "\x1b[0m"
 }
 
 // multiRows is the most rows a multi-select takes; longer lists scroll.
@@ -592,6 +732,9 @@ func (f *form) footer() string {
 	}
 	if f.ext != nil {
 		return f.ext.footer()
+	}
+	if f.hook != nil {
+		return f.hook.footer(f)
 	}
 	if f.focus < len(f.fields) && f.fields[f.focus].multi {
 		return multiFormHints

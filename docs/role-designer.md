@@ -49,6 +49,10 @@ Backends are those of [the assistant](assistant.md). `auto` tries the claude CLI
 
 Type the request, `enter` to continue, `r` toggles read-only, `tab` shows exactly what is sent, `enter` sends. In the result: `tab` or arrows between roles, `c` create (a second `c` accepts warnings), `e` edit (a form with the spec as JSON), `esc` back. Warnings show in the warning colour.
 
+## In the new-role form
+
+The TUI's guided new-role form ([tui.md](tui.md)) has a chat panel that uses the same designer, limited to the module of the form. Each message sends your words plus the current field values (so follow-ups refine them) through the same redaction and the same "what is sent" preview, shown before the first send of a form session. The answer fills the form fields; saving a role the AI proposed runs the designer's review again on what is in the form, so a hand edit cannot turn a refusal into a warning. The audit entry is the same `role.design`.
+
 ## What is sent
 
 Your request (secrets removed), each module's role-spec keys, its config with secrets redacted, existing role names, and catalogue entries that match words of your request. Never secrets, tokens or state contents beyond role names.

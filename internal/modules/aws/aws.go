@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	sdk "github.com/aws/aws-sdk-go-v2/aws"
@@ -29,7 +30,7 @@ func init() { module.Register(&Module{}) }
 type Module struct{}
 
 type account struct {
-	Name, ID, AdminRoleARN string
+	Name, ID, AdminRoleARN, Profile string
 }
 
 type settings struct {
@@ -59,6 +60,7 @@ func parseSettings(c map[string]any) settings {
 			Name:         module.Str(m, "name"),
 			ID:           module.Str(m, "id"),
 			AdminRoleARN: module.Str(m, "admin_role_arn"),
+			Profile:      module.Str(m, "profile"),
 		})
 	}
 	return s
@@ -138,12 +140,18 @@ func ctxOf(env *module.Env) context.Context {
 }
 
 func (s settings) baseConfig(ctx context.Context) (sdk.Config, error) {
+	return s.profileConfig(ctx, s.Profile)
+}
+
+// profileConfig loads the SDK config for a named shared-config profile (the
+// default chain when profile is empty).
+func (s settings) profileConfig(ctx context.Context, profile string) (sdk.Config, error) {
 	if err := module.CheckEndpoint("modules.aws.endpoint", s.Endpoint); err != nil {
 		return sdk.Config{}, err
 	}
 	opts := []func(*config.LoadOptions) error{config.WithRegion(s.Region)}
-	if s.Profile != "" {
-		opts = append(opts, config.WithSharedConfigProfile(s.Profile))
+	if profile != "" {
+		opts = append(opts, config.WithSharedConfigProfile(profile))
 	}
 	return config.LoadDefaultConfig(ctx, opts...)
 }
@@ -173,7 +181,23 @@ func connect(env *module.Env, s settings, acct *account) (*clients, error) {
 	}
 	c := &clients{base: base, sts: s.stsClient(base), settings: s}
 	mgmt := base
-	if acct != nil && acct.AdminRoleARN != "" {
+	if acct != nil {
+		if err := checkAccountKeys(*acct); err != nil {
+			return nil, err
+		}
+	}
+	if acct != nil && acct.Profile != "" {
+		// the account is managed with this profile's own credentials, which must
+		// reach the account the entry names
+		pc, err := s.profileConfig(ctx, acct.Profile)
+		if err != nil {
+			return nil, fmt.Errorf("load AWS profile %q: %w", acct.Profile, err)
+		}
+		if err := s.verifyProfileAccount(ctx, pc, acct); err != nil {
+			return nil, err
+		}
+		mgmt = pc
+	} else if acct != nil && acct.AdminRoleARN != "" {
 		mgmt = base.Copy()
 		mgmt.Credentials = sdk.NewCredentialsCache(stscreds.NewAssumeRoleProvider(c.sts, acct.AdminRoleARN, func(o *stscreds.AssumeRoleOptions) {
 			o.RoleSessionName = "agentctl-admin"
@@ -218,7 +242,7 @@ func (m *Module) Info() module.Info {
 			{Name: "region", Type: "string", Description: "AWS region (default us-east-1)"},
 			{Name: "profile", Type: "string", Description: "named profile for the operator's credentials (default chain otherwise)"},
 			{Name: "endpoint", Type: "string", Description: "custom endpoint for IAM and STS, e.g. LocalStack", Example: "http://localhost:4566"},
-			{Name: "accounts", Type: "list", Description: "accounts to manage: {name, id, admin_role_arn}; admin_role_arn is assumed to manage that account", Example: `[{name: prod, id: "111111111111", admin_role_arn: "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"}]`},
+			{Name: "accounts", Type: "list", Description: "accounts to manage: {name, id, admin_role_arn or profile}; admin_role_arn is assumed to manage that account, profile (a named profile of ~/.aws/config) is used instead of it with its own credentials", Example: `[{name: prod, id: "111111111111", admin_role_arn: "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"}, {name: sandbox, id: "444444444444", profile: sandbox}]`},
 			{Name: "trust_principal", Type: "string", Description: "ARN allowed to assume agent roles (default: root of the operator's account)"},
 			{Name: "role_prefix", Type: "string", Description: "IAM role name prefix (default agentctl-)"},
 			{Name: "permission_boundary_arn", Type: "string", Description: "boundary policy attached to every agent role (optional)"},
@@ -740,6 +764,11 @@ func (m *Module) RolePermissions(spec map[string]any) []string {
 // (module.Checker).
 func (m *Module) Check(env *module.Env) (string, error) {
 	s := parseSettings(env.Config)
+	for _, a := range s.Accounts {
+		if err := checkAccountKeys(a); err != nil {
+			return "", err
+		}
+	}
 	base, err := s.baseConfig(ctxOf(env))
 	if err != nil {
 		return "", fmt.Errorf("load AWS credentials: %w", err)
@@ -749,4 +778,55 @@ func (m *Module) Check(env *module.Env) (string, error) {
 		return "", fmt.Errorf("sts get-caller-identity: %w", err)
 	}
 	return fmt.Sprintf("account %s, %s", sdk.ToString(id.Account), sdk.ToString(id.Arn)), nil
+}
+
+// checkAccountKeys refuses an accounts entry that names both a profile and an
+// admin_role_arn: which credentials manage the account would be a silent
+// choice. (Using the profile as the base for assuming admin_role_arn is a
+// follow-up, see docs/plans/0034-role-builder.md.)
+func checkAccountKeys(a account) error {
+	if a.Profile != "" && a.AdminRoleARN != "" {
+		return fmt.Errorf("modules.aws.accounts: %s sets both profile and admin_role_arn: use one of them", accountLabel(a))
+	}
+	return nil
+}
+
+func accountLabel(a account) string {
+	if a.Name != "" {
+		return a.Name
+	}
+	return a.ID
+}
+
+// profileVerifyTTL is how long a successful account check is trusted: a profile
+// re-pointed meanwhile is caught at the next check after it. profileClock is
+// replaced by tests.
+const profileVerifyTTL = 5 * time.Minute
+
+var (
+	profileClock    = time.Now
+	profileVerified sync.Map // key (endpoint, profile, id) -> time of the successful check
+)
+
+// verifyProfileAccount asks STS which account the profile's credentials belong
+// to and refuses when it is not the id of the accounts entry: otherwise a
+// wrong or re-pointed profile would create IAM roles in another account while
+// the config, trust ARNs and audit log name the configured one.
+func (s settings) verifyProfileAccount(ctx context.Context, pc sdk.Config, a *account) error {
+	if a.ID == "" {
+		return nil
+	}
+	key := s.Endpoint + "|" + a.Profile + "|" + a.ID
+	if at, ok := profileVerified.Load(key); ok && profileClock().Sub(at.(time.Time)) < profileVerifyTTL {
+		return nil
+	}
+	id, err := s.stsClient(pc).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
+	if err != nil {
+		return fmt.Errorf("profile %s: sts get-caller-identity: %w", a.Profile, err)
+	}
+	if got := sdk.ToString(id.Account); got != a.ID {
+		return fmt.Errorf("profile %s reaches account %s, but modules.aws.accounts says %s; fix the profile or the id", a.Profile, got, a.ID)
+	}
+	profileVerified.Store(key, profileClock())
+	return nil
 }

@@ -106,6 +106,18 @@ func (designScreen) Other(m *Model, msg tea.Msg) tea.Cmd {
 func (designScreen) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	s := m.design()
 	switch msg := msg.(type) {
+	case rbOptionsMsg:
+		return m.onRBOptions(msg), true
+	case rbResolvedMsg:
+		return m.onRBResolved(msg), true
+	case rbAddedMsg:
+		return m.onRBAdded(msg), true
+	case rbPreparedMsg:
+		return m.onRBPrepared(msg), true
+	case rbAnswerMsg:
+		return m.onRBAnswer(msg), true
+	case rbReviewMsg:
+		return m.onRoleReview(msg), true
 	case designReadyMsg:
 		if msg.seq != s.seq {
 			return nil, true

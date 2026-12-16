@@ -547,6 +547,9 @@ func (m *Model) moving() bool {
 			return true
 		}
 	}
+	if m.rbFlashing() {
+		return true
+	}
 	if m.flash != "" && m.flashOK {
 		d := a.clock - a.flashAt
 		if d < toastIn || (d >= toastIn+toastHold && d < toastIn+toastHold+toastOut) {

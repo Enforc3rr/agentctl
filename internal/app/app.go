@@ -51,6 +51,8 @@ type App struct {
 	silenceRetry time.Time     // CheckSilence does nothing before this
 	builtin      *BuiltinServe // the in-process serve, if the TUI started one
 
+	fieldOpts fieldOptionCache // FieldOptions answers, for the session
+
 	creds credsGate // rate limit of credential issuance over the control channel
 	// credsAudit replaces the audit write of credential issuance (tests).
 	credsAudit func(agentID, action, detail string) error

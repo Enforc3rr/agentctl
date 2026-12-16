@@ -600,14 +600,17 @@ func TestNewRoleForm(t *testing.T) {
 	press(t, m, "R")
 	wantIn(t, m.View(), "No roles yet", "new role")
 	pickModule(t, m, "tuiedit")
-	wantIn(t, m.View(), "New tuiedit role", "name", "description", "perms", "ttl", "[read, write]")
+	wantIn(t, m.View(), "New tuiedit role", "Name", "Description", "Perms", "Advanced", "read, write")
+	wantNotIn(t, m.View(), "YAML as", "read as YAML")
 	typeText(t, m, "reader")
 	press(t, m, "tab")
 	typeText(t, m, "reads things")
 	press(t, m, "tab")
-	wantIn(t, m.View(), "[]string (required): what to grant")
-	typeText(t, m, "[read, write]")
+	wantIn(t, m.View(), "What to grant.", "Separate items with commas")
+	typeText(t, m, "read, write")
+	press(t, m, "tab", "enter") // the Advanced row opens
 	press(t, m, "tab")
+	wantIn(t, m.View(), "Ttl")
 	typeText(t, m, "60")
 	press(t, m, "enter") // enter on the last field submits
 	wantIn(t, m.View(), "Created tuiedit role reader. Bind it from an agent's detail screen with b.")
@@ -631,7 +634,7 @@ func TestNewRoleForm(t *testing.T) {
 	pickModule(t, m, "tuiedit")
 	typeText(t, m, "other")
 	press(t, m, "ctrl+s")
-	wantIn(t, m.View(), "perms is required")
+	wantIn(t, m.View(), "Perms is required")
 }
 
 func TestNewRoleUnknownPermission(t *testing.T) {
@@ -641,7 +644,7 @@ func TestNewRoleUnknownPermission(t *testing.T) {
 	pickModule(t, m, "tuiedit")
 	typeText(t, m, "typo")
 	press(t, m, "tab", "tab")
-	typeText(t, m, "[raed]")
+	typeText(t, m, "raed")
 	press(t, m, "ctrl+s")
 	wantIn(t, m.View(), `unknown permission "raed" (did you mean read?)`, "ctrl+s again to save anyway", "New tuiedit role")
 	if n := len(mustLoad(t, a).Roles); n != 0 {

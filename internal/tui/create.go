@@ -173,46 +173,14 @@ func (m *Model) onRoleModules(msg roleModulesMsg) (tea.Model, tea.Cmd) {
 			label += "  " + in.Description
 		}
 		md.opts = append(md.opts, option{key, label, func() tea.Cmd {
-			m.newRoleForm(in)
-			return nil
+			return m.openNewRole(in.Name, nil)
 		}})
 	}
 	m.modal = md
 	return m, nil
 }
 
-func (m *Model) newRoleForm(in module.Info) {
-	f := newForm("New " + in.Name + " role")
-	f.intro = []string{"Values are read as YAML: [a, b] is a list, 5 a number. Empty fields are left out."}
-	f.add("name", "s3-reader", "letters, digits, - and _", true)
-	f.add("description", "", "what the role is for", false)
-	for _, sf := range in.RoleSpec {
-		hint := sf.Type
-		if sf.Required {
-			hint += " (required)"
-		}
-		if sf.Description != "" {
-			hint += ": " + sf.Description
-		}
-		f.add(sf.Name, sf.Example, hint, sf.Required)
-	}
-	f.submit = func() tea.Cmd { return m.submitRole(f, in) }
-	m.form = f
-}
-
-// roleSpec builds the spec like `--set` does: non-empty values parse as YAML.
-func roleSpec(f *form, in module.Info) map[string]any {
-	spec := map[string]any{}
-	for i, sf := range in.RoleSpec {
-		if v := f.value(i + 2); v != "" {
-			spec[sf.Name] = app.ParseSpecValue(v)
-		}
-	}
-	return app.NormalizeSpec(spec).(map[string]any)
-}
-
-func (m *Model) submitRole(f *form, in module.Info) tea.Cmd {
-	spec := roleSpec(f, in)
+func (m *Model) submitRole(f *form, in module.Info, spec map[string]any) tea.Cmd {
 	sig := f.signature()
 	f.busy = true
 	// Warned about these values already: the second ctrl+s saves anyway.
@@ -284,6 +252,10 @@ func (m *Model) onRoleCreated(msg roleCreatedMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	var after tea.Cmd
+	if rb, ok := msg.f.hook.(*roleBuilder); ok && rb.onCreated != nil {
+		after = rb.onCreated(msg.name)
+	}
 	if m.form == msg.f {
 		m.form = nil
 		m.selectRole = msg.name
@@ -293,7 +265,7 @@ func (m *Model) onRoleCreated(msg roleCreatedMsg) (tea.Model, tea.Cmd) {
 		text = fmt.Sprintf("Created %s role %s (warning: %s). Bind it from an agent's detail screen with b.", msg.module, msg.name, msg.warn)
 	}
 	m.setFlash(true, "%s", text)
-	return m, loadCmd(m.app)
+	return m, tea.Batch(loadCmd(m.app), after)
 }
 
 // clearBusy stops the spinner only if it is still showing text, so a late

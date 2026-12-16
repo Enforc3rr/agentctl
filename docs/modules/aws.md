@@ -31,7 +31,7 @@ Adopting an orphan keeps the IAM role and its ARN, and updates the `agentctl:age
 | `region` | AWS region (default `us-east-1`) |
 | `profile` | named profile for your own credentials; otherwise the default credential chain |
 | `endpoint` | custom endpoint for IAM and STS, for emulators such as moto or LocalStack |
-| `accounts` | list of `{name, id, admin_role_arn}`. agentctl assumes `admin_role_arn` to manage IAM in that account |
+| `accounts` | list of `{name, id, admin_role_arn}` or `{name, id, profile}`. agentctl assumes `admin_role_arn` to manage IAM in that account. With `profile` it uses that named profile of your AWS config and credentials files (its own credentials, for example an SSO or per-account key) and does not assume `admin_role_arn`. Setting both is an error (`agentctl doctor` reports it). Before first use in a session agentctl asks STS which account the profile reaches and refuses when it is not `id` |
 | `trust_principal` | ARN allowed to assume agent roles (default: root of your own account; see below to narrow it) |
 | `role_prefix` | IAM role name prefix (default `agentctl-`) |
 | `permission_boundary_arn` | boundary policy attached to every agent role |
@@ -52,7 +52,8 @@ List the member accounts and the role agentctl should assume in each. `Organizat
 ```sh
 agentctl config set modules.aws.accounts '[
   {name: prod,    id: "111111111111", admin_role_arn: "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"},
-  {name: staging, id: "222222222222", admin_role_arn: "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole"}
+  {name: staging, id: "222222222222", admin_role_arn: "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole"},
+  {name: sandbox, id: "444444444444", profile: sandbox}
 ]'
 ```
 
