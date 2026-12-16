@@ -154,7 +154,7 @@ func (rb *roleBuilder) chatView(w, h int) string {
 		lines = append(lines, "")
 	}
 	if len(rb.hist) == 0 && !rb.thinking {
-		lines = append(lines, wrapStyled(dimStyle, "Say what you need and I fill in the form, e.g. read-only to bucket logs-prod in prod.", w-1)...)
+		lines = append(lines, wrapStyled(dimStyle, "Describe the access you need and I fill in the form.", w-1)...)
 	}
 	if rb.thinking {
 		lines = append(lines, keyStyle.Render(pad("ai", 3))+rb.m.spin.View()+" "+dimStyle.Render("thinking…"))

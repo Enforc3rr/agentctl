@@ -411,6 +411,9 @@ func TestWizardNewRoleThroughGuidedForm(t *testing.T) {
 		t.Fatalf("not back on step 2: %+v (flash %q)\n%s", m.form, m.flash, m.View())
 	}
 	wantIn(t, stripANSI(m.View()), "[x] guided")
+	if !strings.Contains(m.flash, "It is ticked for the new agent.") {
+		t.Fatalf("flash = %q", m.flash)
+	}
 	r, err := mustLoad(t, a).Role("guided")
 	if err != nil || strings.Join(module.StrList(r.Spec, "scopes"), ",") != "echo:read,echo:write" {
 		t.Fatalf("role %+v, %v", r, err)

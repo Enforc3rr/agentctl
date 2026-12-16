@@ -613,7 +613,7 @@ func TestNewRoleForm(t *testing.T) {
 	wantIn(t, m.View(), "Ttl")
 	typeText(t, m, "60")
 	press(t, m, "enter") // enter on the last field submits
-	wantIn(t, m.View(), "Created tuiedit role reader. Bind it from an agent's detail screen with b.")
+	wantIn(t, m.View(), "Created tuiedit role reader. Give it to an agent from the agent's page (b).")
 	r, err := mustLoad(t, a).Role("reader")
 	if err != nil {
 		t.Fatal(err)
