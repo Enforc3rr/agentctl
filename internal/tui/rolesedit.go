@@ -123,8 +123,8 @@ func (m *Model) roleBindPicker(role string) {
 	for _, a := range m.st.Agents {
 		names = append(names, a.Name)
 	}
-	m.pickModal("Bind "+role+" to which agent?", nil, names, func(agent string) tea.Cmd {
-		return m.startBusy("planning "+agent+" → "+role+"…", bindPlanCmd(m.app, agent, role))
+	m.pickModal("Give role "+role+" to which agent?", nil, names, func(agent string) tea.Cmd {
+		return m.startBusy("checking what giving "+role+" to "+agent+" changes…", bindPlanCmd(m.app, agent, role))
 	})
 }
 

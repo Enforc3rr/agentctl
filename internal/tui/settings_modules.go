@@ -192,7 +192,7 @@ func (m *Model) moduleForm(r modRow) tea.Cmd {
 func (settingsModules) View(m *Model) (string, string) {
 	s := modState(m)
 	var b strings.Builder
-	b.WriteString(dimStyle.Render("Connect the clouds and services agents get permissions in.") + "\n\n")
+	b.WriteString(dimStyle.Render("Connect the clouds and services your agents get roles in. Press enter on one to set it up, then c to check it.") + "\n\n")
 	if !s.loaded {
 		b.WriteString(m.spin.View() + " " + dimStyle.Render("loading…") + "\n")
 		return b.String(), hints("esc", "back")

@@ -34,10 +34,10 @@ func (m *Model) secretSetForm(name string) {
 
 func init() {
 	registerList(&listScreen{
-		id: scrSecrets, title: "secrets", empty: "No secrets yet", emptySub: "Secrets are stored encrypted and handed to agents by name.", emptyKey: "n", emptyLabel: "new secret",
+		id: scrSecrets, title: "secrets", empty: "No secrets yet", emptySub: "Secrets (tokens, keys) are stored encrypted and only handed to agents by name. Press n to add one.", emptyKey: "n", emptyLabel: "new secret",
 		opens: []OpenKey{{Key: "K"}},
 		help: []HelpRow{
-			{"More", "K", "secrets: names only; s sets or replaces (masked input), x removes"},
+			{"More", "K", "secrets: names only; n adds, s replaces (masked input), d deletes"},
 		},
 		load: func(m *Model) (listResult, error) {
 			names, err := m.app.SecretNames()
@@ -50,11 +50,11 @@ func init() {
 		},
 		actions: []listAction{
 			{key: "s", label: "set / replace", run: func(m *Model, d any) tea.Cmd { m.secretSetForm(d.(string)); return nil }},
-			{key: "n", label: "new", global: true, run: func(m *Model, _ any) tea.Cmd { m.secretSetForm(""); return nil }},
-			{key: "x", label: "remove", run: func(m *Model, d any) tea.Cmd {
+			{key: "n", label: "new secret", global: true, run: func(m *Model, _ any) tea.Cmd { m.secretSetForm(""); return nil }},
+			{key: "d", label: "delete", run: func(m *Model, d any) tea.Cmd {
 				name := d.(string)
-				m.confirmModal("Remove secret "+name+"?", []string{"Anything that uses it (a role's key, a PAT) stops working."}, "remove", func() tea.Cmd {
-					return m.listOp(scrSecrets, "removing "+name+"…", "Removed secret "+name+".", func() error { return m.app.RemoveSecret(name) })
+				m.confirmModal("Delete secret "+name+"?", []string{"Anything that uses it (a role's key, a PAT) stops working."}, "delete secret "+name, func() tea.Cmd {
+					return m.listOp(scrSecrets, "deleting "+name+"…", "Deleted secret "+name+".", func() error { return m.app.RemoveSecret(name) })
 				})
 				return nil
 			}},

@@ -84,7 +84,7 @@ func TestTeamScreen(t *testing.T) {
 	press(t, m, "T")
 	wantIn(t, m.View(), "team", a.WS.PublicKey(), "(you)", "tester")
 	// error path: not a key
-	press(t, m, "a")
+	press(t, m, "n")
 	typeText(t, m, "bob")
 	press(t, m, "tab")
 	typeText(t, m, "not-a-key")
@@ -99,18 +99,18 @@ func TestTeamScreen(t *testing.T) {
 	}
 	wantIn(t, m.View(), "bob", "Added bob")
 	// remove: cancel first, then confirm
-	press(t, m, "down", "x")
+	press(t, m, "down", "d")
 	wantIn(t, m.View(), "Remove bob?")
 	press(t, m, "n")
 	if len(a.TeamList()) != 2 {
 		t.Fatal("cancel removed a member")
 	}
-	press(t, m, "x", "y")
+	press(t, m, "d", "y")
 	if len(a.TeamList()) != 1 {
 		t.Fatalf("members = %v", a.TeamList())
 	}
 	// removing yourself: refused as the last member
-	press(t, m, "x")
+	press(t, m, "d")
 	wantIn(t, m.View(), "you are the last member")
 	if m.modal != nil || m.form != nil {
 		t.Fatal("a dialog opened for the last member")
@@ -125,7 +125,7 @@ func TestTeamRemoveYourselfNeedsYourName(t *testing.T) {
 	}
 	m := start(t, a)
 	press(t, m, "T")
-	press(t, m, "x") // the first row is you (tester)
+	press(t, m, "d") // the first row is you (tester)
 	wantIn(t, m.View(), "Remove YOURSELF", "NOT be able to open", "tester")
 	press(t, m, "y") // not a confirmation: the letters go into the field
 	press(t, m, "ctrl+s")
@@ -137,7 +137,7 @@ func TestTeamRemoveYourselfNeedsYourName(t *testing.T) {
 	if len(a.TeamList()) != 2 {
 		t.Fatal("esc removed")
 	}
-	press(t, m, "x")
+	press(t, m, "d")
 	typeText(t, m, "tester")
 	press(t, m, "ctrl+s")
 	if got := a.TeamList(); len(got) != 1 || got[0].Name != "bob" {
@@ -175,13 +175,13 @@ func TestSecretsScreenMasksValues(t *testing.T) {
 	wantNotIn(t, m.View(), "sk-abc")
 	press(t, m, "esc")
 	// remove asks first
-	press(t, m, "x")
-	wantIn(t, m.View(), "Remove secret gh-pat?")
+	press(t, m, "d")
+	wantIn(t, m.View(), "Delete secret gh-pat?")
 	press(t, m, "n")
 	if names, _ := a.SecretNames(); len(names) != 1 {
 		t.Fatal("cancel removed the secret")
 	}
-	press(t, m, "x", "y")
+	press(t, m, "d", "y")
 	if names, _ := a.SecretNames(); len(names) != 0 {
 		t.Fatalf("names = %v", names)
 	}
@@ -318,7 +318,7 @@ func TestRolesDeleteBindAndEdit(t *testing.T) {
 	mustRole(t, a, "echo-two", "echo:read")
 	m := start(t, a)
 	press(t, m, "R", "b")
-	wantIn(t, m.View(), "Bind echo-read to which agent?", "alpha-agent")
+	wantIn(t, m.View(), "Give role echo-read to which agent?", "alpha-agent")
 	press(t, m, "enter")
 	wantIn(t, m.View(), "Bind alpha-agent to echo-read")
 	press(t, m, "y")

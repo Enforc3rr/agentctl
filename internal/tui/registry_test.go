@@ -93,7 +93,7 @@ func TestHelpViewUnchanged(t *testing.T) {
 		"Agents", "↑/↓ j/k", "enter", "s / x", "e", "n", "d", "/", "r", "R", "c", "a",
 		"Roles", "n", "enter", "w", "e / d / b",
 		"Catalogue", "enter",
-		"Agent", "tab ←/→", "c", "b", "u", "esc",
+		"Agent", "tab ←/→", "c", "b", "u", "s / x / e", "r", "esc",
 	}
 	var got []string
 	for _, r := range helpRows() {

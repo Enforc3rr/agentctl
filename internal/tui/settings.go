@@ -101,7 +101,7 @@ func (settingsMenu) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (settingsMenu) View(m *Model) (string, string) {
 	s := setState(m)
 	var b strings.Builder
-	b.WriteString(dimStyle.Render("Everything `agentctl config set` and `agentctl provider set` do, as forms.") + "\n\n")
+	b.WriteString(dimStyle.Render("Pick a section and press enter. Start with Modules (connect AWS, GCP, GitHub) and Providers (the AI key).") + "\n\n")
 	var rows [][]string
 	for _, sec := range settingsSections() {
 		rows = append(rows, []string{sec.name, sec.about(m)})

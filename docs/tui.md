@@ -87,6 +87,10 @@ Set the default with `agentctl config set tui.serve auto|off|background`:
 
 Every screen registers itself; `internal/tui/tui.go` only dispatches. A screen implements `Screen` (title, init, update, view, open keys, help rows) in its own file and calls `register()` from `init()`. Keys that open it from the agents screen, its `?` rows and its message handlers come from the same value. The first-run screens (`welcome`, `next steps`, `not a member`) are registered this way too, and the checklist is a registry of its own (`registerChecklist`): an item turns on when the screen it points at is registered. See [for-agents.md](for-agents.md#add-a-tui-screen).
 
+## Keys that mean the same everywhere
+
+`n` new, `enter` open, `d` delete (always asks, and the button says what will happen), `e` edit, `s` set or start, `/` filter, `r` refresh, `esc` back, `?` all keys. On a list screen the footer shows the common keys first; rarer ones are under `?`. Role words are plain: you give a role to an agent (`b`) and remove it (`u`); the CLI calls these `bind` and `unbind`.
+
 ## Agents
 
 The first screen lists every agent with its kind, status, activity, runtime, modules and number of roles. The activity column (`working 2m ago`, `silent 15m`, `-`) comes from [clock-in](clock-in.md) heartbeats. Statuses and activity refresh every 3 seconds: a running agent is a green `●`, stopped and created are a faint `○`, exited a red `✕`.
@@ -109,7 +113,7 @@ The first screen lists every agent with its kind, status, activity, runtime, mod
 | `A` | AI setup assistant (see [assistant](assistant.md)) |
 | `q` | quit |
 
-Deleting asks every time. If the agent has cloud resources, the dialog shows the plan for each role and offers `d` delete them, `k` keep as orphans, or `c` cancel; the cursor starts on cancel. An agent with nothing in the cloud gets a plain `y` / `n`.
+Deleting asks every time. If the agent has cloud resources, the dialog shows the plan for each role and offers `d` delete the agent and its cloud resources, `k` delete the agent and keep the resources as orphans, or `c` cancel; the cursor starts on cancel. An agent with nothing in the cloud gets a plain `y` / `n`.
 
 ## Settings
 
@@ -118,7 +122,7 @@ Deleting asks every time. If the agent has cloud resources, the dialog shows the
 | Section | What it does | Same as |
 |---|---|---|
 | Modules | Lists the built-in modules and installed plugins. `enter` opens a form with one field per config key of that module (taken from the module's own info: the keys and examples `agentctl module info` prints, so plugins work too; required keys are marked, an empty value removes a key, lists and maps are YAML). Saving writes `agentctl.yaml`, then runs the module's check and shows it under the list: green `ok`, or red with a `fix:` hint. `c` re-runs the check. An untrusted plugin is not run: trust it first. | `config set modules.NAME.KEY`, `module info`, `doctor` |
-| Provider API keys | `anthropic`, `openai`, `openrouter` as `set` or `not set`. `s` stores a key in a masked field, `x` removes one after a confirmation. A key is never shown, logged or echoed, before or after saving. | `provider set`, `list`, `remove` |
+| Provider API keys | `anthropic`, `openai`, `openrouter` as `set` or `not set`. `s` stores a key in a masked field, `d` deletes one after a confirmation. A key is never shown, logged or echoed, before or after saving. | `provider set`, `list`, `remove` |
 | Network listener | `control.listen`, TLS hosts, your own certificate, key and CA paths (per machine, `.agentctl/control.json`), and the CA fingerprint remote machines pin. `serve` binds the port when it starts, so after a change the TUI offers to restart the built-in serve (`y`); with a separate `agentctl serve` it tells you to restart that. | `config set control.*`, `doctor` |
 | General | `runtime.default`, `runtime.docker_image`, `runtime.container_user`, `clock_in.interval`, `clock_in.token_grace`, `tui.serve`, `tui.animations`. | `config set` |
 
@@ -156,14 +160,14 @@ If the agent needs a provider key (the API-key agents, or any agent in Docker) a
 
 ## Agent detail
 
-A header with the id, kind, runtime, status and who created it, plus the last heartbeat (state and task) when the agent has clocked in, then one tab per module the agent has roles in, plus an "All" tab. Each tab lists the roles and the effective permissions, loaded live from the providers (a spinner shows while they load; errors appear inline).
+A header with the status and id, kind, runtime and who created it, plus the last heartbeat (state and task) when the agent has clocked in. The first thing under it is the access line: `Access: 2 roles in aws, github`, or `No access yet` with the key to fix it. Then the roles, grouped by module (tabs filter by module when there are several), one line per role: its name and what it grants, loaded live from the providers (a spinner shows while they load; errors appear inline). The selected role also shows who gave it and when.
 
 | Key | Action |
 |---|---|
 | `tab` / `shift+tab` or `→` / `←` | switch module tab |
 | `↑` `↓` | select a role |
-| `b` | bind a role: pick one of the roles the agent doesn't have, see the plan, then `y` to apply or `n` to cancel |
-| `u` | unbind the selected role: `d` delete the resources, `k` keep as orphan, `c` cancel |
+| `b` | give a role: pick one of the roles the agent doesn't have, see the plan, then `y` to apply or `n` to cancel |
+| `u` | remove the selected role from the agent: `d` also delete its cloud resources, `k` keep them as orphans, `c` cancel |
 | `c` | chat with the agent: history, a text input (`enter` sends, `esc` closes), replies appear live; needs `agentctl serve`, see [chat](chat.md) |
 | `s` / `x` | start / stop |
 | `r` | reload permissions |
@@ -208,13 +212,13 @@ Pick a module with `↑` `↓` and `enter`. The full permission list loads once 
 
 | Screen | Key (agents screen) | What it does | CLI |
 |---|---|---|---|
-| Team | `T` | members, your name and public key to send to a teammate; `a` add (name, key), `x` remove (confirm; removing yourself asks you to type your name, and is refused if you are the last member) | `team list/add/remove`, `whoami` |
-| Secrets | `K` | names only; `n` new and `s` replace (masked field, never shown again), `x` remove (confirm) | `secret list/set/remove` |
+| Team | `T` | members, your name and public key to send to a teammate; `n` add (name, key), `d` remove (confirm; removing yourself asks you to type your name, and is refused if you are the last member) | `team list/add/remove`, `whoami` |
+| Secrets | `K` | names only; `n` new and `s` replace (masked field, never shown again), `d` delete (confirm) | `secret list/set/remove` |
 | Doctor | `H` | every check with its fix hint | `doctor` |
 | Sync | `Y` | drift of every binding; `a` apply one (shows the plan, confirm); `e` remove expired bindings (confirm) | `sync`, `sync --check`, `expire` |
 | Orphans | `O` | kept cloud resources; `p` purge (confirm) | `orphan list/purge` |
 | Plugins | `I` | workspace plugins with path and sha256; `t` trust (confirm; refused if the file changed) | `module trust` |
-| Roles | `R` | `e` add and remove permissions (checked against the catalogue), `d` delete (confirm), `b` bind to an agent | `role add/remove/delete`, `bind` |
+| Roles | `R` | `e` add and remove permissions (checked against the catalogue), `d` delete (confirm), `b` give the role to an agent | `role add/remove/delete`, `bind` |
 
 Palette only: rotate an agent's control token, revoke its access (confirm), show its logs, write its credential files (the folder is shown, never the values), list its unused permissions, refresh every running agent.
 
@@ -222,7 +226,7 @@ Not in the TUI, on purpose: `run` and `creds` without `--write` (they put live c
 
 ## Audit
 
-The audit log, newest entry first. `↑` `↓` scroll, `r` reloads, `esc` goes back. `f` filters by agent, action (part of the name, such as `bind` or `secret.`), time (`since`, a duration like `24h`) and the last N matches, like `agentctl audit --agent --limit`; `x` clears the filter.
+The audit log, newest entry first. `↑` `↓` scroll, `r` reloads, `esc` goes back. `/` (or `f`) filters by agent, action (part of the name, such as `bind` or `secret.`), time (`since`, a duration like `24h`) and the last N matches, like `agentctl audit --agent --limit`; `x` clears the filter.
 
 ## Assistant
 

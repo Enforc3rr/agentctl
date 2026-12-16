@@ -56,12 +56,12 @@ func (m *Model) rolesKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) rolesView() (string, string) {
-	foot := hints("enter", "spec", "n", "new", "e", "edit", "d", "delete", "b", "bind", "w", "who has", "esc", "back")
+	foot := hints("enter", "open", "n", "new", "e", "edit", "d", "delete", "b", "give to agent", "w", "who has", "esc", "back")
 	if m.st == nil {
 		return "loading…", foot
 	}
 	if len(m.st.Roles) == 0 {
-		return m.emptyState("No roles yet", "A role is a reusable set of permissions in one module (AWS, GCP, GitHub, Kubernetes).", "n", "new role"), foot
+		return m.emptyState("No roles yet", "A role is a set of permissions in one module (AWS, GCP, GitHub, Kubernetes). Agents can only do what their roles allow. Press n to create one, or g to describe it to the AI.", "n", "new role"), foot
 	}
 	header := []string{"Name", "Module", "Agents", "Description"}
 	var rows [][]string
@@ -84,11 +84,11 @@ func (m *Model) rolesView() (string, string) {
 	if m.roles.showSpec && m.roles.cursor < len(m.st.Roles) {
 		r := m.st.Roles[m.roles.cursor]
 		out, _ := yaml.Marshal(r.Spec)
-		spec = append(spec, "", headStyle.Render(fmt.Sprintf("spec of %s (%s)", r.Name, r.Module)))
+		spec = append(spec, "", headStyle.Render(fmt.Sprintf("What %s allows (%s)", r.Name, r.Module)))
 		for _, l := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
 			spec = append(spec, "  "+l)
 		}
-		spec = append(spec, "", headStyle.Render(fmt.Sprintf("bound agents of %s", r.Name)))
+		spec = append(spec, "", headStyle.Render(fmt.Sprintf("Agents that have %s", r.Name)))
 		bound := m.st.BindingsForRole(r.ID)
 		for _, b := range bound {
 			if a := m.st.AgentByID(b.AgentID); a != nil {
@@ -98,7 +98,7 @@ func (m *Model) rolesView() (string, string) {
 					notes = append(notes, exp)
 				}
 				if b.Incomplete {
-					notes = append(notes, "incomplete: run `agentctl bind "+a.Name+" "+r.Name+"` again")
+					notes = append(notes, "setup unfinished: run `agentctl bind "+a.Name+" "+r.Name+"` again")
 				}
 				if len(notes) > 0 {
 					l += dimStyle.Render("  (" + strings.Join(notes, "; ") + ")")
@@ -133,9 +133,9 @@ func init() {
 		Opens:  []OpenKey{{Key: "R"}},
 		Rows: []HelpRow{
 			{"Roles", "n", "new role: pick a module, fill the form (permissions are checked against the catalogue)"},
-			{"Roles", "enter", "show the spec and bound agents"},
+			{"Roles", "enter", "open: what the role allows and which agents have it"},
 			{"Roles", "w", "who has a permission: roles and agents that hold it"},
-			{"Roles", "e / d / b", "edit permissions (add, remove) / delete (confirm) / bind to an agent"},
+			{"Roles", "e / d / b", "edit permissions / delete (asks first) / give the role to an agent"},
 		},
 		MsgFn: func(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 			var cmd tea.Cmd
