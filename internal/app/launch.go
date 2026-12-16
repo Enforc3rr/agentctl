@@ -264,10 +264,10 @@ func (l LaunchAgent) API() bool { return l.Kind == model.KindBYOK }
 func LaunchAgents() []LaunchAgent {
 	return []LaunchAgent{
 		{"Claude Code (CLI)", "the claude program; uses your Claude login, or a stored Anthropic key", model.KindClaudeCode, "", "claude-code"},
-		{"Claude (Anthropic API key)", "agentctl talks to Claude directly with your Anthropic key", model.KindBYOK, model.ProviderAnthropic, "claude-api"},
+		{"Claude API (Anthropic key)", "agentctl talks to Claude directly with your Anthropic key", model.KindBYOK, model.ProviderAnthropic, "claude-api"},
 		{"Codex (CLI)", "the codex program; uses your Codex login, or a stored OpenAI key", model.KindCodex, "", "codex"},
-		{"OpenAI (API key)", "agentctl talks to OpenAI directly with your OpenAI key", model.KindBYOK, model.ProviderOpenAI, "openai"},
-		{"OpenRouter (API key)", "agentctl talks to any model on OpenRouter with your key", model.KindBYOK, model.ProviderOpenRouter, "openrouter"},
+		{"OpenAI API", "agentctl talks to OpenAI directly with your OpenAI key", model.KindBYOK, model.ProviderOpenAI, "openai"},
+		{"OpenRouter API", "agentctl talks to any model on OpenRouter with your key", model.KindBYOK, model.ProviderOpenRouter, "openrouter"},
 	}
 }
 

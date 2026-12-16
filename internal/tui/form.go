@@ -280,8 +280,9 @@ func (f *form) view(width, height int) string {
 	if f.err != "" {
 		fixed += strings.Count(f.err, "\n") + 1
 	}
-	if hint != "" {
-		fixed += 2
+	hintLines := wrapHint(hint, w-2, 3)
+	if len(hintLines) > 0 {
+		fixed += 1 + len(hintLines)
 	}
 	fpos := 0
 	for j, i := range vis {
@@ -333,15 +334,59 @@ func (f *form) view(width, height int) string {
 	if rest := len(vis) - last; rest > 0 {
 		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↓ %d more", rest)) + "\n")
 	}
-	if hint != "" {
-		b.WriteString("\n" + dimStyle.Render(hint) + "\n")
+	if len(hintLines) > 0 {
+		b.WriteString("\n")
+		for _, l := range hintLines {
+			b.WriteString(dimStyle.Render(l) + "\n")
+		}
 	}
 	return modalStyle.Width(w).Render(strings.TrimRight(b.String(), "\n"))
 }
 
+// multiRows is the most rows a multi-select takes; longer lists scroll.
+const multiRows = 3
+
+// wrapHint word-wraps text to width, keeping its own line breaks, and cuts it
+// to at most max lines, the last ending in … when something was left out.
+func wrapHint(text string, width, max int) []string {
+	if text == "" {
+		return nil
+	}
+	if width < 10 {
+		width = 10
+	}
+	var lines []string
+	for _, para := range strings.Split(text, "\n") {
+		cur := ""
+		for _, word := range strings.Fields(para) {
+			switch {
+			case cur == "":
+				cur = word
+			case lipgloss.Width(cur)+1+lipgloss.Width(word) <= width:
+				cur += " " + word
+			default:
+				lines = append(lines, cur)
+				cur = word
+			}
+		}
+		lines = append(lines, cur)
+	}
+	if len(lines) > max {
+		lines = lines[:max]
+		l := []rune(lines[max-1])
+		for lipgloss.Width(string(l)+"…") > width && len(l) > 0 {
+			l = l[:len(l)-1]
+		}
+		lines[max-1] = strings.TrimRight(string(l), " ") + "…"
+	}
+	return lines
+}
+
 // multiView draws a multi-select as [x] picked, [ ] not, the cursor entry in
 // the accent colour. Entries wrap at width, and continuation lines start at
-// column indent, under the first checkbox.
+// column indent, under the first checkbox. It takes at most multiRows rows:
+// a longer list scrolls to keep the cursor entry in view, with "↑ N more" and
+// "↓ N more" markers (N counts entries) on the first and last row.
 func multiView(fl *field, focused bool, width, indent int) string {
 	if len(fl.choices) == 0 {
 		return dimStyle.Render("(none to choose from)")
@@ -366,26 +411,73 @@ func multiView(fl *field, focused bool, width, indent int) string {
 	if width < 20 {
 		width = 20
 	}
-	var lines []string
-	cur, curW := "", 0
-	for _, t := range toks {
-		w := lipgloss.Width(t.plain)
-		switch {
-		case cur == "":
-			cur, curW = t.out, w
-		case curW+2+w <= width:
-			cur, curW = cur+"  "+t.out, curW+2+w
-		default:
-			lines = append(lines, cur)
-			cur, curW = t.out, w
-		}
+	type row struct {
+		text  string
+		count int // entries on the row
+		cur   bool
 	}
-	lines = append(lines, cur)
-	if focused {
-		lines[len(lines)-1] += dimStyle.Render("  (←/→ move, space toggles)")
+	wrap := func(width int) []row {
+		var rows []row
+		cur := row{}
+		curW := 0
+		for i, t := range toks {
+			w := lipgloss.Width(t.plain)
+			if cur.count > 0 && curW+2+w > width {
+				rows = append(rows, cur)
+				cur, curW = row{}, 0
+			}
+			if cur.count > 0 {
+				cur.text += "  "
+				curW += 2
+			}
+			cur.text += t.out
+			cur.count++
+			curW += w
+			if i == fl.choice {
+				cur.cur = true
+			}
+		}
+		return append(rows, cur)
+	}
+	rows := wrap(width)
+	var lines []string
+	if len(rows) <= multiRows {
+		for _, r := range rows {
+			lines = append(lines, r.text)
+		}
+	} else {
+		rows = wrap(width - 10) // room for the markers
+		at := 0
+		for i, r := range rows {
+			if r.cur {
+				at = i
+			}
+		}
+		first := max(0, min(at-multiRows/2, len(rows)-multiRows))
+		last := min(len(rows), first+multiRows)
+		above, below := 0, 0
+		for i, r := range rows {
+			if i < first {
+				above += r.count
+			} else if i >= last {
+				below += r.count
+			}
+		}
+		for i := first; i < last; i++ {
+			lines = append(lines, rows[i].text)
+		}
+		if above > 0 {
+			lines[0] += dimStyle.Render(fmt.Sprintf("  ↑ %d more", above))
+		}
+		if below > 0 {
+			lines[len(lines)-1] += dimStyle.Render(fmt.Sprintf("  ↓ %d more", below))
+		}
 	}
 	return strings.Join(lines, "\n"+strings.Repeat(" ", indent))
 }
+
+// multiFormHints replace formHints while a multi-select is focused.
+var multiFormHints = hints("←/→", "move", "space", "toggle", "tab", "next", "ctrl+s", "save", "esc", "cancel")
 
 var formHints = hints("tab", "next", "shift+tab", "prev", "←/→", "choose", "enter", "next / save", "ctrl+s", "save", "esc", "cancel")
 
@@ -438,4 +530,12 @@ func splitCommand(s string) ([]string, error) {
 		args = append(args, cur.String())
 	}
 	return args, nil
+}
+
+// footer is the key line under the form; a focused multi-select shows its own keys.
+func (f *form) footer() string {
+	if f.focus < len(f.fields) && f.fields[f.focus].multi {
+		return multiFormHints
+	}
+	return formHints
 }

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"strings"
@@ -56,10 +57,10 @@ func TestSimpleLaunchFiveAgents(t *testing.T) {
 		label, name, kind, provider, model string
 	}{
 		{"Claude Code (CLI)", "claude-code-1", model.KindClaudeCode, "", ""},
-		{"Claude (Anthropic API key)", "claude-api-1", model.KindBYOK, model.ProviderAnthropic, agentrun.DefaultAnthropicModel},
+		{"Claude API (Anthropic key)", "claude-api-1", model.KindBYOK, model.ProviderAnthropic, agentrun.DefaultAnthropicModel},
 		{"Codex (CLI)", "codex-1", model.KindCodex, "", ""},
-		{"OpenAI (API key)", "openai-1", model.KindBYOK, model.ProviderOpenAI, agentrun.DefaultOpenAIModel},
-		{"OpenRouter (API key)", "openrouter-1", model.KindBYOK, model.ProviderOpenRouter, agentrun.DefaultOpenRouterModel},
+		{"OpenAI API", "openai-1", model.KindBYOK, model.ProviderOpenAI, agentrun.DefaultOpenAIModel},
+		{"OpenRouter API", "openrouter-1", model.KindBYOK, model.ProviderOpenRouter, agentrun.DefaultOpenRouterModel},
 	} {
 		t.Run(c.label, func(t *testing.T) {
 			a := setup(t)
@@ -114,7 +115,7 @@ func TestSimpleLaunchAPIDockerUsesConfiguredImage(t *testing.T) {
 	got := capture(t)
 	m := start(t, a)
 	press(t, m, "n")
-	m.form.fields[lfAgent].setChoice("OpenAI (API key)")
+	m.form.fields[lfAgent].setChoice("OpenAI API")
 	m.form.fields[lfAgent].onChange()
 	m.form.setFocus(lfRuntime)
 	wantIn(t, m.View(), "Docker container", "runtime.docker_image")
@@ -125,7 +126,7 @@ func TestSimpleLaunchAPIDockerUsesConfiguredImage(t *testing.T) {
 	// No image configured: only this machine is offered, and the hint says why.
 	a.WS.Config.Runtime.DockerImage = ""
 	press(t, m, "esc", "n")
-	m.form.fields[lfAgent].setChoice("OpenAI (API key)")
+	m.form.fields[lfAgent].setChoice("OpenAI API")
 	m.form.fields[lfAgent].onChange()
 	m.form.setFocus(lfRuntime)
 	wantIn(t, m.View(), "This machine", "set runtime.docker_image")
@@ -186,7 +187,7 @@ func TestSimpleLaunchMissingKeyPromptsMasked(t *testing.T) {
 	const key = "sk-simple-KEY-424242"
 	m := start(t, a)
 	press(t, m, "n")
-	m.form.fields[lfAgent].setChoice("Claude (Anthropic API key)")
+	m.form.fields[lfAgent].setChoice("Claude API (Anthropic key)")
 	m.form.fields[lfAgent].onChange()
 	m.form.fields[lfRuntime].setChoice(runLocal)
 	press(t, m, "ctrl+s")
@@ -223,7 +224,7 @@ func TestSimpleLaunchNameAvoidsExisting(t *testing.T) {
 	}
 	// An edited name is left alone.
 	m.form.fields[lfName].in.SetValue("mine")
-	m.form.fields[lfAgent].setChoice("OpenAI (API key)")
+	m.form.fields[lfAgent].setChoice("OpenAI API")
 	m.form.fields[lfAgent].onChange()
 	if got := m.form.fields[lfName].in.Value(); got != "mine" {
 		t.Fatalf("name %q", got)
@@ -242,7 +243,7 @@ func TestSimpleLaunchFits80x24(t *testing.T) {
 	mustRole(t, a, "reader", "echo:read")
 	m := start(t, a)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	for _, label := range []string{"Claude Code (CLI)", "OpenRouter (API key)", customAg} {
+	for _, label := range []string{"Claude Code (CLI)", "OpenRouter API", customAg} {
 		press(t, m, "n")
 		m.form.fields[lfAgent].setChoice(label)
 		m.form.fields[lfAgent].onChange()
@@ -327,7 +328,7 @@ func TestSimpleLaunchModelRequired(t *testing.T) {
 	a := setup(t)
 	m := start(t, a)
 	press(t, m, "n")
-	m.form.fields[lfAgent].setChoice("OpenAI (API key)")
+	m.form.fields[lfAgent].setChoice("OpenAI API")
 	m.form.fields[lfAgent].onChange()
 	m.form.fields[lfRuntime].setChoice(runLocal)
 	m.form.fields[lfModel].in.SetValue("")
@@ -344,8 +345,11 @@ func TestSimpleLaunchPermissionLabelsWrapAndHint(t *testing.T) {
 	m.form.setFocus(lfRoles)
 	v := m.View()
 	wantIn(t, v, "[ ] role: reader (echo)", "[ ] AWS: read everything", "[ ] AWS: view settings only",
-		"[ ] GCP: viewer", "[ ] GitHub: read repositories", "[ ] Kubernetes: view a namespace")
+		"[ ] GCP: viewer", "[ ] GitHub: read repositories", "↓ 1 more")
 	wantNotIn(t, v, "preset:")
+	m.form.fields[lfRoles].setChoice("preset:k8s-view")
+	wantIn(t, m.View(), "[ ] Kubernetes: view a namespace", "↑ ")
+	m.form.fields[lfRoles].setChoice("preset:aws-read-all")
 	// The hint explains the highlighted item in plain words.
 	m.form.fields[lfRoles].setChoice("preset:aws-read-all")
 	wantIn(t, m.View(), "read-only access to everything in the AWS account")
@@ -382,4 +386,109 @@ func TestSimpleLaunchPermissionLabelsWrapAndHint(t *testing.T) {
 			t.Fatalf("line of %d columns: %q", w, l)
 		}
 	}
+}
+
+func TestSimpleLaunchModelIsPerProvider(t *testing.T) {
+	a := setup(t)
+	storeKeys(t, a)
+	m := start(t, a)
+	press(t, m, "n")
+	pick := func(label string) {
+		m.form.fields[lfAgent].setChoice(label)
+		m.form.fields[lfAgent].onChange()
+	}
+	model := func() string { return m.form.fields[lfModel].in.Value() }
+	pick("OpenAI API")
+	m.form.fields[lfModel].in.SetValue("my-openai-model")
+	pick("Claude API (Anthropic key)")
+	if got := model(); got != agentrun.DefaultAnthropicModel {
+		t.Fatalf("anthropic shows %q", got)
+	}
+	pick("OpenRouter API")
+	if got := model(); got != agentrun.DefaultOpenRouterModel {
+		t.Fatalf("openrouter shows %q", got)
+	}
+	pick("Codex (CLI)") // a CLI agent in between keeps nothing
+	pick("OpenAI API")
+	if got := model(); got != "my-openai-model" {
+		t.Fatalf("openai shows %q, want the typed value back", got)
+	}
+	// What anthropic submits is anthropic's own model.
+	got := capture(t)
+	pick("Claude API (Anthropic key)")
+	m.form.fields[lfRuntime].setChoice(runLocal)
+	press(t, m, "ctrl+s")
+	if got.Spec.Provider != "anthropic" || got.Spec.Model != agentrun.DefaultAnthropicModel {
+		t.Fatalf("opts %+v", *got)
+	}
+}
+
+func TestSimpleLaunchManyRolesFit80x24(t *testing.T) {
+	a := setup(t)
+	for i := 0; i < 10; i++ {
+		mustRole(t, a, fmt.Sprintf("role-number-%d", i), "echo:read")
+	}
+	m := start(t, a)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	press(t, m, "n")
+	for _, id := range []string{"preset:aws-read-all", "preset:aws-view-only", "preset:gcp-viewer", "preset:github-read-contents", "preset:k8s-view"} {
+		pickRole(t, m, id)
+	}
+	m.form.setFocus(lfRoles)
+	m.form.fields[lfRoles].choice = 0
+	for step := 0; step < len(m.form.fields[lfRoles].choices); step++ {
+		v := m.View()
+		lines := strings.Split(v, "\n")
+		if len(lines) > 24 {
+			t.Fatalf("step %d: %d lines:\n%s", step, len(lines), v)
+		}
+		wantIn(t, v, "╰", "ctrl+s", "permissions")
+		rows := 0
+		for _, l := range lines {
+			if strings.Contains(l, "[ ]") || strings.Contains(l, "[x]") {
+				rows++
+			}
+		}
+		if rows > 3 {
+			t.Fatalf("step %d: %d permission rows:\n%s", step, rows, v)
+		}
+		if step == 0 {
+			wantIn(t, v, "↓ ")
+			wantNotIn(t, v, "↑ ")
+		}
+		press(t, m, "right")
+	}
+	// The cursor is always visible; the long warning is cut to three lines.
+	m.form.fields[lfRoles].setChoice("preset:aws-read-all")
+	v := m.View()
+	wantIn(t, v, "╰", "read-only access to everything in the AWS account")
+	if len(strings.Split(v, "\n")) > 24 {
+		t.Fatalf("too tall:\n%s", v)
+	}
+}
+
+func TestWrapHintCapsLines(t *testing.T) {
+	got := wrapHint("one two three four five six seven eight nine ten eleven twelve\nWarning: a b c d e f g h i j k l m n o p", 20, 3)
+	if len(got) != 3 || !strings.HasSuffix(got[2], "…") {
+		t.Fatalf("%q", got)
+	}
+	for _, l := range got {
+		if lipgloss.Width(l) > 20 {
+			t.Fatalf("too wide: %q", l)
+		}
+	}
+	if got := wrapHint("short", 20, 3); len(got) != 1 || got[0] != "short" {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestMultiSelectKeysInFooter(t *testing.T) {
+	a := setup(t)
+	m := start(t, a)
+	press(t, m, "n")
+	m.form.setFocus(lfRoles)
+	wantIn(t, m.View(), "space", "toggle")
+	wantNotIn(t, m.View(), "(←/→ move, space toggles)")
+	m.form.setFocus(lfAgent)
+	wantNotIn(t, m.View(), "toggle")
 }

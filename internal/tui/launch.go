@@ -270,8 +270,15 @@ func (m *Model) launchForm() {
 	}
 	f.add("task", "", "optional first instruction, run once when the agent first starts", false).hidden = custom
 
-	prevModel := ""
+	// The model is remembered per provider, so what was typed for one
+	// provider is never submitted to another.
+	typed := map[string]string{}
+	prevProv := ""
 	ag.onChange = func() {
+		if prevProv != "" {
+			typed[prevProv] = strings.TrimSpace(mdl.in.Value())
+			prevProv = ""
+		}
 		a, ok := cur()
 		if !ok {
 			return
@@ -284,10 +291,12 @@ func (m *Model) launchForm() {
 			rt.choices, rt.choice = []string{runDocker, runLocal}, 0
 		}
 		if a.API() {
-			if v := strings.TrimSpace(mdl.in.Value()); v == "" || v == prevModel {
-				prevModel = app.DefaultModel(a.Provider)
-				mdl.in.SetValue(prevModel)
+			v := typed[a.Provider]
+			if v == "" {
+				v = app.DefaultModel(a.Provider)
 			}
+			mdl.in.SetValue(v)
+			prevProv = a.Provider
 		}
 	}
 	ag.onChange()

@@ -312,7 +312,7 @@ func (m *Model) View() string {
 		body, foot = m.cur().View(m)
 	}
 	if m.form != nil {
-		body, foot = revealLines(m.form.view(m.width, m.bodyHeight()+1), m.progress(m.anim.formAt, revealDur)), formHints
+		body, foot = revealLines(m.form.view(m.width, m.bodyHeight()+1), m.progress(m.anim.formAt, revealDur)), m.form.footer()
 	}
 	if m.modal != nil {
 		body = revealLines(m.modal.view(m.width, m.bodyHeight()+1), m.progress(m.anim.modalAt, revealDur))

@@ -65,7 +65,7 @@ agentctl  scratch · agents · agent · serve: built-in
 ╭────────────────────────────────────────────────────────────────────────────╮
 │ New agent                                                                  │
 │                                                                            │
-│ > agent        < OpenAI (API key) >                                        │
+│ > agent        < OpenAI API >                                        │
 │   runs in      < Docker container (recommended) >                          │
 │   permissions  [ ] preset:aws-read-all  [ ] preset:aws-view-only  [ ]      │
 │ preset:gcp-viewer  [ ] preset:github-read-contents  [ ] preset:k8s-view    │
@@ -82,7 +82,7 @@ agentctl  scratch · agents · agent · serve: built-in
 ╭────────────────────────────────────────────────────────────────────────────╮
 │ New agent                                                                  │
 │                                                                            │
-│   agent        < OpenAI (API key) >                                        │
+│   agent        < OpenAI API >                                        │
 │ > runs in      < This machine >                                            │
 │   permissions  [ ] preset:aws-read-all  [ ] preset:aws-view-only  [ ]      │
 │ preset:gcp-viewer  [ ] preset:github-read-contents  [ ] preset:k8s-view    │
@@ -99,7 +99,7 @@ agentctl  scratch · agents · agent · serve: built-in
 ╭────────────────────────────────────────────────────────────────────────────╮
 │ New agent                                                                  │
 │                                                                            │
-│   agent        < OpenAI (API key) >                                        │
+│   agent        < OpenAI API >                                        │
 │   runs in      < This machine >                                            │
 │ > permissions  [ ] preset:aws-read-all  [x] preset:aws-view-only  [ ]      │
 │ preset:gcp-viewer  [ ] preset:github-read-contents  [ ] preset:k8s-view    │
@@ -168,7 +168,7 @@ agentctl  scratch · agents · agent · serve: built-in
 ╭────────────────────────────────────────────────────────────────────────────╮
 │ New agent                                                                  │
 │                                                                            │
-│   agent        < OpenAI (API key) >                                        │
+│   agent        < OpenAI API >                                        │
 │   runs in      < This machine >                                            │
 │ > permissions  [ ] preset:aws-read-all  [ ] preset:aws-view-only  [ ]      │
 │ preset:gcp-viewer  [ ] preset:github-read-contents  [x] preset:k8s-view    │
