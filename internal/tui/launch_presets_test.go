@@ -7,58 +7,11 @@ import (
 	"testing"
 )
 
-// pickRole ticks the roles choice labelled label.
-func pickRole(t *testing.T, m *Model, label string) {
-	t.Helper()
-	fl := m.form.fields[lfRoles]
-	for i, c := range fl.choices {
-		if c == label {
-			fl.choice = i
-			m.form.setFocus(lfRoles)
-			press(t, m, " ")
-			return
-		}
-	}
-	t.Fatalf("no choice %q in %v", label, fl.choices)
-}
-
 func nameIt(t *testing.T, m *Model, name string) {
 	t.Helper()
 	m.form.setFocus(lfName)
 	m.form.fields[lfName].in.SetValue("")
 	typeText(t, m, name)
-}
-
-func TestLaunchPresetUnconfiguredModuleOffersSettings(t *testing.T) {
-	a := setup(t)
-	fakeManaged(t)
-	m := start(t, a)
-	press(t, m, "L")
-	wantIn(t, m.View(), "AWS: read everything")
-	nameIt(t, m, "pre1")
-	pickRole(t, m, "preset:aws-read-all")
-	wantIn(t, m.View(), "Warning: ReadOnlyAccess can read your data")
-	press(t, m, "ctrl+s")
-	wantIn(t, m.View(), "The aws module is not set up", "open Settings")
-	press(t, m, "s")
-	if m.screen != scrSettings || m.form != nil {
-		t.Fatalf("screen %v form %v", m.screen, m.form)
-	}
-	st, _ := a.Load()
-	if len(st.Agents) != 0 || len(st.Roles) != 0 {
-		t.Fatal("something was created")
-	}
-}
-
-func TestLaunchPresetNeedsItsParameter(t *testing.T) {
-	a := setup(t)
-	fakeManaged(t)
-	m := start(t, a)
-	press(t, m, "L")
-	nameIt(t, m, "pre2")
-	pickRole(t, m, "preset:github-read-contents")
-	press(t, m, "ctrl+s")
-	wantIn(t, m.form.view(100, 40), "needs repositories")
 }
 
 // fakeDocker is a docker CLI stand-in: images exist after `build`, bridge

@@ -61,6 +61,10 @@ func (m *Model) PreviewKey(name string) {
 		k = tea.KeyMsg{Type: tea.KeyEsc}
 	case "tab":
 		k = tea.KeyMsg{Type: tea.KeyTab}
+	case "ctrl+s":
+		k = tea.KeyMsg{Type: tea.KeyCtrlS}
+	case " ":
+		k = tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}}
 	default:
 		k = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(name)}
 	}

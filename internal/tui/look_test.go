@@ -106,17 +106,6 @@ func TestFormFooterAlwaysShowsEsc(t *testing.T) {
 	}
 }
 
-func TestPermissionsListPresetsBeforeRoles(t *testing.T) {
-	a := setup(t)
-	mustRole(t, a, "reader", "echo:read")
-	m := start(t, a)
-	press(t, m, "n")
-	ch := m.form.fields[lfRoles].choices
-	if len(ch) < 2 || !strings.HasPrefix(ch[0], presetPrefix) || strings.HasPrefix(ch[len(ch)-1], presetPrefix) {
-		t.Fatalf("choices = %v", ch)
-	}
-}
-
 func TestEmptyAgentsFooterOnlyWorkingKeys(t *testing.T) {
 	a := setup(t)
 	m := start(t, a)

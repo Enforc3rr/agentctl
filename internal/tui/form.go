@@ -34,6 +34,11 @@ type field struct {
 	// display maps a choice to the text shown for it (the value stays the
 	// choice itself); missing entries show as they are.
 	display map[string]string
+	// onToggle, if set, runs before space toggles choice i of a multi-select;
+	// returning false leaves it unticked.
+	onToggle func(i int) bool
+	// dimmed, if set, draws the choices it returns true for in the muted colour.
+	dimmed func(choice string) bool
 }
 
 func (fl *field) shownChoice(c string) string {
@@ -95,6 +100,18 @@ type form struct {
 	confirmed string
 	// submit is called with valid values (required fields filled in).
 	submit func() tea.Cmd
+	// ext, if set, replaces the fields: it draws the card body and takes the
+	// keys (the permissions step of the new-agent wizard).
+	ext formExt
+	// onClose runs after esc closed the form.
+	onClose func() tea.Cmd
+}
+
+// formExt is a custom body for a form.
+type formExt interface {
+	update(k tea.KeyMsg) (closed bool, cmd tea.Cmd)
+	view(width, height int) string
+	footer() string
 }
 
 func newForm(title string) *form { return &form{title: title} }
@@ -192,6 +209,9 @@ func (f *form) setFocus(i int) tea.Cmd {
 
 // update handles a key; it returns whether the form closes and a command.
 func (f *form) update(k tea.KeyMsg) (bool, tea.Cmd) {
+	if f.ext != nil {
+		return f.ext.update(k)
+	}
 	if k.String() == "esc" {
 		return true, nil
 	}
@@ -213,7 +233,9 @@ func (f *form) update(k tea.KeyMsg) (bool, tea.Cmd) {
 		return false, f.step(1)
 	case " ", "space":
 		if fl.multi {
-			fl.picked[fl.choice] = !fl.picked[fl.choice]
+			if fl.onToggle == nil || fl.onToggle(fl.choice) {
+				fl.picked[fl.choice] = !fl.picked[fl.choice]
+			}
 			return false, nil
 		}
 	case "left", "right":
@@ -250,6 +272,9 @@ func (f *form) trySubmit() tea.Cmd {
 }
 
 func (f *form) view(width, height int) string {
+	if f.ext != nil {
+		return f.ext.view(width, height)
+	}
 	w := max(26, min(cardMaxOuter, width-2)-6) // the card's inner width
 	lw := 0
 	vis := f.shown()
@@ -398,6 +423,8 @@ func multiView(fl *field, focused bool, width, indent int) string {
 		t := box + fl.shownChoice(c)
 		if focused && i == fl.choice {
 			toks = append(toks, tok{t, selStyle.Render(t)})
+		} else if fl.dimmed != nil && fl.dimmed(c) {
+			toks = append(toks, tok{t, faintStyle.Render(t)})
 		} else {
 			toks = append(toks, tok{t, t})
 		}
@@ -528,6 +555,9 @@ func splitCommand(s string) ([]string, error) {
 
 // footer is the key line under the form; a focused multi-select shows its own keys.
 func (f *form) footer() string {
+	if f.ext != nil {
+		return f.ext.footer()
+	}
 	if f.focus < len(f.fields) && f.fields[f.focus].multi {
 		return multiFormHints
 	}

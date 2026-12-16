@@ -22,6 +22,7 @@ import (
 	"github.com/muesli/termenv"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
+	_ "github.com/Enforc3rr/agentctl/internal/modules/all" // the modules the new-agent wizard lists
 	"github.com/Enforc3rr/agentctl/internal/tui"
 )
 
@@ -61,6 +62,8 @@ func run(out string, frames bool) error {
 	if err != nil {
 		return err
 	}
+	// Two modules set up, so the new-agent wizard has something to pick.
+	res.App.WS.Config.Modules = map[string]map[string]any{"aws": {"region": "eu-west-1"}, "github": {"owner": "acme"}}
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
@@ -92,6 +95,18 @@ func writeShots(out string, a *app.App, fresh func(size) *tui.Model) error {
 		{"team", func(m *tui.Model) { m.PreviewKey("T") }},
 		{"sync", func(m *tui.Model) { m.PreviewKey("Y") }},
 		{"new-agent", func(m *tui.Model) { m.PreviewKey("n") }},
+		{"new-agent-modules", func(m *tui.Model) {
+			m.PreviewKey("n")
+			for _, k := range []string{"tab", "tab", "tab", " ", "right", "right", " "} { // modules: AWS and GitHub
+				m.PreviewKey(k)
+			}
+		}},
+		{"new-agent-permissions", func(m *tui.Model) {
+			m.PreviewKey("n")
+			for _, k := range []string{"tab", "tab", "tab", " ", "right", "right", " ", "ctrl+s", "down", "down", " "} {
+				m.PreviewKey(k)
+			}
+		}},
 		{"delete-confirm", func(m *tui.Model) { m.PreviewDeleteConfirm("triage-bot") }},
 		{"help", func(m *tui.Model) { m.PreviewKey("?") }},
 		{"palette", func(m *tui.Model) { m.PreviewKey(":") }},

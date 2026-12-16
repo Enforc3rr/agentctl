@@ -25,13 +25,11 @@ import (
 const scrLaunch screen = "launch"
 
 const (
-	lfAgent = iota
+	lfName = iota
+	lfAgent
 	lfRuntime
-	lfRoles
-	lfRepos
-	lfNamespace
-	lfName
 	lfModel
+	lfModules
 	lfTask
 )
 
@@ -41,16 +39,13 @@ const (
 	customAg  = "Custom program…"
 )
 
-// presetPrefix marks a preset among the choices of the roles field; role names
-// cannot contain a colon, so it never clashes with a role.
-const presetPrefix = "preset:"
-
 // launchFunc is what the form calls to launch; tests swap it to see the options.
 var launchFunc = func(a *app.App, o app.LaunchOpts) (*model.Agent, error) { return a.Launch(o) }
 
 // launchRun connects the app.Launch goroutine (which asks to confirm each
 // role's plan) with the UI.
 type launchRun struct {
+	name string // the agent being launched
 	asks chan launchAsk
 	done chan launchResult
 }
@@ -115,7 +110,7 @@ func (launchScreen) ID() screen          { return scrLaunch }
 func (launchScreen) Title(*Model) string { return "launch" }
 func (launchScreen) Keys() []OpenKey     { return []OpenKey{{Key: "L"}} }
 func (launchScreen) Help() []HelpRow {
-	return []HelpRow{{"Agents", "L", "launch an agent (same form as n): pick the agent, where it runs, permissions; it starts at once"}}
+	return []HelpRow{{"Agents", "L", "launch an agent (same form as n): name, agent, where it runs, modules, instructions; then the roles for each module"}}
 }
 
 // Init opens the form on top of the agents screen.
@@ -146,13 +141,16 @@ func (launchScreen) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 		return nil, true
 	case launchDoneMsg:
 		return m.onLaunched(msg), true
+	case roleCreatedMsg:
+		return m.shimRoleCreated(msg)
 	}
 	return nil, false
 }
 
-// launchForm is the simple new-agent form (keys n and L): which agent, where
-// it runs, what permissions, then a name, a model for the API agents and an
-// optional task. Fields that do not apply to the current choice are hidden.
+// launchForm is step 1 of the new-agent wizard (keys n and L): name, which
+// agent, where it runs, a model for the API agents, which modules it may use
+// and optional instructions. Fields that do not apply are hidden. With modules
+// chosen, enter goes to step 2 (permissions); otherwise it creates the agent.
 // "Custom program…" hands over to the full form (newAgentForm).
 func (m *Model) launchForm() {
 	f := newForm("New agent")
@@ -162,8 +160,9 @@ func (m *Model) launchForm() {
 		labels = append(labels, ag.Label)
 	}
 	labels = append(labels, customAg)
+	var ag *field
 	cur := func() (app.LaunchAgent, bool) { // false: the custom entry
-		i := f.fields[lfAgent].choice
+		i := ag.choice
 		if i < len(agents) {
 			return agents[i], true
 		}
@@ -171,7 +170,9 @@ func (m *Model) launchForm() {
 	}
 	custom := func() bool { _, ok := cur(); return !ok }
 
-	ag := f.addChoice("agent", "", labels...)
+	nm := f.add("name", "", "letters, digits, - and _", true)
+	nm.hidden = custom
+	ag = f.addChoice("agent", "", labels...)
 	ag.hintFn = func(*field) string {
 		if a, ok := cur(); ok {
 			return a.Hint
@@ -195,62 +196,61 @@ func (m *Model) launchForm() {
 		return "isolated in Docker; the image is picked for you (built here if missing)"
 	}
 
-	var roles []string
+	mdl := f.add("model", "", "", false)
+	mdl.hidden = func() bool { a, ok := cur(); return !ok || !a.API() }
+	mdl.hintFn = func(*field) string {
+		a, _ := cur()
+		return "the " + a.Provider + " model to use; the default is " + app.DefaultModel(a.Provider)
+	}
+
+	mods := m.app.LaunchModules()
+	byName := map[string]app.ModuleChoice{}
+	names := make([]string, 0, len(mods))
 	display := map[string]string{}
-	for _, p := range app.Presets() { // presets first, then your own roles
-		roles = append(roles, presetPrefix+p.ID)
-		display[presetPrefix+p.ID] = p.Title
-	}
-	if m.st != nil {
-		for _, r := range m.st.Roles {
-			roles = append(roles, r.Name)
-			display[r.Name] = "role: " + r.Name + " (" + r.Module + ")"
+	for _, mc := range mods {
+		byName[mc.Name] = mc
+		names = append(names, mc.Name)
+		display[mc.Name] = mc.Label
+		if !mc.Configured {
+			display[mc.Name] = mc.Label + " (not set up)"
 		}
 	}
-	rf := f.addMulti("permissions", "", roles...)
-	rf.display = display
-	rf.hidden = custom
-	rf.hintFn = func(fl *field) string {
-		c := fl.choices[fl.choice]
-		if id, ok := strings.CutPrefix(c, presetPrefix); ok {
-			if p, ok := app.PresetByID(id); ok {
-				h := p.Hint
-				if p.Warning != "" {
-					h += "\nWarning: " + p.Warning
-				}
-				return h
-			}
+	mf := f.addMulti("modules", "", names...)
+	mf.display = display
+	mf.hidden = custom
+	mf.dimmed = func(c string) bool { return !byName[c].Configured }
+	mf.hintFn = func(fl *field) string {
+		if len(fl.choices) == 0 {
+			return "no modules available"
 		}
-		if m.st != nil {
-			if r, err := m.st.Role(c); err == nil {
-				return "the existing role " + r.Name + " (" + r.Module + "); it is bound before the agent starts, after you see its plan"
-			}
+		mc := byName[fl.choices[fl.choice]]
+		switch {
+		case !mc.Configured:
+			return mc.Label + " is not set up yet: space offers to open its settings"
+		case mc.Description != "":
+			return mc.Description + ". Space ticks it; the next step picks its roles. None ticked: no cloud access."
 		}
-		return "space picks roles to bind before it starts (each shows its plan first); none is fine"
+		return "space ticks a module; the next step picks the roles for each. None ticked: no cloud access."
 	}
-	// A preset's parameter is asked only while that preset is ticked.
-	param := func(name string) func() bool {
-		return func() bool {
-			if custom() {
-				return true
-			}
-			for _, v := range rf.pickedValues() {
-				if id, ok := strings.CutPrefix(v, presetPrefix); ok {
-					if p, ok := app.PresetByID(id); ok && p.Param == name {
-						return false
-					}
-				}
-			}
+	mf.onToggle = func(i int) bool {
+		mc := byName[mf.choices[i]]
+		if mc.Configured {
 			return true
 		}
+		m.modal = &modal{
+			title: "The " + mc.Label + " module is not set up",
+			body:  []string{"An agent can only get " + mc.Label + " roles once the module is configured.", "Settings (S) has a screen for it."},
+			opts: []option{
+				{"s", "open Settings", func() tea.Cmd { m.form = nil; return m.open(scrSettings) }},
+				{"c", "cancel", nil},
+			},
+		}
+		return false
 	}
-	repos := f.add("repositories", "api, web", "repository names, comma separated", false)
-	repos.hidden = param("repositories")
-	ns := f.add("namespace", "default", "the Kubernetes namespace (empty: default)", false)
-	ns.hidden = param("namespace")
 
-	nm := f.add("name", "", "letters, digits, - and _", true)
-	nm.hidden = custom
+	task := f.add("instructions", "e.g. Review open PRs in acme/api and list risks", "optional: what the agent should do first; run once when it first starts", false)
+	task.hidden = custom
+
 	auto := ""
 	suggest := func() {
 		a, ok := cur()
@@ -262,13 +262,6 @@ func (m *Model) launchForm() {
 			nm.in.SetValue(auto)
 		}
 	}
-	mdl := f.add("model", "", "", false)
-	mdl.hidden = func() bool { a, ok := cur(); return !ok || !a.API() }
-	mdl.hintFn = func(*field) string {
-		a, _ := cur()
-		return "the " + a.Provider + " model to use; the default is " + app.DefaultModel(a.Provider)
-	}
-	f.add("task", "", "optional first instruction, run once when the agent first starts", false).hidden = custom
 
 	// The model is remembered per provider, so what was typed for one
 	// provider is never submitted to another.
@@ -304,6 +297,8 @@ func (m *Model) launchForm() {
 	m.form = f
 }
 
+// submitLaunch is the end of step 1: check name and model, then go to the
+// permissions step, or launch at once when no module was chosen.
 func (m *Model) submitLaunch(f *form) tea.Cmd {
 	agents := app.LaunchAgents()
 	i := f.fields[lfAgent].choice
@@ -330,34 +325,24 @@ func (m *Model) submitLaunch(f *form) tea.Cmd {
 			return f.setFocus(lfModel)
 		}
 	}
-	var roles, presets []string
-	for _, v := range strings.Split(f.value(lfRoles), ",") {
-		if id, ok := strings.CutPrefix(v, presetPrefix); ok {
-			presets = append(presets, id)
-		} else if v != "" {
-			roles = append(roles, v)
-		}
+	opts := app.LaunchOpts{Name: name, Kind: pick.Kind, Runtime: rt, Spec: spec}
+	if picked := f.fields[lfModules].pickedValues(); len(picked) > 0 {
+		m.permsStep(f, opts, picked)
+		return nil
 	}
-	params := map[string]string{}
-	if !f.fields[lfRepos].isHidden() {
-		params["repositories"] = f.value(lfRepos)
-	}
-	if !f.fields[lfNamespace].isHidden() {
-		params["namespace"] = f.value(lfNamespace)
-	}
-	opts := app.LaunchOpts{Name: name, Kind: pick.Kind, Runtime: rt, Roles: roles, Presets: presets, Spec: spec, PresetParams: params}
+	return m.startLaunch(f, opts)
+}
 
-	// Presets: check them here so a missing parameter or module is fixed in
-	// the form, and an unconfigured module sends the user to Settings.
+// startLaunch checks what needs another screen first (presets: parameters and
+// a configured module; docker: the listener; the warnings), then asks for a
+// missing provider key and launches. f is the form showing the progress.
+func (m *Model) startLaunch(f *form, opts app.LaunchOpts) tea.Cmd {
 	var warnings []string
-	for _, id := range presets {
+	for _, id := range opts.Presets {
 		p, _ := app.PresetByID(id)
 		if _, err := p.Resolve(opts.PresetParams[p.Param]); err != nil {
 			f.err = err.Error()
-			if p.Param == "repositories" {
-				return f.setFocus(lfRepos)
-			}
-			return f.setFocus(lfNamespace)
+			return nil
 		}
 		if err := m.app.PresetReady(p); err != nil {
 			m.modal = &modal{
@@ -375,11 +360,12 @@ func (m *Model) submitLaunch(f *form) tea.Cmd {
 		}
 	}
 
-	if rt == "docker" && control.ListenPort(m.app.WS.LiveControl().Listen) == 0 {
+	if opts.Runtime == "docker" && control.ListenPort(m.app.WS.LiveControl().Listen) == 0 {
 		return m.offerDockerListener(f)
 	}
 	proceed := func() tea.Cmd { return m.launchKey(f, opts) }
-	if len(warnings) > 0 && f.confirmed != f.signature() {
+	sig := strings.Join(opts.Presets, ",") + "|" + strings.Join(opts.Roles, ",")
+	if len(warnings) > 0 && f.confirmed != sig {
 		body := []string{}
 		for _, w := range warnings {
 			body = append(body, errStyle.Render(w), "")
@@ -388,7 +374,7 @@ func (m *Model) submitLaunch(f *form) tea.Cmd {
 			title: "Before launching",
 			body:  body,
 			opts: []option{
-				{"y", "launch anyway", func() tea.Cmd { f.confirmed = f.signature(); return proceed() }},
+				{"y", "launch anyway", func() tea.Cmd { f.confirmed = sig; return proceed() }},
 				{"n", "go back", nil},
 			},
 			cursor: 1,
@@ -466,7 +452,7 @@ func (m *Model) launchKey(f *form, o app.LaunchOpts) tea.Cmd {
 }
 
 func (m *Model) runLaunch(f *form, o app.LaunchOpts) tea.Cmd {
-	run := &launchRun{asks: make(chan launchAsk), done: make(chan launchResult, 1)}
+	run := &launchRun{name: o.Name, asks: make(chan launchAsk), done: make(chan launchResult, 1)}
 	o.ConfirmBind = func(role string, plan []module.Change) (bool, error) {
 		if !realChanges(plan) {
 			return true, nil
@@ -485,13 +471,13 @@ func (m *Model) runLaunch(f *form, o app.LaunchOpts) tea.Cmd {
 }
 
 func (m *Model) askBind(msg launchAskMsg) {
-	md := &modal{title: fmt.Sprintf("Bind %s to %s", msg.f.value(lfName), msg.ask.role)}
+	md := &modal{title: fmt.Sprintf("Bind %s to %s", msg.run.name, msg.ask.role)}
 	md.body = append([]string{"Plan:"}, planLines(msg.ask.plan)...)
 	md.body = append(md.body, "", "Apply these changes?")
 	answer := func(ok bool) func() tea.Cmd {
 		return func() tea.Cmd {
 			msg.ask.reply <- ok
-			return waitLaunch(msg.run, msg.f, msg.f.value(lfName))
+			return waitLaunch(msg.run, msg.f, msg.run.name)
 		}
 	}
 	md.opts = []option{{"y", "apply", answer(true)}, {"n", "cancel", answer(false)}}
