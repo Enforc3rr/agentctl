@@ -1,7 +1,7 @@
 # 0032: TUI visual refresh and motion
 
 - **PR:** #32 (branch `tui-refresh`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-16)
 - **Area:** `internal/tui`, `internal/workspace` (config key), `tools/tuishots`, `docs/tui.md`
 
 ## Goal
