@@ -182,7 +182,7 @@ agentctl launch coder --kind claude-code --runtime docker --image my-claude:late
 Goal: a Codex running in a container whose AWS calls are read-only, in one form.
 
 1. Set up AWS once: `S` (Settings), the AWS module (region, and the operator credentials agentctl uses to create IAM roles). Store an OpenAI key in Settings, Providers (a container cannot use your `~/.codex` login).
-2. Press `L`. Choose kind `codex`, runtime `docker`, type a name. In **roles**, move to `preset:aws-read-all` and press `space`.
+2. Press `n` (or `L`). Choose agent `Codex (CLI)` (`←` `→`); `Docker container` is already the default and the name `codex-1` is filled in. In **permissions**, move to `preset:aws-read-all` and press `space`.
 3. Submit. The form asks, only if they are missing:
    - to enable the network listener: it proposes `control.listen = <the address containers reach the host at>:7443` (read from what `--add-host host-gateway` gives a container, else the docker bridge gateway), not bound on other interfaces. **Any container on the default docker bridge can connect to it**, not only the agent's; the agent token and TLS are the protection (on Docker Desktop that address does not exist on the host, so it proposes `:7443` and says to firewall it), and offers to restart the built-in serve;
    - to build the `agentctl/codex:local` image ("build it now", with the build output shown as it runs);

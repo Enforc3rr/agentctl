@@ -28,6 +28,44 @@ type field struct {
 	hintFn func(fl *field) string
 	// onChange runs after ←/→ changed the selected choice.
 	onChange func()
+	// hidden, if set and true, drops the field from the form entirely: it is
+	// not drawn, not tabbed to and not required.
+	hidden func() bool
+}
+
+func (fl *field) isHidden() bool { return fl.hidden != nil && fl.hidden() }
+
+// shown lists the indexes of the fields that are not hidden, in tab order.
+func (f *form) shown() []int {
+	var v []int
+	for i, fl := range f.fields {
+		if !fl.isHidden() {
+			v = append(v, i)
+		}
+	}
+	return v
+}
+
+// step moves the focus by d (1 or -1) over the shown fields, wrapping round.
+func (f *form) step(d int) tea.Cmd {
+	v := f.shown()
+	if len(v) == 0 {
+		return nil
+	}
+	pos := -1
+	for j, i := range v {
+		if i == f.focus {
+			pos = j
+		}
+	}
+	if pos < 0 { // the focused field just got hidden
+		pos = 0
+		if d < 0 {
+			pos = len(v) - 1
+		}
+		return f.setFocus(v[pos])
+	}
+	return f.setFocus(v[(pos+d+len(v))%len(v)])
 }
 
 // form is a vertical list of fields shown like a modal. While it is open it
@@ -150,16 +188,16 @@ func (f *form) update(k tea.KeyMsg) (bool, tea.Cmd) {
 	fl := f.fields[f.focus]
 	switch k.String() {
 	case "tab", "down":
-		return false, f.setFocus((f.focus + 1) % len(f.fields))
+		return false, f.step(1)
 	case "shift+tab", "up":
-		return false, f.setFocus((f.focus + len(f.fields) - 1) % len(f.fields))
+		return false, f.step(-1)
 	case "ctrl+s":
 		return false, f.trySubmit()
 	case "enter":
-		if f.focus == len(f.fields)-1 {
+		if v := f.shown(); len(v) == 0 || f.focus == v[len(v)-1] {
 			return false, f.trySubmit()
 		}
-		return false, f.setFocus(f.focus + 1)
+		return false, f.step(1)
 	case " ", "space":
 		if fl.multi {
 			fl.picked[fl.choice] = !fl.picked[fl.choice]
@@ -189,7 +227,7 @@ func (f *form) update(k tea.KeyMsg) (bool, tea.Cmd) {
 // trySubmit checks the required fields, then runs the submit callback.
 func (f *form) trySubmit() tea.Cmd {
 	for i, fl := range f.fields {
-		if fl.required && f.value(i) == "" {
+		if fl.required && !fl.isHidden() && f.value(i) == "" {
 			f.err = fl.label + " is required"
 			return f.setFocus(i)
 		}
@@ -207,8 +245,9 @@ func (f *form) view(width, height int) string {
 		w = 30
 	}
 	lw := 0
+	vis := f.shown()
 	for _, fl := range f.fields {
-		if n := lipgloss.Width(fl.label); n > lw {
+		if n := lipgloss.Width(fl.label); n > lw && !fl.isHidden() {
 			lw = n
 		}
 	}
@@ -234,16 +273,22 @@ func (f *form) view(width, height int) string {
 	if hint != "" {
 		fixed += 2
 	}
-	first, last := 0, len(f.fields)
-	if room := height - fixed; room < len(f.fields) {
+	fpos := 0
+	for j, i := range vis {
+		if i == f.focus {
+			fpos = j
+		}
+	}
+	first, last := 0, len(vis)
+	if room := height - fixed; room < len(vis) {
 		win := max(1, room-2)
-		first = max(0, min(f.focus-win/2, len(f.fields)-win))
-		last = min(len(f.fields), first+win)
+		first = max(0, min(fpos-win/2, len(vis)-win))
+		last = min(len(vis), first+win)
 	}
 	if first > 0 {
 		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↑ %d more", first)) + "\n")
 	}
-	for i := first; i < last; i++ {
+	for _, i := range vis[first:last] {
 		fl := f.fields[i]
 		label := pad(fl.label, lw)
 		if fl.required {
@@ -269,7 +314,7 @@ func (f *form) view(width, height int) string {
 			b.WriteString(dimStyle.Render("  "+label) + " " + val + "\n")
 		}
 	}
-	if rest := len(f.fields) - last; rest > 0 {
+	if rest := len(vis) - last; rest > 0 {
 		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↓ %d more", rest)) + "\n")
 	}
 	if hint != "" {

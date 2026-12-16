@@ -129,7 +129,7 @@ func (m *Model) refreshAll() tea.Cmd {
 }
 
 func init() {
-	registerAction(Action{Name: "Agent: new", Group: "Agents", Key: "n", Run: func(m *Model) tea.Cmd { m.screen = scrAgents; m.newAgentForm(); return nil }})
+	registerAction(Action{Name: "Agent: new", Group: "Agents", Key: "n", Run: func(m *Model) tea.Cmd { m.screen = scrAgents; m.launchForm(); return nil }})
 	agentAction("Agent: start", "Agents", "s", func(m *Model, name string) tea.Cmd {
 		return m.startBusy("starting "+name+"…", opCmd("Started "+name+".", func() error { _, err := m.app.StartAgent(name); return err }))
 	})

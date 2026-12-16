@@ -84,7 +84,7 @@ func (m *Model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.openDetail(a.ID)
 		}
 	case "n":
-		m.newAgentForm()
+		m.launchForm()
 	case "s":
 		if a := m.selectedAgent(); a != nil {
 			name := a.Name
@@ -238,7 +238,7 @@ func init() {
 		TypeFn: func(m *Model) bool { return m.filtering },
 		Rows: []HelpRow{
 			{"Agents", "↑/↓ j/k", "move"}, {"Agents", "enter", "open agent"}, {"Agents", "s / x", "start / stop agent"}, {"Agents", "e", "enrol a remote agent (one-time join command)"},
-			{"Agents", "n", "new agent (form: tab next, ctrl+s save, esc cancel)"},
+			{"Agents", "n", "new agent: pick Claude Code, Claude API, Codex, OpenAI or OpenRouter, where it runs and permissions (tab next, ctrl+s start, esc cancel; Custom program opens the full form)"},
 			{"Agents", "d", "delete agent (asks what to do with its cloud resources)"},
 			{"Agents", "/", "filter"}, {"Agents", "r", "refresh"}, {"Agents", "R", "roles"}, {"Agents", "c", "permission catalogue"}, {"Agents", "a", "audit log"},
 		},
