@@ -31,6 +31,16 @@ type field struct {
 	// hidden, if set and true, drops the field from the form entirely: it is
 	// not drawn, not tabbed to and not required.
 	hidden func() bool
+	// display maps a choice to the text shown for it (the value stays the
+	// choice itself); missing entries show as they are.
+	display map[string]string
+}
+
+func (fl *field) shownChoice(c string) string {
+	if d, ok := fl.display[c]; ok {
+		return d
+	}
+	return c
 }
 
 func (fl *field) isHidden() bool { return fl.hidden != nil && fl.hidden() }
@@ -279,8 +289,14 @@ func (f *form) view(width, height int) string {
 			fpos = j
 		}
 	}
+	extra := 0 // wrapped multi-select rows take more than one line
+	for _, i := range vis {
+		if fl := f.fields[i]; fl.multi {
+			extra += strings.Count(multiView(fl, i == f.focus, w-2-(lw+4), lw+4), "\n")
+		}
+	}
 	first, last := 0, len(vis)
-	if room := height - fixed; room < len(vis) {
+	if room := height - fixed - extra; room < len(vis) {
 		win := max(1, room-2)
 		first = max(0, min(fpos-win/2, len(vis)-win))
 		last = min(len(vis), first+win)
@@ -298,9 +314,9 @@ func (f *form) view(width, height int) string {
 		}
 		var val string
 		if fl.multi {
-			val = multiView(fl, i == f.focus)
+			val = multiView(fl, i == f.focus, w-2-(lw+4), lw+4)
 		} else if len(fl.choices) > 0 {
-			val = "< " + fl.choices[fl.choice] + " >"
+			val = "< " + fl.shownChoice(fl.choices[fl.choice]) + " >"
 		} else {
 			fl.in.Width = w - lw - 10
 			if fl.in.Width < 8 {
@@ -323,29 +339,52 @@ func (f *form) view(width, height int) string {
 	return modalStyle.Width(w).Render(strings.TrimRight(b.String(), "\n"))
 }
 
-// multiView draws a multi-select on one line: [x] picked, [ ] not, the
-// cursor entry in the accent colour.
-func multiView(fl *field, focused bool) string {
+// multiView draws a multi-select as [x] picked, [ ] not, the cursor entry in
+// the accent colour. Entries wrap at width, and continuation lines start at
+// column indent, under the first checkbox.
+func multiView(fl *field, focused bool, width, indent int) string {
 	if len(fl.choices) == 0 {
 		return dimStyle.Render("(none to choose from)")
 	}
-	var parts []string
+	type tok struct {
+		plain string
+		out   string
+	}
+	var toks []tok
 	for i, c := range fl.choices {
 		box := "[ ] "
 		if fl.picked[i] {
 			box = "[x] "
 		}
+		t := box + fl.shownChoice(c)
 		if focused && i == fl.choice {
-			parts = append(parts, selStyle.Render(box+c))
+			toks = append(toks, tok{t, selStyle.Render(t)})
 		} else {
-			parts = append(parts, box+c)
+			toks = append(toks, tok{t, t})
 		}
 	}
-	out := strings.Join(parts, "  ")
-	if focused {
-		out += dimStyle.Render("   (←/→ move, space toggles)")
+	if width < 20 {
+		width = 20
 	}
-	return out
+	var lines []string
+	cur, curW := "", 0
+	for _, t := range toks {
+		w := lipgloss.Width(t.plain)
+		switch {
+		case cur == "":
+			cur, curW = t.out, w
+		case curW+2+w <= width:
+			cur, curW = cur+"  "+t.out, curW+2+w
+		default:
+			lines = append(lines, cur)
+			cur, curW = t.out, w
+		}
+	}
+	lines = append(lines, cur)
+	if focused {
+		lines[len(lines)-1] += dimStyle.Render("  (←/→ move, space toggles)")
+	}
+	return strings.Join(lines, "\n"+strings.Repeat(" ", indent))
 }
 
 var formHints = hints("tab", "next", "shift+tab", "prev", "←/→", "choose", "enter", "next / save", "ctrl+s", "save", "esc", "cancel")

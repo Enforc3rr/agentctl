@@ -81,8 +81,9 @@ Deleting asks every time. If the agent has cloud resources, the dialog shows the
 │                                                                            │
 │ > agent        < OpenAI (API key) >                                        │
 │   runs in      < Docker container (recommended) >                          │
-│   permissions  [ ] preset:aws-read-all  [ ] preset:aws-view-only  [ ]      │
-│ preset:gcp-viewer  [ ] preset:github-read-contents  [ ] preset:k8s-view    │
+│   permissions  [ ] AWS: read everything  [ ] AWS: view settings only       │
+│                [ ] GCP: viewer  [ ] GitHub: read repositories  [ ]         │
+│                Kubernetes: view a namespace                                │
 │   name       * openai-1                                                    │
 │   model        gpt-5                                                       │
 │   task                                                                     │
@@ -93,7 +94,7 @@ Deleting asks every time. If the agent has cloud resources, the dialog shows the
 
 - **agent** (`←` `→`): `Claude Code (CLI)` (uses your Claude login, or a stored Anthropic key), `Claude (Anthropic API key)`, `Codex (CLI)`, `OpenAI (API key)`, `OpenRouter (API key)`, or `Custom program…`, which opens the full form described under [Forms](#forms) for your own script. A hint under the form says what the focused choice does.
 - **runs in**: `Docker container (recommended)` or `This machine`. The image is chosen for you: `agentctl/claude-code:local` or `agentctl/codex:local` (the form offers to build it when it is missing, and shows the build output), or `runtime.docker_image` for the API-key agents (only `This machine` is offered if that is empty). Docker needs the network listener: without one the form offers to enable it (the docker bridge address on port 7443 where possible, else every interface with a firewall warning) or to open the Network settings.
-- **permissions**: roles to bind (`←` `→` move, `space` toggles; none is fine). Each role shows its plan first, as with `agentctl bind`. The list ends with the presets (`preset:aws-read-all`, `aws-view-only`, `gcp-viewer`, `github-read-contents`, `k8s-view`): picking one creates its role if needed, or reuses an identical one. **repositories** appears only while `github-read-contents` is ticked and **namespace** only while `k8s-view` is. A preset whose module is not configured offers Settings; ReadOnlyAccess shows a warning that it can read data (S3 objects, Lambda environment variables, SSM parameters and more). Walkthrough: [Codex in Docker with AWS read-only](managed-agents.md#codex-in-docker-with-aws-read-only-from-the-tui).
+- **permissions**: roles to bind (`←` `→` move, `space` toggles; none is fine). Each role shows its plan first, as with `agentctl bind`. The list shows your roles as `role: NAME (module)` and ends with the presets, by plain name: `AWS: read everything`, `AWS: view settings only`, `GCP: viewer`, `GitHub: read repositories`, `Kubernetes: view a namespace` (the CLI ids are `aws-read-all`, `aws-view-only`, `gcp-viewer`, `github-read-contents`, `k8s-view`). Long lists wrap under the first checkbox, and the line under the form explains the highlighted item: picking one creates its role if needed, or reuses an identical one. **repositories** appears only while `github-read-contents` is ticked and **namespace** only while `k8s-view` is. A preset whose module is not configured offers Settings; ReadOnlyAccess shows a warning that it can read data (S3 objects, Lambda environment variables, SSM parameters and more). Walkthrough: [Codex in Docker with AWS read-only](managed-agents.md#codex-in-docker-with-aws-read-only-from-the-tui).
 - **name**: filled in as `claude-code-1`, `claude-api-1`, `codex-1`, `openai-1` or `openrouter-1` (the first free number); edit it if you like. It follows the agent you pick until you change it yourself.
 - **model**: only for the API-key agents, pre-filled (`claude-opus-5-5` for Anthropic, `gpt-5` for OpenAI, `openai/gpt-5` for OpenRouter) and editable.
 - **task**: an optional first instruction.

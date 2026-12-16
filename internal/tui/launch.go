@@ -196,25 +196,34 @@ func (m *Model) launchForm() {
 	}
 
 	var roles []string
+	display := map[string]string{}
 	if m.st != nil {
 		for _, r := range m.st.Roles {
 			roles = append(roles, r.Name)
+			display[r.Name] = "role: " + r.Name + " (" + r.Module + ")"
 		}
 	}
 	for _, p := range app.Presets() {
 		roles = append(roles, presetPrefix+p.ID)
+		display[presetPrefix+p.ID] = p.Title
 	}
 	rf := f.addMulti("permissions", "", roles...)
+	rf.display = display
 	rf.hidden = custom
 	rf.hintFn = func(fl *field) string {
 		c := fl.choices[fl.choice]
 		if id, ok := strings.CutPrefix(c, presetPrefix); ok {
 			if p, ok := app.PresetByID(id); ok {
-				h := p.Title + ": " + p.Description + " (space picks; a role is created if needed)"
+				h := p.Hint
 				if p.Warning != "" {
-					h = "WARNING " + p.Warning + " " + h
+					h += " WARNING " + p.Warning
 				}
 				return h
+			}
+		}
+		if m.st != nil {
+			if r, err := m.st.Role(c); err == nil {
+				return "the existing role " + r.Name + " (" + r.Module + "); it is bound before the agent starts, after you see its plan"
 			}
 		}
 		return "space picks roles to bind before it starts (each shows its plan first); none is fine"

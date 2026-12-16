@@ -34,7 +34,7 @@ func TestLaunchPresetUnconfiguredModuleOffersSettings(t *testing.T) {
 	fakeManaged(t)
 	m := start(t, a)
 	press(t, m, "L")
-	wantIn(t, m.View(), "preset:aws-read-all")
+	wantIn(t, m.View(), "AWS: read everything")
 	nameIt(t, m, "pre1")
 	pickRole(t, m, "preset:aws-read-all")
 	wantIn(t, m.View(), "WARNING ReadOnlyAccess can read your data")

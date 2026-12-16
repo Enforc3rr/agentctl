@@ -215,6 +215,8 @@ agentctl  scratch · agents · agent · serve: built-in
 
 ```
 
+- Coordinator review: the permissions row wrapped to column 0 and showed internal ids. Multi-select fields now wrap with a hanging indent under the first checkbox (shared `multiView`), choices have display labels (`field.display`), presets carry plain `Title` and `Hint` in `internal/app/presets.go` (`role presets` shows the name), and the hint line explains the highlighted item. The screens above predate this.
+
 ## Follow-ups
 
 - Access and workdir are not in the simple form; add an advanced toggle if people ask.

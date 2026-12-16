@@ -278,7 +278,7 @@ func TestSimpleLaunchHappyPathWithRole(t *testing.T) {
 	m.form.fields[lfRuntime].setChoice(runLocal)
 	m.form.setFocus(lfRoles)
 	press(t, m, " ")
-	wantIn(t, m.View(), "[x] reader")
+	wantIn(t, m.View(), "[x] role: reader (echo)")
 	press(t, m, "ctrl+s")
 	wantIn(t, m.View(), "Bind claude-code-1 to reader", "Plan:")
 	press(t, m, "y")
@@ -333,4 +333,53 @@ func TestSimpleLaunchModelRequired(t *testing.T) {
 	m.form.fields[lfModel].in.SetValue("")
 	press(t, m, "ctrl+s")
 	wantIn(t, m.form.view(100, 30), "model is required for openai")
+}
+
+func TestSimpleLaunchPermissionLabelsWrapAndHint(t *testing.T) {
+	a := setup(t)
+	mustRole(t, a, "reader", "echo:read")
+	m := start(t, a)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	press(t, m, "n")
+	m.form.setFocus(lfRoles)
+	v := m.View()
+	wantIn(t, v, "[ ] role: reader (echo)", "[ ] AWS: read everything", "[ ] AWS: view settings only",
+		"[ ] GCP: viewer", "[ ] GitHub: read repositories", "[ ] Kubernetes: view a namespace")
+	wantNotIn(t, v, "preset:")
+	// The hint explains the highlighted item in plain words.
+	m.form.fields[lfRoles].setChoice("preset:aws-read-all")
+	wantIn(t, m.View(), "read-only access to everything in the AWS account")
+	// Wrapped lines start under the first checkbox, never at the border.
+	col := -1
+	lines := strings.Split(v, "\n")
+	for i, l := range lines {
+		if strings.Contains(l, "permissions") {
+			col = strings.Index(l, "[")
+			if col < 0 {
+				t.Fatal("no checkbox on the permissions line")
+			}
+			for _, next := range lines[i+1:] {
+				if !strings.Contains(next, "[ ]") {
+					break
+				}
+				if got := strings.Index(next, "["); got != col {
+					t.Fatalf("continuation at column %d, want %d:\n%s", got, col, v)
+				}
+			}
+			break
+		}
+	}
+	if col < 0 {
+		t.Fatalf("no permissions row:\n%s", v)
+	}
+	// The value passed on is the id, not the label.
+	press(t, m, " ")
+	if got := m.form.value(lfRoles); got != "preset:aws-read-all" {
+		t.Fatalf("value %q", got)
+	}
+	for _, l := range lines {
+		if w := lipgloss.Width(l); w > 80 {
+			t.Fatalf("line of %d columns: %q", w, l)
+		}
+	}
 }
