@@ -141,8 +141,6 @@ func (launchScreen) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 		return nil, true
 	case launchDoneMsg:
 		return m.onLaunched(msg), true
-	case roleCreatedMsg:
-		return m.shimRoleCreated(msg)
 	}
 	return nil, false
 }

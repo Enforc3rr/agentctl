@@ -442,6 +442,13 @@ Imports: `internal/model`
   - method `(*External).Effective`
   - method `(*External).Name` - Name is the plugin's module name (from its file name; runs nothing).
   - method `(*External).Path` - Path is the plugin executable's path.
+- `fieldoptions.go`
+  - type `FieldOption` - FieldOption is one choice a module offers for a role spec field: Value is what goes into the spec…
+  - type `ConfigEntry` - ConfigEntry is an element to append to the list modules.<module>.<Key>.
+  - type `FieldResolver` - FieldResolver is an optional interface of a FieldOptioner: it tries again to fill in an Unresolved…
+  - type `FieldOptioner` - FieldOptioner is an optional interface: a module that implements it can suggest values for some of…
+  - func `AsFieldOptioner` - AsFieldOptioner returns m's FieldOptioner, or false.
+  - type `ConfigEntryChecker` - ConfigEntryChecker is an optional interface: it validates an entry before a front end appends it to…
 - `guard.go`
   - func `CheckEndpoint` - CheckEndpoint rejects a config URL that would send credentials over plain http to a non-loopback ho…
   - func `CheckEnvName` - CheckEnvName requires an env var name read from shared config to start with AGENTCTL_ or be in the…
@@ -758,6 +765,12 @@ Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/m
   - method `(*App).RevokeAgent` - RevokeAgent removes an agent's control token, old tokens and join token, whatever its runtime, and…
   - method `(*App).JoinCheck` - JoinCheck is the check inside the join transaction: the agent must still exist and be remote.
   - method `(*App).RecordJoin` - RecordJoin writes the agent.join audit entry: where the join came from and whether it replaced an e…
+- `fieldoptions.go`
+  - type `FieldOption` - FieldOption is one suggested value for a role spec field (see module.FieldOptioner).
+  - method `(*App).FieldOptionFields` - FieldOptionFields lists the role spec fields of a module that have suggestions (none for modules th…
+  - method `(*App).FieldOptions` - FieldOptions lists suggested values for one role spec field of a module, for a front end to offer a…
+  - method `(*App).ResolveFieldOption` - ResolveFieldOption tries again to fill in a choice that FieldOptions marked Unresolved (for AWS, a…
+  - method `(*App).AddConfigEntry` - AddConfigEntry appends e to the list modules.<module>.<e.Key> in agentctl.yaml (the same write as `…
 - `images.go`
   - var `ErrImageNotBuilt` - ErrImageNotBuilt is wrapped by the errors for a default agent image that is missing or was not buil…
   - const `LabelBuiltBy` - Labels on images `agentctl image build` makes.
@@ -940,6 +953,11 @@ Imports: `internal/module`
 - `edit.go`
   - method `(*Module).AddPermissions` - AddPermissions appends actions and managed policy ARNs to the spec (module.PermissionEditor).
   - method `(*Module).RemovePermissions` - RemovePermissions drops actions and managed policy ARNs from the spec (module.PermissionEditor).
+- `options.go`
+  - method `(*Module).OptionFields` - OptionFields lists the spec fields that have suggestions (module.FieldOptioner).
+  - method `(*Module).FieldOptions` - FieldOptions suggests values for the account field from two sources: the accounts in modules.aws.ac…
+  - method `(*Module).ResolveOption` - ResolveOption asks STS for the account of an Unresolved profile choice.
+  - method `(*Module).CheckConfigEntry` - CheckConfigEntry validates a new modules.aws.accounts entry before it is written (module.ConfigEntr…
 - `policy.go`
   - const `InlinePolicyName` - InlinePolicyName is the inline policy agentctl manages on each agent role.
   - func `RoleName` - RoleName builds the IAM role name for an agent+role (max 64 chars).
@@ -971,6 +989,9 @@ Imports: `internal/module`
   - method `(*GCP).Catalog`
   - method `(*GCP).RolePermissions` - RolePermissions lists the predefined roles in a spec.
   - method `(*GCP).Check` - Check reads the configured project's IAM policy (module.Checker).
+- `options.go`
+  - method `(*GCP).OptionFields` - OptionFields lists the spec fields that have suggestions (module.FieldOptioner).
+  - method `(*GCP).FieldOptions` - FieldOptions suggests the configured default project.
 
 ### `github.com/Enforc3rr/agentctl/internal/modules/github`
 
@@ -1074,6 +1095,8 @@ Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`
   - method `(ScreenFuncs).Typing`
   - method `(ScreenFuncs).Msg`
   - method `(ScreenFuncs).Other`
+- `rolebuilder_view.go`
+  - method `(*Model).PreviewNewRole` - PreviewNewRole opens the guided role form for tools/tuishots.
 - `serve.go`
   - func `Run` - Run starts the TUI on the terminal.
   - func `RunSetup` - RunSetup starts the TUI in first-run mode: there is no workspace to open (or no identity for it), s…
@@ -1126,7 +1149,8 @@ Package fakes holds in-memory fakes of the GCP, GitHub and Kubernetes APIs that 
   - method `(*Kube).ServeHTTP`
   - method `(*Kube).Put` - Put stores an object directly (tests seed pre-existing resources).
 - `sts.go`
-  - type `STS` - STS fakes the two AWS STS calls agentctl makes for credentials: AssumeRole and GetCallerIdentity.
+  - type `STS` - STS fakes the AWS STS calls agentctl makes for credentials (AssumeRole and GetCallerIdentity, the l…
+  - type `OrgAccount`
   - func `NewSTS` - NewSTS returns a fake for account 123456789012 that accepts adminKey as the operator's access key.
   - method `(*STS).AddRole` - AddRole makes arn assumable.
   - method `(*STS).RemoveRole` - RemoveRole makes arn unassumable (the role was deleted).

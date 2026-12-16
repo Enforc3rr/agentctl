@@ -308,7 +308,7 @@ func TestWizardInstructionsTooLongInline(t *testing.T) {
 	}
 }
 
-func TestWizardCancelledRoleFormDropsHook(t *testing.T) {
+func TestWizardCancelledRoleFormComesBack(t *testing.T) {
 	a := setup(t)
 	withModules(t, "aws", "gcp", "github", "kubernetes")
 	configure(a, "echo")
@@ -318,9 +318,6 @@ func TestWizardCancelledRoleFormDropsHook(t *testing.T) {
 	press(t, m, "ctrl+s")
 	toggleOpt(t, m, "New role…")
 	press(t, m, "esc")
-	if len(newRoleHooks) != 0 {
-		t.Fatalf("hooks leaked: %d", len(newRoleHooks))
-	}
 	perms(t, m)
 }
 

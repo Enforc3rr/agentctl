@@ -94,6 +94,9 @@ func writeShots(out string, a *app.App, fresh func(size) *tui.Model) error {
 		{"secrets", func(m *tui.Model) { m.PreviewKey("K") }},
 		{"team", func(m *tui.Model) { m.PreviewKey("T") }},
 		{"sync", func(m *tui.Model) { m.PreviewKey("Y") }},
+		{"role-new-noai", func(m *tui.Model) { m.PreviewNewRole("aws", false, "") }},
+		{"role-new-chat", func(m *tui.Model) { m.PreviewNewRole("aws", true, "chat") }},
+		{"role-new-picker", func(m *tui.Model) { m.PreviewNewRole("aws", false, "picker") }},
 		{"new-agent", func(m *tui.Model) { m.PreviewKey("n") }},
 		{"new-agent-modules", func(m *tui.Model) {
 			m.PreviewKey("n")
