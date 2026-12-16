@@ -59,6 +59,12 @@ func (a *App) ConfigSet(key, raw string) (perMachine bool, err error) {
 				return fmt.Errorf("tui.serve must be auto, off or background")
 			}
 			cfg.TUI.Serve = s
+		case parts[0] == "tui" && len(parts) == 2 && parts[1] == "animations":
+			s := fmt.Sprint(v)
+			if s != "on" && s != "off" {
+				return fmt.Errorf("tui.animations must be on or off")
+			}
+			cfg.TUI.Animations = s
 		case parts[0] == "name" && len(parts) == 1:
 			cfg.Name = fmt.Sprint(v)
 		case parts[0] == "modules" && len(parts) >= 3:
@@ -71,7 +77,7 @@ func (a *App) ConfigSet(key, raw string) (perMachine bool, err error) {
 				return fmt.Errorf("%s: %w", key, err)
 			}
 		default:
-			return fmt.Errorf("unknown key %q (try runtime.default, runtime.docker_image, runtime.agentctl_binary, runtime.read_only_root, runtime.container_user, clock_in.interval, clock_in.token_grace, control.listen, control.tls_hosts, tui.serve, name, modules.<module>.<key>)", key)
+			return fmt.Errorf("unknown key %q (try runtime.default, runtime.docker_image, runtime.agentctl_binary, runtime.read_only_root, runtime.container_user, clock_in.interval, clock_in.token_grace, control.listen, control.tls_hosts, tui.serve, tui.animations, name, modules.<module>.<key>)", key)
 		}
 		return nil
 	})

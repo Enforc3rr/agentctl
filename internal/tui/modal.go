@@ -29,6 +29,8 @@ type modal struct {
 	// cancel, if set, runs when the modal is closed with esc (so a background
 	// job waiting for the answer is not left hanging).
 	cancel func() tea.Cmd
+	// danger marks a destructive confirmation: its title is shown in red.
+	danger bool
 }
 
 // update handles a key; it returns whether the modal closes and the command to run.
@@ -88,38 +90,50 @@ func (md *modal) pick(i int) tea.Cmd {
 	return md.opts[i].run()
 }
 
-// view renders the modal; height is the room available, used to window a list.
+// footer is the hint line shown while the modal is open.
+func (md *modal) footer() string {
+	if md.list {
+		return hints("↑/↓", "choose", "enter", "select", "esc", "cancel")
+	}
+	return hints("←/→", "choose", "enter", "select", "esc", "cancel")
+}
+
+// view renders the modal as a card; height is the room available, used to
+// window a list.
 func (md *modal) view(width, height int) string {
-	var b strings.Builder
-	b.WriteString(titleStyle.Render(md.title) + "\n\n")
+	var body strings.Builder
 	for _, l := range md.body {
-		b.WriteString(l + "\n")
+		body.WriteString(l + "\n")
 	}
 	if len(md.body) > 0 {
-		b.WriteString("\n")
+		body.WriteString("\n")
 	}
-	w := min(max(width-4, 30), 90)
+	w := max(26, min(cardMaxOuter, width-2)-6)
 	var opts []string
 	for i, o := range md.opts {
-		s := "[" + o.key + "] " + o.label
-		if o.key == "" {
-			s = "    " + o.label
-		}
-		prefix := "  "
-		if i == md.cursor {
-			prefix = "> "
-		}
-		s = prefix + s
+		sel := i == md.cursor
 		if md.list {
 			// One line per option, so the scroll window counts lines right.
-			s = trunc(s, w-2) // padding is inside the width
+			opts = append(opts, renderBar(w, sel, 1, func(base lipgloss.Style) string {
+				if o.key == "" {
+					return base.Render(trunc(o.label, w-2))
+				}
+				return keycap(o.key) + base.Render(" "+trunc(o.label, w-6))
+			}))
+			continue
 		}
-		if i == md.cursor {
-			s = selStyle.Render(s)
-		} else {
-			s = dimStyle.Render(s)
+		cap := keycap(o.key)
+		label := footerStyle.Render(o.label)
+		edge := " "
+		if sel {
+			cap = lipgloss.NewStyle().Foreground(accent).Background(surface).Bold(true).Padding(0, 1).Render(o.key)
+			label = titleStyle.Render(o.label)
+			edge = lipgloss.NewStyle().Foreground(accent).Render("▌")
 		}
-		opts = append(opts, s)
+		if o.key == "" {
+			cap = ""
+		}
+		opts = append(opts, edge+cap+" "+label)
 	}
 	if md.list {
 		// Chrome: border (2), title and blank (2), body and its blank.
@@ -150,11 +164,11 @@ func (md *modal) view(width, height int) string {
 			}
 			opts = lines
 		}
-		b.WriteString(strings.Join(opts, "\n"))
+		body.WriteString(strings.Join(opts, "\n"))
 	} else {
-		b.WriteString(strings.Join(opts, "   "))
+		body.WriteString(strings.Join(opts, "   "))
 	}
-	return modalStyle.Width(w).Render(b.String())
+	return renderCard(width, md.title, md.danger, nil, body.String())
 }
 
 // planLines renders a plan the way the CLI does.

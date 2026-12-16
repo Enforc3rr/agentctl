@@ -10,37 +10,79 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
 
+// Design tokens. Every colour in this package comes from this table (a test
+// greps for stray hex literals). Chrome is neutral; colour lives only where it
+// means something. The terminal background is never painted: backgrounds are
+// used for the selection bar, pills, keycaps and input fields only.
 var (
-	accent    = lipgloss.AdaptiveColor{Light: "#1F5FBF", Dark: "#6EA8FE"}
-	dimColor  = lipgloss.AdaptiveColor{Light: "#6B7280", Dark: "#8B949E"}
-	okColor   = lipgloss.AdaptiveColor{Light: "#15803D", Dark: "#4ADE80"}
-	badColor  = lipgloss.AdaptiveColor{Light: "#B91C1C", Dark: "#F87171"}
-	warnColor = lipgloss.AdaptiveColor{Light: "#A16207", Dark: "#FACC15"}
+	ink     = lipgloss.AdaptiveColor{Light: "#111316", Dark: "#E6E8EB"} // main text
+	muted   = lipgloss.AdaptiveColor{Light: "#5F6168", Dark: "#8E9099"} // secondary text, labels
+	faint   = lipgloss.AdaptiveColor{Light: "#9A9CA3", Dark: "#5B5E66"} // column headers, separators, hints
+	lineCol = lipgloss.AdaptiveColor{Light: "#E2E4E8", Dark: "#262A31"} // hairlines, card borders
+	surface = lipgloss.AdaptiveColor{Light: "#EEF0F3", Dark: "#171A20"} // keycaps, pills, input fields
+	selBg   = lipgloss.AdaptiveColor{Light: "#E3EDFB", Dark: "#172436"} // selected row bar
+	accent  = lipgloss.AdaptiveColor{Light: "#0A64D8", Dark: "#3291FF"} // focus, active text, spinner
+	okColor = lipgloss.AdaptiveColor{Light: "#1A7F37", Dark: "#3FB950"} // running, success
+	warnCol = lipgloss.AdaptiveColor{Light: "#9A6700", Dark: "#D29922"} // warnings
+	badCol  = lipgloss.AdaptiveColor{Light: "#CF222E", Dark: "#F85149"} // errors, exited
 
-	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(accent)
-	dimStyle    = lipgloss.NewStyle().Foreground(dimColor)
-	headStyle   = lipgloss.NewStyle().Foreground(dimColor).Bold(true)
+	// canvas is the assumed terminal background. It is only used as the target
+	// of fades (never painted).
+	canvas = lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#0D1117"}
+
+	dimColor  = muted
+	badColor  = badCol
+	warnColor = warnCol
+
+	inkStyle    = lipgloss.NewStyle().Foreground(ink)
+	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(ink)
+	dimStyle    = lipgloss.NewStyle().Foreground(muted)
+	faintStyle  = lipgloss.NewStyle().Foreground(faint)
+	headStyle   = faintStyle
 	selStyle    = lipgloss.NewStyle().Foreground(accent).Bold(true)
-	errStyle    = lipgloss.NewStyle().Foreground(badColor)
+	errStyle    = lipgloss.NewStyle().Foreground(badCol)
 	okStyle     = lipgloss.NewStyle().Foreground(okColor)
-	warnStyle   = lipgloss.NewStyle().Foreground(warnColor)
-	tabStyle    = lipgloss.NewStyle().Padding(0, 1).Foreground(dimColor)
-	tabActive   = lipgloss.NewStyle().Padding(0, 1).Foreground(accent).Bold(true).Underline(true)
-	modalStyle  = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(0, 1)
+	warnStyle   = lipgloss.NewStyle().Foreground(warnCol)
 	keyStyle    = lipgloss.NewStyle().Foreground(accent)
-	footerStyle = lipgloss.NewStyle().Foreground(dimColor)
+	footerStyle = lipgloss.NewStyle().Foreground(muted)
+	capStyle    = lipgloss.NewStyle().Foreground(ink).Background(surface).Padding(0, 1)
+	pillStyle   = lipgloss.NewStyle().Foreground(ink).Background(surface).Bold(true).Padding(0, 1)
+	barStyle    = lipgloss.NewStyle().Foreground(ink).Background(selBg)
+	cardStyle   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lineCol).Padding(0, 2)
+	modalStyle  = cardStyle
 )
 
-func statusStyle(s string) lipgloss.Style {
+// Status glyphs: a glyph and a word, never colour alone.
+func statusGlyph(s string) string {
 	switch s {
 	case model.StatusRunning:
-		return okStyle
+		return "●"
 	case model.StatusExited, model.StatusUnknown:
-		return errStyle
+		return "✕"
+	case "starting":
+		return "◐"
 	default:
-		return dimStyle
+		return "○"
 	}
 }
+
+func statusColor(s string) lipgloss.AdaptiveColor {
+	switch s {
+	case model.StatusRunning:
+		return okColor
+	case model.StatusExited, model.StatusUnknown:
+		return badCol
+	case "starting":
+		return warnCol
+	default:
+		return faint
+	}
+}
+
+func statusStyle(s string) lipgloss.Style { return lipgloss.NewStyle().Foreground(statusColor(s)) }
+
+// statusText is "● running": the glyph and the word.
+func statusText(s string) string { return statusGlyph(s) + " " + s }
 
 func trunc(s string, w int) string {
 	if w <= 0 {
@@ -66,8 +108,10 @@ func colWidths(header []string, rows [][]string, max []int, total int) []int {
 	}
 	for _, r := range rows {
 		for i, c := range r {
-			if n := lipgloss.Width(c); n > w[i] {
-				w[i] = n
+			if i < len(w) {
+				if n := lipgloss.Width(c); n > w[i] {
+					w[i] = n
+				}
 			}
 		}
 	}
@@ -77,7 +121,7 @@ func colWidths(header []string, rows [][]string, max []int, total int) []int {
 		}
 	}
 	// Shrink from the rightmost column leftwards (down to 4 cells each), the
-	// first column (the name) last, until the row fits (2-cell gaps + cursor).
+	// first column (the name) last, until the row fits (2-cell gaps + edge).
 	sum := func() int {
 		n := 2
 		for _, x := range w {
@@ -98,15 +142,6 @@ func colWidths(header []string, rows [][]string, max []int, total int) []int {
 		}
 	}
 	return w
-}
-
-// hints renders "key action" pairs for the footer.
-func hints(pairs ...string) string {
-	var parts []string
-	for i := 0; i+1 < len(pairs); i += 2 {
-		parts = append(parts, keyStyle.Render(pairs[i])+" "+footerStyle.Render(pairs[i+1]))
-	}
-	return strings.Join(parts, footerStyle.Render("  ·  "))
 }
 
 func plural(n int, one, many string) string {
