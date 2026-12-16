@@ -40,12 +40,12 @@ binds it with the usual plan and confirmation.`,
 				if p.Param != "" {
 					need = p.Param
 				}
-				rows = append(rows, []string{p.ID, p.Module, need, p.Description})
+				rows = append(rows, []string{p.ID, p.Module, need, p.Description, p.Title})
 			}
 			if g.json {
 				return printJSON(cmd.OutOrStdout(), js)
 			}
-			table(cmd.OutOrStdout(), "PRESET\tMODULE\tNEEDS\tGRANTS", rows)
+			table(cmd.OutOrStdout(), "PRESET\tMODULE\tNEEDS\tGRANTS\tNAME", rows)
 			w := cmd.OutOrStdout()
 			fmt.Fprintln(w, "\nUse: agentctl launch NAME --kind codex --runtime docker --preset aws-read-all")
 			fmt.Fprintln(w, "Parameters: --preset-param repositories=api,web   --preset-param namespace=default")

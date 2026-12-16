@@ -45,7 +45,7 @@ The first screen lists every agent with its kind, status, activity, runtime, mod
 | `↑` `↓` or `j` `k` | move |
 | `g` / `G` or `home` / `end` | first / last agent |
 | `enter` | open the agent |
-| `n` | new agent (opens a form) |
+| `n` | new agent (the simple [launch](#launch) form: agent, where it runs, permissions) |
 | `s` / `x` | start / stop the agent |
 | `d` | delete the agent |
 | `/` | filter by name (`esc` clears) |
@@ -54,7 +54,7 @@ The first screen lists every agent with its kind, status, activity, runtime, mod
 | `c` | permission catalogue (`enter` there adds the highlighted permission to a role) |
 | `a` | audit log |
 | `S` | [settings](#settings) |
-| `L` | [launch](#launch) a managed agent |
+| `L` | [launch](#launch) a managed agent (same form as `n`) |
 | `A` | AI setup assistant (see [assistant](assistant.md)) |
 | `q` | quit |
 
@@ -73,14 +73,35 @@ Deleting asks every time. If the agent has cloud resources, the dialog shows the
 
 ## Launch
 
-`L` on the agents screen (or the "launch an agent" step of the first-run checklist) opens one form:
+`n` or `L` on the agents screen (also the palette entries "Agent: new" and launch, and the "launch an agent" step of the first-run checklist) opens one short form. You choose which agent, where it runs and what it may do; the name is filled in for you.
 
-- **kind**: `claude-code`, `codex` or `byok`. For `byok` also a **provider** and a **model** (required for `openai` and `openrouter`; `anthropic` defaults to `claude-opus-5-5`).
-- **name**, **access**: `read` (look, don't change), `edit` (may change files in its folder, the default) or `full` (no tool restrictions; the form warns and asks again before launching).
-- **runtime**: `local` or `docker`, and an **image** for docker (empty: `agentctl/codex:local` or `agentctl/claude-code:local`). Docker needs the network listener: without one the form offers to enable it (the docker bridge address on port 7443 where possible, else every interface with a firewall warning) or to open the Network settings. If the default image is not built yet, the form offers to build it now and shows the build output.
-- **workdir** (`~` is expanded and the folder must exist), an optional first **task**, and **roles** to bind (`←` `→` move, `space` toggles). Each role shows its plan first, as with `agentctl bind`. The list ends with the permission **presets** (`preset:aws-read-all`, `aws-view-only`, `gcp-viewer`, `github-read-contents`, `k8s-view`): picking one creates its role if needed, or reuses an identical one. The **repositories** and **namespace** fields feed the github and k8s presets. A preset whose module is not configured offers Settings; ReadOnlyAccess shows a warning that it can read data (S3 objects, Lambda environment variables, SSM parameters and more); aws-view-only reads far less but is not metadata only. Walkthrough: [Codex in Docker with AWS read-only](managed-agents.md#codex-in-docker-with-aws-read-only-from-the-tui).
+```
+╭────────────────────────────────────────────────────────────────────────────╮
+│ New agent                                                                  │
+│                                                                            │
+│ > agent        < OpenAI API >                                        │
+│   runs in      < Docker container (recommended) >                          │
+│   permissions  [ ] AWS: read everything  [ ] AWS: view settings only       │
+│                [ ] GCP: viewer  [ ] GitHub: read repositories  [ ]         │
+│                Kubernetes: view a namespace                                │
+│   name       * openai-1                                                    │
+│   model        gpt-5                                                       │
+│   task                                                                     │
+│                                                                            │
+│ agentctl talks to OpenAI directly with your OpenAI key                     │
+╰────────────────────────────────────────────────────────────────────────────╯
+```
 
-If the agent needs a provider key (byok, or any agent in Docker) and none is stored, a masked field asks for it first and then the launch goes on. Submitting runs the same function as `agentctl launch` (`app.Launch`), then opens the new agent. If a step after creation fails (for example a declined plan), the agent is kept and the form names the command to finish with.
+- **agent** (`←` `→`): `Claude Code (CLI)` (uses your Claude login, or a stored Anthropic key), `Claude API (Anthropic key)`, `Codex (CLI)`, `OpenAI API`, `OpenRouter API`, or `Custom program…`, which opens the full form described under [Forms](#forms) for your own script. A hint under the form says what the focused choice does.
+- **runs in**: `Docker container (recommended)` or `This machine`. The image is chosen for you: `agentctl/claude-code:local` or `agentctl/codex:local` (the form offers to build it when it is missing, and shows the build output), or `runtime.docker_image` for the API-key agents (only `This machine` is offered if that is empty). Docker needs the network listener: without one the form offers to enable it (the docker bridge address on port 7443 where possible, else every interface with a firewall warning) or to open the Network settings.
+- **permissions**: roles to bind (`←` `→` move, `space` toggles; none is fine). Each role shows its plan first, as with `agentctl bind`. The list shows your roles as `role: NAME (module)` and ends with the presets, by plain name: `AWS: read everything`, `AWS: view settings only`, `GCP: viewer`, `GitHub: read repositories`, `Kubernetes: view a namespace` (the CLI ids are `aws-read-all`, `aws-view-only`, `gcp-viewer`, `github-read-contents`, `k8s-view`). The field is at most three rows tall: longer lists wrap under the first checkbox and scroll, with `↑ N more` and `↓ N more` markers (the footer shows `←/→ move` and `space toggle` while it is focused). The lines under the form explain the highlighted item, cut to three lines (the full warning shows in the plan before binding): picking one creates its role if needed, or reuses an identical one. **repositories** appears only while `github-read-contents` is ticked and **namespace** only while `k8s-view` is. A preset whose module is not configured offers Settings; ReadOnlyAccess shows a warning that it can read data (S3 objects, Lambda environment variables, SSM parameters and more). Walkthrough: [Codex in Docker with AWS read-only](managed-agents.md#codex-in-docker-with-aws-read-only-from-the-tui).
+- **name**: filled in as `claude-code-1`, `claude-api-1`, `codex-1`, `openai-1` or `openrouter-1` (the first free number); edit it if you like. It follows the agent you pick until you change it yourself.
+- **model**: only for the API-key agents, pre-filled (`claude-opus-5-5` for Anthropic, `gpt-5` for OpenAI, `openai/gpt-5` for OpenRouter) and editable. It is remembered per provider: switching providers never carries a model typed for another one.
+- **task**: an optional first instruction.
+
+Fields that do not apply to the current choice are not shown. The form fits 80x24 and scrolls with the focused field on smaller screens. The agent's tool access is `edit` and its folder is a private one; for `read` or `full` access or your own folder use `agentctl launch --access ... --workdir ...` or the Custom program form.
+
+If the agent needs a provider key (the API-key agents, or any agent in Docker) and none is stored, a masked field asks for it first and then the launch goes on. Submitting runs the same function as `agentctl launch` (`app.Launch`), then opens the new agent. If a step after creation fails (for example a declined plan), the agent is kept and the form names the command to finish with.
 
 ## Agent detail
 
@@ -118,7 +139,7 @@ All roles with their module and the agents bound to them. `enter` shows the agen
 
 Fields marked `*` are required. If saving fails, the error shows in red under the fields and the form stays open with everything you typed, so you can fix it and save again.
 
-New agent: name, runtime (`default` uses the runtime from `agentctl.yaml`, or `local`, `docker`, `none`), command, image (docker only), workdir, kind (default `custom`) and description. The command is split on spaces; single and double quotes keep words together. For anything fancier, such as environment variables or labels, use `agentctl agent create`. After saving, the new agent is selected; press `enter`, then `b` to bind a role.
+Custom program (the last choice of the new-agent form; it shows today's full form): name, runtime (`default` uses the runtime from `agentctl.yaml`, or `local`, `docker`, `none`), command, image (docker only), workdir, kind (default `custom`) and description. The command is split on spaces; single and double quotes keep words together. For anything fancier, such as environment variables or labels, use `agentctl agent create`. After saving, the new agent is selected; press `enter`, then `b` to bind a role.
 
 New role: spec values are read as YAML, like `--set` on the command line, so `[s3:GetObject, s3:ListBucket]` is a list and `60` a number. Empty fields are left out. Before saving, the permissions in the spec are checked against the module's catalogue (for up to 20 seconds). If some are unknown, the form lists them with suggestions, such as `unknown permission "s3:GetObjct" (did you mean s3:GetObject?)`. Fix them, or press `ctrl+s` again without changing anything to save anyway. If the catalogue can't be loaded, the role is saved and the message shows a warning. Bind the role from an agent's detail screen with `b`.
 

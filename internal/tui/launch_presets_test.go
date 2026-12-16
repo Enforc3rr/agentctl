@@ -25,6 +25,7 @@ func pickRole(t *testing.T, m *Model, label string) {
 func nameIt(t *testing.T, m *Model, name string) {
 	t.Helper()
 	m.form.setFocus(lfName)
+	m.form.fields[lfName].in.SetValue("")
 	typeText(t, m, name)
 }
 
@@ -33,10 +34,10 @@ func TestLaunchPresetUnconfiguredModuleOffersSettings(t *testing.T) {
 	fakeManaged(t)
 	m := start(t, a)
 	press(t, m, "L")
-	wantIn(t, m.View(), "preset:aws-read-all")
+	wantIn(t, m.View(), "AWS: read everything")
 	nameIt(t, m, "pre1")
 	pickRole(t, m, "preset:aws-read-all")
-	wantIn(t, m.View(), "WARNING ReadOnlyAccess can read your data")
+	wantIn(t, m.View(), "Warning: ReadOnlyAccess can read your data")
 	press(t, m, "ctrl+s")
 	wantIn(t, m.View(), "The aws module is not set up", "open Settings")
 	press(t, m, "s")
@@ -90,8 +91,8 @@ func TestLaunchDockerOffersListenerThenImageBuild(t *testing.T) {
 	m := start(t, a)
 	press(t, m, "L")
 	nameIt(t, m, "dk1")
-	m.form.fields[lfKind].setChoice("codex")
-	m.form.fields[lfRuntime].setChoice("docker")
+	m.form.fields[lfAgent].setChoice("Codex (CLI)")
+	m.form.fields[lfRuntime].setChoice(runDocker)
 	press(t, m, "ctrl+s")
 	wantIn(t, m.View(), "Docker agents need the network listener", "control.listen = ", "enable")
 	press(t, m, "e")
@@ -129,8 +130,8 @@ func TestLaunchImageBuildFailureShowsError(t *testing.T) {
 	m := start(t, a)
 	press(t, m, "L")
 	nameIt(t, m, "dk2")
-	m.form.fields[lfKind].setChoice("codex")
-	m.form.fields[lfRuntime].setChoice("docker")
+	m.form.fields[lfAgent].setChoice("Codex (CLI)")
+	m.form.fields[lfRuntime].setChoice(runDocker)
 	press(t, m, "ctrl+s", "b")
 	if m.form == nil || !strings.Contains(m.form.err, "boom: no network") {
 		t.Fatalf("form %+v flash %q", m.form, m.flash)

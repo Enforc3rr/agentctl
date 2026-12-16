@@ -472,7 +472,7 @@ func TestNewAgentForm(t *testing.T) {
 	a := setup(t)
 	mustAgent(t, a, "aaa", "none")
 	m := start(t, a)
-	press(t, m, "n")
+	openCustom(t, m)
 	wantIn(t, m.View(), "New agent", "name", "runtime", "command", "image", "workdir", "kind", "description", "< default >", "ctrl+s")
 	typeText(t, m, "bot")
 	press(t, m, "tab", "right", "tab")
@@ -496,7 +496,7 @@ func TestNewAgentForm(t *testing.T) {
 func TestNewManagedAgentForm(t *testing.T) {
 	a := setup(t)
 	m := start(t, a)
-	press(t, m, "n")
+	openCustom(t, m)
 	wantIn(t, m.View(), "managed", "access", "provider", "model", "task")
 	typeText(t, m, "helper")
 	press(t, m, "tab", "tab", "tab", "tab", "tab", "tab", "tab") // to "managed"
@@ -519,7 +519,7 @@ func TestNewManagedAgentForm(t *testing.T) {
 func TestFormSwallowsGlobalKeys(t *testing.T) {
 	a := setup(t)
 	m := start(t, a)
-	press(t, m, "n")
+	openCustom(t, m)
 	typeText(t, m, "q?R")
 	if m.form == nil || m.help || m.screen != scrAgents {
 		t.Fatalf("form closed or global key fired: form=%v help=%v", m.form, m.help)
@@ -532,7 +532,8 @@ func TestFormSwallowsGlobalKeys(t *testing.T) {
 func TestFormValidationAndCancel(t *testing.T) {
 	a := setup(t)
 	m := start(t, a)
-	press(t, m, "n", "ctrl+s")
+	openCustom(t, m)
+	press(t, m, "ctrl+s")
 	wantIn(t, m.View(), "New agent", "name is required")
 	// Entered values survive a failed submit.
 	press(t, m, "tab", "tab")
@@ -550,7 +551,7 @@ func TestFormDuplicateAgent(t *testing.T) {
 	a := setup(t)
 	mustAgent(t, a, "dup", "none")
 	m := start(t, a)
-	press(t, m, "n")
+	openCustom(t, m)
 	typeText(t, m, "dup")
 	press(t, m, "ctrl+s")
 	wantIn(t, m.View(), "New agent", `agent "dup" already exists`)

@@ -99,10 +99,15 @@ const (
 	anthropicVersion = "2023-06-01"
 	// DefaultAnthropicModel is used when an anthropic byok agent has no --model.
 	DefaultAnthropicModel = "claude-opus-5-5"
-	anthropicMaxTokens    = 8192
-	maxRetries            = 3
-	maxRetryAfter         = 60 * time.Second
-	maxRetryTime          = 3 * time.Minute // all retries of one request together
+	// DefaultOpenAIModel and DefaultOpenRouterModel are the suggestions the
+	// launch form pre-fills (see app.DefaultModel). The provider code itself
+	// still requires an explicit --model for these two.
+	DefaultOpenAIModel     = "gpt-5"
+	DefaultOpenRouterModel = "openai/gpt-5"
+	anthropicMaxTokens     = 8192
+	maxRetries             = 3
+	maxRetryAfter          = 60 * time.Second
+	maxRetryTime           = 3 * time.Minute // all retries of one request together
 )
 
 func newProvider(spec model.ManagedSpec, key string, h *httpAPI) (provider, error) {

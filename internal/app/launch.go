@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Enforc3rr/agentctl/internal/agentrun"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
 )
@@ -245,3 +246,58 @@ func PresetParamNames() string {
 	}
 	return strings.Join(k, ", ")
 }
+
+// LaunchAgent is one entry of the simple "which agent" list shared by the TUI
+// launch form: a plain label, a one-line hint and what it means underneath.
+type LaunchAgent struct {
+	Label, Hint string
+	Kind        string // claude-code, codex or byok
+	Provider    string // byok only
+	NameBase    string // the suggested name is NameBase-N
+}
+
+// API reports whether the agent runs agentctl's own loop against an LLM API
+// with a stored key (so it needs a model).
+func (l LaunchAgent) API() bool { return l.Kind == model.KindBYOK }
+
+// LaunchAgents lists the five agents a user can pick, in display order.
+func LaunchAgents() []LaunchAgent {
+	return []LaunchAgent{
+		{"Claude Code (CLI)", "the claude program; uses your Claude login, or a stored Anthropic key", model.KindClaudeCode, "", "claude-code"},
+		{"Claude API (Anthropic key)", "agentctl talks to Claude directly with your Anthropic key", model.KindBYOK, model.ProviderAnthropic, "claude-api"},
+		{"Codex (CLI)", "the codex program; uses your Codex login, or a stored OpenAI key", model.KindCodex, "", "codex"},
+		{"OpenAI API", "agentctl talks to OpenAI directly with your OpenAI key", model.KindBYOK, model.ProviderOpenAI, "openai"},
+		{"OpenRouter API", "agentctl talks to any model on OpenRouter with your key", model.KindBYOK, model.ProviderOpenRouter, "openrouter"},
+	}
+}
+
+// DefaultModel is the model the launch form pre-fills for an API provider.
+func DefaultModel(provider string) string {
+	switch provider {
+	case model.ProviderAnthropic:
+		return agentrun.DefaultAnthropicModel
+	case model.ProviderOpenAI:
+		return agentrun.DefaultOpenAIModel
+	case model.ProviderOpenRouter:
+		return agentrun.DefaultOpenRouterModel
+	}
+	return ""
+}
+
+// SuggestAgentName returns base-N for the first N (from 1) that no agent in
+// st uses.
+func SuggestAgentName(st *model.State, base string) string {
+	for n := 1; ; n++ {
+		name := fmt.Sprintf("%s-%d", base, n)
+		if st == nil {
+			return name
+		}
+		if _, err := st.Agent(name); err != nil {
+			return name
+		}
+	}
+}
+
+// DockerBYOKImage is the container image API-key agents use in docker: the
+// workspace's runtime.docker_image. "" means docker cannot be offered for them.
+func (a *App) DockerBYOKImage() string { return a.WS.Config.Runtime.DockerImage }

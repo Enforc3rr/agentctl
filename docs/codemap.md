@@ -489,6 +489,8 @@ Imports: `internal/control`, `internal/model`, `internal/module`
   - func `Ask` - Ask sends one prompt to a provider and returns the text of its answer.
 - `byok_provider.go`
   - const `DefaultAnthropicModel` - DefaultAnthropicModel is used when an anthropic byok agent has no --model.
+  - const `DefaultOpenAIModel` - DefaultOpenAIModel and DefaultOpenRouterModel are the suggestions the launch form pre-fills (see ap…
+  - const `DefaultOpenRouterModel` - Provider endpoints and defaults.
 - `driver.go`
   - type `Driver` - Driver runs the agent's turns.
   - type `Config` - Config is what a driver is built from.
@@ -775,6 +777,12 @@ Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/m
   - method `(*App).Launch` - Launch validates everything that can be checked, then creates the agent, binds each role and starts…
   - func `LaunchBindNext` - LaunchBindNext is the hint after a failed bind: the commands to finish by hand.
   - func `PresetParamNames` - PresetParamNames lists every parameter name a preset takes.
+  - type `LaunchAgent` - LaunchAgent is one entry of the simple "which agent" list shared by the TUI launch form: a plain la…
+  - method `(LaunchAgent).API` - API reports whether the agent runs agentctl's own loop against an LLM API with a stored key (so it…
+  - func `LaunchAgents` - LaunchAgents lists the five agents a user can pick, in display order.
+  - func `DefaultModel` - DefaultModel is the model the launch form pre-fills for an API provider.
+  - func `SuggestAgentName` - SuggestAgentName returns base-N for the first N (from 1) that no agent in st uses.
+  - method `(*App).DockerBYOKImage` - DockerBYOKImage is the container image API-key agents use in docker: the workspace's runtime.docker…
 - `managed_docker.go`
   - method `(*App).ManagedImage` - ManagedImage is the image a managed agent of kind uses in docker: the one given, else the workspace…
   - method `(*App).PreflightManaged` - PreflightManaged checks, before anything is created or issued, that a managed agent could start: fo…
@@ -1010,7 +1018,7 @@ Imports: `internal/modules/aws`, `internal/modules/gcp`, `internal/modules/githu
 
 Package tui is the interactive terminal UI for agentctl, built on Bubble Tea.
 
-Imports: `internal/agentrun`, `internal/app`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/workspace`
+Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/workspace`
 
 - `anim.go`
   - method `(*Model).SetAnimations` - SetAnimations turns animations on or off (tests, options).

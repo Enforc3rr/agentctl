@@ -96,7 +96,7 @@ func TestWizardCreatesWorkspaceAndShowsChecklist(t *testing.T) {
 	press(t, m, "esc")
 	m.screen = scrChecklist
 	press(t, m, "down", "down", "enter")
-	if m.form == nil || !strings.Contains(m.View(), "Launch an agent") {
+	if m.form == nil || !strings.Contains(m.View(), "New agent") {
 		t.Fatalf("launch item did not open the launch form (screen %v)", m.screen)
 	}
 	press(t, m, "esc")

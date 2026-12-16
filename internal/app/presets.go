@@ -18,6 +18,9 @@ type Preset struct {
 	Module      string
 	Title       string
 	Description string
+	// Hint is one plain sentence about what the preset lets an agent do, shown
+	// when the choice is highlighted in the launch form.
+	Hint string
 	// Warning is shown before the preset is bound; empty for none.
 	Warning string
 	// Param names a value the preset needs from the user (github: the
@@ -49,14 +52,16 @@ func PresetByID(id string) (Preset, bool) {
 var presetList = []Preset{
 	{
 		ID: "aws-read-all", Module: "aws", Title: "AWS: read everything",
+		Hint:        "read-only access to everything in the AWS account, including S3 objects and Lambda settings",
 		Description: "managed policy ReadOnlyAccess: list and read in every service",
-		Warning:     "ReadOnlyAccess can read your data: S3 objects, DynamoDB items, logs, and also Lambda environment variables (often secrets), SSM parameters, CloudFormation outputs and more. aws-view-only reads much less, but it is not metadata only.",
+		Warning:     "ReadOnlyAccess can read your data: S3 objects, DynamoDB items, logs, and also Lambda environment variables (often secrets), SSM parameters, CloudFormation outputs and more. AWS: view settings only (aws-view-only) reads much less, but it is not metadata only.",
 		spec: func(string) map[string]any {
 			return map[string]any{"managed_policies": []any{"arn:aws:iam::aws:policy/ReadOnlyAccess"}}
 		},
 	},
 	{
-		ID: "aws-view-only", Module: "aws", Title: "AWS: view (mostly metadata)",
+		ID: "aws-view-only", Module: "aws", Title: "AWS: view settings only",
+		Hint:        "list and describe AWS resources and their settings; reads far less data than read everything",
 		Description: "managed policy ViewOnlyAccess: list and describe resources and their configuration; far less data than ReadOnlyAccess, but some calls return configuration values",
 		spec: func(string) map[string]any {
 			return map[string]any{"managed_policies": []any{"arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"}}
@@ -64,13 +69,15 @@ var presetList = []Preset{
 	},
 	{
 		ID: "gcp-viewer", Module: "gcp", Title: "GCP: viewer",
+		Hint:        "read access to most resources in the configured Google Cloud project",
 		Description: "roles/viewer on the configured project (read access to most resources, including some data)",
 		spec: func(string) map[string]any {
 			return map[string]any{"roles": []any{"roles/viewer"}}
 		},
 	},
 	{
-		ID: "github-read-contents", Module: "github", Title: "GitHub: read repository contents",
+		ID: "github-read-contents", Module: "github", Title: "GitHub: read repositories",
+		Hint:        "read the code of the repositories you name (you are asked for the names)",
 		Description: "contents: read and metadata: read on the repositories you name",
 		Param:       "repositories", ParamHint: "repository names, comma separated (required)",
 		spec: func(p string) map[string]any {
@@ -82,7 +89,8 @@ var presetList = []Preset{
 		},
 	},
 	{
-		ID: "k8s-view", Module: "kubernetes", Title: "Kubernetes: view",
+		ID: "k8s-view", Module: "kubernetes", Title: "Kubernetes: view a namespace",
+		Hint:        "look at what runs in one namespace, but not secrets (you are asked for the namespace)",
 		Description: "the built-in view ClusterRole, bound in one namespace (cannot read secrets)",
 		Param:       "namespace", ParamHint: "namespace (default: default)", Default: "default",
 		spec: func(p string) map[string]any {

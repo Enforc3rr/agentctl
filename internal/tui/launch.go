@@ -7,7 +7,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/Enforc3rr/agentctl/internal/agentrun"
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/images"
@@ -26,23 +25,28 @@ import (
 const scrLaunch screen = "launch"
 
 const (
-	lfKind = iota
-	lfName
-	lfAccess
+	lfAgent = iota
 	lfRuntime
-	lfImage
-	lfWorkdir
-	lfProvider
-	lfModel
-	lfTask
 	lfRoles
 	lfRepos
 	lfNamespace
+	lfName
+	lfModel
+	lfTask
+)
+
+const (
+	runDocker = "Docker container (recommended)"
+	runLocal  = "This machine"
+	customAg  = "Custom program…"
 )
 
 // presetPrefix marks a preset among the choices of the roles field; role names
 // cannot contain a colon, so it never clashes with a role.
 const presetPrefix = "preset:"
+
+// launchFunc is what the form calls to launch; tests swap it to see the options.
+var launchFunc = func(a *app.App, o app.LaunchOpts) (*model.Agent, error) { return a.Launch(o) }
 
 // launchRun connects the app.Launch goroutine (which asks to confirm each
 // role's plan) with the UI.
@@ -111,7 +115,7 @@ func (launchScreen) ID() screen          { return scrLaunch }
 func (launchScreen) Title(*Model) string { return "launch" }
 func (launchScreen) Keys() []OpenKey     { return []OpenKey{{Key: "L"}} }
 func (launchScreen) Help() []HelpRow {
-	return []HelpRow{{"Agents", "L", "launch a managed agent (Claude Code, Codex, BYOK) and start it"}}
+	return []HelpRow{{"Agents", "L", "launch an agent (same form as n): pick the agent, where it runs, permissions; it starts at once"}}
 }
 
 // Init opens the form on top of the agents screen.
@@ -146,92 +150,185 @@ func (launchScreen) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	return nil, false
 }
 
+// launchForm is the simple new-agent form (keys n and L): which agent, where
+// it runs, what permissions, then a name, a model for the API agents and an
+// optional task. Fields that do not apply to the current choice are hidden.
+// "Custom program…" hands over to the full form (newAgentForm).
 func (m *Model) launchForm() {
-	f := newForm("Launch an agent")
-	f.intro = []string{"Creates an agent that agentctl runs and supervises, binds the roles and starts it."}
-	f.addChoice("kind", "claude-code and codex run those CLIs (they use your login unless a key is stored); byok runs agentctl's own loop against an LLM API",
-		model.KindClaudeCode, model.KindCodex, model.KindBYOK)
-	f.add("name", "reviewer", "letters, digits, - and _", true)
-	acc := f.addChoice("access", "", model.AccessEdit, model.AccessRead, model.AccessFull)
-	acc.hintFn = func(fl *field) string {
-		switch fl.choices[fl.choice] {
-		case model.AccessRead:
-			return "read: the agent can look at files but not change anything"
-		case model.AccessFull:
-			return "WARNING full: no tool restrictions, the agent can run anything as your user"
-		}
-		return "edit: the agent may change files in its working folder (default)"
+	f := newForm("New agent")
+	agents := app.LaunchAgents()
+	labels := make([]string, 0, len(agents)+1)
+	for _, ag := range agents {
+		labels = append(labels, ag.Label)
 	}
-	f.addChoice("runtime", "local runs on this machine; docker runs in a container and needs the network listener (offered when launching)", "local", "docker")
-	img := f.add("image", "", "", false)
-	img.hintFn = func(*field) string {
-		k := f.value(lfKind)
-		if f.value(lfRuntime) != "docker" {
-			return "docker only"
+	labels = append(labels, customAg)
+	cur := func() (app.LaunchAgent, bool) { // false: the custom entry
+		i := f.fields[lfAgent].choice
+		if i < len(agents) {
+			return agents[i], true
 		}
-		if t := images.Tag(k); t != "" {
-			return "empty: " + t + " (built here with `agentctl image build " + k + "`, offered when missing)"
-		}
-		return "empty: the workspace default image (runtime.docker_image)"
+		return app.LaunchAgent{}, false
 	}
-	f.add("workdir", "~/code/app", "folder the agent works in; ~ is expanded. Empty: a private folder", false)
-	prov := f.addChoice("provider", "byok only (anthropic by default): whose API key to use", model.Providers...)
-	mdl := f.add("model", agentrun.DefaultAnthropicModel, "byok only: required for openai and openrouter; anthropic defaults to "+agentrun.DefaultAnthropicModel, false)
-	prov.onChange = func() {
-		if prov.choices[prov.choice] == model.ProviderAnthropic {
-			mdl.in.Placeholder = agentrun.DefaultAnthropicModel
-		} else {
-			mdl.in.Placeholder = "required for " + prov.choices[prov.choice]
+	custom := func() bool { _, ok := cur(); return !ok }
+
+	ag := f.addChoice("agent", "", labels...)
+	ag.hintFn = func(*field) string {
+		if a, ok := cur(); ok {
+			return a.Hint
 		}
+		return "your own script or program: enter opens the full form (command, image, workdir, ...)"
 	}
-	f.add("task", "", "optional first instruction, run once when the agent first starts", false)
+
+	rt := f.addChoice("runs in", "", runDocker, runLocal)
+	rt.hidden = custom
+	rt.hintFn = func(fl *field) string {
+		a, _ := cur()
+		if a.API() && m.app.DockerBYOKImage() == "" {
+			return "This machine only: for a container, set runtime.docker_image first (Settings)"
+		}
+		if fl.choices[fl.choice] == runLocal {
+			return "a process on this computer, in the agent's own folder"
+		}
+		if a.API() {
+			return "isolated in Docker, in the image " + m.app.DockerBYOKImage() + " (setting runtime.docker_image)"
+		}
+		return "isolated in Docker; the image is picked for you (built here if missing)"
+	}
+
 	var roles []string
+	display := map[string]string{}
 	if m.st != nil {
 		for _, r := range m.st.Roles {
 			roles = append(roles, r.Name)
+			display[r.Name] = "role: " + r.Name + " (" + r.Module + ")"
 		}
 	}
 	for _, p := range app.Presets() {
 		roles = append(roles, presetPrefix+p.ID)
+		display[presetPrefix+p.ID] = p.Title
 	}
-	rf := f.addMulti("roles", "", roles...)
+	rf := f.addMulti("permissions", "", roles...)
+	rf.display = display
+	rf.hidden = custom
 	rf.hintFn = func(fl *field) string {
 		c := fl.choices[fl.choice]
 		if id, ok := strings.CutPrefix(c, presetPrefix); ok {
 			if p, ok := app.PresetByID(id); ok {
-				h := p.Title + ": " + p.Description + " (space picks; a role is created if needed)"
+				h := p.Hint
 				if p.Warning != "" {
-					h = "WARNING " + p.Warning + " " + h
+					h += "\nWarning: " + p.Warning
 				}
 				return h
 			}
 		}
-		return "space picks roles to bind before it starts (each shows its plan first); presets create the role for you; none is fine"
+		if m.st != nil {
+			if r, err := m.st.Role(c); err == nil {
+				return "the existing role " + r.Name + " (" + r.Module + "); it is bound before the agent starts, after you see its plan"
+			}
+		}
+		return "space picks roles to bind before it starts (each shows its plan first); none is fine"
 	}
-	f.add("repositories", "api, web", "github-read-contents preset only: repository names, comma separated", false)
-	f.add("namespace", "default", "k8s-view preset only: the namespace (default: default)", false)
+	// A preset's parameter is asked only while that preset is ticked.
+	param := func(name string) func() bool {
+		return func() bool {
+			if custom() {
+				return true
+			}
+			for _, v := range rf.pickedValues() {
+				if id, ok := strings.CutPrefix(v, presetPrefix); ok {
+					if p, ok := app.PresetByID(id); ok && p.Param == name {
+						return false
+					}
+				}
+			}
+			return true
+		}
+	}
+	repos := f.add("repositories", "api, web", "repository names, comma separated", false)
+	repos.hidden = param("repositories")
+	ns := f.add("namespace", "default", "the Kubernetes namespace (empty: default)", false)
+	ns.hidden = param("namespace")
+
+	nm := f.add("name", "", "letters, digits, - and _", true)
+	nm.hidden = custom
+	auto := ""
+	suggest := func() {
+		a, ok := cur()
+		if !ok {
+			return
+		}
+		if v := strings.TrimSpace(nm.in.Value()); v == "" || v == auto {
+			auto = app.SuggestAgentName(m.st, a.NameBase)
+			nm.in.SetValue(auto)
+		}
+	}
+	mdl := f.add("model", "", "", false)
+	mdl.hidden = func() bool { a, ok := cur(); return !ok || !a.API() }
+	mdl.hintFn = func(*field) string {
+		a, _ := cur()
+		return "the " + a.Provider + " model to use; the default is " + app.DefaultModel(a.Provider)
+	}
+	f.add("task", "", "optional first instruction, run once when the agent first starts", false).hidden = custom
+
+	// The model is remembered per provider, so what was typed for one
+	// provider is never submitted to another.
+	typed := map[string]string{}
+	prevProv := ""
+	ag.onChange = func() {
+		if prevProv != "" {
+			typed[prevProv] = strings.TrimSpace(mdl.in.Value())
+			prevProv = ""
+		}
+		a, ok := cur()
+		if !ok {
+			return
+		}
+		suggest()
+		// Docker needs an image: API agents use runtime.docker_image.
+		if a.API() && m.app.DockerBYOKImage() == "" {
+			rt.choices, rt.choice = []string{runLocal}, 0
+		} else if len(rt.choices) != 2 {
+			rt.choices, rt.choice = []string{runDocker, runLocal}, 0
+		}
+		if a.API() {
+			v := typed[a.Provider]
+			if v == "" {
+				v = app.DefaultModel(a.Provider)
+			}
+			mdl.in.SetValue(v)
+			prevProv = a.Provider
+		}
+	}
+	ag.onChange()
 	f.submit = func() tea.Cmd { return m.submitLaunch(f) }
 	m.form = f
 }
 
 func (m *Model) submitLaunch(f *form) tea.Cmd {
-	kind, rt, name := f.value(lfKind), f.value(lfRuntime), f.value(lfName)
+	agents := app.LaunchAgents()
+	i := f.fields[lfAgent].choice
+	if i >= len(agents) { // custom program: today's full form
+		m.form = nil
+		m.newAgentForm()
+		return nil
+	}
+	pick := agents[i]
+	rt := "docker"
+	if f.value(lfRuntime) == runLocal {
+		rt = "local"
+	}
+	name := f.value(lfName)
 	if err := model.ValidName(name); err != nil {
 		f.err = err.Error()
 		return f.setFocus(lfName)
 	}
-	spec := model.ManagedSpec{Access: f.value(lfAccess), Model: f.value(lfModel), Task: f.value(lfTask)}
-	if kind == model.KindBYOK {
-		spec.Provider = f.value(lfProvider)
-		if spec.Model == "" && spec.Provider != model.ProviderAnthropic {
-			f.err = "model is required for " + spec.Provider
+	spec := model.ManagedSpec{Provider: pick.Provider, Task: f.value(lfTask)}
+	if pick.API() {
+		spec.Model = f.value(lfModel)
+		if spec.Model == "" {
+			f.err = "model is required for " + pick.Provider
 			return f.setFocus(lfModel)
 		}
-	}
-	workdir, err := app.ExpandWorkdir(f.value(lfWorkdir))
-	if err != nil {
-		f.err = err.Error()
-		return f.setFocus(lfWorkdir)
 	}
 	var roles, presets []string
 	for _, v := range strings.Split(f.value(lfRoles), ",") {
@@ -241,14 +338,14 @@ func (m *Model) submitLaunch(f *form) tea.Cmd {
 			roles = append(roles, v)
 		}
 	}
-	opts := app.LaunchOpts{Name: name, Kind: kind, Runtime: rt, Workdir: workdir, Roles: roles, Presets: presets, Spec: spec,
-		PresetParams: map[string]string{"repositories": f.value(lfRepos), "namespace": f.value(lfNamespace)}}
-	if rt == "docker" {
-		opts.Image = f.value(lfImage)
-	} else if f.value(lfImage) != "" {
-		f.err = "an image only applies with the docker runtime"
-		return f.setFocus(lfImage)
+	params := map[string]string{}
+	if !f.fields[lfRepos].isHidden() {
+		params["repositories"] = f.value(lfRepos)
 	}
+	if !f.fields[lfNamespace].isHidden() {
+		params["namespace"] = f.value(lfNamespace)
+	}
+	opts := app.LaunchOpts{Name: name, Kind: pick.Kind, Runtime: rt, Roles: roles, Presets: presets, Spec: spec, PresetParams: params}
 
 	// Presets: check them here so a missing parameter or module is fixed in
 	// the form, and an unconfigured module sends the user to Settings.
@@ -282,9 +379,6 @@ func (m *Model) submitLaunch(f *form) tea.Cmd {
 		return m.offerDockerListener(f)
 	}
 	proceed := func() tea.Cmd { return m.launchKey(f, opts) }
-	if spec.Access == model.AccessFull {
-		warnings = append(warnings, "Full access: no tool restrictions, the agent can run any command as your user, inside its folder or not.")
-	}
 	if len(warnings) > 0 && f.confirmed != f.signature() {
 		body := []string{}
 		for _, w := range warnings {
@@ -384,7 +478,7 @@ func (m *Model) runLaunch(f *form, o app.LaunchOpts) tea.Cmd {
 	f.busy = true
 	a, name := m.app, o.Name
 	go func() {
-		ag, err := a.Launch(o)
+		ag, err := launchFunc(a, o)
 		run.done <- launchResult{ag, err}
 	}()
 	return tea.Batch(waitLaunch(run, f, name), m.startBusy("launching "+name+"…", nil))
