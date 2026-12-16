@@ -167,13 +167,15 @@ var asciiGlyphs = map[rune]rune{
 }
 
 // useASCII reports whether glyphs must be ASCII (a variable for tests).
-var useASCII = func() bool {
+func detectASCII() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENTCTL_ASCII"))) {
 	case "1", "true", "yes", "on":
 		return true
 	}
 	return colorProfile() == termenv.Ascii || osLacksUnicode()
 }
+
+var useASCII = detectASCII
 
 // asciify replaces the glyphs of asciiGlyphs.
 func asciify(s string) string {

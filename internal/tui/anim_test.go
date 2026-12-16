@@ -18,8 +18,13 @@ import (
 // The other tests drive the model directly, so they run without animation.
 func TestMain(m *testing.M) {
 	os.Setenv("AGENTCTL_NO_ANIMATION", "1")
-	colorProfile = func() termenv.Profile { return termenv.TrueColor }
+	prof := termenv.TrueColor
+	if os.Getenv("AGENTCTL_TEST_PROFILE") == "ascii" { // CI runs both
+		prof = termenv.Ascii
+	}
+	colorProfile = func() termenv.Profile { return prof }
 	darkBG = func() bool { return true }
+	useASCII = func() bool { return false } // the suite asserts Unicode text; TestASCIIGlyphs covers ASCII
 	os.Exit(m.Run())
 }
 
@@ -120,6 +125,7 @@ func TestNoTickWhenIdle(t *testing.T) {
 }
 
 func TestTickOnlyWhileRunningDotVisible(t *testing.T) {
+	trueColor(t)
 	m := animModel()
 	m.st = running()
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
@@ -143,6 +149,7 @@ func TestTickOnlyWhileRunningDotVisible(t *testing.T) {
 }
 
 func TestCardOpenAnimatesAndSettles(t *testing.T) {
+	trueColor(t)
 	m := animModel()
 	m.modal = testModal()
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
@@ -579,13 +586,13 @@ func TestASCIIGlyphs(t *testing.T) {
 	}
 	// the triggers
 	t.Setenv("AGENTCTL_ASCII", "1")
-	if !old() {
+	if !detectASCII() {
 		t.Fatal("AGENTCTL_ASCII=1 must turn ASCII glyphs on")
 	}
 	t.Setenv("AGENTCTL_ASCII", "")
 	colorProfile = func() termenv.Profile { return termenv.Ascii }
 	defer func() { colorProfile = func() termenv.Profile { return termenv.TrueColor } }()
-	if !old() {
+	if !detectASCII() {
 		t.Fatal("an Ascii colour profile must turn ASCII glyphs on")
 	}
 }
@@ -605,4 +612,11 @@ func TestHelpKeysCloseExceptScrolling(t *testing.T) {
 	if !m.help {
 		t.Error("down scrolls, it must not close help")
 	}
+}
+
+// trueColor makes the test run with a truecolor profile whatever the suite's.
+func trueColor(t *testing.T) {
+	old := colorProfile
+	colorProfile = func() termenv.Profile { return termenv.TrueColor }
+	t.Cleanup(func() { colorProfile = old })
 }

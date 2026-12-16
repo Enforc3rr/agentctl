@@ -75,36 +75,49 @@ func mustRole(t *testing.T, a *app.App, name string, scopes ...string) {
 	}
 }
 
-// drain runs commands and feeds their messages back, skipping timers.
+// drain runs commands and feeds their messages back, skipping timers (the
+// spinner, the refresh tick, animation ticks, cursor blinks). Commands run
+// concurrently. While the model is busy (m.busy, or a form saving) it waits
+// up to 30s for real work, such as creating a workspace on a slow disk; an
+// idle model waits 1.5s for the stragglers, which are timers.
 func drain(t *testing.T, m *Model, cmd tea.Cmd) {
 	t.Helper()
-	queue := []tea.Cmd{cmd}
-	for steps := 0; len(queue) > 0 && steps < 200; steps++ {
-		c := queue[0]
-		queue = queue[1:]
+	results := make(chan tea.Msg, 256)
+	pending := 0
+	launch := func(c tea.Cmd) {
 		if c == nil {
-			continue
+			return
 		}
-		ch := make(chan tea.Msg, 1)
-		go func() { ch <- c() }()
+		pending++
+		go func() { results <- c() }()
+	}
+	launch(cmd)
+	for steps := 0; pending > 0 && steps < 500; steps++ {
+		wait := 1500 * time.Millisecond
+		if m.busy != "" || (m.form != nil && m.form.busy) {
+			wait = 30 * time.Second
+		}
 		var msg tea.Msg
 		select {
-		case msg = <-ch:
-		case <-time.After(1500 * time.Millisecond):
-			continue // a timer (tick, blink): drop it
+		case msg = <-results:
+			pending--
+		case <-time.After(wait):
+			return // what is left are timers
 		}
 		switch mm := msg.(type) {
-		case nil, tickMsg, spinner.TickMsg, tea.QuitMsg:
+		case nil, tickMsg, animMsg, spinner.TickMsg, tea.QuitMsg:
 			continue
 		case tea.BatchMsg:
-			queue = append(queue, mm...)
+			for _, c := range mm {
+				launch(c)
+			}
 			continue
 		}
 		if strings.HasPrefix(fmt.Sprintf("%T", msg), "cursor.") {
 			continue
 		}
 		_, next := m.Update(msg)
-		queue = append(queue, next)
+		launch(next)
 	}
 }
 
