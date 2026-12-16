@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -70,5 +71,63 @@ func TestFooterNeverCutsAHint(t *testing.T) {
 		if strings.Contains(out, "…") || !strings.HasSuffix(strings.TrimSpace(out), "all keys") {
 			t.Fatalf("width %d: %q", w, out)
 		}
+	}
+}
+
+// A cursor move fades the bars over several frames (the preview tool relies
+// on it to write about five).
+func TestCursorMoveAnimatesSeveralFrames(t *testing.T) {
+	a := setup(t)
+	m := NewPreview(a, SampleState(time.Now()), 120, 36)
+	m.PreviewKey("down")
+	n := 0
+	for m.PreviewMoving() && n < 50 {
+		n++
+		m.PreviewAdvance(frameTick)
+	}
+	if n < 3 || n > 6 {
+		t.Fatalf("cursor move took %d frames, want about 4", n)
+	}
+}
+
+func TestFormFooterAlwaysShowsEsc(t *testing.T) {
+	a := setup(t)
+	m := start(t, a)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	press(t, m, "n")
+	for _, f := range []string{"", "tab"} {
+		if f != "" {
+			press(t, m, f)
+		}
+		foot := strings.Split(stripANSI(m.View()), "\n")[23]
+		if !strings.Contains(foot, "esc") || !strings.Contains(foot, "cancel") {
+			t.Fatalf("footer lacks esc cancel: %q", foot)
+		}
+	}
+}
+
+func TestPermissionsListPresetsBeforeRoles(t *testing.T) {
+	a := setup(t)
+	mustRole(t, a, "reader", "echo:read")
+	m := start(t, a)
+	press(t, m, "n")
+	ch := m.form.fields[lfRoles].choices
+	if len(ch) < 2 || !strings.HasPrefix(ch[0], presetPrefix) || strings.HasPrefix(ch[len(ch)-1], presetPrefix) {
+		t.Fatalf("choices = %v", ch)
+	}
+}
+
+func TestEmptyAgentsFooterOnlyWorkingKeys(t *testing.T) {
+	a := setup(t)
+	m := start(t, a)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	foot := stripANSI(strings.Split(m.View(), "\n")[23])
+	for _, bad := range []string{"start", "stop", "delete", "enroll", "filter"} {
+		if strings.Contains(foot, bad) {
+			t.Fatalf("footer offers %q with no agents: %q", bad, foot)
+		}
+	}
+	if !strings.Contains(foot, "new") || !strings.Contains(foot, "all keys") {
+		t.Fatalf("footer = %q", foot)
 	}
 }

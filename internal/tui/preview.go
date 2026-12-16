@@ -80,6 +80,7 @@ func (m *Model) PreviewSettle() {
 		m.PreviewAdvance(frameTick)
 	}
 	m.PreviewAdvance(frameTick)
+	m.View() // registers the table cursors, so a later move fades
 }
 
 // PreviewMoving reports whether something other than the idle breathing moves.

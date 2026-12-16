@@ -278,6 +278,7 @@ func TestSimpleLaunchHappyPathWithRole(t *testing.T) {
 	press(t, m, "L")
 	m.form.fields[lfRuntime].setChoice(runLocal)
 	m.form.setFocus(lfRoles)
+	m.form.fields[lfRoles].setChoice("reader")
 	press(t, m, " ")
 	wantIn(t, m.View(), "[x] role: reader (echo)")
 	press(t, m, "ctrl+s")
@@ -305,6 +306,7 @@ func TestSimpleLaunchDeclinedBindStopsWithNextStep(t *testing.T) {
 	press(t, m, "n")
 	m.form.fields[lfRuntime].setChoice(runLocal)
 	m.form.setFocus(lfRoles)
+	m.form.fields[lfRoles].setChoice("reader")
 	press(t, m, " ")
 	press(t, m, "ctrl+s", "esc") // esc on the plan declines it
 	if m.form == nil || !strings.Contains(m.form.err, "agentctl bind claude-code-1 reader") {
@@ -344,8 +346,7 @@ func TestSimpleLaunchPermissionLabelsWrapAndHint(t *testing.T) {
 	press(t, m, "n")
 	m.form.setFocus(lfRoles)
 	v := m.View()
-	wantIn(t, v, "[ ] role: reader (echo)", "[ ] AWS: read everything", "[ ] AWS: view settings only",
-		"↓ ")
+	wantIn(t, v, "[ ] AWS: read everything", "[ ] AWS: view settings only", "↓ ")
 	wantNotIn(t, v, "preset:")
 	m.form.fields[lfRoles].setChoice("preset:k8s-view")
 	wantIn(t, m.View(), "[ ] Kubernetes: view a namespace", "↑ ")

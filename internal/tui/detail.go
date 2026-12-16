@@ -308,12 +308,13 @@ func (m *Model) detailView() (string, string) {
 	starts := make([]int, len(roles))
 	for i, br := range roles {
 		starts[i] = len(lines)
-		info := fmt.Sprintf("[%s] bound %s by %s", br.role.Module, br.b.CreatedAt.Format("2006-01-02"), br.b.CreatedBy)
+		info := fmt.Sprintf("bound %s by %s", br.b.CreatedAt.Format("2006-01-02"), br.b.CreatedBy)
+		mod := "[" + br.role.Module + "]"
 		if exp := br.b.ExpiryText(time.Now()); exp != "" {
 			info += ", " + exp
 		}
 		lines = append(lines, bleed+m.selRow("detail", i, m.detail.cursor, m.width, func(base lipgloss.Style) string {
-			return base.Bold(true).Render(br.role.Name) + base.Foreground(muted).Render("  "+info)
+			return base.Bold(true).Render(br.role.Name) + base.Foreground(muted).Render(" "+mod) + base.Foreground(faint).Render("  "+info)
 		}))
 		items, errText, ok := m.permsFor(br.role)
 		switch {

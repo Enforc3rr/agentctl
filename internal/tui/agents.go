@@ -202,6 +202,7 @@ func (m *Model) agentsView() (string, string) {
 	}
 	agents := m.visibleAgents()
 	if len(m.st.Agents) == 0 {
+		foot = hints("n", "new", "R", "roles", "a", "audit")
 		return m.emptyState("No agents yet", "An agent runs in a sandbox and gets only the roles you bind to it.", "n", "new agent"), foot
 	}
 	if len(agents) == 0 {

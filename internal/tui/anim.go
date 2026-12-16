@@ -32,7 +32,7 @@ const (
 	tabDur       = 220 * time.Millisecond
 	selDur       = 120 * time.Millisecond
 	cardDur      = 180 * time.Millisecond
-	cardDim      = 0.4 // opacity of the content behind a card
+	cardDim      = 0.25 // opacity of the content behind a card
 	toastIn      = 150 * time.Millisecond
 	toastHold    = 4 * time.Second
 	toastOut     = 400 * time.Millisecond

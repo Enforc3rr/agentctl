@@ -103,7 +103,12 @@ func (m *Model) tabStrip(all bool) string {
 		if from := a.tabFrom; m.fx() && from >= 0 && from != act && a.clock-a.tabAt < tabDur {
 			p := m.easedP(a.tabAt, tabDur)
 			pl, pw = lerpInt(pos[from], pos[act], p), lerpInt(wid[from], wid[act], p)
-			textTab = from // the text colours swap at the end
+			// The label inside the pill is the bright one: swap the text
+			// colours once the pill's centre passes the midway point.
+			fc, ac := float64(pos[from])+float64(wid[from])/2, float64(pos[act])+float64(wid[act])/2
+			if cur := float64(pl) + float64(pw)/2; (cur-fc)/(ac-fc) < 0.5 {
+				textTab = from
+			}
 		}
 	}
 	var out strings.Builder

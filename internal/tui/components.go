@@ -252,6 +252,11 @@ const cardMaxOuter = 76
 // (red for a destructive confirmation), muted subtitle lines, a blank line and
 // the content. Its width follows the content, up to the maximum.
 func renderCard(termWidth int, title string, danger bool, sub []string, content string) string {
+	return renderCardMax(termWidth, cardMaxOuter, title, danger, sub, content)
+}
+
+// renderCardMax is renderCard with a wider limit (the help card).
+func renderCardMax(termWidth, maxOuter int, title string, danger bool, sub []string, content string) string {
 	ts := titleStyle
 	if danger {
 		ts = ts.Foreground(badCol)
@@ -271,7 +276,7 @@ func renderCard(termWidth int, title string, danger bool, sub []string, content 
 		all += "\n"
 	}
 	all += content
-	maxInner := max(26, min(cardMaxOuter, termWidth-2)-6)
+	maxInner := max(26, min(maxOuter, termWidth-2)-6)
 	inner := 30
 	for _, l := range strings.Split(all, "\n") {
 		inner = max(inner, lipgloss.Width(l))

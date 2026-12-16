@@ -43,7 +43,7 @@ func (m *Model) helpCard() string {
 	for _, g := range groups {
 		total += len(g.rows) + 2
 	}
-	inner := max(40, min(cardMaxOuter, m.width-2)-6)
+	inner := max(40, m.width-4-6)
 	colW := (inner - 3) / 2
 	cols := [2][]string{}
 	n, c := 0, 0
@@ -57,16 +57,22 @@ func (m *Model) helpCard() string {
 		}
 		cols[c] = append(cols[c], faintStyle.Render(g.name))
 		n += len(g.rows) + 2
+		room := max(10, colW-kw-3)
 		for _, r := range g.rows {
-			key := keycap(pad(r[0], kw))
-			room := colW - lipgloss.Width(key) - 1
-			cols[c] = append(cols[c], key+" "+dimStyle.Render(trunc(firstClause(r[1]), room)))
+			key := pad(r[0], kw)
+			cap := keycap(strings.TrimRight(key, " ")) + strings.Repeat(" ", kw-lipgloss.Width(strings.TrimRight(key, " ")))
+			for i, l := range wrapHint(r[1], room, 3) {
+				if i == 0 {
+					cols[c] = append(cols[c], cap+" "+dimStyle.Render(l))
+				} else {
+					cols[c] = append(cols[c], strings.Repeat(" ", kw+3)+dimStyle.Render(l))
+				}
+			}
 		}
 		cols[c] = append(cols[c], "")
 	}
 	height := max(len(cols[0]), len(cols[1]))
-	limit := max(4, m.bodyTotal()-4)
-	height = min(height, limit)
+	height = min(height, max(4, m.bodyTotal()-4))
 	var out []string
 	for i := 0; i < height; i++ {
 		l, r := "", ""
@@ -78,7 +84,7 @@ func (m *Model) helpCard() string {
 		}
 		out = append(out, pad(l, colW)+"   "+r)
 	}
-	return renderCard(m.width, "All keys", false, nil, strings.Join(out, "\n"))
+	return renderCardMax(m.width, m.width-4, "All keys", false, nil, strings.Join(out, "\n"))
 }
 
 // firstClause keeps the part of a help text before a colon or a bracket, so

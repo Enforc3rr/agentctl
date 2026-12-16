@@ -471,9 +471,9 @@ func multiView(fl *field, focused bool, width, indent int) string {
 }
 
 // multiFormHints replace formHints while a multi-select is focused.
-var multiFormHints = hints("←/→", "move", "space", "toggle", "tab", "next", "ctrl+s", "save", "esc", "cancel")
+var multiFormHints = hints("←/→", "move", "space", "toggle", "esc", "cancel", "ctrl+s", "save", "tab", "next")
 
-var formHints = hints("tab", "next", "shift+tab", "prev", "←/→", "choose", "enter", "next / save", "ctrl+s", "save", "esc", "cancel")
+var formHints = hints("tab", "next", "esc", "cancel", "ctrl+s", "save", "←/→", "choose", "enter", "next / save", "shift+tab", "prev")
 
 // splitCommand splits a command line into arguments like a minimal shell:
 // whitespace separates words; single quotes keep everything literally;

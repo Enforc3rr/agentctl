@@ -211,7 +211,7 @@ func TestAgentsListAndFilter(t *testing.T) {
 		t.Fatalf("cursor on %s", m.selectedAgent().Name)
 	}
 	press(t, m, "?")
-	wantIn(t, m.View(), "bind a role")
+	wantIn(t, m.View(), "permission catalogue")
 	press(t, m, "x") // any key closes help
 	wantIn(t, m.View(), "alpha-agent")
 
