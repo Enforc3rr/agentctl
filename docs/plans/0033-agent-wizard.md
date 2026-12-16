@@ -1,7 +1,7 @@
 # 0033: New agent: two-step wizard with module roles
 
 - **PR:** #33 (branch `agent-wizard`)
-- **Status:** in progress
+- **Status:** merged (2026-12-16)
 - **Area:** `internal/tui`, `internal/app`, `docs/tui.md`
 
 ## Goal
@@ -33,6 +33,14 @@ The role-creation form itself and the AI role designer (#34); other screens (#35
 
 ## Review and fixes
 
+- Prateek approved a mockup first (step indicator, aligned role rows, a summary line). The first build missed it: shaded option blocks, gaps in the selection bar, no step indicator. All fixed to match.
+- Independent review, no blockers. Fixed:
+  - after a partial bind failure step 2 stayed editable, and a second ctrl+s failed with "agent already exists" (renaming created a second agent): the wizard now closes and shows what was created, what failed and how to give the missing roles;
+  - instructions are checked against `model.MaxTask` on step 1, not only at launch;
+  - going back and forward keeps step-2 ticks for modules that are still ticked;
+  - preset parameters are keyed per preset (`LaunchOpts.PresetArgs`), so two presets sharing a parameter name no longer overwrite each other;
+  - the `newRoleHooks` entry is removed when a role form is cancelled.
+- The Settings detour from an unset module asks first, because the half-filled form is not kept.
 - The old form's `repositories` and `namespace` fields moved into step 2 as rows under the ticked preset.
 - `PreviewKey` in `internal/tui/preview.go` gained `ctrl+s` and space, so tuishots can drive the wizard.
 
