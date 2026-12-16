@@ -1,7 +1,7 @@
 # 0034: Guided role creation with pickers and an AI chat
 
 - **PR:** #34 (branch `role-builder`)
-- **Status:** done, pending review
+- **Status:** merged (2026-12-16)
 - **Area:** `internal/tui`, `internal/app`, `internal/module`, `internal/modules/aws`, `internal/modules/gcp`, `internal/fakes`
 
 ## Goal
