@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"filippo.io/age"
 	"github.com/charmbracelet/bubbles/spinner"
@@ -77,12 +78,12 @@ func New(a *app.App) *Model {
 	f.Prompt = "/ "
 	f.Placeholder = "filter agents"
 	sp := spinner.New()
-	sp.Spinner = spinner.MiniDot
-	sp.Style = dimStyle
+	sp.Spinner = spinner.Spinner{Frames: []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}, FPS: 80 * time.Millisecond}
+	sp.Style = lipgloss.NewStyle().Foreground(accent)
 	q := textinput.New()
 	q.Prompt = "search: "
 	q.Placeholder = "type to filter permissions"
-	return &Model{app: a, filter: f, spin: sp, cat: catalogState{input: q}, width: 100, height: 30, anim: animState{off: reducedMotion(), screenAt: -crumbDur, seenScr: scrAgents}, screen: scrAgents}
+	return &Model{app: a, filter: f, spin: sp, cat: catalogState{input: q}, width: 100, height: 30, anim: animState{off: reducedMotion(), enterTB: true, tabAt: -tabDur, cardAt: -cardDur, flashAt: -toastIn, seenScr: scrAgents}, screen: scrAgents}
 }
 
 // Init loads the state and starts the refresh timer.
@@ -94,6 +95,7 @@ func (m *Model) Init() tea.Cmd {
 	if m.serveAuto && m.app != nil {
 		cmds = append(cmds, serveStartCmd(m.app))
 	}
+	cmds = append(cmds, m.track())
 	return tea.Batch(cmds...)
 }
 
@@ -121,6 +123,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.onAnim(am)
 	}
 	_, cmd := m.update(msg)
+	if _, ok := msg.(tea.KeyMsg); ok && m.fx() {
+		m.View() // notes a moved cursor, so its bar fades from this very key
+	}
 	return m, tea.Batch(cmd, m.track())
 }
 
@@ -262,91 +267,124 @@ func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m.cur().Update(m, k)
 }
 
-// bodyHeight is the number of lines available between header and footer.
-func (m *Model) bodyHeight() int {
-	h := m.height - 5
-	if h < 3 {
-		h = 3
+// Carded is implemented by screens drawn as a card over another screen (the
+// command palette): View returns the card, Under the screen behind it.
+type Carded interface{ Under(m *Model) Screen }
+
+// bodyTotal is the number of rows between the hairline and the status line.
+func (m *Model) bodyTotal() int { return max(5, m.height-5) }
+
+// headed reports whether View adds the title row for the screen.
+func headedScreen(s Screen) bool {
+	if h, ok := s.(Headed); ok && h.Headed() {
+		return false
 	}
-	return h
+	return true
 }
 
-// View renders the screen.
-func (m *Model) View() string {
-	var b strings.Builder
-	name, actor := "", ""
-	if m.app != nil && m.app.WS != nil {
-		name, actor = m.app.WS.Config.Name, m.app.Actor()
+// bodyHeight is the number of lines available to a screen's content, less one
+// (the convention of the screens: they use bodyHeight()+1 lines).
+func (m *Model) bodyHeight() int {
+	n := m.bodyTotal()
+	base := m.cur()
+	if c, ok := base.(Carded); ok {
+		base = c.Under(m)
 	}
-	crumb := m.cur().Title(m)
-	head := titleStyle.Render("agentctl") + dimStyle.Render("  "+name+" · ") + m.crumbStyle().Render(crumb) + dimStyle.Render(" · "+actor)
-	if m.setup {
-		head = titleStyle.Render("agentctl") + dimStyle.Render("  · ") + m.crumbStyle().Render(crumb)
+	if headedScreen(base) {
+		n -= 2
 	}
-	if m.serveKnow && m.app != nil {
-		// The serve status stays visible on narrow terminals: the rest is cut first.
-		right := dimStyle.Render(" · ") + m.serveLine()
-		room := m.width - lipgloss.Width(right)
-		if room < 10 {
-			room = 10
+	return max(3, n-1)
+}
+
+// body lays out a screen's content: the title row, a blank line, then the
+// content with its gutter, clipped and padded to the body height.
+func (m *Model) bodyLines(s Screen, body string) []string {
+	total := m.bodyTotal()
+	var lines []string
+	if headedScreen(s) {
+		lines = append(lines, m.titleRow(s), "")
+	}
+	room := total - len(lines)
+	content := strings.Split(strings.TrimRight(body, "\n"), "\n")
+	if len(content) > room {
+		content = content[:room]
+	}
+	for _, l := range content {
+		if rest, ok := strings.CutPrefix(l, bleed); ok {
+			lines = append(lines, trunc(rest, m.width))
+		} else if l == "" {
+			lines = append(lines, "")
+		} else {
+			lines = append(lines, trunc(strings.Repeat(" ", gutter)+l, m.width))
 		}
-		head = trunc(head, room) + right
 	}
-	b.WriteString(trunc(head, m.width) + "\n")
-	switch {
-	case m.busy != "":
-		b.WriteString(m.spin.View() + " " + m.busy + "\n")
-	case m.flash != "" && m.flashOK:
-		b.WriteString(m.flashView() + "\n")
-	case m.flash != "":
-		b.WriteString(m.flashView() + "\n")
-	case m.loadErr != nil:
-		b.WriteString(errStyle.Render(trunc("error: "+m.loadErr.Error(), m.width)) + "\n")
-	default:
-		b.WriteString("\n")
-	}
-	var body, foot string
-	if m.help {
-		body, foot = helpView(), hints("any key", "close")
-	} else {
-		body, foot = m.cur().View(m)
-	}
-	if m.form != nil {
-		body, foot = revealLines(m.form.view(m.width, m.bodyHeight()+1), m.progress(m.anim.formAt, revealDur)), m.form.footer()
-	}
-	if m.modal != nil {
-		body = revealLines(m.modal.view(m.width, m.bodyHeight()+1), m.progress(m.anim.modalAt, revealDur))
-	}
-	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
-	h := m.bodyHeight() + 1
-	if len(lines) > h {
-		lines = lines[:h]
-	}
-	for len(lines) < h {
+	for len(lines) < total {
 		lines = append(lines, "")
 	}
-	for i, l := range lines {
-		lines[i] = trunc(l, m.width)
-	}
-	b.WriteString(strings.Join(lines, "\n") + "\n")
-	b.WriteString(trunc(foot, m.width))
-	return b.String()
+	return lines
 }
 
-func helpView() string {
-	rows := helpRows()
-	rows = append(rows, [][2]string{
-		{"Everywhere", ""},
-		{"?", "this help"}, {"q", "back / quit"}, {"ctrl+c", "quit"},
-	}...)
-	var b strings.Builder
-	for _, r := range rows {
-		if r[1] == "" {
-			b.WriteString("\n" + headStyle.Render(r[0]) + "\n")
-			continue
-		}
-		b.WriteString("  " + keyStyle.Render(pad(r[0], 10)) + " " + r[1] + "\n")
+// View renders the screen: top bar, hairline, body, status line, footer.
+func (m *Model) View() string {
+	scr := m.cur()
+	base := scr
+	var card, foot string
+	if c, ok := scr.(Carded); ok {
+		base = c.Under(m)
+		card, foot = scr.View(m)
 	}
+	body, bfoot := base.View(m)
+	if foot == "" {
+		foot = bfoot
+	}
+	lines := m.bodyLines(base, body)
+
+	switch {
+	case m.modal != nil:
+		card, foot = m.modal.view(m.width, m.bodyTotal()), m.modal.footer()
+	case m.form != nil:
+		card, foot = m.form.view(m.width, m.bodyTotal()), m.form.footer()
+	case m.help:
+		card, foot = m.helpCard(), hints("any key", "close")
+	}
+
+	top, hair := m.topBar(), hairline(m.width)
+	if m.fx() {
+		a := &m.anim
+		for i := range lines {
+			d := a.clock - a.enterAt - time.Duration(min(i, enterRows))*enterStagger
+			if t := ease(float64(d) / float64(enterDur)); t < 1 {
+				lines[i] = fadeANSI(lines[i], t, fadeBG())
+			}
+		}
+		if a.enterTB {
+			t := ease(float64(a.clock-a.enterAt) / float64(enterDur))
+			top, hair = fadeANSI(top, t, fadeBG()), fadeANSI(hair, t, fadeBG())
+		}
+	}
+	if card != "" {
+		if m.fx() { // the content behind the card dims; the card fades in
+			e := m.easedP(m.anim.cardAt, cardDur)
+			bg := fadeBG()
+			t := 1 - (1-cardDim)*e
+			for i := range lines {
+				lines[i] = fadeANSI(lines[i], t, bg)
+			}
+			card = fadeANSI(card, e, bg)
+		}
+		dy := 0
+		if m.fx() && m.progress(m.anim.cardAt, cardDur) < 0.5 {
+			dy = 1 // the card rises into place
+		}
+		lines = overlay(lines, card, m.width, dy)
+	}
+	canHelp := card == "" && !m.typing()
+	var b strings.Builder
+	b.WriteString(trunc(top, m.width) + "\n" + hair + "\n")
+	b.WriteString(strings.Join(lines, "\n") + "\n")
+	b.WriteString(trunc(m.statusLine(), m.width) + "\n")
+	b.WriteString(hairline(m.width) + "\n")
+	b.WriteString(fitFooter(foot, m.width, canHelp))
 	return b.String()
 }
 

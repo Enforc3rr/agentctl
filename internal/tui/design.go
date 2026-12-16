@@ -77,6 +77,7 @@ type designScreen struct{}
 
 func (designScreen) ID() screen          { return scrDesign }
 func (designScreen) Title(*Model) string { return "role designer" }
+func (designScreen) Headed() bool        { return true }
 func (designScreen) Keys() []OpenKey     { return []OpenKey{{Key: "g", From: scrRoles}} }
 func (designScreen) Help() []HelpRow     { return nil }
 

@@ -3,10 +3,10 @@ package tui
 import (
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
@@ -89,33 +89,48 @@ func (m *Model) auditKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) auditView() (string, string) {
-	foot := hints("↑/↓", "scroll", "f", "filter", "x", "clear filter", "r", "refresh", "esc", "back")
+	foot := hints("↑/↓", "scroll", "f", "filter", "x", "clear", "r", "refresh", "esc", "back")
 	if m.st == nil {
-		return "loading…", foot
+		return dimStyle.Render("loading…"), foot
 	}
 	shown := m.auditShown()
 	if len(shown) == 0 {
 		if len(m.st.Audit) > 0 {
-			return dimStyle.Render("No entry matches the filter. Press x to clear it."), foot
+			return m.emptyState("No entry matches", "The filter hides every entry.", "x", "clear filter"), foot
 		}
-		return dimStyle.Render("The audit log is empty."), foot
+		return m.emptyState("The audit log is empty", "Every change agentctl makes is recorded here.", "", ""), foot
 	}
-	var b strings.Builder
-	b.WriteString(headStyle.Render("  "+pad("TIME", 19)+"  "+pad("ACTOR", 12)+"  "+pad("ACTION", 14)+"  "+pad("TARGET", 24)+"  DETAIL") + "\n")
-	visible := m.bodyHeight() - 1
-	// Newest first.
-	for i, n := len(shown)-1-m.audit.offset, 0; i >= 0 && n < visible; i, n = i-1, n+1 {
+	var rows [][]string
+	for i := len(shown) - 1 - m.audit.offset; i >= 0; i-- {
 		e := shown[i]
-		line := "  " + dimStyle.Render(pad(e.Time.Local().Format("2006-01-02 15:04:05"), 19)) + "  " + pad(e.Actor, 12) + "  " +
-			keyStyle.Render(pad(e.Action, 14)) + "  " + pad(e.Target, 24) + "  " + dimStyle.Render(trunc(e.Detail, m.width-79))
-		b.WriteString(line + "\n")
+		rows = append(rows, []string{e.Time.Local().Format("2006-01-02 15:04:05"), e.Actor, e.Action, e.Target, e.Detail})
 	}
-	return b.String(), foot
+	return m.table(tableSpec{
+		id: "audit", head: []string{"Time", "Actor", "Action", "Target", "Detail"}, rows: rows,
+		max: []int{19, 12, 14, 24, 80}, sel: -1, visible: max(1, m.bodyHeight()),
+		cell: func(r, c int, txt string, base lipgloss.Style) string {
+			switch c {
+			case 1, 3:
+				return base.Render(txt)
+			case 2:
+				return base.Foreground(accent).Render(txt)
+			}
+			return base.Foreground(muted).Render(txt)
+		},
+	}), foot
 }
 
 func init() {
 	register(ScreenFuncs{
-		Id: scrAudit, Name: "audit log",
+		Id: scrAudit, Name: "audit log", SummaryFn: func(m *Model) string {
+			if m.st == nil {
+				return ""
+			}
+			if n := len(m.auditShown()); n != len(m.st.Audit) {
+				return fmt.Sprintf("%d of %d entries", n, len(m.st.Audit))
+			}
+			return plural(len(m.st.Audit), "entry", "entries")
+		},
 		InitFn: func(m *Model) tea.Cmd { m.audit.offset = 0; return nil },
 		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.auditKey(k) },
 		ViewFn: func(m *Model) (string, string) { return m.auditView() },

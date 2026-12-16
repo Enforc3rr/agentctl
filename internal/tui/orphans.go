@@ -15,7 +15,7 @@ const scrOrphans screen = "orphans"
 
 func init() {
 	registerList(&listScreen{
-		id: scrOrphans, title: "orphans", empty: "No orphans: nothing is left in the cloud from deleted agents.",
+		id: scrOrphans, title: "orphans", empty: "No orphans", emptySub: "Nothing is left in the cloud from deleted agents.",
 		opens: []OpenKey{{Key: "O"}},
 		help:  []HelpRow{{"More", "O", "orphans: resources kept from deleted agents; p purges one"}},
 		load: func(m *Model) (listResult, error) {

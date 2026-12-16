@@ -101,16 +101,14 @@ func (settingsMenu) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (settingsMenu) View(m *Model) (string, string) {
 	s := setState(m)
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("Settings") + "\n")
 	b.WriteString(dimStyle.Render("Everything `agentctl config set` and `agentctl provider set` do, as forms.") + "\n\n")
-	for i, sec := range settingsSections() {
-		cur := "  "
-		if i == s.cursor {
-			cur = selStyle.Render("▸ ")
-		}
-		b.WriteString(cur + sec.name + "\n     " + dimStyle.Render(sec.about(m)) + "\n")
+	var rows [][]string
+	for _, sec := range settingsSections() {
+		rows = append(rows, []string{sec.name, sec.about(m)})
 	}
-	return b.String(), hints("enter", "open", "esc", "back", "?", "help", "q", "agents")
+	off := 0
+	b.WriteString(m.table(tableSpec{id: "settings", head: []string{"Section", "About"}, rows: rows, max: []int{24, 100}, sel: s.cursor, offset: &off, visible: max(1, m.bodyHeight()-2)}))
+	return b.String(), hints("enter", "open", "esc", "back")
 }
 
 func init() { register(settingsMenu{}) }

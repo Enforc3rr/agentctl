@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
@@ -124,7 +125,7 @@ func (m *Model) onDeletePlan(msg deletePlanMsg) (tea.Model, tea.Cmd) {
 			}))
 		}
 	}
-	md := &modal{title: "Delete agent " + name + "?"}
+	md := &modal{title: "Delete agent " + name + "?", danger: true}
 	if len(msg.plans) == 0 {
 		md.body = []string{"It has no roles, so nothing in the cloud changes."}
 		md.opts = []option{{"y", "delete", del(app.ModeDelete)}, {"n", "cancel", nil}}
@@ -160,79 +161,85 @@ func (m *Model) activityCell(id string) string {
 	return "-"
 }
 
+// statusCell draws "● running" on base: the dot breathes for a running agent,
+// the word has the status colour.
+func (m *Model) statusCell(status, txt string, base lipgloss.Style) string {
+	glyph := statusGlyph(status)
+	bg := base.GetBackground()
+	dot := m.dotStyle(status).Background(bg).Render(glyph)
+	word := base.Foreground(statusColor(status)).Render(strings.TrimPrefix(txt, glyph))
+	return dot + word
+}
+
+// agentsSummary is the muted line after the title: "3 · 1 running".
+func agentsSummary(m *Model) string {
+	if m.st == nil {
+		return ""
+	}
+	n, run := len(m.st.Agents), 0
+	for _, a := range m.st.Agents {
+		if a.Status == model.StatusRunning {
+			run++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d · %d running", n, run)
+}
+
 func (m *Model) agentsView() (string, string) {
-	foot := hints("enter", "open", "n", "new", "s/x", "start/stop", "e", "enroll", "d", "delete", "/", "filter", "R", "roles", "c", "catalogue", "a", "audit", "?", "help", "q", "quit")
+	foot := hints("enter", "open", "n", "new", "s", "start", "x", "stop", "/", "filter", "d", "delete", "e", "enroll", "R", "roles", "a", "audit", "c", "catalogue")
 	var b strings.Builder
 	if m.filtering || m.filter.Value() != "" {
-		b.WriteString(m.filter.View() + "\n")
+		b.WriteString(m.filter.View() + "\n\n")
 	}
 	if m.st == nil {
 		if m.loadErr == nil {
-			b.WriteString(m.spin.View() + " loading…\n")
+			b.WriteString(m.spin.View() + " " + dimStyle.Render("loading…") + "\n")
 		}
 		return b.String(), foot
 	}
 	agents := m.visibleAgents()
 	if len(m.st.Agents) == 0 {
-		b.WriteString("\nNo agents yet.\n\n" + dimStyle.Render("Press n to create one, or run: agentctl agent create <name>") + "\n")
-		return b.String(), foot
+		return m.emptyState("No agents yet", "An agent runs in a sandbox and gets only the roles you bind to it.", "n", "new agent"), foot
 	}
 	if len(agents) == 0 {
 		b.WriteString(dimStyle.Render("No agents match the filter.") + "\n")
 		return b.String(), foot
 	}
-	header := []string{"NAME", "KIND", "STATUS", "ACTIVITY", "RUNTIME", "MODULES", "ROLES"}
+	header := []string{"Name", "Kind", "Status", "Activity", "Runtime", "Modules", "Roles"}
 	var rows [][]string
 	for _, a := range agents {
 		mods := strings.Join(m.st.ModulesForAgent(a.ID), ",")
 		if mods == "" {
 			mods = "-"
 		}
-		rows = append(rows, []string{a.Name, a.Kind, a.Status, m.activityCell(a.ID), a.Runtime.Type, mods, fmt.Sprint(len(m.st.BindingsForAgent(a.ID)))})
+		rows = append(rows, []string{a.Name, a.Kind, statusText(a.Status), m.activityCell(a.ID), a.Runtime.Type, mods, fmt.Sprint(len(m.st.BindingsForAgent(a.ID)))})
 	}
-	w := colWidths(header, rows, []int{30, 14, 9, 20, 8, 30, 5}, m.width)
-	line := "  "
-	for i, h := range header {
-		line += pad(h, w[i]) + "  "
-	}
-	b.WriteString(headStyle.Render(strings.TrimRight(line, " ")) + "\n")
-	visible := m.bodyHeight() - 2
+	visible := m.bodyHeight() - 1
 	if m.filtering || m.filter.Value() != "" {
-		visible--
+		visible -= 2
 	}
-	if visible < 1 {
-		visible = 1
-	}
-	if m.cursor < m.offset {
-		m.offset = m.cursor
-	}
-	if m.cursor >= m.offset+visible {
-		m.offset = m.cursor - visible + 1
-	}
-	for i := m.offset; i < len(rows) && i < m.offset+visible; i++ {
-		r := rows[i]
-		var cells []string
-		for c, v := range r {
-			cell := pad(v, w[c])
-			if c == 2 && i != m.cursor {
-				cell = m.statusStyle(v).Render(cell)
+	b.WriteString(m.table(tableSpec{
+		id: "agents", head: header, rows: rows, max: []int{30, 14, 11, 20, 8, 30, 5},
+		sel: m.cursor, offset: &m.offset, visible: max(1, visible),
+		cell: func(r, c int, txt string, base lipgloss.Style) string {
+			switch c {
+			case 0:
+				return base.Render(txt)
+			case 2:
+				return m.statusCell(agents[r].Status, txt, base)
 			}
-			cells = append(cells, cell)
-		}
-		row := strings.Join(cells, "  ")
-		if i == m.cursor {
-			b.WriteString(selStyle.Render("> "+row) + "\n")
-		} else {
-			b.WriteString("  " + row + "\n")
-		}
-	}
-	b.WriteString(dimStyle.Render(fmt.Sprintf("\n%s · %s", plural(len(agents), "agent", "agents"), plural(len(m.st.Roles), "role", "roles"))) + "\n")
+			return base.Foreground(muted).Render(txt)
+		},
+	}))
 	return b.String(), foot
 }
 
 func init() {
 	register(ScreenFuncs{
-		Id: scrAgents, Name: "agents",
+		Id: scrAgents, Name: "agents", SummaryFn: agentsSummary,
 		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.agentsKey(k) },
 		ViewFn: func(m *Model) (string, string) { return m.agentsView() },
 		TypeFn: func(m *Model) bool { return m.filtering },

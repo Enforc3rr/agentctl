@@ -137,13 +137,12 @@ func (settingsNetwork) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 func (settingsNetwork) View(m *Model) (string, string) {
 	in := netState(m).info
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("Network listener") + "\n")
 	b.WriteString(dimStyle.Render("Lets Docker and remote agents reach serve over TLS. Off by default.") + "\n\n")
 	row := func(k, v string) {
 		if v == "" {
-			v = dimStyle.Render("-")
+			v = faintStyle.Render("-")
 		}
-		b.WriteString("  " + pad(k, 12) + v + "\n")
+		b.WriteString(dimStyle.Render(pad(k, 12)) + v + "\n")
 	}
 	if in.Listen == "" {
 		row("listen", dimStyle.Render("off"))
@@ -164,7 +163,7 @@ func (settingsNetwork) View(m *Model) (string, string) {
 		b.WriteString(dimStyle.Render("  The CA fingerprint appears once serve has started with the listener.") + "\n")
 	}
 	b.WriteString("\n" + dimStyle.Render("  serve binds the port at start: a change needs a serve restart.") + "\n")
-	return b.String(), hints("e", "edit", "esc", "back", "?", "help", "q", "agents")
+	return b.String(), hints("e", "edit", "esc", "back")
 }
 
 func init() { register(settingsNetwork{}) }

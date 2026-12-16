@@ -56,14 +56,14 @@ func (m *Model) rolesKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) rolesView() (string, string) {
-	foot := hints("↑/↓", "move", "enter", "spec", "w", "who has…", "n", "new role", "e", "edit perms", "d", "delete", "b", "bind", "esc", "back")
+	foot := hints("enter", "spec", "n", "new", "e", "edit", "d", "delete", "b", "bind", "w", "who has", "esc", "back")
 	if m.st == nil {
 		return "loading…", foot
 	}
 	if len(m.st.Roles) == 0 {
-		return "No roles yet.\n\n" + dimStyle.Render("Press n to create one, or run: agentctl role create <name> -m aws|gcp|github|kubernetes ..."), foot
+		return m.emptyState("No roles yet", "A role is a reusable set of permissions in one module (AWS, GCP, GitHub, Kubernetes).", "n", "new role"), foot
 	}
-	header := []string{"NAME", "MODULE", "AGENTS", "DESCRIPTION"}
+	header := []string{"Name", "Module", "Agents", "Description"}
 	var rows [][]string
 	for _, r := range m.st.Roles {
 		var agents []string
@@ -78,13 +78,7 @@ func (m *Model) rolesView() (string, string) {
 		}
 		rows = append(rows, []string{r.Name, r.Module, an, r.Description})
 	}
-	w := colWidths(header, rows, []int{30, 12, 30, 50}, m.width)
 	var b strings.Builder
-	line := "  "
-	for i, h := range header {
-		line += pad(h, w[i]) + "  "
-	}
-	b.WriteString(headStyle.Render(strings.TrimRight(line, " ")) + "\n")
 	visible := m.bodyHeight() - 1
 	var spec []string
 	if m.roles.showSpec && m.roles.cursor < len(m.st.Roles) {
@@ -120,31 +114,19 @@ func (m *Model) rolesView() (string, string) {
 			visible = 3
 		}
 	}
-	if m.roles.cursor < m.roles.offset {
-		m.roles.offset = m.roles.cursor
-	}
-	if m.roles.cursor >= m.roles.offset+visible {
-		m.roles.offset = m.roles.cursor - visible + 1
-	}
-	for i := m.roles.offset; i < len(rows) && i < m.roles.offset+visible; i++ {
-		var cells []string
-		for c, v := range rows[i] {
-			cells = append(cells, pad(v, w[c]))
-		}
-		row := strings.Join(cells, "  ")
-		if i == m.roles.cursor {
-			b.WriteString(selStyle.Render("> "+row) + "\n")
-		} else {
-			b.WriteString("  " + row + "\n")
-		}
-	}
+	b.WriteString(m.table(tableSpec{id: "roles", head: header, rows: rows, max: []int{30, 12, 30, 50}, sel: m.roles.cursor, offset: &m.roles.offset, visible: max(1, visible)}))
 	b.WriteString(strings.Join(spec, "\n"))
 	return b.String(), foot
 }
 
 func init() {
 	register(ScreenFuncs{
-		Id: scrRoles, Name: "roles",
+		Id: scrRoles, Name: "roles", SummaryFn: func(m *Model) string {
+			if m.st == nil {
+				return ""
+			}
+			return plural(len(m.st.Roles), "role", "roles")
+		},
 		InitFn: func(m *Model) tea.Cmd { m.roles.showSpec = false; return nil },
 		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.rolesKey(k) },
 		ViewFn: func(m *Model) (string, string) { return m.rolesView() },

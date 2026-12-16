@@ -2,6 +2,9 @@ package tui
 
 import (
 	"context"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 )
@@ -12,7 +15,7 @@ const scrDoctor screen = "doctor"
 
 func init() {
 	registerList(&listScreen{
-		id: scrDoctor, title: "doctor", empty: "No results.",
+		id: scrDoctor, title: "doctor", empty: "No results",
 		opens: []OpenKey{{Key: "H"}},
 		help:  []HelpRow{{"More", "H", "health check (doctor): identity, workspace, modules, runtimes, with fix hints"}},
 		load: func(m *Model) (listResult, error) {
@@ -30,25 +33,22 @@ func init() {
 				case app.DocWarn:
 					warns++
 				}
-				res.rows = append(res.rows, []string{r.Status, r.Check, r.Message})
+				res.rows = append(res.rows, []string{mark(r.Status) + " " + r.Status, r.Check, r.Message})
 				res.data = append(res.data, r)
 			}
 			res.info = []string{headStyle.Render(plural(fails, "failure", "failures") + ", " + plural(warns, "warning", "warnings")), ""}
 			return res, nil
 		},
-		styleRow: func(row []string) func(string) string {
-			st := statusStyle(row[0])
-			switch row[0] {
-			case app.DocFail:
-				st = errStyle
-			case app.DocWarn:
-				st = warnStyle
-			case app.DocOK:
-				st = okStyle
-			default:
-				st = dimStyle
+		tone: func(row []string) (int, lipgloss.AdaptiveColor, bool) {
+			switch {
+			case strings.HasSuffix(row[0], app.DocFail):
+				return 0, badCol, true
+			case strings.HasSuffix(row[0], app.DocWarn):
+				return 0, warnCol, true
+			case strings.HasSuffix(row[0], app.DocOK):
+				return 0, okColor, true
 			}
-			return func(s string) string { return st.Render(s) }
+			return 0, faint, true
 		},
 		detail: func(d any) []string {
 			r := d.(app.CheckResult)

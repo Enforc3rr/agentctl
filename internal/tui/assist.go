@@ -96,6 +96,7 @@ type assistScreen struct{}
 
 func (assistScreen) ID() screen          { return scrAssist }
 func (assistScreen) Title(*Model) string { return "assistant" }
+func (assistScreen) Headed() bool        { return true }
 func (assistScreen) Keys() []OpenKey     { return []OpenKey{{Key: "A"}} }
 
 // Help is empty: the registry test pins the built-in help rows. The keys are

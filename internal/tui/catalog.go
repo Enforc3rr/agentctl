@@ -106,37 +106,37 @@ func (m *Model) catalogView() (string, string) {
 	c := &m.cat
 	var b strings.Builder
 	if c.stage == 0 {
-		b.WriteString(titleStyle.Render("Permission catalogue") + dimStyle.Render("  pick a module") + "\n\n")
+		b.WriteString(titleStyle.Render("Permission catalogue") + "   " + dimStyle.Render("pick a module") + "\n\n")
 		if !c.modulesLoaded {
-			b.WriteString(m.spin.View() + " loading modules…\n")
+			b.WriteString(m.spin.View() + " " + dimStyle.Render("loading modules…") + "\n")
 		} else if len(c.modules) == 0 {
 			b.WriteString(dimStyle.Render("No modules available.") + "\n")
 		}
-		for i, in := range c.modules {
+		var rows [][]string
+		for _, in := range c.modules {
 			src := ""
 			if in.External {
 				src = " (plugin)"
 			}
-			line := pad(in.Name+src, 22) + "  " + dimStyle.Render(trunc(in.Description, m.width-28))
-			if i == c.modCursor {
-				b.WriteString(selStyle.Render("> "+pad(in.Name+src, 22)) + "  " + dimStyle.Render(trunc(in.Description, m.width-28)) + "\n")
-			} else {
-				b.WriteString("  " + line + "\n")
-			}
+			rows = append(rows, []string{in.Name + src, in.Description})
+		}
+		if len(rows) > 0 {
+			off := 0
+			b.WriteString(m.table(tableSpec{id: "catalog-modules", head: []string{"Module", "Description"}, rows: rows, max: []int{24, 90}, sel: c.modCursor, offset: &off, visible: max(1, m.bodyHeight()-2)}))
 		}
 		return b.String(), hints("↑/↓", "move", "enter", "open", "esc", "back")
 	}
 	b.WriteString(titleStyle.Render("Catalogue: "+c.module) + "\n")
-	b.WriteString(c.input.View() + "\n")
+	b.WriteString(c.input.View() + "\n\n")
 	switch {
 	case c.loading:
-		b.WriteString(m.spin.View() + " loading permissions…\n")
+		b.WriteString(m.spin.View() + " " + dimStyle.Render("loading permissions…") + "\n")
 	case c.err != nil:
 		b.WriteString(errStyle.Render("error: "+c.err.Error()) + "\n")
 	default:
 		b.WriteString(dimStyle.Render(fmt.Sprintf("%d of %d permissions", len(c.shown), len(c.all))) + "\n")
 	}
-	visible := m.bodyHeight() - 3
+	visible := m.bodyHeight() - 5
 	if visible < 1 {
 		visible = 1
 	}
@@ -146,30 +146,18 @@ func (m *Model) catalogView() (string, string) {
 	if c.cursor >= c.offset+visible {
 		c.offset = c.cursor - visible + 1
 	}
-	idW := 0
+	var rows [][]string
 	for _, p := range c.shown {
-		if len(p.ID) > idW {
-			idW = len(p.ID)
-		}
-	}
-	if idW > 50 {
-		idW = 50
-	}
-	for i := c.offset; i < len(c.shown) && i < c.offset+visible; i++ {
-		p := c.shown[i]
 		d := p.Title
 		if d == "" {
 			d = p.Description
 		}
-		rest := m.width - idW - 16
-		line := pad(p.ID, idW) + "  " + pad(p.Kind, 8) + "  "
-		if i == c.cursor {
-			b.WriteString(selStyle.Render("> "+line) + dimStyle.Render(trunc(d, rest)) + "\n")
-		} else {
-			b.WriteString("  " + line + dimStyle.Render(trunc(d, rest)) + "\n")
-		}
+		rows = append(rows, []string{p.ID, p.Kind, d})
 	}
-	return b.String(), hints("type", "search", "↑/↓", "move", "enter", "add to role", "esc", "clear / back")
+	if len(rows) > 0 {
+		b.WriteString(m.table(tableSpec{id: "catalog", head: []string{"Permission", "Kind", "Description"}, rows: rows, max: []int{50, 8, 100}, sel: c.cursor, offset: &c.offset, visible: max(1, visible)}))
+	}
+	return b.String(), hints("enter", "add to role", "↑/↓", "move", "esc", "clear / back")
 }
 
 // pickRole opens a list of the roles of the catalogue's module; choosing one
@@ -218,7 +206,7 @@ func addPermCmd(a *app.App, role, perm string) tea.Cmd {
 
 func init() {
 	register(ScreenFuncs{
-		Id: scrCatalog, Name: "catalogue",
+		Id: scrCatalog, Name: "catalogue", NoTitle: true,
 		InitFn: func(m *Model) tea.Cmd {
 			m.cat.stage = 0
 			if !m.cat.modulesLoaded {

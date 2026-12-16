@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // The command palette lists every action by name, with the key that does the
@@ -110,6 +111,9 @@ func paletteOf(m *Model) *paletteState {
 		in := textinput.New()
 		in.Prompt = ": "
 		in.Placeholder = "type to filter actions"
+		on := lipgloss.NewStyle().Background(surface)
+		in.PromptStyle, in.TextStyle, in.PlaceholderStyle = on.Foreground(accent), on.Foreground(ink), on.Foreground(faint)
+		in.Cursor.TextStyle = on.Foreground(ink)
 		return &paletteState{in: in}
 	})
 }
@@ -179,12 +183,22 @@ func (paletteScreen) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// Under is the screen behind the palette card.
+func (paletteScreen) Under(m *Model) Screen {
+	if s, ok := screens[paletteOf(m).prev]; ok {
+		return s
+	}
+	return screens[scrAgents]
+}
+
+// View draws the palette as a card over the screen it was opened on.
 func (paletteScreen) View(m *Model) (string, string) {
 	ps := paletteOf(m)
 	list := matchActions(ps.in.Value())
+	inner := max(40, min(cardMaxOuter, m.width-2)-6)
 	var b strings.Builder
-	b.WriteString(ps.in.View() + "\n\n")
-	visible := max(3, m.bodyHeight()-3)
+	b.WriteString(lipgloss.NewStyle().Background(surface).Padding(0, 1).Width(inner).Render(ps.in.View()) + "\n\n")
+	visible := max(3, m.bodyTotal()-7)
 	if ps.cursor >= ps.offset+visible {
 		ps.offset = ps.cursor - visible + 1
 	}
@@ -198,22 +212,18 @@ func (paletteScreen) View(m *Model) (string, string) {
 	for _, a := range list {
 		nw, gw = max(nw, len([]rune(a.Name))), max(gw, len(a.Group))
 	}
-	nw = min(nw, max(20, m.width-gw-24))
+	nw = min(nw, max(14, inner-gw-16))
 	for i := ps.offset; i < len(list) && i < ps.offset+visible; i++ {
 		a := list[i]
 		key := a.Key
 		if key == "" {
 			key = "palette"
 		}
-		row := pad(a.Name, nw) + "  " + pad(a.Group, gw) + "  " + key
-		if i == ps.cursor {
-			b.WriteString(selStyle.Render("> "+pad(a.Name, nw)+"  "+pad(a.Group, gw)+"  "+key) + "\n")
-		} else {
-			b.WriteString("  " + pad(a.Name, nw) + "  " + dimStyle.Render(pad(a.Group, gw)) + "  " + keyStyle.Render(key) + "\n")
-		}
-		_ = row
+		b.WriteString(m.selRow("palette", i, ps.cursor, inner, func(base lipgloss.Style) string {
+			return base.Render(pad(a.Name, nw)) + base.Render("  ") + base.Foreground(faint).Render(pad(a.Group, gw)) + base.Render("  ") + base.Foreground(muted).Render(key)
+		}) + "\n")
 	}
-	return b.String(), hints("type", "filter", "↑/↓", "move", "enter", "run", "esc", "close")
+	return renderCard(m.width, "", false, nil, strings.TrimRight(b.String(), "\n")), hints("enter", "run", "↑/↓", "move", "esc", "close")
 }
 
 func init() { register(paletteScreen{}) }

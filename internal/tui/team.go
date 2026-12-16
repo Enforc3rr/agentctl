@@ -88,7 +88,7 @@ func (m *Model) teamSelfRemoveForm(name string) {
 
 func init() {
 	registerList(&listScreen{
-		id: scrTeam, title: "team", empty: "No members.",
+		id: scrTeam, title: "team", empty: "No members",
 		opens: []OpenKey{{Key: "T"}},
 		help: []HelpRow{
 			{"More", "T", "team: members, add (name and public key), remove"},
