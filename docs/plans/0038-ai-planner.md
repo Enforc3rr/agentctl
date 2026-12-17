@@ -1,7 +1,7 @@
 # 0038: AI deploy planner with per-module flows
 
 - **PR:** #38 (branch `ai-planner`)
-- **Status:** in progress
+- **Status:** merged (2026-12-17)
 - **Area:** `internal/app`, `internal/tui`, `internal/module`
 
 ## Goal
