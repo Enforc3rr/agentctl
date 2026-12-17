@@ -458,6 +458,9 @@ func (m *Model) aiBody(cw, bodyH int) []string {
 }
 
 func (m *Model) aiRenderLine(l aiLine, cw int) []string {
+	if l.who != "raw" {
+		l.text = clean(l.text)
+	}
 	var label string
 	st := inkStyle
 	switch l.who {
@@ -720,11 +723,12 @@ func (m *Model) aiSubmit(s aiSend) tea.Cmd {
 	if p.planner == nil {
 		pl, err := newPlannerFn(m, p.be)
 		if err != nil {
-			m.aiLog("err", err.Error())
+			m.aiLog("err", clean(err.Error()))
 			return nil
 		}
 		p.planner = pl
 		p.system, p.user = pl.Preview(context.Background())
+		p.system, p.user = clean(p.system), clean(p.user)
 		p.pending, p.phase, p.expanded, p.pscroll = &s, aiPreview, false, 0
 		return nil
 	}
@@ -782,11 +786,11 @@ func (m *Model) aiOnTurn(msg aiTurnMsg) tea.Cmd {
 	p.phase = aiIdle
 	if msg.err != nil {
 		p.q, p.prevQ = p.prevQ, nil
-		m.aiLog("err", msg.err.Error())
+		m.aiLog("err", clean(msg.err.Error()))
 		return nil
 	}
 	p.prevQ = nil
-	t := msg.turn
+	t := cleanTurn(msg.turn)
 	if t == nil {
 		return nil
 	}

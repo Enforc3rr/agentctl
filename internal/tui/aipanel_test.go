@@ -153,7 +153,7 @@ func TestAIPanelFlowToReviewAndExecute(t *testing.T) {
 		t.Fatalf("answered %v", fp.answered)
 	}
 	v := m.View()
-	wantIn(t, v, "Review: deploy aws-reader-1", "aws-read-all-prod", "can read your data", "existing-role", "Same as: agentctl launch", "start aws-reader-1  (off")
+	wantIn(t, v, "Review: deploy aws-reader-1", "aws-read-all-prod", "can read your data", "existing-role", "Same as: agentctl launch", "Start aws-reader-1  (off")
 	// edit the name
 	press(t, m, "e")
 	m.aiCard.edit.SetValue("my-reader")
@@ -530,4 +530,98 @@ func TestReviewInstructionsWrapAndStripControls(t *testing.T) {
 	v := m.View()
 	wantIn(t, v, "line one [31mred line two", "END")
 	wantNotIn(t, v, "\x07")
+}
+
+func TestExecuteReturningNothingIsAFailure(t *testing.T) {
+	fp := planFP()
+	fp.exec = func(func(string)) (*app.PlanResult, error) { return nil, nil }
+	m := aiSetupWith(t, fp, 120, 36)
+	typeText(t, m, "go")
+	press(t, m, "enter", "enter", "enter", "ctrl+s")
+	wantIn(t, m.View(), "nothing was reported; check agentctl agent list")
+}
+
+func TestReviewCardScrollsAt80x24(t *testing.T) {
+	fp := planFP()
+	fp.plan.Steps = append(fp.plan.Steps, "Step four", "Step five", "Step six")
+	m := aiSetupWith(t, fp, 80, 24)
+	typeText(t, m, "go")
+	press(t, m, "enter", "enter", "enter")
+	wantIn(t, m.View(), "name", "↓ more")
+	press(t, m, "down", "down", "down", "down")
+	wantIn(t, m.View(), "instructions")
+	press(t, m, "pgdown", "pgdown")
+	wantIn(t, m.View(), "Start aws-reader-1", "↑ more")
+}
+
+const evil = "A\x1b]52;c;SGVsbG8=\x07B\x1b[2JC\x07D\u0085E\u009bF\u009dG"
+
+func noControls(t *testing.T, v string) {
+	t.Helper()
+	for _, r := range v {
+		if r == '\x07' || r == '\u0085' || (r >= 0x80 && r < 0xa0) {
+			t.Fatalf("control %U in the view:\n%q", r, v)
+		}
+	}
+	for _, bad := range []string{"\x1b]", "\x1b[2J"} {
+		if strings.Contains(v, bad) {
+			t.Fatalf("%q in the view", bad)
+		}
+	}
+}
+
+func TestModelTextNeverReachesTheTerminalWithControls(t *testing.T) {
+	fp := planFP()
+	e := func(s string) string { return s + evil }
+	fp.ask = func(context.Context, string) (*app.PlanTurn, error) {
+		return &app.PlanTurn{Message: e("msg"), Question: &app.PlanQuestion{ID: "q", Module: e("mod"), Prompt: e("prompt"), Hint: e("hint"), Kind: "choice", AllowOther: true,
+			Next:    []string{e("next")},
+			Options: []app.PlanOption{{Value: "a", Label: e("label"), Hint: e("ohint"), Warning: e("owarn")}}}}, nil
+	}
+	fp.answer = func(context.Context, string, string) (*app.PlanTurn, error) {
+		fp.plan = &app.Plan{Agent: app.PlanAgent{Name: e("name"), Kind: e("kind"), Runtime: e("rt"), Model: e("mdl"), Instructions: e("instr")},
+			NewRoles: []app.PlanRole{{Name: e("role"), Summary: e("sum"), Warnings: []string{e("rwarn")}, Errors: []string{e("rerr")}}},
+			Grants:   []string{e("grant")}, Steps: []string{e("step")}, CLI: e("cli"), Warnings: []string{e("pwarn")}, Errors: []string{e("perr")}}
+		return &app.PlanTurn{Plan: fp.plan}, nil
+	}
+	fp.exec = func(func(string)) (*app.PlanResult, error) {
+		return &app.PlanResult{Agent: e("ag"), Created: []string{e("made")}, Failed: e("failed"), Err: errors.New(e("boom"))}, nil
+	}
+	m := aiSetupWith(t, fp, 120, 50)
+	typeText(t, m, "go")
+	press(t, m, "enter", "enter")
+	v := m.View()
+	noControls(t, v)
+	wantIn(t, v, "msgA", "promptA")
+	press(t, m, "down") // warning of the focused option is checked on the first one
+	press(t, m, "up")
+	noControls(t, m.View())
+	press(t, m, "enter")
+	noControls(t, m.View())
+	fp.plan.Errors, fp.plan.NewRoles[0].Errors = nil, nil
+	m.aiCard.plan = cleanPlan(fp.plan)
+	press(t, m, "ctrl+s") // warnings first
+	noControls(t, m.View())
+	press(t, m, "enter") // accept, execute
+	noControls(t, m.View())
+	wantIn(t, m.View(), "failed")
+	press(t, m, "esc")
+	noControls(t, m.View())
+	// errors from the planner
+	fp.ask = func(context.Context, string) (*app.PlanTurn, error) { return nil, errors.New(e("ask failed")) }
+	m.ai().planner = fp
+	typeText(t, m, "again")
+	press(t, m, "enter")
+	noControls(t, m.View())
+}
+
+func TestDelegateTextNeverReachesTheTerminalWithControls(t *testing.T) {
+	b := &tuiScripted{answers: []string{`{"message":"hi\u001b]52;c;QQ==\u0007there","steps":[{"argv":["role","list"],"why":"why\u001b[2Jwhy"},{"argv":["secret","set","x\u001b]52;"],"why":"r"}]}`}}
+	m, _ := assistSetup(t, b)
+	typeText(t, m, "x")
+	press(t, m, "enter", "enter")
+	noControls(t, m.View())
+	press(t, m, "y")
+	noControls(t, m.View())
+	wantIn(t, m.View(), "message hidden", "refused")
 }

@@ -41,6 +41,7 @@ type aiReview struct {
 
 	accepted bool // the warnings were accepted (any edit resets it, as in the engine)
 	off, max int  // scroll of a long card
+	follow   bool // the focus moved: keep its row in view
 
 	mu   sync.Mutex
 	prog []string // steps reported by Execute, in order
@@ -126,7 +127,7 @@ func printable(s string) string {
 
 func hasStartStep(steps []string) bool {
 	for _, s := range steps {
-		if strings.HasPrefix(s, "start ") {
+		if strings.HasPrefix(strings.ToLower(s), "start ") {
 			return true
 		}
 	}
@@ -172,6 +173,7 @@ func (rv *aiReview) view(m *Model) string {
 		return renderCardMax(m.width, w, title, false, nil, strings.Join(rv.runLines(m), "\n"))
 	}
 	sec("Agent")
+	focusLine := 0
 	for i, f := range aiFields {
 		v := rv.field(f.key)
 		if v == "" {
@@ -183,6 +185,7 @@ func (rv *aiReview) view(m *Model) string {
 		edge := "  "
 		if i == rv.cur {
 			edge = keyStyle.Render("▌") + " "
+			focusLine = len(b) - 1
 		}
 		if rv.editing && i == rv.cur {
 			rv.edit.Width = max(10, w-24)
@@ -240,7 +243,7 @@ func (rv *aiReview) view(m *Model) string {
 		if p.Agent.Start {
 			state, st = "on", inkStyle
 		}
-		b = append(b, "  "+st.Render(fmt.Sprintf("%d  start %s  (%s · space to toggle)", len(p.Steps)+1, p.Agent.Name, state)))
+		b = append(b, "  "+st.Render(fmt.Sprintf("%d  Start %s  (%s · space to toggle)", len(p.Steps)+1, p.Agent.Name, state)))
 	} else {
 		b = append(b, "  "+faintStyle.Render("space toggles starting the agent"))
 	}
@@ -265,15 +268,31 @@ func (rv *aiReview) view(m *Model) string {
 		b = append(b, "", trunc(errStyle.Render(rv.err), w-8))
 	}
 	b = b[min(1, len(b)):]
-	// a short terminal: the subtitle goes, then the rest scrolls (pgup, pgdn)
+	// a short terminal: the subtitle goes and the card scrolls; moving the
+	// focus keeps its row in view (pgup/pgdn scroll by hand)
 	room := m.bodyTotal() - 4
 	if len(b)+len(sub)+2 > room {
 		sub = nil
-		rv.max = max(0, len(b)-room+1)
-		rv.off = min(rv.off, rv.max)
-		end := min(len(b), rv.off+room-1)
-		more := faintStyle.Render("pgup / pgdn: more")
-		b = append(append([]string(nil), b[rv.off:end]...), more)
+		rv.max = max(0, len(b)-room+2)
+		if rv.follow {
+			rv.follow = false
+			if focusLine < rv.off+1 {
+				rv.off = max(0, focusLine-1)
+			}
+			if focusLine >= rv.off+room-2 {
+				rv.off = focusLine - room + 3
+			}
+		}
+		rv.off = max(0, min(rv.off, rv.max))
+		end := min(len(b), rv.off+room-2)
+		win := append([]string(nil), b[rv.off:end]...)
+		if rv.off > 0 {
+			win = append([]string{faintStyle.Render("↑ more")}, win...)
+		}
+		if end < len(b) {
+			win = append(win, faintStyle.Render("↓ more"))
+		}
+		b = win
 	} else {
 		rv.off, rv.max = 0, 0
 	}
@@ -351,11 +370,11 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "enter":
 			plan, err := p.planner.Edit("accept_warnings", "true")
 			if err != nil {
-				rv.phase, rv.err = rvReview, err.Error()
+				rv.phase, rv.err = rvReview, clean(err.Error())
 				return m, nil
 			}
 			if plan != nil {
-				rv.plan = plan
+				rv.plan = cleanPlan(plan)
 			}
 			rv.accepted = true
 			return m, m.aiExecute()
@@ -372,11 +391,11 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			f := aiFields[rv.cur].key
 			plan, err := p.planner.Edit(f, strings.TrimSpace(rv.edit.Value()))
 			if err != nil {
-				rv.err = err.Error()
+				rv.err = clean(err.Error())
 				return m, nil
 			}
 			if plan != nil {
-				rv.plan = plan
+				rv.plan = cleanPlan(plan)
 			}
 			rv.accepted = false
 			rv.editing, rv.err = false, ""
@@ -393,9 +412,9 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "pgdown":
 		rv.off = min(rv.max, rv.off+5)
 	case "up", "k":
-		rv.cur = max(0, rv.cur-1)
+		rv.cur, rv.follow = max(0, rv.cur-1), true
 	case "down", "j":
-		rv.cur = min(len(aiFields)-1, rv.cur+1)
+		rv.cur, rv.follow = min(len(aiFields)-1, rv.cur+1), true
 	case "e", "enter":
 		if rv.phase == rvReview {
 			rv.edit.SetValue(printable(rv.field(aiFields[rv.cur].key)))
@@ -407,9 +426,9 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if rv.phase == rvReview {
 			plan, err := p.planner.Edit("start", fmt.Sprint(!rv.plan.Agent.Start))
 			if err != nil {
-				rv.err = err.Error()
+				rv.err = clean(err.Error())
 			} else if plan != nil {
-				rv.plan, rv.err, rv.accepted = plan, "", false
+				rv.plan, rv.err, rv.accepted = cleanPlan(plan), "", false
 			}
 		}
 	case "ctrl+s":
@@ -464,14 +483,17 @@ func (m *Model) aiOnExec(msg aiExecMsg) tea.Cmd {
 	m.clearBusy("creating…")
 	if msg.err != nil && msg.res == nil {
 		// the engine refused (the plan changed, warnings not accepted): back to the review
-		rv.phase, rv.err, rv.accepted = rvReview, msg.err.Error(), false
+		rv.phase, rv.err, rv.accepted = rvReview, clean(msg.err.Error()), false
 		if pl := p.planner.Plan(); pl != nil {
-			rv.plan = pl
+			rv.plan = cleanPlan(pl)
 		}
 		return nil
 	}
 	rv.phase = rvDone
-	rv.res = msg.res
+	rv.res = cleanResult(msg.res)
+	if rv.res == nil {
+		rv.res = &app.PlanResult{Failed: "nothing was reported; check agentctl agent list"}
+	}
 	switch r := rv.res; {
 	case r.Failed != "":
 		m.aiLog("err", "Stopped at: "+r.Failed)

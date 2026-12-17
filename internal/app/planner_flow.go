@@ -480,7 +480,8 @@ func (p *planner) roleQ(ctx context.Context, mf *modFlow, steps int) (*qdef, *ro
 		if _, plugin := mf.m.(*module.External); plugin {
 			// a plugin's own words are labelled; the engine describes the spec
 			own := ModuleLabel(mod) + " · " + truncate(specText(draft.Spec), 120)
-			if sm := strings.TrimSpace(draft.Summary); sm != "" {
+			norm := func(x string) string { return strings.ToLower(strings.Join(strings.Fields(x), "")) }
+			if sm := strings.TrimSpace(draft.Summary); sm != "" && norm(sm) != norm(own) {
 				own += fmt.Sprintf(" · %q (as described by the plugin)", truncate(sm, 100))
 			}
 			draft.Summary = own

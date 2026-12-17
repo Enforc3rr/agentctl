@@ -42,6 +42,8 @@ The real planner (#38; `planner_stub.go` stays until the rebase).
 - Instructions show in full, wrapped, control characters stripped; kind labels come from `app.LaunchAgents` (NameBase matches the launch-form ids).
 - Yes/no questions (`.change`, delegate consent, `.consent`) render as ordinary choices with "No" focused by default.
 
+- Review round: everything from the planner and the assistant is cleaned once where it enters the panel (`aiclean.go`: control characters and C1 dropped, copies made, ids and option values left alone); step lines and argv are cleaned where shown. `Execute` returning (nil, nil) is a failure. The 80x24 card scrolls with the focused row in view and shows "↑ more" and "↓ more". The plugin's role summary is shown once when it equals the engine's; the start step is "Start NAME".
+
 ## Verification
 
 `go test -race ./internal/tui` with a fake planner: ask, answer, Other, multi, number keys, review edit and start toggle, execute success and failure, esc back, errors block ctrl+s, delegate approve/skip/risky/secret, no-AI setup and codex confirm, focus switching, layouts. Real engine: a temp workspace with the echo plugin and a fake `claude` on PATH (no code hook) in `tmux -L test-aipanel`: prompt, a text question, the role offer, the review, ctrl+s created the role, the agent and the grant (audit shows `plan.execute`, no cloud calls). Frames: `go run ./tools/tuishots -out DIR`.

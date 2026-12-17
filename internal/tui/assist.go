@@ -68,12 +68,12 @@ func (m *Model) assistOnTurn(msg assistTurnMsg) tea.Cmd {
 	}
 	m.clearBusy("waiting for the assistant…")
 	if msg.err != nil {
-		a.err = msg.err.Error()
+		a.err = clean(msg.err.Error())
 		return m.assistFinish("error: " + a.err)
 	}
-	a.turn, a.idx, a.phase = msg.turn, -1, apSteps
-	if msg.turn.Message != "" {
-		m.aiLog("ai", msg.turn.Message)
+	a.turn, a.idx, a.phase = cleanDelegate(msg.turn), -1, apSteps
+	if a.turn.Message != "" {
+		m.aiLog("ai", a.turn.Message)
 	}
 	return m.assistAdvance()
 }
@@ -85,13 +85,13 @@ func (m *Model) assistOnRan(msg assistRanMsg) tea.Cmd {
 	}
 	m.clearBusy("running…")
 	a.phase = apSteps
-	res := okStyle.Render("ran ") + msg.line
+	res := okStyle.Render("ran ") + printable(msg.line)
 	if msg.err != nil {
-		res = errStyle.Render("failed ") + msg.line + ": " + msg.err.Error()
+		res = errStyle.Render("failed ") + printable(msg.line) + ": " + printable(msg.err.Error())
 	}
 	m.aiLog("raw", res)
 	if o := strings.TrimSpace(msg.out); o != "" {
-		for _, l := range strings.Split(o, "\n") {
+		for _, l := range strings.Split(clean(o), "\n") {
 			m.aiLog("raw", "    "+dimStyle.Render(l))
 		}
 	}
@@ -123,7 +123,7 @@ func (m *Model) assistAdvance() tea.Cmd {
 		}
 		p := a.turn.Proposals[a.idx]
 		if p.Refused != "" {
-			m.aiLog("raw", errStyle.Render("refused ")+strings.Join(p.Argv, " ")+": "+p.Refused)
+			m.aiLog("raw", errStyle.Render("refused ")+printable(strings.Join(p.Argv, " "))+": "+p.Refused)
 			continue
 		}
 		if p.Secret != nil {
@@ -155,7 +155,7 @@ func (m *Model) assistSecretForm(sec app.AssistSecret, why string) {
 		// Replacing a stored secret needs its own, explicit confirmation.
 		m.modal = &modal{
 			title: "Replace a stored secret?",
-			body:  []string{fmt.Sprintf("%s %s is ALREADY SET.", sec.Kind, sec.Name), "Typing a new value will REPLACE it.", "", "Why the assistant says it needs it: " + why},
+			body:  []string{fmt.Sprintf("%s %s is ALREADY SET.", printable(sec.Kind), printable(sec.Name)), "Typing a new value will REPLACE it.", "", "Why the assistant says it needs it: " + printable(why)},
 			opts: []option{
 				{"r", "replace it", func() tea.Cmd { m.assistSecretField(sec, why, true); return nil }},
 				{"n", "keep it", func() tea.Cmd {
@@ -184,11 +184,11 @@ func (m *Model) assistSecretField(sec app.AssistSecret, why string, replace bool
 	if sec.Kind == "provider" {
 		// the settings screens' masked provider-key form (#25)
 		m.setKeyForm(sec.Name, done)
-		m.form.intro = append([]string{"The assistant asks: " + why}, m.form.intro...)
+		m.form.intro = append([]string{"The assistant asks: " + printable(why)}, m.form.intro...)
 		return
 	}
-	f := newForm("The assistant needs a secret: " + sec.Name)
-	f.intro = []string{why, "It is stored encrypted and never sent to the model. esc skips it."}
+	f := newForm("The assistant needs a secret: " + printable(sec.Name))
+	f.intro = []string{printable(why), "It is stored encrypted and never sent to the model. esc skips it."}
 	f.addSecret("value", "paste it; nothing is echoed", true)
 	f.submit = func() tea.Cmd {
 		v := f.fields[0].in.Value()
@@ -251,7 +251,7 @@ func (m *Model) assistKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "e":
 		if p.Secret == nil {
 			a.edit = newAssistInput("agentctl ", "")
-			a.edit.SetValue(strings.Join(p.Step.Argv, " "))
+			a.edit.SetValue(printable(strings.Join(p.Step.Argv, " ")))
 			a.editing, a.err = true, ""
 			return m, a.edit.Focus()
 		}
@@ -263,10 +263,11 @@ func (m *Model) assistKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if p.Step.Risky {
 			step := p.Step
 			text, high := a.sess.Explain(step)
+			text = clean(text)
 			if high {
 				text = "HIGH RISK. " + text
 			}
-			body := append(wrapLines(step.Line(), max(30, m.width-12)), "")
+			body := append(wrapLines(stepLine(step), max(30, m.width-12)), "")
 			body = append(body, wrapLines(text, max(30, m.width-12))...)
 			m.modal = &modal{
 				title:  "Really run this?",
@@ -287,15 +288,15 @@ func (m *Model) assistRun(step app.AssistStep, confirmed bool) tea.Cmd {
 	s, seq := a.sess, a.seq
 	return m.startBusy("running…", func() tea.Msg {
 		out, err := s.Execute(context.Background(), step, confirmed)
-		return assistRanMsg{seq, step.Line(), out, err}
+		return assistRanMsg{seq, stepLine(step), out, err}
 	})
 }
 
 func (m *Model) assistLabel(p app.AssistProposal) string {
 	if p.Secret != nil {
-		return "secret " + p.Secret.Kind + " " + p.Secret.Name
+		return "secret " + printable(p.Secret.Kind+" "+p.Secret.Name)
 	}
-	return p.Step.Line()
+	return stepLine(p.Step)
 }
 
 // assistLines draws the open proposal at the end of the transcript.
@@ -312,9 +313,9 @@ func (m *Model) assistLines(w int) []string {
 		p := a.turn.Proposals[a.idx]
 		out = append(out, headStyle.Render(fmt.Sprintf("Step %d of %d", a.idx+1, len(a.turn.Proposals)))+dimStyle.Render(fmt.Sprintf("   %d/%d approved", approved(a), app.AssistMaxSteps)))
 		if p.Secret != nil {
-			out = append(out, "needs secret: "+p.Secret.Kind+" "+p.Secret.Name)
+			out = append(out, "needs secret: "+printable(p.Secret.Kind+" "+p.Secret.Name))
 		} else {
-			for _, l := range wrapLines(p.Step.Line(), w) {
+			for _, l := range wrapLines(stepLine(p.Step), w) {
 				out = append(out, keyStyle.Render(l))
 			}
 			if p.Step.Risky {
