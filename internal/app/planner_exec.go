@@ -30,9 +30,20 @@ func (p *planner) Execute(ctx context.Context, progress func(step string)) (*Pla
 		p.mu.Unlock()
 		return nil, errors.New("there is no plan to create yet")
 	}
-	// the plan is checked again now: names, roles and the designer's review
+	// Execute runs exactly the plan the caller last saw: it is built again
+	// (names, roles and the designer's review may have changed) and refused if
+	// it differs from what was shown.
+	shown := p.shownFP
 	pl := p.buildPlan(ctx)
 	p.plan = pl
+	if shown == "" || planFP(pl) != shown {
+		p.mu.Unlock()
+		return nil, errors.New("the plan changed; review it again")
+	}
+	if len(pl.Warnings) > 0 && !p.accepted {
+		p.mu.Unlock()
+		return nil, fmt.Errorf("the plan has %d warning(s) that must be accepted first (Edit accept_warnings true): %s", len(pl.Warnings), pl.Warnings[0])
+	}
 	if len(pl.Errors) > 0 {
 		p.mu.Unlock()
 		return nil, fmt.Errorf("the plan has %d problem(s) and cannot be created: %s", len(pl.Errors), pl.Errors[0])
@@ -50,6 +61,13 @@ func (p *planner) Execute(ctx context.Context, progress func(step string)) (*Pla
 		progress(text)
 		if err := p.audit(pl.Agent.Name, "step="+text); err != nil {
 			return fmt.Errorf("cannot write the audit log, step not run: %w", err)
+		}
+		return nil
+	}
+	ok := func(text string) error {
+		res.Created = append(res.Created, text)
+		if err := p.audit(pl.Agent.Name, "ok step="+text); err != nil {
+			return fmt.Errorf("cannot write the audit log, stopping: %w", err)
 		}
 		return nil
 	}
@@ -71,7 +89,9 @@ func (p *planner) Execute(ctx context.Context, progress func(step string)) (*Pla
 		if err := p.a.AddConfigEntry(e.mod, e.entry); err != nil {
 			return failed(text, err)
 		}
-		res.Created = append(res.Created, text)
+		if err := ok(text); err != nil {
+			return failed(text, err)
+		}
 	}
 	for _, r := range pl.NewRoles {
 		text := steps[n]
@@ -82,7 +102,9 @@ func (p *planner) Execute(ctx context.Context, progress func(step string)) (*Pla
 		if _, err := p.a.CreateRole(r.Name, r.Module, r.Description, r.Spec); err != nil {
 			return failed(text, err)
 		}
-		res.Created = append(res.Created, text)
+		if err := ok(text); err != nil {
+			return failed(text, err)
+		}
 	}
 
 	// the agent and its grants: Launch checks everything before it creates
@@ -118,14 +140,19 @@ func (p *planner) Execute(ctx context.Context, progress func(step string)) (*Pla
 		}
 		return failed(createText, err)
 	}
-	res.Created = append(res.Created, createText)
+	if err := ok(createText); err != nil {
+		return failed(createText, err)
+	}
 	for _, g := range pl.Grants {
 		text := steps[n]
 		n++
 		if bound[g] {
-			progress(text)
-			_ = p.audit(pl.Agent.Name, "step="+text)
-			res.Created = append(res.Created, text)
+			if err := step(text); err != nil {
+				return failed(text, err)
+			}
+			if err := ok(text); err != nil {
+				return failed(text, err)
+			}
 			continue
 		}
 		if err == nil {
@@ -141,7 +168,9 @@ func (p *planner) Execute(ctx context.Context, progress func(step string)) (*Pla
 		if _, err := p.a.StartAgent(pl.Agent.Name); err != nil {
 			return failed(text, err)
 		}
-		res.Created = append(res.Created, text)
+		if err := ok(text); err != nil {
+			return failed(text, err)
+		}
 	}
 	_ = p.audit(pl.Agent.Name, fmt.Sprintf("done steps=%d", len(res.Created)))
 	return res, nil

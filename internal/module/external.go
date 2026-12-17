@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +45,8 @@ type Request struct {
 	// build_role (capability "flow").
 	Answers map[string]string `json:"answers,omitempty"`
 	Roles   []*model.Role     `json:"roles,omitempty"`
+
+	maxOut int // when > 0, the most stdout bytes accepted (not sent)
 }
 
 // Response is read from an external module's stdout as JSON.
@@ -171,9 +174,17 @@ func (e *External) call(env *Env, req Request) (*Response, error) {
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdin = bytes.NewReader(body)
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
+	var out io.Writer = &stdout
+	lw := &limitWriter{w: &stdout, max: req.maxOut}
+	if req.maxOut > 0 {
+		out = lw
+	}
+	cmd.Stdout = out
 	cmd.Stderr = &stderr
 	runErr := cmd.Run()
+	if lw.over {
+		return nil, fmt.Errorf("module %s %s: output is larger than %d bytes", e.name, req.Method, req.maxOut)
+	}
 	var resp Response
 	if stdout.Len() > 0 {
 		if err := json.Unmarshal(stdout.Bytes(), &resp); err != nil {
@@ -276,3 +287,20 @@ func (e *External) Name() string { return e.name }
 
 // Path is the plugin executable's path.
 func (e *External) Path() string { return e.path }
+
+// limitWriter passes at most max bytes on and records that more came.
+type limitWriter struct {
+	w    io.Writer
+	max  int
+	n    int
+	over bool
+}
+
+func (l *limitWriter) Write(p []byte) (int, error) {
+	if l.n+len(p) > l.max {
+		l.over = true
+		return 0, fmt.Errorf("output over %d bytes", l.max)
+	}
+	l.n += len(p)
+	return l.w.Write(p)
+}

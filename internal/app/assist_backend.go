@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Enforc3rr/agentctl/internal/agentrun"
 	"github.com/Enforc3rr/agentctl/internal/model"
@@ -289,6 +290,9 @@ func cleanEnv() []string {
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n-- // never cut a UTF-8 character in two
 	}
 	return s[:n] + "..."
 }

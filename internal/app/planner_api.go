@@ -22,7 +22,9 @@ type Planner interface {
 	// Answer picks an option (or the "other" text) for a question.
 	Answer(ctx context.Context, questionID, value string) (*PlanTurn, error)
 	// Edit changes one field of the plan under review: "name",
-	// "instructions", "kind", "runtime", "model", "start" ("true"/"false").
+	// "instructions", "kind", "runtime", "model", "start" ("true"/"false"),
+	// or "accept_warnings" ("true"): Execute refuses while Plan.Warnings is
+	// non-empty and not accepted, and any other change resets it.
 	// It re-checks the plan and returns the updated one.
 	Edit(field, value string) (*Plan, error)
 	// Execute creates everything in the reviewed plan, in its Steps order.

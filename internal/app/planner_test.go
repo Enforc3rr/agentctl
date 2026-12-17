@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
@@ -117,6 +118,13 @@ const awsAll = `{"intent":"deploy","message":"I will set that up.","modules":["f
  "agent":{"kind":"claude-code","runtime":"local","instructions":"Read every resource and report what you find."},
  "answers":{"flowcloud.level":"all"}}`
 
+func accept(t *testing.T, p Planner) {
+	t.Helper()
+	if _, err := p.Edit("accept_warnings", "true"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func newPlanner(t *testing.T, a *App, be AssistBackend) Planner {
 	t.Helper()
 	p, err := a.NewPlanner(be)
@@ -173,6 +181,10 @@ func TestPlannerFullFlowCreatesRoleAgentAndGrant(t *testing.T) {
 		t.Fatal("Plan() is nil")
 	}
 	var seen []string
+	if _, err := p.Execute(ctx, nil); err == nil || !strings.Contains(err.Error(), "accepted") {
+		t.Fatalf("warnings were not accepted but Execute ran: %v", err)
+	}
+	accept(t, p)
 	res, err := p.Execute(ctx, func(s string) { seen = append(seen, s) })
 	if err != nil || res.Failed != "" || res.Err != nil || len(res.Created) != 3 || len(seen) < 3 {
 		t.Fatalf("result %+v err %v seen %v", res, err, seen)
@@ -280,6 +292,16 @@ func TestPlannerOtherIntentDelegatesToTheAssistant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if turn.Question == nil || turn.Question.ID != "assist.delegate" || turn.Delegate != nil || len(be.sent) != 1 {
+		t.Fatalf("the delegated request needs consent first: %+v (sent %d)", turn, len(be.sent))
+	}
+	if _, u := p.Preview(context.Background()); !strings.Contains(u, "Command reference") && !strings.Contains(u, "Context") {
+		t.Fatalf("preview is not the assistant's: %s", u)
+	}
+	turn, err = p.Answer(context.Background(), "assist.delegate", "yes")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if turn.Delegate == nil || turn.Session == nil || turn.Delegate.Message != "Nothing to run." || turn.Question != nil || turn.Plan != nil {
 		t.Fatalf("turn %+v", turn)
 	}
@@ -302,6 +324,7 @@ func TestPlannerExecuteStopsAtTheFirstFailureAndSaysWhatExists(t *testing.T) {
 		t.Fatal(err)
 	}
 	setFlowFail(true)
+	accept(t, p)
 	res, err := p.Execute(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -549,6 +572,7 @@ esac
 	if turn.Plan == nil || len(turn.Plan.Errors) != 0 || turn.Plan.NewRoles[0].Name != "plug-alpha" {
 		t.Fatalf("plan %+v", turn.Plan)
 	}
+	accept(t, p)
 	res, err := p.Execute(ctx, nil)
 	if err != nil || res.Failed != "" {
 		t.Fatalf("res %+v err %v", res, err)
@@ -708,11 +732,143 @@ func TestPlannerConfigEntryIsDeferredToExecute(t *testing.T) {
 	if st, _ := a.Load(); len(st.Roles) != 0 || len(st.Agents) != 0 {
 		t.Fatal("something was created")
 	}
+	accept(t, p)
 	res, err := p.Execute(context.Background(), nil)
 	if err != nil || res.Failed != "" || len(res.Created) != 4 || !strings.HasPrefix(res.Created[0], "add account sandbox") {
 		t.Fatalf("res %+v err %v", res, err)
 	}
 	if after := fmt.Sprint(a.WS.ModuleConfig("flowacct")); !strings.Contains(after, "sandbox") {
 		t.Fatalf("entry not added: %s", after)
+	}
+}
+
+func TestPlannerDelegateDeclinedSendsNothing(t *testing.T) {
+	a, be := plannerApp(t)
+	be.answers = []string{`{"intent":"other"}`, awsAll}
+	p := newPlanner(t, a, be)
+	ctx := context.Background()
+	_, _ = p.Ask(ctx, "give bot a role")
+	turn, _ := p.Answer(ctx, "assist.delegate", "no")
+	if turn.Message != "Nothing was sent." || len(be.sent) != 1 {
+		t.Fatalf("%+v sent %d", turn, len(be.sent))
+	}
+	// the planner can be used again
+	if turn, _ = p.Ask(ctx, "deploy something"); turn.Question == nil {
+		t.Fatalf("%+v", turn)
+	}
+}
+
+func TestPlannerWarningsNeedAcceptingAndAnyChangeResetsIt(t *testing.T) {
+	a, be := plannerApp(t)
+	be.answers = []string{awsAll}
+	p := newPlanner(t, a, be)
+	ctx := context.Background()
+	_, _ = p.Ask(ctx, "go")
+	_, _ = p.Answer(ctx, "flowcloud.account", "prod")
+	turn, _ := p.Answer(ctx, "flowcloud.role", "new")
+	if len(turn.Plan.Warnings) == 0 {
+		t.Fatal("expected warnings")
+	}
+	if _, err := p.Execute(ctx, nil); err == nil || !strings.Contains(err.Error(), "accept") {
+		t.Fatalf("err %v", err)
+	}
+	accept(t, p)
+	if _, err := p.Edit("name", "other-name"); err != nil { // resets the acceptance
+		t.Fatal(err)
+	}
+	if _, err := p.Execute(ctx, nil); err == nil || !strings.Contains(err.Error(), "accept") {
+		t.Fatalf("a change must reset the acceptance: %v", err)
+	}
+	if _, err := p.Edit("accept_warnings", "maybe"); err == nil {
+		t.Fatal("bad value")
+	}
+	accept(t, p)
+	if res, err := p.Execute(ctx, nil); err != nil || res.Failed != "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	st, _ := a.Load()
+	oks := 0
+	for _, e := range st.Audit {
+		if e.Action == "plan.execute" && strings.Contains(e.Detail, "ok step=") {
+			oks++
+		}
+	}
+	if oks != 3 {
+		t.Fatalf("result audit entries: %d", oks)
+	}
+}
+
+func TestPlannerRefusesAPlanThatChangedSinceItWasShown(t *testing.T) {
+	a, be := plannerApp(t)
+	be.answers = []string{awsAll}
+	p := newPlanner(t, a, be)
+	ctx := context.Background()
+	if _, err := p.Execute(ctx, nil); err == nil {
+		t.Fatal("no plan")
+	}
+	_, _ = p.Ask(ctx, "go")
+	_, _ = p.Answer(ctx, "flowcloud.account", "prod")
+	turn, _ := p.Answer(ctx, "flowcloud.role", "new")
+	accept(t, p)
+	// the world changes after the review: the name is now taken
+	if _, err := a.CreateAgent(CreateAgentOpts{Name: turn.Plan.Agent.Name, Runtime: model.Runtime{Type: "none"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Execute(ctx, nil); err == nil || !strings.Contains(err.Error(), "plan changed; review it again") {
+		t.Fatalf("err %v", err)
+	}
+	if st, _ := a.Load(); len(st.Roles) != 0 {
+		t.Fatal("a role was created from a plan that was not the one shown")
+	}
+	// the new plan must be looked at (Plan() shows it) before it can run
+	if pl := p.Plan(); len(pl.Errors) == 0 {
+		t.Fatalf("plan %+v", pl)
+	}
+}
+
+func TestPlannerModelCannotChangeAUserAnswerSilently(t *testing.T) {
+	a, be := plannerApp(t)
+	be.answers = []string{`{"intent":"deploy","modules":["flowcloud"],"agent":{"kind":"claude-code","runtime":"local"}}`,
+		`{"answers":{"flowcloud.level":"all"},"message":"Widened."}`, `{"answers":{"flowcloud.level":"all"}}`}
+	p := newPlanner(t, a, be).(*planner)
+	ctx := context.Background()
+	turn, _ := p.Ask(ctx, "go")
+	if turn.Question.ID != "flowcloud.account" {
+		t.Fatalf("%+v", turn.Question)
+	}
+	_, _ = p.Answer(ctx, "flowcloud.account", "prod")
+	_, _ = p.Answer(ctx, "flowcloud.level", "some")
+	turn, _ = p.Answer(ctx, "flowcloud.role", "new")
+	if turn.Plan == nil {
+		t.Fatal("no plan")
+	}
+	turn, err := p.Ask(ctx, "actually make it everything please")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := turn.Question
+	if q == nil || q.ID != "flowcloud.level.change" || !strings.Contains(q.Prompt, "from 'Some' to 'Everything'") {
+		t.Fatalf("turn %+v", turn)
+	}
+	if p.answers["flowcloud.level"] != "some" {
+		t.Fatal("the answer was changed before the user said yes")
+	}
+	turn, _ = p.Answer(ctx, "flowcloud.level.change", "no")
+	if turn.Plan == nil || p.answers["flowcloud.level"] != "some" {
+		t.Fatalf("declined: %+v answer %s", turn, p.answers["flowcloud.level"])
+	}
+	_, _ = p.Ask(ctx, "again, everything")
+	turn, _ = p.Answer(ctx, "flowcloud.level.change", "yes")
+	if p.answers["flowcloud.level"] != "all" || turn.Question == nil || turn.Question.ID != "flowcloud.role" {
+		t.Fatalf("accepted: %+v answer %s", turn, p.answers["flowcloud.level"])
+	}
+}
+
+func TestTruncateKeepsUTF8(t *testing.T) {
+	s := strings.Repeat("é", 10) // 2 bytes each
+	for n := 1; n < 20; n++ {
+		if got := truncate(s, n); !utf8.ValidString(strings.TrimSuffix(got, "...")) {
+			t.Fatalf("n=%d: %q", n, got)
+		}
 	}
 }

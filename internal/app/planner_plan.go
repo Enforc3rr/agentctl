@@ -33,14 +33,19 @@ func (p *planner) finalInstructions() string {
 	return truncate(in, model.MaxTask)
 }
 
+func (p *planner) design() *Design {
+	if p.dsg == nil {
+		p.dsg = &Design{app: p.a, cat: map[string]catEntry{}}
+	}
+	p.dsg.ReadOnly = DetectReadOnly(p.request + " " + strings.Join(p.follow, " "))
+	return p.dsg
+}
+
 // review runs the role designer's checks on a role the plan would create:
 // errors block Execute, warnings are shown and accepted with the review card.
 func (p *planner) review(s *roleSel) (errs, warns []string) {
-	if p.dsg == nil {
-		p.dsg = &Design{app: p.a, cat: map[string]catEntry{}, ReadOnly: DetectReadOnly(p.request + " " + strings.Join(p.follow, " "))}
-	}
 	r := &DesignRole{Module: s.module, Name: s.name, Description: s.draft.Description, Spec: module.CopySpec(s.draft.Spec), why: map[string]string{}}
-	p.dsg.review(r, true)
+	p.design().review(r, true)
 	return r.Errors, r.Warnings
 }
 
@@ -48,8 +53,9 @@ func (p *planner) review(s *roleSel) (errs, warns []string) {
 func (p *planner) buildPlan(ctx context.Context) *Plan {
 	pl := &Plan{}
 	pend := p.usedCfg()
+	p.design().overlay = nil
 	if len(pend) > 0 {
-		p.a.ConfigOverlay = func(name string, cfg map[string]any) map[string]any {
+		p.dsg.overlay = func(name string, cfg map[string]any) map[string]any {
 			out := map[string]any{}
 			for k, v := range cfg {
 				out[k] = v
@@ -62,7 +68,6 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 			}
 			return out
 		}
-		defer func() { p.a.ConfigOverlay = nil }()
 	}
 	fail := func(f string, args ...any) { pl.Errors = append(pl.Errors, Redact(fmt.Sprintf(f, args...), p.secrets)) }
 	warn := func(f string, args ...any) { pl.Warnings = append(pl.Warnings, fmt.Sprintf(f, args...)) }
@@ -224,6 +229,16 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 		return nil, errors.New("there is no plan to edit yet")
 	}
 	value = strings.TrimSpace(value)
+	if field == "accept_warnings" {
+		switch value {
+		case "true", "false":
+			p.accepted = value == "true"
+		default:
+			return nil, errors.New(`accept_warnings is "true" or "false"`)
+		}
+		return p.show(), nil
+	}
+	p.accepted = false // any change to the plan must be accepted again
 	switch field {
 	case "name":
 		if err := model.ValidName(value); err != nil {
@@ -264,12 +279,12 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 			return nil, errors.New(`start is "true" or "false"`)
 		}
 	default:
-		return nil, fmt.Errorf("cannot edit %q (name, instructions, kind, runtime, model, start)", Printable(truncate(field, 30)))
+		return nil, fmt.Errorf("cannot edit %q (name, instructions, kind, runtime, model, start, accept_warnings)", Printable(truncate(field, 30)))
 	}
 	ctx := p.a.Ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	p.plan = p.buildPlan(ctx)
-	return clonePlan(p.plan), nil
+	return p.show(), nil
 }

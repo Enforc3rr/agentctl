@@ -80,9 +80,14 @@ type planner struct {
 	kindSet    bool
 	runtimeSet bool
 	instr      string
-	pendingCfg []pendingEntry // settings entries Execute adds first
-	nameAuto   bool           // the name is our suggestion, not the user's
-	instrExact bool           // the user edited the instructions: send them as typed
+	accepted   bool              // the user accepted the plan's warnings
+	shownFP    string            // fingerprint of the plan last returned to the caller
+	userGiven  map[string]bool   // answers the user gave: the model may not change them silently
+	proposed   map[string]string // changes the model asked for to user-given answers
+	delegPend  *AssistSession    // a delegated request waiting for the user's consent
+	pendingCfg []pendingEntry    // settings entries Execute adds first
+	nameAuto   bool              // the name is our suggestion, not the user's
+	instrExact bool              // the user edited the instructions: send them as typed
 	answers    map[string]string
 	unverified map[string]bool
 	extras     []extraQ
@@ -105,7 +110,7 @@ func (a *App) NewPlanner(be AssistBackend) (Planner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &planner{a: a, be: be, secrets: a.secretValues(st), answers: map[string]string{}, unverified: map[string]bool{},
+	return &planner{a: a, be: be, secrets: a.secretValues(st), answers: map[string]string{}, unverified: map[string]bool{}, userGiven: map[string]bool{}, proposed: map[string]string{},
 		roleSel: map[string]*roleSel{}, flows: map[string]*modFlow{}}, nil
 }
 
@@ -176,6 +181,9 @@ func (p *planner) PreviewRequest(ctx context.Context, request string) (system, u
 }
 
 func (p *planner) prompt(ctx context.Context) (system, user string) {
+	if p.delegPend != nil {
+		return p.delegPend.Preview(ctx)
+	}
 	st, err := p.a.Load()
 	if err != nil {
 		st = &model.State{}
@@ -331,6 +339,10 @@ func (p *planner) apply(ctx context.Context, r *plannerReply, first bool) {
 		}
 		val := answerText(v)
 		if val == "" || cleanText("an answer", val) != nil || len(val) > 500 {
+			continue
+		}
+		if old, had := p.answers[id]; had && !p.unverified[id] && p.userGiven[id] && old != val {
+			p.proposed[id] = val // never applied silently: asked as a question
 			continue
 		}
 		if old, had := p.answers[id]; !had || old != val {
@@ -530,12 +542,12 @@ func (p *planner) first(ctx context.Context, text string) (*PlanTurn, error) {
 		if err != nil {
 			return nil, err
 		}
-		t, err := s.Next(ctx)
-		if err != nil {
-			return &PlanTurn{Message: Redact(err.Error(), p.secrets), Session: s}, nil
-		}
-		p.delegated, p.started = s, true
-		return &PlanTurn{Message: t.Message, Delegate: t, Session: s}, nil
+		sys, usr := s.Preview(ctx)
+		q := yesNoQ("assist.delegate", "", fmt.Sprintf("Send the assistant its own request (%d bytes: a redacted view of your workspace and the command reference) to %s?", len(sys)+len(usr), p.be.Name()),
+			"that is more than the first request; answering no sends nothing")
+		p.delegPend, p.started = s, true
+		p.pending = &qdef{Q: q, kind: qDelegate}
+		return &PlanTurn{Message: "That is not a new agent, so the general assistant takes it.", Question: &q}, nil
 	case "deploy":
 	default:
 		p.request = ""
@@ -610,6 +622,27 @@ func (p *planner) answerDef(ctx context.Context, d *qdef, value string) (*PlanTu
 		return p.reask(d, msg), nil
 	}
 	switch d.kind {
+	case qDelegate:
+		s := p.delegPend
+		p.delegPend, p.pending = nil, nil
+		if val != "yes" {
+			p.started, p.request = false, ""
+			return &PlanTurn{Message: "Nothing was sent."}, nil
+		}
+		t, err := s.Next(ctx)
+		if err != nil {
+			p.started, p.request = false, ""
+			return &PlanTurn{Message: Redact(err.Error(), p.secrets), Session: s}, nil
+		}
+		p.delegated = s
+		return &PlanTurn{Message: t.Message, Delegate: t, Session: s}, nil
+	case qChange:
+		if val == "yes" {
+			p.answers[d.local] = d.target
+			delete(p.unverified, d.local)
+			delete(p.roleSel, strings.SplitN(d.local, ".", 2)[0])
+		}
+		delete(p.proposed, d.local)
 	case qAgent:
 		switch d.local {
 		case "kind":
@@ -648,6 +681,7 @@ func (p *planner) setAnswer(id, mod, val string) {
 		delete(p.roleSel, mod)
 	}
 	p.answers[id] = val
+	p.userGiven[id] = true
 	delete(p.unverified, id)
 	delete(p.roleSel, mod)
 }
@@ -719,13 +753,31 @@ func (p *planner) advance(ctx context.Context, msg string) (*PlanTurn, error) {
 	}
 	p.pending = nil
 	p.plan = p.buildPlan(ctx)
-	return &PlanTurn{Message: msg, Plan: clonePlan(p.plan)}, nil
+	p.accepted = false
+	return &PlanTurn{Message: msg, Plan: p.show()}, nil
 }
 
 func (p *planner) Plan() *Plan {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.show()
+}
+
+// show returns the current plan to the caller and remembers its fingerprint:
+// Execute only runs a plan the caller has seen.
+func (p *planner) show() *Plan {
+	if p.plan == nil {
+		return nil
+	}
+	p.shownFP = planFP(p.plan)
 	return clonePlan(p.plan)
+}
+
+// planFP identifies a plan's content, warnings and errors included.
+func planFP(pl *Plan) string {
+	b, _ := json.Marshal(pl)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 func clonePlan(pl *Plan) *Plan {

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -17,6 +18,8 @@ const (
 	qModule
 	qRole
 	qExtra
+	qChange
+	qDelegate
 )
 
 // qdef is a question plus what the engine needs to read the answer.
@@ -26,6 +29,7 @@ type qdef struct {
 	mod      string
 	local    string
 	required bool
+	target   string                 // qChange: the value the model proposed
 	fopts    map[string]FieldOption // options that came from FieldOptions
 	cands    map[string]*roleSel    // role question: option value -> choice
 }
@@ -40,6 +44,9 @@ type modFlow struct {
 	fieldOpts bool          // the module can list options for OptionsField
 	note      string
 }
+
+// maxDraftSpec is the largest role spec a module may propose, in JSON bytes.
+const maxDraftSpec = 64 << 10
 
 var flowIDRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
@@ -199,6 +206,9 @@ func (p *planner) moduleAnswers(mod string) map[string]string {
 
 // nextDef finds the first question that has no answer yet.
 func (p *planner) nextDef(ctx context.Context) (*qdef, error) {
+	if d := p.changeDef(ctx, ""); d != nil {
+		return d, nil
+	}
 	if !p.kindSet {
 		return p.agentKindQ(), nil
 	}
@@ -257,6 +267,11 @@ func (p *planner) nextDef(ctx context.Context) (*qdef, error) {
 
 // lookup builds the question with this id, whether or not it is answered.
 func (p *planner) lookup(ctx context.Context, id string) (*qdef, error) {
+	if strings.HasSuffix(id, ".change") {
+		if d := p.changeDef(ctx, strings.TrimSuffix(id, ".change")); d != nil {
+			return d, nil
+		}
+	}
 	switch id {
 	case "agent.kind":
 		return p.agentKindQ(), nil
@@ -456,6 +471,19 @@ func (p *planner) roleQ(ctx context.Context, mf *modFlow, steps int) (*qdef, *ro
 	if derr == nil && draft != nil {
 		if draft.Spec == nil {
 			draft.Spec = map[string]any{}
+		}
+		if b, _ := json.Marshal(draft.Spec); len(b) > maxDraftSpec {
+			derr, draft = fmt.Errorf("the module proposed a role spec of %d bytes (limit %d)", len(b), maxDraftSpec), nil
+		}
+	}
+	if derr == nil && draft != nil {
+		if _, plugin := mf.m.(*module.External); plugin {
+			// a plugin's own words are labelled; the engine describes the spec
+			own := ModuleLabel(mod) + " · " + truncate(specText(draft.Spec), 120)
+			if sm := strings.TrimSpace(draft.Summary); sm != "" {
+				own += fmt.Sprintf(" · %q (as described by the plugin)", truncate(sm, 100))
+			}
+			draft.Summary = own
 		}
 		draft.Name = p.uniqueRoleName(st, mod, cleanDraftName(draft.Name, mod))
 		draft.Description, draft.Summary = Printable(truncate(draft.Description, 200)), Printable(truncate(draft.Summary, 200))
@@ -668,4 +696,53 @@ func (p *planner) answerConsent(ctx context.Context, value string) (*PlanTurn, e
 		return p.afterResolved(ctx, c.d, fo)
 	}
 	return nil, fmt.Errorf("unknown consent step")
+}
+
+// changeDef builds the yes/no question for a change the model proposed to an
+// answer the user gave (only for id when it is not empty). A proposal that is
+// not a valid option is dropped.
+func (p *planner) changeDef(ctx context.Context, only string) *qdef {
+	var ids []string
+	for id := range p.proposed {
+		if only == "" || only == id {
+			ids = append(ids, id)
+		}
+	}
+	sortStrings(ids)
+	for _, id := range ids {
+		mod, local, _ := strings.Cut(id, ".")
+		mf := p.flow(mod)
+		if mf == nil {
+			delete(p.proposed, id)
+			continue
+		}
+		act := p.active(mod)
+		var d *qdef
+		for i, fq := range act {
+			if fq.ID == local {
+				d = p.moduleQ(ctx, mf, fq, i+1, len(act)+1)
+			}
+		}
+		if d == nil {
+			delete(p.proposed, id)
+			continue
+		}
+		val, ok := p.checkInferred(d, p.proposed[id])
+		if !ok || val == p.answers[id] {
+			delete(p.proposed, id)
+			continue
+		}
+		label := func(v string) string {
+			for _, o := range d.Q.Options {
+				if o.Value == v {
+					return o.Label
+				}
+			}
+			return v
+		}
+		prompt := fmt.Sprintf("Change the answer to %q from '%s' to '%s'?", strings.TrimSpace(d.Q.Prompt), Printable(truncate(label(p.answers[id]), 60)), Printable(truncate(label(val), 60)))
+		q := yesNoQ(id+".change", mod, prompt, "you gave the first answer; the assistant suggested the change")
+		return &qdef{Q: q, kind: qChange, mod: mod, local: id, target: val, required: true}
+	}
+	return nil
 }

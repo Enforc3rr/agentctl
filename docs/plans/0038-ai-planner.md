@@ -36,11 +36,22 @@ Engine behind the AI panel: from a prompt such as 'deploy an agent with AWS acce
 
 ## Review and fixes
 
-(to be filled in after review)
+Security review of the PR, and what was changed.
+
+- **Instructions hidden from the confirm (blocker).** The CLI plan showed 200 bytes of up to 16 KiB the agent would get, so a long drafted task could hide an instruction after the visible part. Now the CLI prints all of it, wrapped at 76, with control and invisible characters escaped (`indentWrap`). Test: a 1 KB task with an escape sequence and a bidi override shows in full, wrapped, without raw control characters.
+- **Warnings never needed a confirm (blocker).** `--yes` skipped the only prompt and Execute checked only errors, so a plan with a wildcard or data-read warning could be created unseen. New Edit field `accept_warnings` ("true"); Execute refuses while `Plan.Warnings` is non-empty and not accepted, and any other change resets it. CLI: `--yes` does not accept warnings; interactive asks "Accept these warnings?" separately; `--accept-warnings` (same wording as role design) accepts them without a terminal. Tests: Execute refused until accepted, a rename resets it, the CLI paths.
+- **Execute could run a different plan than the one shown (blocker).** Scenario: the user reviews a plan, then something changes (an agent with the same name appears, a role changes, a follow-up), and Execute rebuilt and ran the new one. Now every plan returned by Ask, Answer, Edit or Plan() is fingerprinted (sha256 of its JSON); Execute rebuilds, compares and refuses with "the plan changed; review it again" if it differs or was never shown. Test: a name taken after the review refuses Execute and creates nothing.
+- **A follow-up overwrote answers the user gave (blocker).** Scenario: the user chose "settings only", the model's follow-up reply sets "read everything", and the plan silently widened. Answers the user gave are authoritative: a different value from the model becomes the yes/no question `<id>.change` ("Change the answer to ... from 'x' to 'y'?") and is applied only on yes. Proposed values must still be listed options. Test: no leaves it, yes applies it and re-asks the role.
+- **Settings entry deferred (coordinator).** A pending entry (an AWS profile not in `modules.aws.accounts`) is recorded, is the first plan step, and is written by Execute through `AddConfigEntry`. The role review validates against the entry in memory through a per-planner overlay on the designer (`Design.overlay`); there is no shared mutable field on `App`. Test: abandoning leaves the settings unchanged; Execute adds the entry first.
+- **Delegation consent.** A request for the general assistant used to send its bigger context (workspace view, command reference) after the user only agreed to the planner's smaller first request. Now it returns the question `assist.delegate` first (`Preview` shows the assistant's own request); no sends nothing and resets the planner. The CLI asks, or sends with `--yes`.
+- **Plugins.** Flow calls get a 30 s timeout and 1 MB of output (module `limitWriter`) and no secrets; a draft spec over 64 KB is refused; a plugin's role summary is replaced by the engine's own description of the spec, with the plugin's words quoted and labelled "(as described by the plugin)". A draft has no module field and a match must name an existing role of the plugin's own module, so a plugin cannot offer roles of another module.
+- **Audit.** Each Execute step is audited before it runs (intent) and after it succeeds (result); a write error stops Execute.
+- **`truncate` cut UTF-8 characters** (a model reply with accents could become invalid text on screen). It now backs up to a character boundary.
+
 
 ## Verification
 
-`go test -race ./...`, vet for linux, windows and darwin, `make lint`, `make codemap-check`. Not verified: the AWS flow against a real account (the designer's catalogue check needs AWS credentials), and codex or claude as the real backend (fakes only).
+`go test -race ./...` (twice: after the first build and after the review fixes), vet for linux, windows and darwin, `make lint`, `make codemap-check`. Not verified: the AWS flow against a real account (the designer's catalogue check needs AWS credentials), and codex or claude as the real backend (fakes only).
 
 ## Follow-ups
 

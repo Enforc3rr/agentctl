@@ -63,3 +63,11 @@ func TestSlugAndRoleName(t *testing.T) {
 		t.Fatal("SameSet")
 	}
 }
+
+func TestFlowPluginOutputIsCapped(t *testing.T) {
+	e, _ := capPlugin(t, `["flow"]`, `flow) head -c 2000000 /dev/zero | tr '\0' 'x';;`)
+	f, _ := AsFlower(e)
+	if _, err := f.Flow(nil); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("err %v", err)
+	}
+}

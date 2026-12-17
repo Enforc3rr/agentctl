@@ -79,7 +79,7 @@ var assistTTY = isTTY
 func assistCmd() *cobra.Command {
 	var backend, modelName string
 	var allowFiles bool
-	var showCtx bool
+	var showCtx, acceptWarn bool
 	c := &cobra.Command{
 		Use:   "assist [PROMPT...]",
 		Short: "Ask Claude Code, Codex or a model of your own to deploy an agent or set agentctl up",
@@ -183,15 +183,13 @@ and runs nothing. At most 20 steps per session.`,
 			if err != nil {
 				return err
 			}
-			if turn.Delegate != nil {
-				return assistLoop(cmd.Context(), turn.Session, turn.Delegate, in, w, ew, interactive)
-			}
-			return plannerLoop(cmd.Context(), pl, turn, in, w, ew, interactive)
+			return plannerLoop(cmd.Context(), pl, turn, in, w, ew, interactive, acceptWarn)
 		},
 	}
 	c.Flags().StringVar(&backend, "backend", "auto", "auto, claude, codex, anthropic, openai or openrouter")
 	c.Flags().StringVar(&modelName, "model", "", "model name (anthropic defaults to claude-opus-5-5; openai and openrouter need one)")
 	c.Flags().BoolVar(&allowFiles, "allow-file-access", false, "without a terminal: accept that --backend codex can read your files (with a terminal you are asked every time)")
+	c.Flags().BoolVar(&acceptWarn, "accept-warnings", false, "also create a plan that has warnings (wildcards, data reads, Resource *); --yes alone never accepts them")
 	c.Flags().BoolVar(&showCtx, "show-context", false, "print everything that is sent before sending it")
 	return c
 }

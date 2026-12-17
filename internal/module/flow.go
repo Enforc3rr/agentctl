@@ -1,8 +1,10 @@
 package module
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
@@ -107,17 +109,36 @@ type extFlower struct{ e *External }
 
 // noSecrets is env without its secret reader: flow methods are given the
 // config but never a secret.
-func noSecrets(env *Env) *Env {
-	if env == nil {
-		return nil
+func noSecrets(env *Env) (*Env, context.CancelFunc) {
+	c := Env{Ctx: context.Background()}
+	if env != nil {
+		c = *env
 	}
-	c := *env
 	c.Secret = nil
-	return &c
+	if c.Ctx == nil {
+		c.Ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(c.Ctx, flowTimeout)
+	c.Ctx = ctx
+	return &c, cancel
+}
+
+// Flow calls of a plugin get 30 seconds and 1 MB of output: they only
+// describe questions and roles.
+const (
+	flowTimeout   = 30 * time.Second
+	flowMaxOutput = 1 << 20
+)
+
+func (x extFlower) call(req Request, env *Env) (*Response, error) {
+	e, cancel := noSecrets(env)
+	defer cancel()
+	req.maxOut = flowMaxOutput
+	return x.e.call(e, req)
 }
 
 func (x extFlower) Flow(env *Env) (Flow, error) {
-	resp, err := x.e.call(noSecrets(env), Request{Method: "flow"})
+	resp, err := x.call(Request{Method: "flow"}, env)
 	if err != nil {
 		return Flow{}, err
 	}
@@ -128,7 +149,7 @@ func (x extFlower) Flow(env *Env) (Flow, error) {
 }
 
 func (x extFlower) MatchRoles(env *Env, answers map[string]string, roles []*model.Role) ([]RoleMatch, error) {
-	resp, err := x.e.call(noSecrets(env), Request{Method: "match_roles", Answers: answers, Roles: roles})
+	resp, err := x.call(Request{Method: "match_roles", Answers: answers, Roles: roles}, env)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +157,7 @@ func (x extFlower) MatchRoles(env *Env, answers map[string]string, roles []*mode
 }
 
 func (x extFlower) BuildRole(env *Env, answers map[string]string) (*RoleDraft, error) {
-	resp, err := x.e.call(noSecrets(env), Request{Method: "build_role", Answers: answers})
+	resp, err := x.call(Request{Method: "build_role", Answers: answers}, env)
 	if err != nil {
 		return nil, err
 	}

@@ -112,7 +112,7 @@ func TestAssistInteractive(t *testing.T) {
 	setup(t)
 	d := fakeClaude(t, assistTurn1)
 	// send, approve step 1, (step 2 is refused), approve step 3 but decline the confirmation
-	out, errb, err := runAssist(t, true, "y\na\na\nn\n", "set up a bot")
+	out, errb, err := runAssist(t, true, "y\ny\na\na\nn\n", "set up a bot")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, errb)
 	}
@@ -135,7 +135,7 @@ func TestAssistInteractive(t *testing.T) {
 func TestAssistStopAndNoApproval(t *testing.T) {
 	setup(t)
 	fakeClaude(t, assistTurn1)
-	_, errb, err := runAssist(t, true, "y\nq\n", "x")
+	_, errb, err := runAssist(t, true, "y\ny\nq\n", "x")
 	if err != nil || len(agentNames(t)) != 0 {
 		t.Fatalf("nothing may run after stop: %v %v\n%s", err, agentNames(t), errb)
 	}
@@ -170,7 +170,7 @@ func TestAssistNoTerminalProposesOnly(t *testing.T) {
 func TestAssistSecretStep(t *testing.T) {
 	setup(t)
 	d := fakeClaude(t, `{"message":"key","steps":[{"needs_secret":{"kind":"provider","name":"openai"},"why":"k"}],"done":false}`)
-	_, errb, err := runAssist(t, true, "y\nsk-openai-TYPED-BY-USER-1234\n", "x")
+	_, errb, err := runAssist(t, true, "y\ny\nsk-openai-TYPED-BY-USER-1234\n", "x")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, errb)
 	}
@@ -243,7 +243,7 @@ func TestAssistExistingSecretAsksToReplace(t *testing.T) {
 	})
 	d := fakeClaude(t, `{"steps":[{"needs_secret":{"kind":"provider","name":"openai"},"why":"k"}]}`)
 	// answer n to "Replace it?": the stored key stays
-	_, errb, err := runAssist(t, true, "y\nn\n", "x")
+	_, errb, err := runAssist(t, true, "y\ny\nn\n", "x")
 	if err != nil || !strings.Contains(errb, "ALREADY SET") || !strings.Contains(errb, "REPLACE") {
 		t.Fatalf("%v\n%s", err, errb)
 	}
@@ -257,7 +257,7 @@ func TestAssistExistingSecretAsksToReplace(t *testing.T) {
 	}
 	// y, then the new value
 	fakeClaude(t, `{"steps":[{"needs_secret":{"kind":"provider","name":"openai"},"why":"k"}]}`)
-	if _, errb, err := runAssist(t, true, "y\ny\nsk-new-VALUE-654321\n", "x"); err != nil {
+	if _, errb, err := runAssist(t, true, "y\ny\ny\nsk-new-VALUE-654321\n", "x"); err != nil {
 		t.Fatalf("%v %s", err, errb)
 	}
 	st, _ = a.Load()
@@ -269,7 +269,7 @@ func TestAssistExistingSecretAsksToReplace(t *testing.T) {
 func TestAssistRiskyPromptNamesTheGrant(t *testing.T) {
 	setup(t)
 	fakeClaude(t, `{"steps":[{"argv":["agent","delete","ghost"],"why":"x"}]}`)
-	_, errb, _ := runAssist(t, true, "y\na\nn\n", "x")
+	_, errb, _ := runAssist(t, true, "y\ny\na\nn\n", "x")
 	if !strings.Contains(errb, `DELETES agent "ghost"`) {
 		t.Errorf("generic text instead of a specific one:\n%s", errb)
 	}
@@ -313,7 +313,7 @@ func TestAssistCodexOptIn(t *testing.T) {
 	if err == nil || !strings.Contains(errb, "WARNING") || !strings.Contains(errb, "~/.ssh") {
 		t.Fatalf("%v\n%s", err, errb)
 	}
-	out, errb, err = runAssist(t, true, "y\ny\n", "--backend", "codex", "x")
+	out, errb, err = runAssist(t, true, "y\ny\ny\n", "--backend", "codex", "x")
 	if err != nil || !strings.Contains(out, "from codex") || !strings.Contains(errb, "WARNING") {
 		t.Fatalf("%v\n%s\n%s", err, out, errb)
 	}

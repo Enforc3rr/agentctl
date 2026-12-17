@@ -44,6 +44,7 @@ agentctl assist [PROMPT...] [flags]
 ## Flags
 
 ```
+      --accept-warnings     also create a plan that has warnings (wildcards, data reads, Resource *); --yes alone never accepts them
       --allow-file-access   without a terminal: accept that --backend codex can read your files (with a terminal you are asked every time)
       --backend string      auto, claude, codex, anthropic, openai or openrouter (default "auto")
       --model string        model name (anthropic defaults to claude-opus-5-5; openai and openrouter need one)
