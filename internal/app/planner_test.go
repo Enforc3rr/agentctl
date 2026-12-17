@@ -649,3 +649,70 @@ func TestPlannerRiskyLookupNeedsConsent(t *testing.T) {
 		t.Fatalf("%+v resolved=%d", turn, riskyResolved)
 	}
 }
+
+// flowAcct lists an account that is not in the settings yet (Needs an entry);
+// its roles are only valid once the entry exists.
+type flowAcct struct{ flowCloud }
+
+func init() { module.Register(flowAcct{}) }
+
+func (flowAcct) Info() module.Info {
+	i := flowCloud{}.Info()
+	i.Name = "flowacct"
+	return i
+}
+func (flowAcct) ValidateRole(env *module.Env, s map[string]any) error {
+	if acct := module.Str(s, "account"); acct != "" {
+		ok := false
+		for _, m := range module.Maps(env.Config, "accounts") {
+			ok = ok || m["name"] == acct
+		}
+		if !ok {
+			return fmt.Errorf("unknown account %q", acct)
+		}
+	}
+	return flowCloud{}.ValidateRole(env, s)
+}
+func (flowAcct) FieldOptions(*module.Env, string) ([]module.FieldOption, error) {
+	return []module.FieldOption{{Value: "sandbox", Label: "sandbox 444444444444", Needs: &module.ConfigEntry{Key: "accounts",
+		Entry: map[string]any{"name": "sandbox", "id": "444444444444"}, Question: "Add account sandbox (444444444444) to AWS settings, managed with profile sandbox?"}}}, nil
+}
+
+func TestPlannerConfigEntryIsDeferredToExecute(t *testing.T) {
+	a, be := plannerApp(t)
+	configureModule(t, a, "flowacct", map[string]any{"region": "x"})
+	before := fmt.Sprint(a.WS.ModuleConfig("flowacct"))
+	start := func() (Planner, *PlanTurn) {
+		be.answers = []string{`{"intent":"deploy","modules":["flowacct"],"agent":{"kind":"claude-code","runtime":"local"},"answers":{"flowacct.level":"all"}}`}
+		p := newPlanner(t, a, be)
+		ctx := context.Background()
+		_, _ = p.Ask(ctx, "x")
+		turn, _ := p.Answer(ctx, "flowacct.account", "sandbox")
+		if turn.Question == nil || turn.Question.ID != "flowacct.account.consent" || !strings.Contains(turn.Question.Hint, "when you confirm") {
+			t.Fatalf("%+v", turn)
+		}
+		_, _ = p.Answer(ctx, "flowacct.account.consent", "yes")
+		turn, _ = p.Answer(ctx, "flowacct.role", "new")
+		return p, turn
+	}
+	p, turn := start()
+	pl := turn.Plan
+	if pl == nil || len(pl.Errors) != 0 || len(pl.Steps) != 4 || pl.Steps[0] != "add account sandbox (444444444444) to AWS settings, managed with profile sandbox" {
+		t.Fatalf("plan %+v", pl)
+	}
+	// abandoned: nothing was written
+	_ = p
+	if after := fmt.Sprint(a.WS.ModuleConfig("flowacct")); after != before {
+		t.Fatalf("settings changed before Execute: %s", after)
+	}
+	if st, _ := a.Load(); len(st.Roles) != 0 || len(st.Agents) != 0 {
+		t.Fatal("something was created")
+	}
+	res, err := p.Execute(context.Background(), nil)
+	if err != nil || res.Failed != "" || len(res.Created) != 4 || !strings.HasPrefix(res.Created[0], "add account sandbox") {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+	if after := fmt.Sprint(a.WS.ModuleConfig("flowacct")); !strings.Contains(after, "sandbox") {
+		t.Fatalf("entry not added: %s", after)
+	}
+}

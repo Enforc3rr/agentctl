@@ -59,8 +59,20 @@ func (p *planner) Execute(ctx context.Context, progress func(step string)) (*Pla
 		return res, nil
 	}
 
-	steps := planSteps(pl)
+	pend := p.usedCfg()
+	steps := planSteps(pl, pend)
 	n := 0
+	for _, e := range pend {
+		text := steps[n]
+		n++
+		if err := step(text); err != nil {
+			return failed(text, err)
+		}
+		if err := p.a.AddConfigEntry(e.mod, e.entry); err != nil {
+			return failed(text, err)
+		}
+		res.Created = append(res.Created, text)
+	}
 	for _, r := range pl.NewRoles {
 		text := steps[n]
 		n++

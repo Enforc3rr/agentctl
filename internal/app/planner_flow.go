@@ -621,7 +621,7 @@ func (p *planner) beginConsent(ctx context.Context, d *qdef, fo FieldOption) (*P
 
 func (p *planner) afterResolved(ctx context.Context, d *qdef, fo FieldOption) (*PlanTurn, error) {
 	if fo.Needs != nil {
-		q := yesNoQ(d.Q.ID+".consent", d.mod, Printable(fo.Needs.Question), "this adds the entry to agentctl.yaml right away, even if you cancel the plan later")
+		q := yesNoQ(d.Q.ID+".consent", d.mod, Printable(fo.Needs.Question), "the entry is added to agentctl.yaml when you confirm the plan, not before")
 		p.consent = &consentState{q: q, d: d, fo: fo, kind: "config"}
 		return p.consentTurn(), nil
 	}
@@ -661,11 +661,8 @@ func (p *planner) answerConsent(ctx context.Context, value string) (*PlanTurn, e
 		p.consent = nil
 		return p.afterResolved(ctx, c.d, r)
 	case "config":
-		if err := p.a.AddConfigEntry(c.d.mod, *c.fo.Needs); err != nil {
-			p.consent = nil
-			return p.reask(c.d, Printable(Redact(err.Error(), p.secrets))), nil
-		}
 		fo := c.fo
+		p.pendingCfg = append(p.pendingCfg, pendingEntry{mod: c.d.mod, value: fo.Value, entry: *fo.Needs})
 		fo.Needs = nil
 		p.consent = nil
 		return p.afterResolved(ctx, c.d, fo)

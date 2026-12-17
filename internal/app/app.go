@@ -51,7 +51,11 @@ type App struct {
 	silenceRetry time.Time     // CheckSilence does nothing before this
 	builtin      *BuiltinServe // the in-process serve, if the TUI started one
 
-	fieldOpts fieldOptionCache // FieldOptions answers, for the session
+	// ConfigOverlay, when set, changes the module config Env hands out. The
+	// planner uses it to check a plan against settings entries that Execute
+	// has not written yet.
+	ConfigOverlay func(name string, cfg map[string]any) map[string]any
+	fieldOpts     fieldOptionCache // FieldOptions answers, for the session
 
 	creds credsGate // rate limit of credential issuance over the control channel
 	// credsAudit replaces the audit write of credential issuance (tests).
@@ -120,9 +124,13 @@ func builtinNames() []string {
 func (a *App) Env(name string, st *model.State) *module.Env {
 	cache := filepath.Join(userCacheDir(), "agentctl", name)
 	_ = os.MkdirAll(cache, 0o700)
+	cfg := a.WS.ModuleConfig(name)
+	if a.ConfigOverlay != nil {
+		cfg = a.ConfigOverlay(name, cfg)
+	}
 	return &module.Env{
 		Ctx:      a.Ctx,
-		Config:   a.WS.ModuleConfig(name),
+		Config:   cfg,
 		CacheDir: cache,
 		Secret: func(n string) (string, error) {
 			s := st

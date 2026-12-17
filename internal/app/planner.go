@@ -80,8 +80,9 @@ type planner struct {
 	kindSet    bool
 	runtimeSet bool
 	instr      string
-	nameAuto   bool // the name is our suggestion, not the user's
-	instrExact bool // the user edited the instructions: send them as typed
+	pendingCfg []pendingEntry // settings entries Execute adds first
+	nameAuto   bool           // the name is our suggestion, not the user's
+	instrExact bool           // the user edited the instructions: send them as typed
 	answers    map[string]string
 	unverified map[string]bool
 	extras     []extraQ
@@ -790,4 +791,35 @@ func (p *planner) nextLabels(cur string) []string {
 		}
 	}
 	return out
+}
+
+// pendingEntry is a settings entry the user agreed to add; Execute writes it
+// as the first step, so cancelling the plan writes nothing.
+type pendingEntry struct {
+	mod   string
+	value string // the answer that needs it
+	entry module.ConfigEntry
+}
+
+// usedCfg lists the pending entries whose value is still an answer.
+func (p *planner) usedCfg() []pendingEntry {
+	var out []pendingEntry
+	for _, e := range p.pendingCfg {
+		for id, v := range p.answers {
+			if strings.HasPrefix(id, e.mod+".") && v == e.value {
+				out = append(out, e)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// cfgStep is the plan step text for a pending entry.
+func cfgStep(e pendingEntry) string {
+	q := strings.TrimRight(strings.TrimSpace(e.entry.Question), "?")
+	if q == "" {
+		return "add " + e.value + " to the " + e.mod + " settings"
+	}
+	return strings.ToLower(q[:1]) + q[1:]
 }

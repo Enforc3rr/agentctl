@@ -47,6 +47,23 @@ func (p *planner) review(s *roleSel) (errs, warns []string) {
 // buildPlan assembles the reviewed plan from the answers. It creates nothing.
 func (p *planner) buildPlan(ctx context.Context) *Plan {
 	pl := &Plan{}
+	pend := p.usedCfg()
+	if len(pend) > 0 {
+		p.a.ConfigOverlay = func(name string, cfg map[string]any) map[string]any {
+			out := map[string]any{}
+			for k, v := range cfg {
+				out[k] = v
+			}
+			for _, e := range pend {
+				if e.mod == name {
+					l, _ := out[e.entry.Key].([]any)
+					out[e.entry.Key] = append(append([]any(nil), l...), e.entry.Entry)
+				}
+			}
+			return out
+		}
+		defer func() { p.a.ConfigOverlay = nil }()
+	}
 	fail := func(f string, args ...any) { pl.Errors = append(pl.Errors, Redact(fmt.Sprintf(f, args...), p.secrets)) }
 	warn := func(f string, args ...any) { pl.Warnings = append(pl.Warnings, fmt.Sprintf(f, args...)) }
 	st, err := p.a.Load()
@@ -136,13 +153,16 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 			}
 		}
 	}
-	pl.Steps = planSteps(pl)
+	pl.Steps = planSteps(pl, pend)
 	pl.CLI = planCLI(pl, l)
 	return pl
 }
 
-func planSteps(pl *Plan) []string {
+func planSteps(pl *Plan, pend []pendingEntry) []string {
 	var s []string
+	for _, e := range pend {
+		s = append(s, cfgStep(e))
+	}
 	for _, r := range pl.NewRoles {
 		s = append(s, fmt.Sprintf("Create the %s role %s", r.Module, r.Name))
 	}
