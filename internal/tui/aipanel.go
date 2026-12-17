@@ -249,7 +249,7 @@ func (m *Model) aiLayout() aiLay {
 		}
 		return aiLay{aiColl, m.width, m.width, 1}
 	}
-	return aiLay{aiStack, m.width, m.width, min(14, max(10, r/2))}
+	return aiLay{aiStack, m.width, m.width, min(14, max(12, r*2/3))}
 }
 
 // aiCompose puts the list and the panel together.
@@ -452,7 +452,7 @@ func (m *Model) aiBody(cw, bodyH int) []string {
 	case p.phase == aiDelegate:
 		out = append(out, m.assistLines(cw)...)
 	case p.q != nil:
-		out = append(out, m.aiQuestionLines(cw)...)
+		out = append(out, m.aiFitQuestion(cw, bodyH, len(out))...)
 	}
 	return out
 }
@@ -563,9 +563,9 @@ func aiModuleLabel(mod string) string {
 	return capitalize(mod)
 }
 
-func (m *Model) aiQuestionLines(cw int) []string {
+func (m *Model) aiQuestionLines(cw int) (out []string, focus, next int) {
 	p, q := m.ai(), m.ai().q
-	var out []string
+	next = -1
 	head := keyStyle.Render(aiModuleLabel(q.Module))
 	if q.Steps > 1 || q.Step > 1 {
 		head += keyStyle.Render(fmt.Sprintf(" · %d of %d", q.Step, q.Steps))
@@ -596,6 +596,9 @@ func (m *Model) aiQuestionLines(cw int) []string {
 		case q.Kind != "multi" && i == p.qCur:
 			glyph = "●"
 		}
+		if i == p.qCur {
+			focus = len(out)
+		}
 		out = append(out, aiOptionRow(cw, i == p.qCur && !p.other, glyph, o.Label, o.Hint))
 	}
 	if p.qCur >= 0 && p.qCur < len(opts) && opts[p.qCur].Warning != "" {
@@ -604,12 +607,49 @@ func (m *Model) aiQuestionLines(cw int) []string {
 		}
 	}
 	if len(q.Next) > 0 {
+		next = len(out)
 		out = append(out, "")
 		for _, l := range aiWrap("Next: "+strings.Join(q.Next, " · "), cw) {
 			out = append(out, faintStyle.Render(l))
 		}
 	}
-	return out
+	return out, focus, next
+}
+
+// aiFitQuestion draws the open question so that its header and the focused
+// option are always visible: older chat scrolls away first, then the "Next"
+// line, then options far from the focus.
+func (m *Model) aiFitQuestion(cw, bodyH, before int) []string {
+	q, focus, next := m.aiQuestionLines(cw)
+	if len(q) <= bodyH {
+		return q
+	}
+	if next >= 0 {
+		q = q[:next]
+	}
+	if len(q) <= bodyH {
+		return q
+	}
+	// pin the header (rows before the options), window the options around the focus
+	first := 0
+	for i := range q {
+		if strings.Contains(q[i], "●") || strings.Contains(q[i], "○") {
+			first = i
+			break
+		}
+	}
+	head := q[:first]
+	for len(head) > 1 && len(head)+1 > bodyH {
+		head = append(head[:1:1], head[2:]...) // drop hint lines, keep the title
+	}
+	room := max(1, bodyH-len(head))
+	rest := q[first:]
+	f := max(0, focus-first)
+	start := max(0, min(f-room+1, len(rest)-room))
+	if f < room {
+		start = 0
+	}
+	return append(append([]string(nil), head...), rest[start:min(len(rest), start+room)]...)
 }
 
 func (m *Model) aiSetupLines(cw int) []string {

@@ -89,7 +89,7 @@ Every screen registers itself; `internal/tui/tui.go` only dispatches. A screen i
 
 ## Keys that mean the same everywhere
 
-`n` new, `enter` open, `d` delete (always asks, and the button says what will happen), `e` edit (on agent detail `e` enrolls a remote agent), `s` set or start, `/` filter, `r` refresh, `esc` back, `?` all keys. On a list screen the footer shows the common keys first; rarer ones are under `?`. Role words are plain: you give a role to an agent (`b`) and remove it (`u`); the CLI calls these `bind` and `unbind`.
+`n` new, `enter` open, `d` delete (always asks, and the button says what will happen), `e` edit (on agent detail `e` enrolls a remote agent), `s` set or start, `/` filter (on the agents screen `/` asks the AI and `f` filters), `r` refresh, `esc` back, `?` all keys. On a list screen the footer shows the common keys first; rarer ones are under `?`. Role words are plain: you give a role to an agent (`b`) and remove it (`u`); the CLI calls these `bind` and `unbind`.
 
 ## Agents
 

@@ -82,6 +82,30 @@ func (rv *aiReview) blocked() bool {
 	return false
 }
 
+// kindLabel and runtimeLabel are the wizard's words (app.LaunchAgents, the
+// launch form's runtime choices) for the raw values of a plan.
+func kindLabel(kind string) string {
+	for _, l := range app.LaunchAgents() {
+		if l.Kind == kind && l.Provider == "" {
+			return l.Label
+		}
+	}
+	if kind == "byok" {
+		return "API key agent"
+	}
+	return kind
+}
+
+func runtimeLabel(rt string) string {
+	switch rt {
+	case "docker":
+		return "Docker container"
+	case "local":
+		return "This machine"
+	}
+	return rt
+}
+
 func hasStartStep(steps []string) bool {
 	for _, s := range steps {
 		if strings.HasPrefix(s, "start ") {
@@ -132,6 +156,12 @@ func (rv *aiReview) view(m *Model) string {
 			rv.edit.Width = max(10, w-24)
 			v = rv.edit.View()
 		} else {
+			switch f.key {
+			case "kind":
+				v = kindLabel(v)
+			case "runtime":
+				v = runtimeLabel(v)
+			}
 			v = trunc(inkStyle.Render(v), w-24)
 		}
 		b = append(b, edge+dimStyle.Render(pad(f.label, 13))+v)

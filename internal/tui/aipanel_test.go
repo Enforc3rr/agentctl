@@ -453,3 +453,38 @@ func TestAIPanelDelegateKeysAreCommandsNotText(t *testing.T) {
 		t.Fatalf("ran %v input %q", *ran, m.ai().in.Value())
 	}
 }
+
+func TestAIPanelQuestionVisibleAt80x24(t *testing.T) {
+	fp := planFP()
+	fp.ask = func(context.Context, string) (*app.PlanTurn, error) {
+		q := acctQuestion()
+		q.Hint = "pick the account the agent will read"
+		q.Options = append(q.Options, app.PlanOption{Value: "sbx", Label: "sandbox", Hint: "local profile"})
+		return &app.PlanTurn{Message: "Got it: a new agent with AWS read access. I'll ask 3 things.", Question: q}, nil
+	}
+	m := aiSetupWith(t, fp, 80, 24)
+	typeText(t, m, "Deploy an agent for me with AWS access that reads all the resources")
+	press(t, m, "enter", "enter")
+	wantIn(t, m.View(), "AWS · 1 of 3  Which account?", "● prod")
+	press(t, m, "down", "down")
+	wantIn(t, m.View(), "AWS · 1 of 3  Which account?", "● sandbox")
+	press(t, m, "down")
+	wantIn(t, m.View(), "AWS · 1 of 3  Which account?", "● Other…")
+}
+
+func TestReviewCardShowsLabels(t *testing.T) {
+	m := aiSetupWith(t, planFP(), 120, 36)
+	typeText(t, m, "go")
+	press(t, m, "enter", "enter", "enter")
+	wantIn(t, m.View(), "Claude Code (CLI)", "Docker container")
+	wantNotIn(t, m.View(), "agent        claude-code", "runs in      docker")
+}
+
+func TestAgentListDropsColumnsNextToPanel(t *testing.T) {
+	m := aiSetupWith(t, planFP(), 120, 36)
+	mustAgent(t, m.app, "alpha-agent", "local")
+	press(t, m, "tab", "r")
+	v := m.View()
+	wantIn(t, v, "Modules", "Roles")
+	wantNotIn(t, v, "Activity", "Runtime", "Rol…")
+}

@@ -238,23 +238,42 @@ func (m *Model) agentsList() (string, string) {
 		return b.String(), foot
 	}
 	header := []string{"Name", "Kind", "Status", "Activity", "Runtime", "Modules", "Roles"}
+	caps := []int{30, 14, 11, 20, 8, 30, 5}
+	// a narrow list (next to the AI panel) drops Activity first, then Runtime
+	keep := []int{0, 1, 2, 3, 4, 5, 6}
+	if m.width < 90 {
+		keep = []int{0, 1, 2, 4, 5, 6}
+	}
+	if m.width < 78 {
+		keep = []int{0, 1, 2, 5, 6}
+	}
 	var rows [][]string
 	for _, a := range agents {
 		mods := strings.Join(m.st.ModulesForAgent(a.ID), ",")
 		if mods == "" {
 			mods = "-"
 		}
-		rows = append(rows, []string{a.Name, a.Kind, statusText(a.Status), m.activityCell(a.ID), a.Runtime.Type, mods, fmt.Sprint(len(m.st.BindingsForAgent(a.ID)))})
+		full := []string{a.Name, a.Kind, statusText(a.Status), m.activityCell(a.ID), a.Runtime.Type, mods, fmt.Sprint(len(m.st.BindingsForAgent(a.ID)))}
+		var r []string
+		for _, k := range keep {
+			r = append(r, full[k])
+		}
+		rows = append(rows, r)
+	}
+	var kh []string
+	var kc []int
+	for _, k := range keep {
+		kh, kc = append(kh, header[k]), append(kc, caps[k])
 	}
 	visible := m.bodyHeight() - 1
 	if m.filtering || m.filter.Value() != "" {
 		visible -= 2
 	}
 	b.WriteString(m.table(tableSpec{
-		id: "agents", head: header, rows: rows, max: []int{30, 14, 11, 20, 8, 30, 5},
+		id: "agents", head: kh, rows: rows, max: kc,
 		sel: m.cursor, offset: &m.offset, visible: max(1, visible),
 		cell: func(r, c int, txt string, base lipgloss.Style) string {
-			switch c {
+			switch keep[c] {
 			case 0:
 				return base.Render(txt)
 			case 2:
