@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -22,6 +23,7 @@ const (
 	rvReview aiReviewPhase = iota
 	rvRunning
 	rvDone
+	rvAccept // asking to accept the plan's warnings
 )
 
 var aiFields = []struct{ key, label string }{
@@ -37,7 +39,8 @@ type aiReview struct {
 	phase   aiReviewPhase
 	res     *app.PlanResult
 
-	off, max int // scroll of a long card
+	accepted bool // the warnings were accepted (any edit resets it, as in the engine)
+	off, max int  // scroll of a long card
 
 	mu   sync.Mutex
 	prog []string // steps reported by Execute, in order
@@ -86,12 +89,14 @@ func (rv *aiReview) blocked() bool {
 // launch form's runtime choices) for the raw values of a plan.
 func kindLabel(kind string) string {
 	for _, l := range app.LaunchAgents() {
-		if l.Kind == kind && l.Provider == "" {
+		if l.NameBase == kind {
 			return l.Label
 		}
 	}
-	if kind == "byok" {
-		return "API key agent"
+	for _, l := range app.LaunchAgents() {
+		if l.Kind == kind && l.Provider == "" {
+			return l.Label
+		}
 	}
 	return kind
 }
@@ -104,6 +109,19 @@ func runtimeLabel(rt string) string {
 		return "This machine"
 	}
 	return rt
+}
+
+// printable drops control characters (newlines become spaces) for display.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return ' '
+		case unicode.IsControl(r):
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func hasStartStep(steps []string) bool {
@@ -136,6 +154,20 @@ func (rv *aiReview) view(m *Model) string {
 	if rv.phase == rvDone {
 		return renderCardMax(m.width, w, title, rv.res != nil && rv.res.Failed != "", nil, strings.Join(rv.doneLines(w-8), "\n"))
 	}
+	if rv.phase == rvAccept {
+		var l []string
+		for _, x := range p.Warnings {
+			for i, wl := range wrapLines(printable(x), w-14) {
+				pre := "  "
+				if i == 0 {
+					pre = warnStyle.Render("! ")
+				}
+				l = append(l, pre+warnStyle.Render(wl))
+			}
+		}
+		l = append(l, "", titleStyle.Render("Accept these warnings and create everything?"))
+		return renderCardMax(m.width, w, "Warnings", false, nil, strings.Join(l, "\n"))
+	}
 	if rv.phase == rvRunning {
 		return renderCardMax(m.width, w, title, false, nil, strings.Join(rv.runLines(m), "\n"))
 	}
@@ -155,6 +187,13 @@ func (rv *aiReview) view(m *Model) string {
 		if rv.editing && i == rv.cur {
 			rv.edit.Width = max(10, w-24)
 			v = rv.edit.View()
+		} else if f.key == "instructions" {
+			ls := wrapLines(printable(v), max(20, w-24))
+			b = append(b, edge+dimStyle.Render(pad(f.label, 13))+inkStyle.Render(ls[0]))
+			for _, l := range ls[1:] {
+				b = append(b, strings.Repeat(" ", 15)+inkStyle.Render(l))
+			}
+			continue
 		} else {
 			switch f.key {
 			case "kind":
@@ -286,6 +325,8 @@ func (rv *aiReview) doneLines(w int) []string {
 
 func (rv *aiReview) footer() string {
 	switch {
+	case rv.phase == rvAccept:
+		return hints("enter", "yes, create everything", "esc", "no")
 	case rv.editing:
 		return hints("enter", "apply", "esc", "cancel")
 	case rv.phase == rvRunning:
@@ -305,6 +346,24 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if rv.phase == rvRunning {
 		return m, nil
 	}
+	if rv.phase == rvAccept {
+		switch ks {
+		case "enter":
+			plan, err := p.planner.Edit("accept_warnings", "true")
+			if err != nil {
+				rv.phase, rv.err = rvReview, err.Error()
+				return m, nil
+			}
+			if plan != nil {
+				rv.plan = plan
+			}
+			rv.accepted = true
+			return m, m.aiExecute()
+		case "esc":
+			rv.phase = rvReview
+		}
+		return m, nil
+	}
 	if rv.editing {
 		switch ks {
 		case "esc":
@@ -319,6 +378,7 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if plan != nil {
 				rv.plan = plan
 			}
+			rv.accepted = false
 			rv.editing, rv.err = false, ""
 		default:
 			var cmd tea.Cmd
@@ -338,7 +398,7 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		rv.cur = min(len(aiFields)-1, rv.cur+1)
 	case "e", "enter":
 		if rv.phase == rvReview {
-			rv.edit.SetValue(rv.field(aiFields[rv.cur].key))
+			rv.edit.SetValue(printable(rv.field(aiFields[rv.cur].key)))
 			rv.edit.CursorEnd()
 			rv.editing, rv.err = true, ""
 			return m, rv.edit.Focus()
@@ -349,7 +409,7 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if err != nil {
 				rv.err = err.Error()
 			} else if plan != nil {
-				rv.plan, rv.err = plan, ""
+				rv.plan, rv.err, rv.accepted = plan, "", false
 			}
 		}
 	case "ctrl+s":
@@ -358,6 +418,10 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if rv.blocked() {
 			rv.err = "Fix the errors first: ctrl+s is off while there are any."
+			return m, nil
+		}
+		if len(rv.plan.Warnings) > 0 && !rv.accepted {
+			rv.phase = rvAccept
 			return m, nil
 		}
 		return m, m.aiExecute()
@@ -398,11 +462,16 @@ func (m *Model) aiOnExec(msg aiExecMsg) tea.Cmd {
 		return nil
 	}
 	m.clearBusy("creating…")
+	if msg.err != nil && msg.res == nil {
+		// the engine refused (the plan changed, warnings not accepted): back to the review
+		rv.phase, rv.err, rv.accepted = rvReview, msg.err.Error(), false
+		if pl := p.planner.Plan(); pl != nil {
+			rv.plan = pl
+		}
+		return nil
+	}
 	rv.phase = rvDone
 	rv.res = msg.res
-	if msg.err != nil && msg.res == nil {
-		rv.res = &app.PlanResult{Failed: "the plan did not run", Err: msg.err}
-	}
 	switch r := rv.res; {
 	case r.Failed != "":
 		m.aiLog("err", "Stopped at: "+r.Failed)

@@ -36,9 +36,15 @@ The real planner (#38; `planner_stub.go` stays until the rebase).
 - A narrow review card clipped its steps: it now drops the subtitle and scrolls (pgup/pgdn).
 - Terminals under 6 body rows get no panel (the list keeps its rows).
 
+- Rebased onto #38 (main): the stub is gone, `planner_api.go` is main's, `newPlannerFn` calls the real `a.NewPlanner`.
+- Warnings: the first ctrl+s shows them with "Accept these warnings and create everything?" (enter calls `Edit("accept_warnings","true")` then Execute, esc goes back); any edit resets it.
+- An Execute refusal ("the plan changed; review it again") returns to the review with the message and the card refreshed from `Planner.Plan()`.
+- Instructions show in full, wrapped, control characters stripped; kind labels come from `app.LaunchAgents` (NameBase matches the launch-form ids).
+- Yes/no questions (`.change`, delegate consent, `.consent`) render as ordinary choices with "No" focused by default.
+
 ## Verification
 
-`go test -race ./internal/tui` with a fake planner: ask, answer, Other, multi, number keys, review edit and start toggle, execute success and failure, esc back, errors block ctrl+s, delegate approve/skip/risky/secret, no-AI setup and codex confirm, focus switching, layouts. Frames: `go run ./tools/tuishots -out DIR`.
+`go test -race ./internal/tui` with a fake planner: ask, answer, Other, multi, number keys, review edit and start toggle, execute success and failure, esc back, errors block ctrl+s, delegate approve/skip/risky/secret, no-AI setup and codex confirm, focus switching, layouts. Real engine: a temp workspace with the echo plugin and a fake `claude` on PATH (no code hook) in `tmux -L test-aipanel`: prompt, a text question, the role offer, the review, ctrl+s created the role, the agent and the grant (audit shows `plan.execute`, no cloud calls). Frames: `go run ./tools/tuishots -out DIR`.
 
 ## Follow-ups
 

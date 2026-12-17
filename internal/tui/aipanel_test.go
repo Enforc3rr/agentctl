@@ -488,3 +488,46 @@ func TestAgentListDropsColumnsNextToPanel(t *testing.T) {
 	wantIn(t, v, "Modules", "Roles")
 	wantNotIn(t, v, "Activity", "Runtime", "Rol…")
 }
+
+func TestReviewWarningsNeedAcceptance(t *testing.T) {
+	fp := planFP()
+	fp.plan.Warnings = []string{"can read your data: S3 objects"}
+	m := aiSetupWith(t, fp, 120, 36)
+	typeText(t, m, "go")
+	press(t, m, "enter", "enter", "enter", "ctrl+s")
+	wantIn(t, m.View(), "Accept these warnings and create everything?", "can read your data")
+	if fp.execs != 0 {
+		t.Fatal("executed before accepting")
+	}
+	press(t, m, "esc")
+	wantNotIn(t, m.View(), "Accept these warnings")
+	press(t, m, "ctrl+s", "enter")
+	if fp.execs != 1 || fp.edits[len(fp.edits)-1] != [2]string{"accept_warnings", "true"} {
+		t.Fatalf("execs %d edits %v", fp.execs, fp.edits)
+	}
+}
+
+func TestReviewExecuteRefusalReturnsToReview(t *testing.T) {
+	fp := planFP()
+	fp.exec = func(func(string)) (*app.PlanResult, error) {
+		return nil, errors.New("the plan changed; review it again")
+	}
+	m := aiSetupWith(t, fp, 120, 36)
+	typeText(t, m, "go")
+	press(t, m, "enter", "enter", "enter", "ctrl+s")
+	wantIn(t, m.View(), "the plan changed; review it again", "Review: deploy")
+	if m.aiCard.phase != rvReview {
+		t.Fatal("not back at the review")
+	}
+}
+
+func TestReviewInstructionsWrapAndStripControls(t *testing.T) {
+	fp := planFP()
+	fp.plan.Agent.Instructions = "line one \x1b[31mred\x07\nline two " + strings.Repeat("word ", 30) + "END"
+	m := aiSetupWith(t, fp, 120, 50)
+	typeText(t, m, "go")
+	press(t, m, "enter", "enter", "enter")
+	v := m.View()
+	wantIn(t, v, "line one [31mred line two", "END")
+	wantNotIn(t, v, "\x07")
+}
