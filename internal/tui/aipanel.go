@@ -387,7 +387,10 @@ func (m *Model) aiPanelLines(cw, h int) []string {
 	}
 	out := []string{trunc(head, cw), lipgloss.NewStyle().Foreground(lineCol).Render(strings.Repeat("─", max(0, cw)))}
 	bodyH := max(1, h-len(out)-1)
-	body := m.aiBody(cw, bodyH)
+	var body []string
+	if m.aiCard == nil { // behind the review card the chat would show cut-off words
+		body = m.aiBody(cw, bodyH)
+	}
 	// the newest lines; PgUp shows older ones
 	end := len(body) - p.scroll
 	end = max(min(end, len(body)), 0)

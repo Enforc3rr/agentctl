@@ -19,7 +19,7 @@ func newDemoPlanner() *demoPlanner {
 		Agent:    app.PlanAgent{Name: "aws-reader-1", Kind: "claude-code", Runtime: "docker", Instructions: "List every resource in prod and summarise costs"},
 		NewRoles: []app.PlanRole{{Name: "aws-read-all-prod", Module: "aws", Summary: "AWS prod · ReadOnlyAccess (managed policy)", Warnings: []string{"can read your data: S3 objects, DynamoDB items, secrets metadata"}}},
 		Grants:   []string{"aws-read-all-prod"},
-		Steps:    []string{"create role aws-read-all-prod in AWS account prod (111111111111)", "create agent aws-reader-1 (Claude Code, Docker)", "give aws-read-all-prod to aws-reader-1"},
+		Steps:    []string{"Create role aws-read-all-prod in AWS account prod (111111111111)", "Create agent aws-reader-1 (Claude Code, Docker)", "Give aws-reader-1 the role aws-read-all-prod"},
 		CLI:      "agentctl launch aws-reader-1 --kind claude-code --preset aws-read-all …",
 	}}
 }
