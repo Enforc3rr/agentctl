@@ -769,14 +769,35 @@ func (p *planner) show() *Plan {
 	if p.plan == nil {
 		return nil
 	}
-	p.shownFP = planFP(p.plan)
+	p.shownFP = p.planFP(p.plan)
 	return clonePlan(p.plan)
 }
 
 // planFP identifies a plan's content, warnings and errors included.
-func planFP(pl *Plan) string {
+// It also covers the module and spec of every existing role the plan grants
+// (not only its name), so a role edited or recreated wider after the review
+// changes the fingerprint.
+func (p *planner) planFP(pl *Plan) string {
 	b, _ := json.Marshal(pl)
-	sum := sha256.Sum256(b)
+	h := sha256.New()
+	h.Write(b)
+	if st, err := p.a.Load(); err == nil {
+		isNew := map[string]bool{}
+		for _, r := range pl.NewRoles {
+			isNew[r.Name] = true
+		}
+		for _, g := range pl.Grants {
+			if isNew[g] {
+				continue
+			}
+			if r, err := st.Role(g); err == nil {
+				sb, _ := json.Marshal(r.Spec) // map keys are sorted
+				fmt.Fprintf(h, "\nrole %s %s %s", r.Name, r.Module, sb)
+			}
+		}
+	}
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
 	return hex.EncodeToString(sum[:])
 }
 

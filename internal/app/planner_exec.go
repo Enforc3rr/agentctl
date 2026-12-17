@@ -36,7 +36,7 @@ func (p *planner) Execute(ctx context.Context, progress func(step string)) (*Pla
 	shown := p.shownFP
 	pl := p.buildPlan(ctx)
 	p.plan = pl
-	if shown == "" || planFP(pl) != shown {
+	if shown == "" || p.planFP(pl) != shown {
 		p.mu.Unlock()
 		return nil, errors.New("the plan changed; review it again")
 	}

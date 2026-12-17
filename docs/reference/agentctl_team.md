@@ -6,7 +6,7 @@ Manage who can decrypt the workspace state
 
 ```
       --json   print machine-readable JSON
-  -y, --yes    answer yes to confirmations (for scripts)
+  -y, --yes    answer yes to confirmations (for scripts); for assist it also agrees to send the assistant's context
 ```
 
 ## Subcommands

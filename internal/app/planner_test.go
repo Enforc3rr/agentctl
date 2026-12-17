@@ -872,3 +872,33 @@ func TestTruncateKeepsUTF8(t *testing.T) {
 		}
 	}
 }
+
+func TestPlannerRefusesWhenAnExistingRoleWasWidenedAfterTheReview(t *testing.T) {
+	a, be := plannerApp(t)
+	if _, err := a.CreateRole("cloud-read", "flowcloud", "", map[string]any{"account": "prod", "perms": []any{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	be.answers = []string{strings.Replace(awsAll, `"flowcloud.level":"all"`, `"flowcloud.level":"all","flowcloud.account":"prod"`, 1)}
+	p := newPlanner(t, a, be)
+	ctx := context.Background()
+	_, _ = p.Ask(ctx, "go")
+	turn, _ := p.Answer(ctx, "flowcloud.role", "role:cloud-read")
+	if turn.Plan == nil {
+		t.Fatal("no plan")
+	}
+	p.Plan()
+	accept(t, p)
+	// the role is deleted and recreated wider after the review
+	if err := a.DeleteRole("cloud-read"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CreateRole("cloud-read", "flowcloud", "", map[string]any{"account": "prod", "perms": []any{"read", "write"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Execute(ctx, nil); err == nil || !strings.Contains(err.Error(), "plan changed; review it again") {
+		t.Fatalf("err %v", err)
+	}
+	if st, _ := a.Load(); len(st.Agents) != 0 {
+		t.Fatal("an agent was created with the widened role")
+	}
+}
