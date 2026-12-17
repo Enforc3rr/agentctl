@@ -91,9 +91,9 @@ func (m *Model) assistOnRan(msg assistRanMsg) tea.Cmd {
 	}
 	m.aiLog("raw", res)
 	if o := strings.TrimSpace(msg.out); o != "" {
-		for _, l := range strings.Split(clean(o), "\n") {
-			m.aiLog("raw", "    "+dimStyle.Render(l))
-		}
+		p := m.ai()
+		p.outTitle, p.outText = printable(msg.line), clean(o)
+		m.aiLog("out", p.outText)
 	}
 	return m.assistAdvance()
 }

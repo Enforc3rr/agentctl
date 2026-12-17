@@ -1,7 +1,7 @@
 # 0040: Resizable AI panel and folded command output
 
 - **PR:** #40 (branch `ai-resize`)
-- **Status:** in progress
+- **Status:** in progress (built, awaiting review)
 - **Area:** `internal/tui` (aipanel.go, assist rendering), `docs/tui.md`
 
 ## Goal
@@ -18,10 +18,10 @@ Approved mockups 10-13 (scratchpad mock/gen3.py). Decisions:
 
 ## Items
 
-- [ ] 1. Width setting, resize keys, full-width toggle
-- [ ] 2. Persist the width per machine
-- [ ] 3. Folded output and the output view
-- [ ] 4. Docs, help and footers; tests; tuishots frames
+- [x] 1. Width setting, resize keys, full-width toggle
+- [x] 2. Persist the width per machine
+- [x] 3. Folded output and the output view
+- [x] 4. Docs, help and footers; tests; tuishots frames
 
 ## Out of scope
 
@@ -30,3 +30,8 @@ Resizing the stacked (narrow terminal) layout.
 ## Review and fixes
 
 ## Verification
+
+- `go test -race ./...`, gofmt, vet on linux, windows and darwin, `make lint`, codemap check.
+- Tests in `internal/tui/airesize_test.go`: widths at 120, 160 and 220 columns for 30/50/80%, clamps, ctrl+o, persistence in a new Model, folded output, the viewer, and typing never firing `v`.
+- Decisions: `v` works only at an assistant step prompt (a word like "view" typed in the input must never be eaten); ctrl+o does nothing in the stacked layout.
+- Frames: `go run ./tools/tuishots -out DIR` now also writes 160x40 frames (ai-half, ai-70, ai-full, ai-output).

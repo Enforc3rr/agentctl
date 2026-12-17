@@ -28,7 +28,7 @@ import (
 
 type size struct{ w, h int }
 
-var sizes = []size{{120, 36}, {80, 24}}
+var sizes = []size{{120, 36}, {80, 24}, {160, 40}}
 
 func main() {
 	out := flag.String("out", "", "folder to write into (required)")
@@ -121,6 +121,9 @@ func writeShots(out string, a *app.App, fresh func(size) *tui.Model) error {
 	}
 	shots = append(shots, aiShots()...)
 	for _, s := range sizes {
+		if s.w >= 160 {
+			shots = aiWideShots()
+		}
 		for _, sh := range shots {
 			m := fresh(s)
 			sh.set(m)

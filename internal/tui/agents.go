@@ -40,6 +40,9 @@ func (m *Model) selectedAgent() *model.Agent {
 }
 
 func (m *Model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.aiResizeKey(k.String()) {
+		return m, nil
+	}
 	if m.aiFocused() {
 		return m.aiKey(k)
 	}
@@ -199,6 +202,13 @@ func (m *Model) agentsView() (string, string) {
 	if lay.mode == aiOff {
 		return m.agentsList()
 	}
+	if p := m.ai(); p.viewing && p.focused {
+		var out []string
+		for _, l := range m.aiViewLines(m.width-2*gutter, m.bodyTotal()-2) {
+			out = append(out, bleed+strings.Repeat(" ", gutter)+l)
+		}
+		return strings.Join(out, "\n") + "\n", m.aiFooter()
+	}
 	if lay.mode == aiFull {
 		return m.aiCompose("", lay), m.aiFooter()
 	}
@@ -212,6 +222,8 @@ func (m *Model) agentsView() (string, string) {
 	m.width, m.aiCut = saveW, saveCut
 	if m.aiFocused() {
 		foot = m.aiFooter()
+	} else if lay.mode == aiSide {
+		foot += hintSep + hints("ctrl+←/→", "resize AI", "ctrl+o", "AI full width")
 	}
 	return m.aiCompose(list, lay), foot
 }
@@ -296,7 +308,7 @@ func init() {
 			{"Agents", "↑/↓ j/k", "move"}, {"Agents", "enter", "open agent"}, {"Agents", "s / x", "start / stop agent"}, {"Agents", "e", "enrol a remote agent (one-time join command)"},
 			{"Agents", "n", "new agent: pick Claude Code, Claude API, Codex, OpenAI or OpenRouter, where it runs and permissions (tab next, ctrl+s start, esc cancel; Custom program opens the full form)"},
 			{"Agents", "d", "delete agent (asks what to do with its cloud resources)"},
-			{"Agents", "f", "filter"}, {"Agents", "tab or /", "focus the AI panel: type a request, answer its questions, review, ctrl+s creates (A too)"}, {"Agents", "esc / tab", "in the AI panel: back to the list (esc while waiting cancels)"}, {"Agents", "r", "refresh"}, {"Agents", "R", "roles"}, {"Agents", "c", "permission catalogue"}, {"Agents", "a", "audit log"},
+			{"Agents", "f", "filter"}, {"Agents", "tab or /", "focus the AI panel: type a request, answer its questions, review, ctrl+s creates (A too)"}, {"Agents", "ctrl+←/→", "resize the AI panel in 10% steps (30% to 80%, from 110 columns; remembered)"}, {"Agents", "ctrl+o", "AI panel full width and back (from 110 columns)"}, {"Agents", "v", "at an assistant step prompt in the AI panel (never while typing): view the newest command output in full"}, {"Agents", "esc / tab", "in the AI panel: back to the list (esc while waiting cancels)"}, {"Agents", "r", "refresh"}, {"Agents", "R", "roles"}, {"Agents", "c", "permission catalogue"}, {"Agents", "a", "audit log"},
 		},
 		OtherFn: func(m *Model, msg tea.Msg) tea.Cmd {
 			if !m.filtering {

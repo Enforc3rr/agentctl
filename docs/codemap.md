@@ -934,6 +934,9 @@ Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/m
   - func `IsUntrusted` - IsUntrusted reports whether m is a workspace plugin this machine has not trusted.
   - type `PluginInfo` - PluginInfo describes a plugin found in the workspace modules folder.
   - method `(*App).PluginInfos` - PluginInfos lists discovered plugins with the hash that trusting would pin.
+- `tuiprefs.go`
+  - func `AIPanelPct` - AIPanelPct returns the saved AI panel width in percent, or 0 when there is none or it is not a vali…
+  - func `SaveAIPanelPct` - SaveAIPanelPct remembers the AI panel width; errors are ignored.
 - `unused.go`
   - type `UsageRow` - UsageRow is one permission in an unused-permissions report.
   - type `UsageReport` - UsageReport is the usage of one binding.
@@ -1122,6 +1125,8 @@ Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`
   - method `(*Model).PreviewKeyRun` - PreviewKeyRun is PreviewKey, then it runs the commands the key started (a planner call) and feeds t…
   - method `(*Model).PreviewAIExecuting` - PreviewAIExecuting shows the review card while Execute runs, done steps in.
   - method `(*Model).PreviewAIResult` - PreviewAIResult finishes the running review card with res.
+  - method `(*Model).PreviewAIOutput` - PreviewAIOutput shows an assistant step that ran and printed text, with the next step open for appr…
+  - method `(*Model).PreviewAIView` - PreviewAIView opens the output view (the v key).
 - `registry.go`
   - type `OpenKey` - OpenKey opens a screen from another one with a key.
   - type `HelpRow` - HelpRow is one row of the `?` view: a key and what it does.

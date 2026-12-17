@@ -65,6 +65,12 @@ func (m *Model) PreviewKey(name string) {
 		k = tea.KeyMsg{Type: tea.KeyTab}
 	case "ctrl+s":
 		k = tea.KeyMsg{Type: tea.KeyCtrlS}
+	case "ctrl+left":
+		k = tea.KeyMsg{Type: tea.KeyCtrlLeft}
+	case "ctrl+right":
+		k = tea.KeyMsg{Type: tea.KeyCtrlRight}
+	case "ctrl+o":
+		k = tea.KeyMsg{Type: tea.KeyCtrlO}
 	case " ":
 		k = tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}}
 	default:
@@ -265,3 +271,20 @@ func (m *Model) PreviewAIResult(res *app.PlanResult) {
 	m.aiCard.phase = rvRunning
 	m.Update(aiExecMsg{seq: m.ai().seq, res: res})
 }
+
+// PreviewAIOutput shows an assistant step that ran and printed text, with
+// the next step open for approval.
+func (m *Model) PreviewAIOutput(line, text string) {
+	p := m.ai()
+	p.outTitle, p.outText = line, clean(text)
+	m.aiLog("you", "Give an agent read-only access to my GCP project")
+	m.aiLog("raw", okStyle.Render("ran ")+line)
+	m.aiLog("out", p.outText)
+	next := app.AssistStep{Argv: []string{"catalog", "gcp", "viewer", "--limit", "50"}}
+	p.phase = aiDelegate
+	p.dg = &assistState{phase: apSteps, idx: 0, turn: &app.AssistTurn{Proposals: []app.AssistProposal{{Step: next, Why: "find the read-only viewer roles the module can grant"}}}}
+	m.track()
+}
+
+// PreviewAIView opens the output view (the v key).
+func (m *Model) PreviewAIView() { m.PreviewKey("v") }
