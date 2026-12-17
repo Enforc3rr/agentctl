@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -204,4 +206,62 @@ func (m *Model) PreviewEmpty() {
 	m.st.Agents, m.st.Bindings = nil, nil
 	m.clamp()
 	m.PreviewSettle()
+}
+
+// ---- AI panel previews ----
+
+type previewBE struct{ name string }
+
+func (b previewBE) Name() string { return b.name }
+func (previewBE) Ask(context.Context, string, string) (string, error) {
+	return "", errors.New("preview backend")
+}
+
+// PreviewAI installs a planner (a fake, in the screenshot tool) and focuses
+// the AI panel. The first-send preview is skipped: the planner is in use.
+func (m *Model) PreviewAI(pl app.Planner, backend string) {
+	p := m.ai()
+	p.be, p.probed, p.planner, p.setup = previewBE{backend}, true, pl, nil
+	m.aiFocus()
+	m.track()
+}
+
+// PreviewKeyRun is PreviewKey, then it runs the commands the key started
+// (a planner call) and feeds their results back, skipping timers.
+func (m *Model) PreviewKeyRun(name string) {
+	m.PreviewKey(name)
+	m.previewPump()
+}
+
+func (m *Model) previewPump() {
+	// the commands of the last key are not returned by PreviewKey: the AI
+	// panel's commands are rebuilt from its state instead
+	p := m.ai()
+	if p.phase == aiWaiting && p.pendingCmd != nil {
+		cmd := p.pendingCmd
+		p.pendingCmd = nil
+		msg := cmd()
+		m.Update(msg)
+	}
+}
+
+// PreviewAIExecuting shows the review card while Execute runs, done steps in.
+func (m *Model) PreviewAIExecuting(done int) {
+	if m.aiCard == nil {
+		return
+	}
+	rv := m.aiCard
+	rv.phase = rvRunning
+	rv.prog = nil
+	for i := 0; i <= done && i < len(rv.plan.Steps); i++ {
+		rv.prog = append(rv.prog, rv.plan.Steps[i])
+	}
+	m.busy = "creating…"
+}
+
+// PreviewAIResult finishes the running review card with res.
+func (m *Model) PreviewAIResult(res *app.PlanResult) {
+	m.busy = ""
+	m.aiCard.phase = rvRunning
+	m.Update(aiExecMsg{seq: m.ai().seq, res: res})
 }

@@ -89,7 +89,7 @@ Every screen registers itself; `internal/tui/tui.go` only dispatches. A screen i
 
 ## Keys that mean the same everywhere
 
-`n` new, `enter` open, `d` delete (always asks, and the button says what will happen), `e` edit (on agent detail `e` enrolls a remote agent), `s` set or start, `/` filter, `r` refresh, `esc` back, `?` all keys. On a list screen the footer shows the common keys first; rarer ones are under `?`. Role words are plain: you give a role to an agent (`b`) and remove it (`u`); the CLI calls these `bind` and `unbind`.
+`n` new, `enter` open, `d` delete (always asks, and the button says what will happen), `e` edit (on agent detail `e` enrolls a remote agent), `s` set or start, `/` filter (on the agents screen `/` asks the AI and `f` filters), `r` refresh, `esc` back, `?` all keys. On a list screen the footer shows the common keys first; rarer ones are under `?`. Role words are plain: you give a role to an agent (`b`) and remove it (`u`); the CLI calls these `bind` and `unbind`.
 
 ## Agents
 
@@ -103,14 +103,15 @@ The first screen lists every agent with its kind, status, activity, runtime, mod
 | `n` | new agent (the two-step [launch](#launch) wizard: agent, modules and instructions, then roles per module) |
 | `s` / `x` | start / stop the agent |
 | `d` | delete the agent |
-| `/` | filter by name (`esc` clears) |
+| `f` | filter by name (`esc` clears) |
+| `tab` or `/` | focus the [AI panel](#ai-panel) |
 | `r` | refresh now |
 | `R` | roles screen |
 | `c` | permission catalogue (`enter` there adds the highlighted permission to a role) |
 | `a` | audit log |
 | `S` | [settings](#settings) |
 | `L` | [launch](#launch) a managed agent (same form as `n`) |
-| `A` | AI setup assistant (see [assistant](assistant.md)) |
+| `A` | focus the [AI panel](#ai-panel) (same as `tab`) |
 | `q` | quit |
 
 Deleting asks every time. If the agent has cloud resources, the dialog shows the plan for each role and offers `d` delete the agent and its cloud resources, `k` delete the agent and keep the resources as orphans, or `c` cancel; the cursor starts on cancel. An agent with nothing in the cloud gets a plain `y` / `n`.
@@ -242,9 +243,15 @@ Not in the TUI, on purpose: `run` and `creds` without `--write` (they put live c
 
 The audit log, newest entry first. `↑` `↓` scroll, `r` reloads, `esc` goes back. `/` (or `f`) filters by agent, action (part of the name, such as `bind` or `secret.`), time (`since`, a duration like `24h`) and the last N matches, like `agentctl audit --agent --limit`; `x` clears the filter.
 
-## Assistant
+## AI panel
 
-`A` on the agents screen opens the AI setup assistant: type what you want, check what will be sent (`tab` shows all of it), and `enter` sends it. It proposes steps one at a time: `y` approves, `n` skips, `e` edits (the edit is checked again), `s` or `esc` stops. Steps that grant, remove or start something ask a second time. When a step needs an API key, a masked field opens and the value never goes to the model. Details and the security design: [assistant](assistant.md).
+The agents screen has an AI panel on the right (46 to 48 columns from 110 columns wide; below the list when narrower; one input line on a short terminal). `tab`, `/` or `A` focuses it; with the focus, letters are text and never fire list keys. `tab` or `esc` (when it is not waiting) goes back to the list; `esc` while it waits cancels the request.
+
+- **Ask.** Type a request and `enter`. On the empty panel, `↑`/`↓` or `1`-`3` pick an example and `enter` sends it. The first request of a conversation shows what will be sent (`tab` shows all of it) and waits for `enter`.
+- **Questions** come as choices: `↑`/`↓` move, `enter` or `1`-`9` answer, `Other…` opens a text field, `space` ticks in a multiple choice. Typed text in the input is sent as your own message. `pgup`/`pgdn` scroll the conversation.
+- **Review card.** When the plan is ready a card shows the agent, the roles (new ones in green, warnings in yellow), the steps and the equivalent CLI command. `e` edits the focused field (`↑`/`↓` move), `space` turns "start" on or off (off by default), `ctrl+s` creates everything at once (off while there are errors), `esc` goes back to the chat. Nothing exists before `ctrl+s`.
+- **Other requests** (give or remove a role, create a role, set up a module) go to the setup assistant: its steps show in the panel one at a time. `y` approves (only `y`), `n` skips, `e` edits (checked again), `s` or `esc` stops. Steps that grant, remove or start something ask a second time; a step that needs an API key opens a masked field and the value never goes to the model. Details and the security design: [assistant](assistant.md).
+- **No AI set up.** The panel offers to use Claude Code or Codex on this machine (Codex asks for confirmation: it can read your files), or to store an Anthropic, OpenAI or OpenRouter key in a masked field. Then it continues with your request.
 
 ## Animations
 

@@ -1118,6 +1118,10 @@ Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`
   - method `(*Model).PreviewSettleKeepToast` - PreviewSettleKeepToast settles fades and slides without letting a success toast run out.
   - method `(*Model).PreviewToastShown` - PreviewToastShown reports whether the status line message is still up.
   - method `(*Model).PreviewEmpty` - PreviewEmpty drops every agent from the sample state.
+  - method `(*Model).PreviewAI` - PreviewAI installs a planner (a fake, in the screenshot tool) and focuses the AI panel.
+  - method `(*Model).PreviewKeyRun` - PreviewKeyRun is PreviewKey, then it runs the commands the key started (a planner call) and feeds t…
+  - method `(*Model).PreviewAIExecuting` - PreviewAIExecuting shows the review card while Execute runs, done steps in.
+  - method `(*Model).PreviewAIResult` - PreviewAIResult finishes the running review card with res.
 - `registry.go`
   - type `OpenKey` - OpenKey opens a screen from another one with a key.
   - type `HelpRow` - HelpRow is one row of the `?` view: a key and what it does.

@@ -209,7 +209,7 @@ func TestAgentsListAndFilter(t *testing.T) {
 	m := start(t, a)
 	wantIn(t, m.View(), "Name", "Status", "alpha-agent", "beta-agent", "claude-code", "created", "2 · 0 running")
 
-	press(t, m, "/")
+	press(t, m, "f")
 	typeText(t, m, "beta")
 	v := m.View()
 	wantIn(t, v, "beta-agent")

@@ -547,7 +547,7 @@ func (m *Model) moving() bool {
 			return true
 		}
 	}
-	if m.rbFlashing() {
+	if m.rbFlashing() || m.aiMoving() {
 		return true
 	}
 	if m.flash != "" && m.flashOK {
@@ -584,6 +584,8 @@ func (m *Model) cardID() any {
 		return m.modal
 	case m.form != nil:
 		return m.form
+	case m.aiCard != nil:
+		return m.aiCard
 	case m.help:
 		return "help"
 	case m.screen == scrPalette:
