@@ -82,9 +82,17 @@ func assistCmd() *cobra.Command {
 	var showCtx bool
 	c := &cobra.Command{
 		Use:   "assist [PROMPT...]",
-		Short: "Ask Claude Code, Codex or a model of your own to help set agentctl up",
-		Long: `Describe what you want ("set up AWS for my deploy bot with S3 read access") and
-an assistant proposes agentctl commands. It can only propose: every command is
+		Short: "Ask Claude Code, Codex or a model of your own to deploy an agent or set agentctl up",
+		Long: `Describe what you want. For a new agent ("deploy an agent with AWS access that
+reads all the resources") the assistant asks you the few things it needs (each
+module has its own questions), finds a matching role or offers to create one,
+and shows a plan. Nothing is created until you confirm the plan (--yes skips
+that confirm; without a terminal it prints the plan and stops). Any other
+request ("give bot the s3 role", "set up AWS") is handed to an assistant that
+proposes agentctl commands (a second request, with the workspace view and the
+command reference).
+
+That assistant can only propose: every command is
 checked against a fixed allowlist in agentctl, then shown to you, and runs only
 if you approve it (a, approve; s, skip; e, edit; q, stop). Destructive or
 granting steps ask a second time. Nothing runs through a shell.
@@ -145,12 +153,17 @@ and runs nothing. At most 20 steps per session.`,
 					return errors.New("nothing to do")
 				}
 			}
-			s, err := a.NewAssistSession(be, request)
+			pl, err := a.NewPlanner(be)
 			if err != nil {
 				return err
 			}
-			system, user := s.Preview(cmd.Context())
-			fmt.Fprintf(ew, "Backend: %s. The assistant only proposes; nothing runs without your approval.\n", be.Name())
+			system, user := pl.Preview(cmd.Context())
+			if pv, ok := pl.(interface {
+				PreviewRequest(context.Context, string) (string, string)
+			}); ok {
+				system, user = pv.PreviewRequest(cmd.Context(), request)
+			}
+			fmt.Fprintf(ew, "Backend: %s. The assistant only proposes; nothing is created or run without your approval.\n", be.Name())
 			if showCtx {
 				fmt.Fprintf(ew, "\n--- system prompt ---\n%s\n\n--- message ---\n%s\n--- end ---\n\n", system, user)
 			} else {
@@ -165,7 +178,15 @@ and runs nothing. At most 20 steps per session.`,
 					return errors.New("not sent")
 				}
 			}
-			return assistLoop(cmd.Context(), s, in, w, ew, interactive)
+			fmt.Fprintln(ew, "Thinking...")
+			turn, err := pl.Ask(cmd.Context(), request)
+			if err != nil {
+				return err
+			}
+			if turn.Delegate != nil {
+				return assistLoop(cmd.Context(), turn.Session, turn.Delegate, in, w, ew, interactive)
+			}
+			return plannerLoop(cmd.Context(), pl, turn, in, w, ew, interactive)
 		},
 	}
 	c.Flags().StringVar(&backend, "backend", "auto", "auto, claude, codex, anthropic, openai or openrouter")
@@ -182,12 +203,18 @@ func readLine(in *bufio.Reader) string {
 
 func yes(s string) bool { s = strings.ToLower(s); return s == "y" || s == "yes" }
 
-func assistLoop(ctx context.Context, s *app.AssistSession, in *bufio.Reader, w, ew io.Writer, interactive bool) error {
+// assistLoop runs an assistant session. first is the turn already fetched (the
+// planner hands one over), or nil to ask the model.
+func assistLoop(ctx context.Context, s *app.AssistSession, first *app.AssistTurn, in *bufio.Reader, w, ew io.Writer, interactive bool) error {
 	for {
-		fmt.Fprintln(ew, "Thinking...")
-		turn, err := s.Next(ctx)
-		if err != nil {
-			return err
+		turn := first
+		first = nil
+		if turn == nil {
+			var err error
+			fmt.Fprintln(ew, "Thinking...")
+			if turn, err = s.Next(ctx); err != nil {
+				return err
+			}
 		}
 		if turn.Message != "" {
 			fmt.Fprintf(w, "\n%s\n", turn.Message)

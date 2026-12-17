@@ -53,10 +53,11 @@ type PlanQuestion struct {
 	Prompt     string // "Which account?"
 	Kind       string // "choice", "multi" or "text"
 	Options    []PlanOption
-	AllowOther bool   // choice/multi: may type a value not listed
-	Default    string // option value pre-selected
-	Hint       string // one line under the question
-	Extra      bool   // asked by the model, not defined by the module
+	AllowOther bool     // choice/multi: may type a value not listed
+	Default    string   // option value pre-selected
+	Hint       string   // one line under the question
+	Extra      bool     // asked by the model, not defined by the module
+	Next       []string // prompts of the questions still to come, when known (the "Next: ..." line)
 }
 
 // PlanOption is one choice of a question.

@@ -9,6 +9,7 @@ const (
 	CapPermissions = "permissions" // method permissions: PermissionRefs
 	CapEdit        = "edit"        // methods add_permissions, remove_permissions: PermissionEditor
 	CapUsage       = "usage"       // method usage: UsageReporter
+	CapFlow        = "flow"        // methods flow, match_roles, build_role: Flower
 )
 
 // HasCapability reports whether the plugin declares c in its info (runs
@@ -166,6 +167,9 @@ func Capabilities(m Module) []string {
 	}
 	if _, ok := AsUsageReporter(m); ok {
 		out = append(out, CapUsage)
+	}
+	if _, ok := AsFlower(m); ok {
+		out = append(out, CapFlow)
 	}
 	return out
 }

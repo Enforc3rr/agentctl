@@ -6,7 +6,19 @@ Ask Claude Code, Codex or a model of your own to help set agentctl up:
 agentctl assist "set up AWS for my deploy bot with S3 read access"
 ```
 
-or press `A` in the TUI. The assistant proposes agentctl commands. You approve each one.
+or press `A` in the TUI. A request to deploy a new agent goes to the [deploy planner](#the-deploy-planner); anything else goes to the assistant below, which proposes agentctl commands. You approve each one.
+
+## The deploy planner
+
+"Deploy an agent for me with AWS access that reads all the resources" asks the model one thing: is this a new agent (`deploy`) or something else (`other`)? For `other` the request is handed to the assistant described in the rest of this page. For `deploy` the model returns JSON: the modules involved, the agent kind, runtime, model and name, the instructions it drafted for the new agent, the answers it can already infer, and at most 3 extra questions of its own. agentctl checks every field. A module, question id or option value that is not in agentctl's own lists is dropped and the question is asked instead; the answer to a picker question (an AWS account) must be one of the listed choices and a choice that needs your consent is never accepted from the model.
+
+Then agentctl asks what is left, in this order: the agent (kind; where it runs when Docker is available; the services it needs when the request named none), then for each module its own questions (see [writing a module](writing-a-module.md#module-flows)), then a role question per module, then the model's extra questions. The role question lists existing roles that fit ("Use s3-read · existing · only one bucket"), then "Create <name> · new" built from your answers, then the module's presets. A new role goes through the role designer's review (plan 0030): errors block the plan, warnings are shown and accepted by confirming it.
+
+The result is a **plan**: the agent (a new agent is created stopped unless you turn start on), the new roles, the roles it is given, the steps in order, the equivalent `agentctl` commands, warnings and errors. Nothing exists until you confirm (`ctrl+s` in the TUI; a `y` in the CLI, or `--yes`). Confirming creates the roles with the same code as `agentctl role create`, then the agent and its grants as `agentctl launch --no-start` does, then starts it if you asked. It stops at the first failure and reports what was already created; cancelling before the confirm leaves nothing. Every step is audited as `plan.execute` (agent name, step, a hash of your request; never the instructions or the request).
+
+Typing text after the plan is ready ("make it read-only") goes back to the model with the current answers; it can change answers, which re-asks the affected questions. Roles that need a risky profile lookup (AWS profiles whose account is only known after running their credentials command) ask for an explicit yes before running anything. Choosing an account that is not in the AWS settings yet asks to add it, and that one write happens at once, as in the role builder.
+
+What is sent is the planner's system rules, the names (not specs) of your agents and roles, each module's questions, and your request, all redacted like everything else on this page; `--show-context` prints it. Limits: 25 model calls per conversation, 32 KiB read from an answer. `agentctl assist` asks the questions as prompts and prints the plan; without a terminal it prints the first question or the plan and stops, and never creates anything.
 
 ## What it can and cannot do
 

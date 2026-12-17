@@ -34,7 +34,14 @@ func TestAssistAllowlistMatchesCobra(t *testing.T) {
 	}
 }
 
+// fakeClaude answers a request that is not a new-agent deploy: the planner's
+// first call says intent "other", then the assistant's own answers follow.
 func fakeClaude(t *testing.T, answers ...string) string {
+	t.Helper()
+	return fakeClaudeRaw(t, append([]string{`{"intent":"other"}`}, answers...)...)
+}
+
+func fakeClaudeRaw(t *testing.T, answers ...string) string {
 	t.Helper()
 	if goruntime.GOOS == "windows" {
 		t.Skip("shell script")
@@ -278,7 +285,7 @@ func fakeCodex(t *testing.T) {
 out=""
 while [ $# -gt 0 ]; do [ "$1" = "--output-last-message" ] && out="$2"; shift; done
 cat >/dev/null
-printf '%s' '{"message":"from codex","steps":[],"done":true}' > "$out"
+printf '%s' '{"intent":"other","message":"from codex","steps":[],"done":true}' > "$out"
 `), 0o755)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
@@ -318,4 +325,42 @@ func mustLook(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+const deployNoModules = `{"intent":"deploy","message":"Sure.","modules":[],"agent":{"kind":"claude-code","runtime":"local","instructions":"Say hello every morning."}}`
+
+func TestAssistDeployThroughThePlanner(t *testing.T) {
+	setup(t)
+	fakeClaudeRaw(t, deployNoModules)
+	t.Cleanup(app.HaveDockerForTest(false))
+	// send, answer "none" to the access question, decline the plan: nothing exists
+	out, errb, err := runAssist(t, true, "y\nnone\nn\n", "deploy a greeter")
+	if err == nil || !strings.Contains(err.Error(), "nothing was created") || !strings.Contains(out, "Plan (nothing exists yet)") || !strings.Contains(out, "Say hello every morning.") {
+		t.Fatalf("%v\n%s\n%s", err, out, errb)
+	}
+	if len(agentNames(t)) != 0 {
+		t.Fatalf("declined, but %v exists", agentNames(t))
+	}
+	// confirm: the agent is created and stays stopped
+	fakeClaudeRaw(t, deployNoModules)
+	out, errb, err = runAssist(t, true, "y\nnone\ny\n", "deploy a greeter")
+	if err != nil || !strings.Contains(out, "Done. Created: Create agent claude-code-1") || !strings.Contains(out, "The agent is stopped") {
+		t.Fatalf("%v\n%s\n%s", err, out, errb)
+	}
+	if n := agentNames(t); len(n) != 1 || !strings.Contains(n[0], "claude-code-1") {
+		t.Fatalf("agents %v", n)
+	}
+}
+
+func TestAssistDeployWithoutTerminalOnlyPrintsAndStops(t *testing.T) {
+	setup(t)
+	t.Cleanup(app.HaveDockerForTest(false))
+	fakeClaudeRaw(t, deployNoModules)
+	out, errb, err := runAssist(t, false, "", "--yes", "deploy a greeter")
+	if err != nil || !strings.Contains(out, "What should it get access to?") || !strings.Contains(errb, "Nothing was created") {
+		t.Fatalf("%v\n%s\n%s", err, out, errb)
+	}
+	if len(agentNames(t)) != 0 {
+		t.Fatal("created without a terminal")
+	}
 }

@@ -417,6 +417,7 @@ Imports: `internal/model`
   - const `CapPermissions` - Capabilities a plugin can declare in its info response.
   - const `CapEdit` - Capabilities a plugin can declare in its info response.
   - const `CapUsage` - Capabilities a plugin can declare in its info response.
+  - const `CapFlow` - Capabilities a plugin can declare in its info response.
   - method `(*External).HasCapability` - HasCapability reports whether the plugin declares c in its info (runs `info` once; the answer is ca…
   - func `AsChecker` - AsChecker returns m's Checker, or false.
   - func `AsPermissionRefs` - AsPermissionRefs returns m's PermissionRefs, or false.
@@ -449,6 +450,21 @@ Imports: `internal/model`
   - type `FieldOptioner` - FieldOptioner is an optional interface: a module that implements it can suggest values for some of…
   - func `AsFieldOptioner` - AsFieldOptioner returns m's FieldOptioner, or false.
   - type `ConfigEntryChecker` - ConfigEntryChecker is an optional interface: it validates an entry before a front end appends it to…
+- `flow.go`
+  - const `QuestionChoice` - Question kinds of a FlowQuestion.
+  - const `QuestionMulti` - Question kinds of a FlowQuestion.
+  - const `QuestionText` - Question kinds of a FlowQuestion.
+  - type `FlowOption` - FlowOption is one static choice of a question.
+  - type `FlowQuestion` - FlowQuestion is one thing a module needs to know.
+  - type `Flow` - Flow is a module's list of questions plus the presets (ids from agentctl role presets) that make se…
+  - type `RoleMatch` - RoleMatch says an existing role satisfies the answers.
+  - type `RoleDraft` - RoleDraft is a new role proposed from the answers.
+  - type `Flower` - Flower is an optional interface: a module that implements it describes its flow.
+  - func `AsFlower` - AsFlower returns m's Flower, or false.
+  - func `AnswerSet` - AnswerSet is a helper for flows: the values of a comma-separated answer.
+  - func `Slug` - Slug lowercases s into letters, digits and single dashes, for role names.
+  - func `SameSet` - SameSet reports whether a and b hold the same strings, ignoring order, repeats and case.
+  - func `RoleName` - RoleName joins parts into a valid role name (letters, digits, dashes, at most 40 characters), skipp…
 - `guard.go`
   - func `CheckEndpoint` - CheckEndpoint rejects a config URL that would send credentials over plain http to a non-loopback ho…
   - func `CheckEnvName` - CheckEnvName requires an env var name read from shared config to start with AGENTCTL_ or be in the…
@@ -831,6 +847,18 @@ Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/m
   - method `(*App).CheckNewPermissions` - CheckNewPermissions is CheckPermissions for an updated spec: ids already in old are not checked aga…
   - method `(UnknownPermission).Describe` - Describe formats an unknown permission for an error message.
   - method `(*App).CheckAddedPermissions` - CheckAddedPermissions checks the ids that adding them to a role would add against the module's cata…
+- `planner.go`
+  - method `(*App).NewPlanner` - NewPlanner starts a planner conversation on backend be.
+  - func `HaveDockerForTest` - HaveDockerForTest makes the planner skip (false) or ask (true) the runtime question whatever is ins…
+- `planner_api.go`
+  - type `Planner` - Planner is one conversation in the AI panel.
+  - type `PlanTurn` - PlanTurn is what the panel shows after each Ask or Answer.
+  - type `PlanQuestion` - PlanQuestion is one thing the planner needs from the user.
+  - type `PlanOption` - PlanOption is one choice of a question.
+  - type `Plan` - Plan is the reviewed result.
+  - type `PlanAgent` - PlanAgent is the agent part of a plan.
+  - type `PlanRole` - PlanRole is a role the plan creates.
+  - type `PlanResult` - PlanResult says what Execute did.
 - `presets.go`
   - type `Preset` - Preset is a named role spec for one module, shipped in code, so "AWS: read everything" is one choic…
   - func `Presets` - Presets lists the shipped presets in a stable order.
@@ -935,7 +963,7 @@ Imports: `internal/agentrun`, `internal/app`, `internal/control`, `internal/imag
 
 Package aws is the built-in AWS module: one IAM role per agent per role, in any account of an AWS Organization, with STS credentials.
 
-Imports: `internal/module`
+Imports: `internal/model`, `internal/module`
 
 - `aws.go`
   - type `Module` - Module implements module.Module for AWS IAM.
@@ -953,6 +981,10 @@ Imports: `internal/module`
 - `edit.go`
   - method `(*Module).AddPermissions` - AddPermissions appends actions and managed policy ARNs to the spec (module.PermissionEditor).
   - method `(*Module).RemovePermissions` - RemovePermissions drops actions and managed policy ARNs from the spec (module.PermissionEditor).
+- `flow.go`
+  - method `(*Module).Flow` - Flow is the AWS part of the AI panel (module.Flower): the account (the same picker as the role buil…
+  - method `(*Module).BuildRole` - BuildRole proposes the role for the answers.
+  - method `(*Module).MatchRoles` - MatchRoles finds existing AWS roles that grant what the answers say, no more and no less.
 - `options.go`
   - method `(*Module).OptionFields` - OptionFields lists the spec fields that have suggestions (module.FieldOptioner).
   - method `(*Module).FieldOptions` - FieldOptions suggests values for the account field from two sources: the accounts in modules.aws.ac…
@@ -973,11 +1005,15 @@ Imports: `internal/module`
 
 Package gcp gives each agent its own GCP service account and grants it project IAM roles.
 
-Imports: `internal/module`
+Imports: `internal/model`, `internal/module`
 
 - `edit.go`
   - method `(*GCP).AddPermissions` - AddPermissions appends roles to the spec (module.PermissionEditor).
   - method `(*GCP).RemovePermissions` - RemovePermissions drops roles from the spec (module.PermissionEditor).
+- `flow.go`
+  - method `(*GCP).Flow` - Flow is the GCP part of the AI panel (module.Flower).
+  - method `(*GCP).BuildRole` - BuildRole proposes the role for the answers.
+  - method `(*GCP).MatchRoles` - MatchRoles finds existing GCP roles with exactly the IAM roles of the level.
 - `gcp.go`
   - type `GCP` - GCP is the built-in gcp module.
   - method `(*GCP).Info`
@@ -997,11 +1033,15 @@ Imports: `internal/module`
 
 Package github gives agents GitHub access, either as short-lived GitHub App installation tokens limited to chosen repositories and permissions, or as a fine-grained personal access token stored in the encrypted state.
 
-Imports: `internal/module`
+Imports: `internal/model`, `internal/module`
 
 - `edit.go`
   - method `(*GitHub).AddPermissions` - AddPermissions sets App permissions from name:level ids.
   - method `(*GitHub).RemovePermissions` - RemovePermissions drops App permissions by name, or by name:level when the level must match (module…
+- `flow.go`
+  - method `(*GitHub).Flow` - Flow is the GitHub part of the AI panel (module.Flower).
+  - method `(*GitHub).BuildRole` - BuildRole proposes the role for the answers.
+  - method `(*GitHub).MatchRoles` - MatchRoles finds existing roles for the same repositories and permissions.
 - `github.go`
   - type `GitHub` - GitHub is the built-in github module.
   - method `(*GitHub).Info`
@@ -1020,11 +1060,15 @@ Imports: `internal/module`
 
 Package kubernetes gives each agent a ServiceAccount with a namespaced Role or ClusterRole binding.
 
-Imports: `internal/module`
+Imports: `internal/model`, `internal/module`
 
 - `edit.go`
   - method `(*Kube).AddPermissions` - AddPermissions sets the spec's cluster_role (module.PermissionEditor).
   - method `(*Kube).RemovePermissions` - RemovePermissions clears the spec's cluster_role (module.PermissionEditor).
+- `flow.go`
+  - method `(*Kube).Flow` - Flow is the Kubernetes part of the AI panel (module.Flower).
+  - method `(*Kube).BuildRole` - BuildRole proposes the role for the answers.
+  - method `(*Kube).MatchRoles` - MatchRoles finds existing roles for the namespace and ClusterRole.
 - `kube.go`
   - type `Kube` - Kube is the built-in kubernetes module.
   - method `(*Kube).Info`

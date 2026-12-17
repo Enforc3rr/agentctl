@@ -280,6 +280,7 @@ func warnArgs(w io.Writer, args []string) {
 
 func launchCmd() *cobra.Command {
 	var kind, workdir, rt, image, binary, cuser string
+	var noStart bool
 	var roles, presets, presetParams []string
 	var mf managedFlags
 	c := &cobra.Command{
@@ -329,7 +330,7 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 			w, ew := cmd.OutOrStdout(), cmd.ErrOrStderr()
 			warnArgs(ew, spec.ExtraArgs)
 			started, err := a.Launch(app.LaunchOpts{
-				Name: name, Kind: kind, Runtime: rt, Image: image, Workdir: workdir, Roles: roles, Presets: presets, PresetParams: pp, Spec: *spec,
+				Name: name, Kind: kind, Runtime: rt, Image: image, Workdir: workdir, Roles: roles, Presets: presets, PresetParams: pp, Spec: *spec, NoStart: noStart,
 				Progress: func(s string) { fmt.Fprintln(ew, s) },
 				ConfirmBind: func(role string, plan []module.Change) (bool, error) {
 					if !g.json {
@@ -350,6 +351,10 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 			if g.json {
 				return printJSON(w, started)
 			}
+			if noStart {
+				fmt.Fprintf(w, "Created %s and left it stopped. Start it with `agentctl agent start %s`.\n", name, name)
+				return nil
+			}
 			what := "pid"
 			if rt == "docker" {
 				what = "container"
@@ -361,6 +366,7 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 	}
 	c.Flags().StringVar(&kind, "kind", "", "claude-code, codex or byok (required)")
 	_ = c.MarkFlagRequired("kind")
+	c.Flags().BoolVar(&noStart, "no-start", false, "create the agent and bind its roles but do not start it")
 	c.Flags().StringArrayVar(&roles, "role", nil, "role to bind (repeatable)")
 	c.Flags().StringArrayVar(&presets, "preset", nil, "permission preset to create (or reuse) and bind, e.g. aws-read-all (repeatable; list with `agentctl role presets`)")
 	c.Flags().StringArrayVar(&presetParams, "preset-param", nil, "parameter for a preset, key=value: repositories=api,web (github) or namespace=default (kubernetes)")

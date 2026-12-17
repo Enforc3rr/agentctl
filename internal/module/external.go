@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Enforc3rr/agentctl/internal/model"
 )
 
 // ExternalPrefix is the executable name prefix for plugin modules.
@@ -38,6 +40,10 @@ type Request struct {
 	Secrets  map[string]string `json:"secrets,omitempty"`
 	CacheDir string            `json:"cache_dir,omitempty"`
 	IDs      []string          `json:"ids,omitempty"`
+	// Answers and Roles are sent with the flow methods match_roles and
+	// build_role (capability "flow").
+	Answers map[string]string `json:"answers,omitempty"`
+	Roles   []*model.Role     `json:"roles,omitempty"`
 }
 
 // Response is read from an external module's stdout as JSON.
@@ -53,6 +59,9 @@ type Response struct {
 	IDs         []string          `json:"ids,omitempty"`
 	Spec        map[string]any    `json:"spec,omitempty"`
 	Usage       *Usage            `json:"usage,omitempty"`
+	Flow        *Flow             `json:"flow,omitempty"`
+	Matches     []RoleMatch       `json:"matches,omitempty"`
+	Draft       *RoleDraft        `json:"draft,omitempty"`
 }
 
 // External runs a plugin executable.
