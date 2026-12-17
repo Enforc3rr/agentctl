@@ -119,6 +119,7 @@ func writeShots(out string, a *app.App, fresh func(size) *tui.Model) error {
 		}},
 		{"error", func(m *tui.Model) { m.PreviewFlash(false, "docker is not running: start Docker and try again") }},
 	}
+	shots = append(shots, aiShots()...)
 	for _, s := range sizes {
 		for _, sh := range shots {
 			m := fresh(s)

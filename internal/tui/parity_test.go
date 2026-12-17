@@ -71,7 +71,7 @@ func TestPaletteNotInFormsOrText(t *testing.T) {
 	if m.screen == scrPalette {
 		t.Fatal("palette opened over a form")
 	}
-	press(t, m, "esc", "/") // filter input has focus
+	press(t, m, "esc", "f") // filter input has focus
 	press(t, m, ":")
 	if m.screen == scrPalette {
 		t.Fatal("palette opened while typing a filter")

@@ -1,0 +1,1095 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/cursor"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/model"
+)
+
+// The AI panel on the agents screen (plan 0039). The user types a request;
+// the planner (app.Planner) asks what it needs as choices and returns a plan,
+// which opens as a review card (aiplan.go). Requests that are not "deploy a
+// new agent" come back as a Delegate: the general assistant's proposals, with
+// approve / skip / edit / stop (assist.go). The model only proposes; nothing
+// is created before ctrl+s on the review card.
+
+const (
+	scrAIPanel screen = "aipanel" // key of the panel's state; not a real screen
+	aiWideMin         = 110       // columns from which the panel sits on the right
+)
+
+var (
+	// newPlannerFn builds the planner of one conversation; tests replace it.
+	newPlannerFn = func(m *Model, be app.AssistBackend) (app.Planner, error) { return m.app.NewPlanner(be) }
+	// assistBackendFn picks the backend; tests replace it. The zero options
+	// mean automatic, which never picks codex.
+	assistBackendFn = func(st *model.State, o app.AssistBackendOpts) (app.AssistBackend, error) {
+		return app.NewAssistBackend(o, st)
+	}
+	// aiLookPath finds the claude and codex CLIs; tests replace it.
+	aiLookPath = exec.LookPath
+)
+
+var aiExamples = []string{
+	"Deploy an agent with AWS access that reads all the resources",
+	"Create a role that can read one S3 bucket",
+	"Give the reviewer agent read access to our GitHub repos",
+}
+
+type aiPhase int
+
+const (
+	aiIdle      aiPhase = iota
+	aiPreview           // showing what the first request sends
+	aiWaiting           // a request is out
+	aiSettingUp         // no AI configured: picking one
+	aiDelegate          // the general assistant's proposals
+)
+
+// aiLine is one entry of the transcript. who is "you", "ai", "note", "err",
+// "ok" or "raw" (already styled, one logical line).
+type aiLine struct {
+	who, text string
+	at        time.Duration
+}
+
+// aiSend is a request that waits for the preview confirm or for the setup.
+type aiSend struct {
+	answer       bool
+	text         string // ask: the text
+	qid, value   string // answer
+	shown        string // what the transcript shows for it
+	retryOnError *app.PlanQuestion
+}
+
+type aiPanel struct {
+	focused bool
+	in      textinput.Model
+	phase   aiPhase
+
+	be      app.AssistBackend // the picked backend, nil when none works yet
+	opts    app.AssistBackendOpts
+	probed  bool
+	planner app.Planner
+	setup   *aiSetupState
+
+	lines  []aiLine
+	scroll int
+
+	q      *app.PlanQuestion
+	qCur   int
+	qPick  map[int]bool
+	other  bool // typing the "Other…" value of q
+	ex     int  // focused example of the empty state
+	prevQ  *app.PlanQuestion
+	seq    int
+	cancel context.CancelFunc
+
+	pending  *aiSend
+	system   string
+	user     string
+	expanded bool
+	pscroll  int
+
+	dg *assistState // the delegate's steps, while phase is aiDelegate
+
+	// pendingCmd keeps the last request's command for the preview tool.
+	pendingCmd tea.Cmd
+}
+
+type aiSetupOpt struct {
+	kind, label, hint, warn string
+}
+
+type aiSetupState struct {
+	cur  int
+	opts []aiSetupOpt
+}
+
+type (
+	aiTurnMsg struct {
+		seq  int
+		turn *app.PlanTurn
+		err  error
+	}
+	aiExecMsg struct {
+		seq int
+		res *app.PlanResult
+		err error
+	}
+)
+
+func (m *Model) ai() *aiPanel {
+	return stateOf(m, scrAIPanel, func() *aiPanel {
+		in := textinput.New()
+		in.Prompt = "> "
+		in.CharLimit = 2000
+		in.Cursor.SetMode(cursor.CursorStatic)
+		on := lipgloss.NewStyle().Background(surface)
+		in.PromptStyle, in.TextStyle, in.PlaceholderStyle = on.Foreground(accent), on.Foreground(ink), on.Foreground(faint)
+		in.Cursor.TextStyle = on.Foreground(ink)
+		return &aiPanel{in: in}
+	})
+}
+
+// aiFocused is true while the panel has the keys (letters are text).
+func (m *Model) aiFocused() bool {
+	if m.screen != scrAgents {
+		return false
+	}
+	p, ok := m.screenState[scrAIPanel].(*aiPanel)
+	return ok && p.focused && m.aiLayout().mode != aiOff
+}
+
+func (m *Model) aiFocus() tea.Cmd {
+	if m.aiLayout().mode == aiOff {
+		return nil
+	}
+	p := m.ai()
+	m.aiProbe()
+	p.focused = true
+	return p.in.Focus()
+}
+
+func (m *Model) aiUnfocus() {
+	p := m.ai()
+	p.focused = false
+	p.in.Blur()
+}
+
+// aiLog adds a line to the transcript.
+func (m *Model) aiLog(who, text string) {
+	p := m.ai()
+	p.lines = append(p.lines, aiLine{who: who, text: text, at: m.anim.clock})
+	if len(p.lines) > 300 {
+		p.lines = p.lines[len(p.lines)-300:]
+	}
+	p.scroll = 0
+}
+
+// aiProbe finds out whether a backend works: the panel then shows its name,
+// or the setup.
+func (m *Model) aiProbe() {
+	p := m.ai()
+	if p.probed || m.app == nil {
+		return
+	}
+	p.probed = true
+	st := m.st
+	if fresh, err := m.app.Load(); err == nil {
+		st = fresh
+	}
+	be, err := assistBackendFn(st, p.opts)
+	if err != nil {
+		p.be, p.setup = nil, m.aiSetupState()
+		return
+	}
+	p.be, p.setup = be, nil
+	if p.phase == aiSettingUp {
+		p.phase = aiIdle
+	}
+}
+
+func (m *Model) aiSetupState() *aiSetupState {
+	s := &aiSetupState{}
+	if _, err := aiLookPath("claude"); err == nil {
+		s.opts = append(s.opts, aiSetupOpt{kind: "claude", label: "Use Claude Code on this machine", hint: "uses your login"})
+	}
+	if _, err := aiLookPath("codex"); err == nil {
+		s.opts = append(s.opts, aiSetupOpt{kind: "codex", label: "Use Codex on this machine", warn: app.AssistCodexWarning})
+	}
+	s.opts = append(s.opts,
+		aiSetupOpt{kind: model.ProviderAnthropic, label: "Anthropic API key", hint: "masked"},
+		aiSetupOpt{kind: model.ProviderOpenAI, label: "OpenAI API key", hint: "masked, asks a model name"},
+		aiSetupOpt{kind: model.ProviderOpenRouter, label: "OpenRouter API key", hint: "masked, asks a model name"},
+	)
+	return s
+}
+
+// ---- layout ----
+
+const (
+	aiOff   = iota
+	aiSide  // right of the list
+	aiStack // below the list
+	aiColl  // an input line below the list
+	aiFull  // collapsed panel with the focus: it takes the whole body
+)
+
+type aiLay struct{ mode, listW, panelW, panelH int }
+
+func (m *Model) aiLayout() aiLay {
+	if m.app == nil || m.setup || m.st == nil || m.screen != scrAgents {
+		return aiLay{}
+	}
+	r := m.bodyTotal() - 2
+	if m.width >= aiWideMin {
+		pw := min(48, 44+(m.width-aiWideMin)/10)
+		return aiLay{aiSide, m.width - pw, pw, r}
+	}
+	p, _ := m.screenState[scrAIPanel].(*aiPanel)
+	if r < 6 {
+		return aiLay{}
+	}
+	if r < 15 {
+		if p != nil && p.focused {
+			return aiLay{aiFull, 0, m.width, r}
+		}
+		return aiLay{aiColl, m.width, m.width, 1}
+	}
+	return aiLay{aiStack, m.width, m.width, min(14, max(10, r/2))}
+}
+
+// aiCompose puts the list and the panel together.
+func (m *Model) aiCompose(list string, lay aiLay) string {
+	r := m.bodyTotal() - 2
+	left := m.aiNormalize(list, lay.listW)
+	var out []string
+	div := lipgloss.NewStyle().Foreground(lineCol).Render("│")
+	switch lay.mode {
+	case aiSide:
+		pl := m.aiPanelLines(lay.panelW-2, r)
+		for i := 0; i < r; i++ {
+			l := ""
+			if i < len(left) {
+				l = left[i]
+			}
+			out = append(out, bleed+pad(l, lay.listW)+div+" "+pl[i])
+		}
+	case aiFull:
+		for _, l := range m.aiPanelLines(m.width-2*gutter, r) {
+			out = append(out, bleed+strings.Repeat(" ", gutter)+l)
+		}
+	default:
+		keep := r - lay.panelH
+		for i := 0; i < keep; i++ {
+			l := ""
+			if i < len(left) {
+				l = left[i]
+			}
+			out = append(out, bleed+pad(l, m.width))
+		}
+		if lay.mode == aiColl {
+			out = append(out, bleed+strings.Repeat(" ", gutter)+m.aiCollapsed(m.width-gutter*2))
+		} else {
+			out = append(out, bleed+hairline(m.width))
+			for _, l := range m.aiPanelLines(m.width-2*gutter, lay.panelH-1) {
+				out = append(out, bleed+strings.Repeat(" ", gutter)+l)
+			}
+		}
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
+// aiNormalize turns the list body into lines that carry their own gutter.
+func (m *Model) aiNormalize(body string, w int) []string {
+	var out []string
+	for _, l := range strings.Split(strings.TrimRight(body, "\n"), "\n") {
+		if rest, ok := strings.CutPrefix(l, bleed); ok {
+			out = append(out, trunc(rest, w))
+		} else if l == "" {
+			out = append(out, "")
+		} else {
+			out = append(out, trunc(strings.Repeat(" ", gutter)+l, w))
+		}
+	}
+	return out
+}
+
+func (m *Model) aiCollapsed(w int) string {
+	p := m.ai()
+	m.aiPrep()
+	label := keyStyle.Render("✦ AI") + "  "
+	p.in.Width = max(8, w-6-3)
+	return label + p.in.View()
+}
+
+// ---- drawing ----
+
+// aiPrep sets what the input says before it is drawn.
+func (m *Model) aiPrep() {
+	p := m.ai()
+	m.aiProbe()
+	switch {
+	case p.other:
+		p.in.Placeholder = "type your answer"
+	case p.q != nil:
+		p.in.Placeholder = "or type an answer"
+	case p.setup != nil:
+		p.in.Placeholder = "ask the AI (set it up first)"
+	default:
+		p.in.Placeholder = "describe what you want"
+	}
+}
+
+func (m *Model) aiFade(lines []string, at time.Duration) []string {
+	if !m.fx() {
+		return lines
+	}
+	t := m.easedP(at, enterDur)
+	if t >= 1 {
+		return lines
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = fadeANSI(l, t, fadeBG())
+	}
+	return out
+}
+
+// aiMoving is true while a new message fades in.
+func (m *Model) aiMoving() bool {
+	p, ok := m.screenState[scrAIPanel].(*aiPanel)
+	if !ok || m.screen != scrAgents {
+		return false
+	}
+	for i := len(p.lines) - 1; i >= 0 && i >= len(p.lines)-3; i-- {
+		if m.anim.clock-p.lines[i].at < enterDur {
+			return true
+		}
+	}
+	return false
+}
+
+func aiWrap(s string, w int) []string {
+	w = max(8, w)
+	return strings.Split(ansi.Wrap(s, w, ""), "\n")
+}
+
+// aiPanelLines draws the panel in exactly h lines of at most cw cells.
+func (m *Model) aiPanelLines(cw, h int) []string {
+	p := m.ai()
+	m.aiPrep()
+	var head string
+	switch {
+	case p.be != nil:
+		head = keyStyle.Bold(true).Render("✦ AI") + "  " + dimStyle.Render(p.be.Name())
+	default:
+		head = keyStyle.Bold(true).Render("✦ AI") + "  " + faintStyle.Render("not set up")
+	}
+	if !p.focused {
+		hint := faintStyle.Render("tab or / to ask")
+		if gap := cw - lipgloss.Width(head) - lipgloss.Width(hint); gap > 1 {
+			head += strings.Repeat(" ", gap) + hint
+		}
+	}
+	out := []string{trunc(head, cw), lipgloss.NewStyle().Foreground(lineCol).Render(strings.Repeat("─", max(0, cw)))}
+	bodyH := max(1, h-len(out)-1)
+	body := m.aiBody(cw, bodyH)
+	// the newest lines; PgUp shows older ones
+	end := len(body) - p.scroll
+	end = max(min(end, len(body)), 0)
+	start := max(0, end-bodyH)
+	win := body[start:end]
+	if p.scroll > 0 && len(win) > 0 {
+		win[len(win)-1] = faintStyle.Render("↓ pgdn for newer")
+	}
+	for _, l := range win {
+		out = append(out, trunc(l, cw))
+	}
+	for len(out) < h-1 {
+		out = append(out, "")
+	}
+	out = append(out, m.aiInputLine(cw))
+	if len(out) > h {
+		out = out[:h]
+	}
+	return out
+}
+
+func (m *Model) aiInputLine(cw int) string {
+	p := m.ai()
+	switch {
+	case p.phase == aiDelegate && p.dg != nil && p.dg.editing:
+		p.dg.edit.Width = max(8, cw-len(p.dg.edit.Prompt)-1)
+		return p.dg.edit.View()
+	case p.phase == aiDelegate:
+		return faintStyle.Render("y approve · n skip · e edit · s stop")
+	case p.phase == aiPreview:
+		return faintStyle.Render("enter sends it · esc goes back")
+	case p.phase == aiWaiting:
+		return faintStyle.Render("esc cancels")
+	case p.phase == aiSettingUp || (p.setup != nil && p.pending == nil && p.q == nil && len(p.lines) == 0):
+		return faintStyle.Render("enter picks one · esc goes back")
+	}
+	p.in.Width = max(8, cw-len(p.in.Prompt)-1)
+	return p.in.View()
+}
+
+// aiBody lists the lines of the transcript and what is open at its end.
+func (m *Model) aiBody(cw, bodyH int) []string {
+	p := m.ai()
+	var out []string
+	if p.phase == aiPreview && p.expanded {
+		return m.aiPreviewLines(cw, bodyH)
+	}
+	showSetup := p.phase == aiSettingUp || (p.setup != nil && p.pending == nil && len(p.lines) == 0 && p.phase == aiIdle)
+	if len(p.lines) == 0 && p.phase == aiIdle && p.q == nil && !showSetup {
+		return m.aiEmpty(cw)
+	}
+	for _, l := range p.lines {
+		out = append(out, m.aiFade(m.aiRenderLine(l, cw), l.at)...)
+	}
+	switch {
+	case showSetup && p.setup != nil:
+		out = append(out, m.aiSetupLines(cw)...)
+	case p.phase == aiPreview:
+		out = append(out, m.aiPreviewSummary(cw)...)
+	case p.phase == aiWaiting:
+		out = append(out, m.spin.View()+" "+dimStyle.Render("thinking…"))
+	case p.phase == aiDelegate:
+		out = append(out, m.assistLines(cw)...)
+	case p.q != nil:
+		out = append(out, m.aiQuestionLines(cw)...)
+	}
+	return out
+}
+
+func (m *Model) aiRenderLine(l aiLine, cw int) []string {
+	var label string
+	st := inkStyle
+	switch l.who {
+	case "you":
+		label = dimStyle.Render("you")
+	case "ai":
+		label = keyStyle.Render("ai")
+	case "err":
+		st = errStyle
+	case "ok":
+		st = okStyle
+	case "note":
+		st = dimStyle
+	case "raw":
+		st = lipgloss.NewStyle()
+	}
+	const lw = 4
+	var out []string
+	if label != "" {
+		for i, w := range aiWrap(l.text, cw-lw) {
+			pre := strings.Repeat(" ", lw)
+			if i == 0 {
+				pre = label + strings.Repeat(" ", lw-lipgloss.Width(label))
+			}
+			out = append(out, pre+st.Render(w))
+		}
+		return append(out, "")
+	}
+	for _, w := range aiWrap(l.text, cw) {
+		if l.who == "raw" {
+			out = append(out, w)
+		} else {
+			out = append(out, st.Render(w))
+		}
+	}
+	return out
+}
+
+func (m *Model) aiEmpty(cw int) []string {
+	p := m.ai()
+	var out []string
+	for _, l := range aiWrap("Describe what you want. I ask for what is missing, then show everything for review. Nothing is created until you press ctrl+s.", cw) {
+		out = append(out, dimStyle.Render(l))
+	}
+	out = append(out, "", faintStyle.Render("Try"))
+	for i, ex := range aiExamples {
+		sel := p.focused && p.in.Value() == "" && i == p.ex
+		wrapped := aiWrap(ex, cw-5)
+		for j, w := range wrapped {
+			num := "  "
+			if j == 0 {
+				num = faintStyle.Render(fmt.Sprint(i+1)) + " "
+			}
+			line := num + " " + inkStyle.Render(w)
+			if sel {
+				edge := "  "
+				if j == 0 {
+					edge = keyStyle.Render("▌") + " "
+				}
+				line = edge + barStyle.Render(pad(ansi.Strip(num)+" "+w, cw-2))
+			}
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// aiOptionRow draws one choice with the selection bar when focused.
+func aiOptionRow(cw int, focused bool, glyph, label, hint string) string {
+	base := lipgloss.NewStyle()
+	edge := "  "
+	if focused {
+		base = base.Background(selBg)
+		edge = keyStyle.Render("▌") + " "
+	}
+	text := base.Foreground(ink).Render(glyph + " " + label)
+	if hint != "" {
+		text += base.Foreground(faint).Render("  " + hint)
+	}
+	text = trunc(text, cw-2)
+	if n := lipgloss.Width(text); n < cw-2 {
+		text += base.Render(strings.Repeat(" ", cw-2-n))
+	}
+	return edge + text
+}
+
+// aiOptions are the options of the open question, with "Other…" last.
+func aiOptions(q *app.PlanQuestion) []app.PlanOption {
+	opts := append([]app.PlanOption(nil), q.Options...)
+	if q.AllowOther && q.Kind != "text" {
+		opts = append(opts, app.PlanOption{Value: "", Label: "Other…"})
+	}
+	return opts
+}
+
+func aiModuleLabel(mod string) string {
+	switch {
+	case mod == "":
+		return "Agent"
+	case len(mod) <= 3:
+		return strings.ToUpper(mod)
+	}
+	return capitalize(mod)
+}
+
+func (m *Model) aiQuestionLines(cw int) []string {
+	p, q := m.ai(), m.ai().q
+	var out []string
+	head := keyStyle.Render(aiModuleLabel(q.Module))
+	if q.Steps > 1 || q.Step > 1 {
+		head += keyStyle.Render(fmt.Sprintf(" · %d of %d", q.Step, q.Steps))
+	}
+	if q.Extra {
+		head += faintStyle.Render(" · extra")
+	}
+	head += "  "
+	prompt := aiWrap(q.Prompt, cw-lipgloss.Width(head))
+	for i, l := range prompt {
+		if i == 0 {
+			out = append(out, head+titleStyle.Render(l))
+		} else {
+			out = append(out, strings.Repeat(" ", lipgloss.Width(head))+titleStyle.Render(l))
+		}
+	}
+	if q.Hint != "" {
+		for _, l := range aiWrap(q.Hint, cw-2) {
+			out = append(out, "  "+faintStyle.Render(l))
+		}
+	}
+	opts := aiOptions(q)
+	for i, o := range opts {
+		glyph := "○"
+		switch {
+		case q.Kind == "multi" && p.qPick[i]:
+			glyph = "●"
+		case q.Kind != "multi" && i == p.qCur:
+			glyph = "●"
+		}
+		out = append(out, aiOptionRow(cw, i == p.qCur && !p.other, glyph, o.Label, o.Hint))
+	}
+	if p.qCur >= 0 && p.qCur < len(opts) && opts[p.qCur].Warning != "" {
+		for _, l := range aiWrap("! "+opts[p.qCur].Warning, cw-2) {
+			out = append(out, "  "+warnStyle.Render(l))
+		}
+	}
+	if len(q.Next) > 0 {
+		out = append(out, "")
+		for _, l := range aiWrap("Next: "+strings.Join(q.Next, " · "), cw) {
+			out = append(out, faintStyle.Render(l))
+		}
+	}
+	return out
+}
+
+func (m *Model) aiSetupLines(cw int) []string {
+	p := m.ai()
+	out := []string{titleStyle.Render("Set up the AI"), ""}
+	for _, l := range aiWrap("No AI is configured yet. Pick one; the key is stored encrypted and never shown or sent anywhere else.", cw) {
+		out = append(out, dimStyle.Render(l))
+	}
+	out = append(out, "")
+	for i, o := range p.setup.opts {
+		glyph := "○"
+		if i == p.setup.cur {
+			glyph = "●"
+		}
+		out = append(out, aiOptionRow(cw, p.focused && i == p.setup.cur, glyph, o.label, o.hint))
+	}
+	if o := p.setup.opts[p.setup.cur]; o.warn != "" {
+		for _, l := range aiWrap("! "+o.warn, cw-2) {
+			out = append(out, "  "+warnStyle.Render(l))
+		}
+	}
+	return out
+}
+
+func (m *Model) aiPreviewSummary(cw int) []string {
+	p := m.ai()
+	name := "the AI"
+	if p.be != nil {
+		name = p.be.Name()
+	}
+	out := []string{titleStyle.Render("Ready to send to " + name)}
+	msg := fmt.Sprintf("The first request is %d bytes: rules, a redacted view of your workspace (no secrets) and your request.", len(p.system)+len(p.user)+len(p.pending.text))
+	for _, l := range aiWrap(msg, cw) {
+		out = append(out, dimStyle.Render(l))
+	}
+	return append(out, faintStyle.Render("tab shows exactly what is sent."))
+}
+
+func (m *Model) aiPreviewLines(cw, bodyH int) []string {
+	p := m.ai()
+	req := ""
+	if p.pending != nil {
+		req = p.pending.text
+		if p.pending.answer {
+			req = p.pending.shown
+		}
+	}
+	all := aiWrap("--- your request ---\n"+req+"\n--- message ---\n"+p.user+"\n--- system rules ---\n"+p.system, cw)
+	start := min(p.pscroll, max(0, len(all)-1))
+	end := min(len(all), start+max(3, bodyH))
+	out := make([]string, 0, end-start)
+	for _, l := range all[start:end] {
+		out = append(out, dimStyle.Render(l))
+	}
+	return out
+}
+
+// ---- sending ----
+
+// aiSubmit starts a request: ask (free text) or answer (a choice).
+func (m *Model) aiSubmit(s aiSend) tea.Cmd {
+	p := m.ai()
+	m.aiProbe()
+	if p.be == nil {
+		p.pending, p.phase = &s, aiSettingUp
+		return nil
+	}
+	if p.planner == nil {
+		pl, err := newPlannerFn(m, p.be)
+		if err != nil {
+			m.aiLog("err", err.Error())
+			return nil
+		}
+		p.planner = pl
+		p.system, p.user = pl.Preview(context.Background())
+		p.pending, p.phase, p.expanded, p.pscroll = &s, aiPreview, false, 0
+		return nil
+	}
+	return m.aiDispatch(s)
+}
+
+func (m *Model) aiDispatch(s aiSend) tea.Cmd {
+	p := m.ai()
+	shown := s.text
+	if s.answer {
+		shown = s.shown
+	}
+	m.aiLog("you", shown)
+	p.prevQ, p.q, p.other = p.q, nil, false
+	p.phase, p.pending = aiWaiting, nil
+	p.in.SetValue("")
+	p.seq++
+	seq, pl := p.seq, p.planner
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cancel = cancel
+	run := func() tea.Msg {
+		var t *app.PlanTurn
+		var err error
+		if s.answer {
+			t, err = pl.Answer(ctx, s.qid, s.value)
+		} else {
+			t, err = pl.Ask(ctx, s.text)
+		}
+		return aiTurnMsg{seq, t, err}
+	}
+	p.pendingCmd = run
+	return m.startBusy("waiting for the AI…", run)
+}
+
+func (m *Model) aiSetQuestion(q *app.PlanQuestion) {
+	p := m.ai()
+	p.q, p.qCur, p.qPick, p.other = q, 0, map[int]bool{}, false
+	for i, o := range aiOptions(q) {
+		if q.Default != "" && o.Value == q.Default {
+			p.qCur = i
+			if q.Kind == "multi" {
+				p.qPick[i] = true
+			}
+		}
+	}
+}
+
+func (m *Model) aiOnTurn(msg aiTurnMsg) tea.Cmd {
+	p := m.ai()
+	if msg.seq != p.seq {
+		return nil
+	}
+	m.clearBusy("waiting for the AI…")
+	p.cancel = nil
+	p.phase = aiIdle
+	if msg.err != nil {
+		p.q, p.prevQ = p.prevQ, nil
+		m.aiLog("err", msg.err.Error())
+		return nil
+	}
+	p.prevQ = nil
+	t := msg.turn
+	if t == nil {
+		return nil
+	}
+	if t.Message != "" {
+		m.aiLog("ai", t.Message)
+	}
+	switch {
+	case t.Delegate != nil && t.Session != nil:
+		p.seq++
+		p.dg = &assistState{sess: t.Session, turn: t.Delegate, idx: -1, seq: p.seq, phase: apSteps}
+		p.phase = aiDelegate
+		if t.Delegate.Message != "" && t.Delegate.Message != t.Message {
+			m.aiLog("ai", t.Delegate.Message)
+		}
+		return m.assistAdvance()
+	case t.Plan != nil:
+		m.aiLog("note", "The plan is ready. Review it before anything is created.")
+		m.aiCard = newAIReview(t.Plan)
+	case t.Question != nil:
+		m.aiSetQuestion(t.Question)
+	}
+	return nil
+}
+
+// aiMsg handles the messages of the panel's commands.
+func (m *Model) aiMsg(msg tea.Msg) (tea.Cmd, bool) {
+	switch msg := msg.(type) {
+	case aiTurnMsg:
+		return m.aiOnTurn(msg), true
+	case aiExecMsg:
+		return m.aiOnExec(msg), true
+	case assistTurnMsg:
+		return m.assistOnTurn(msg), true
+	case assistRanMsg:
+		return m.assistOnRan(msg), true
+	}
+	return nil, false
+}
+
+// ---- keys ----
+
+func (m *Model) aiKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	p := m.ai()
+	ks := k.String()
+	switch ks {
+	case "pgup":
+		p.scroll += 5
+		return m, nil
+	case "pgdown":
+		p.scroll = max(0, p.scroll-5)
+		return m, nil
+	}
+	switch p.phase {
+	case aiWaiting:
+		if ks == "esc" {
+			if p.cancel != nil {
+				p.cancel()
+			}
+			p.seq++
+			m.busy = ""
+			p.phase, p.q, p.prevQ = aiIdle, p.prevQ, nil
+			m.aiLog("note", "cancelled")
+		}
+		return m, nil
+	case aiPreview:
+		switch ks {
+		case "tab":
+			p.expanded, p.pscroll = !p.expanded, 0
+		case "up":
+			p.pscroll = max(0, p.pscroll-1)
+		case "down":
+			p.pscroll++
+		case "enter":
+			s := *p.pending
+			return m, m.aiDispatch(s)
+		case "esc":
+			// back to the input with the text kept
+			if p.pending != nil && !p.pending.answer {
+				p.in.SetValue(p.pending.text)
+				p.in.CursorEnd()
+			}
+			p.pending, p.phase, p.planner = nil, aiIdle, nil
+		}
+		return m, nil
+	case aiSettingUp:
+		return m.aiSetupKey(k)
+	case aiDelegate:
+		return m.assistKey(k)
+	}
+	if p.setup != nil && len(p.lines) == 0 && p.pending == nil {
+		return m.aiSetupKey(k)
+	}
+	return m.aiChatKey(k)
+}
+
+func (m *Model) aiChatKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	p := m.ai()
+	ks := k.String()
+	empty := p.in.Value() == ""
+	q := p.q
+	var opts []app.PlanOption
+	if q != nil {
+		opts = aiOptions(q)
+	}
+	switch ks {
+	case "tab":
+		m.aiUnfocus()
+		return m, nil
+	case "esc":
+		if p.other {
+			p.other = false
+			p.in.SetValue("")
+			return m, nil
+		}
+		m.aiUnfocus()
+		return m, nil
+	case "up", "down":
+		d := 1
+		if ks == "up" {
+			d = -1
+		}
+		switch {
+		case q != nil && len(opts) > 0:
+			p.qCur = (p.qCur + d + len(opts)) % len(opts)
+		case q == nil && len(p.lines) == 0 && empty:
+			p.ex = (p.ex + d + len(aiExamples)) % len(aiExamples)
+		}
+		return m, nil
+	case " ":
+		if q != nil && q.Kind == "multi" && empty && p.qCur < len(opts) && opts[p.qCur].Label != "Other…" {
+			p.qPick[p.qCur] = !p.qPick[p.qCur]
+			return m, nil
+		}
+	case "enter":
+		return m, m.aiEnter()
+	}
+	if len(ks) == 1 && ks[0] >= '1' && ks[0] <= '9' && empty && !p.other {
+		n := int(ks[0] - '1')
+		switch {
+		case q != nil && n < len(opts):
+			p.qCur = n
+			if q.Kind == "multi" {
+				p.qPick[n] = !p.qPick[n]
+				return m, nil
+			}
+			return m, m.aiEnter()
+		case q == nil && len(p.lines) == 0 && n < len(aiExamples):
+			p.ex = n
+			return m, m.aiEnter()
+		}
+	}
+	var cmd tea.Cmd
+	p.in, cmd = p.in.Update(k)
+	return m, cmd
+}
+
+// aiEnter is enter in the chat: send the typed text, or answer the question,
+// or send the focused example.
+func (m *Model) aiEnter() tea.Cmd {
+	p := m.ai()
+	text := strings.TrimSpace(p.in.Value())
+	q := p.q
+	switch {
+	case p.other && q != nil:
+		if text == "" {
+			return nil
+		}
+		return m.aiSubmit(aiSend{answer: true, qid: q.ID, value: text, shown: text})
+	case text != "" && q != nil && q.Kind == "text":
+		return m.aiSubmit(aiSend{answer: true, qid: q.ID, value: text, shown: text})
+	case text != "":
+		return m.aiSubmit(aiSend{text: text})
+	case q == nil:
+		if len(p.lines) == 0 {
+			return m.aiSubmit(aiSend{text: aiExamples[p.ex]})
+		}
+		return nil
+	case q.Kind == "text":
+		return nil
+	}
+	opts := aiOptions(q)
+	if p.qCur < 0 || p.qCur >= len(opts) {
+		return nil
+	}
+	if q.Kind == "multi" {
+		var vals, labels []string
+		for i, o := range opts {
+			if p.qPick[i] && o.Label != "Other…" {
+				vals, labels = append(vals, o.Value), append(labels, o.Label)
+			}
+		}
+		if opts[p.qCur].Label == "Other…" {
+			p.other = true
+			return p.in.Focus()
+		}
+		if len(vals) == 0 { // nothing ticked: the focused one
+			vals, labels = []string{opts[p.qCur].Value}, []string{opts[p.qCur].Label}
+		}
+		return m.aiSubmit(aiSend{answer: true, qid: q.ID, value: strings.Join(vals, ","), shown: strings.Join(labels, ", ")})
+	}
+	o := opts[p.qCur]
+	if q.AllowOther && o.Label == "Other…" && o.Value == "" {
+		p.other = true
+		return p.in.Focus()
+	}
+	return m.aiSubmit(aiSend{answer: true, qid: q.ID, value: o.Value, shown: o.Label})
+}
+
+// ---- setup ----
+
+func (m *Model) aiSetupKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	p := m.ai()
+	s := p.setup
+	if s == nil {
+		return m, nil
+	}
+	switch ks := k.String(); ks {
+	case "up":
+		s.cur = (s.cur - 1 + len(s.opts)) % len(s.opts)
+	case "down", "tab":
+		if ks == "tab" {
+			m.aiUnfocus()
+			return m, nil
+		}
+		s.cur = (s.cur + 1) % len(s.opts)
+	case "esc":
+		if p.phase == aiSettingUp {
+			// go back to the input with the request kept
+			if p.pending != nil && !p.pending.answer {
+				p.in.SetValue(p.pending.text)
+			}
+			p.pending, p.phase = nil, aiIdle
+		}
+		m.aiUnfocus()
+	case "enter":
+		return m, m.aiSetupPick(s.opts[s.cur])
+	default:
+		if len(ks) == 1 && ks[0] >= '1' && int(ks[0]-'1') < len(s.opts) && ks[0] <= '9' {
+			s.cur = int(ks[0] - '1')
+			return m, m.aiSetupPick(s.opts[s.cur])
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) aiSetupPick(o aiSetupOpt) tea.Cmd {
+	p := m.ai()
+	switch o.kind {
+	case "claude":
+		p.opts = app.AssistBackendOpts{Name: app.BackendClaude}
+		return m.aiSetupDone()
+	case "codex":
+		m.modal = &modal{
+			title: "Use Codex?",
+			body:  wrapLines("WARNING: "+app.AssistCodexWarning, max(30, m.width-12)),
+			opts: []option{{"r", "use codex anyway", func() tea.Cmd {
+				p.opts = app.AssistBackendOpts{Name: app.BackendCodex, FileAccessOK: true}
+				return m.aiSetupDone()
+			}}, {"n", "cancel", nil}},
+			cursor: 1,
+		}
+	default:
+		prov := o.kind
+		m.setKeyForm(prov, func(m *Model) tea.Cmd {
+			if prov == model.ProviderAnthropic {
+				p.opts = app.AssistBackendOpts{Name: prov}
+				return m.aiSetupDone()
+			}
+			m.aiModelForm(prov)
+			return nil
+		})
+		if m.form != nil {
+			m.form.intro = append([]string{"Used by the AI panel to plan agents and roles. It is stored like any provider key."}, m.form.intro...)
+		}
+	}
+	return nil
+}
+
+// aiModelForm asks for the model name of openai and openrouter (they have no default).
+func (m *Model) aiModelForm(prov string) {
+	p := m.ai()
+	f := newForm("Model for " + prov)
+	f.intro = []string{prov + " has no default model: name the one the AI panel should use."}
+	f.add("model", "e.g. gpt-4o or anthropic/claude-sonnet-4", "", true)
+	f.submit = func() tea.Cmd {
+		name := strings.TrimSpace(f.value(0))
+		if name == "" {
+			f.err = "a model name is needed"
+			return nil
+		}
+		m.form = nil
+		p.opts = app.AssistBackendOpts{Name: prov, Model: name}
+		return m.aiSetupDone()
+	}
+	m.form = f
+}
+
+// aiSetupDone re-checks the backend and carries on where the user was.
+func (m *Model) aiSetupDone() tea.Cmd {
+	p := m.ai()
+	p.probed = false
+	m.aiProbe()
+	if p.be == nil {
+		m.aiLog("err", "That AI is not usable yet. Pick another one.")
+		return nil
+	}
+	m.aiLog("note", "Using "+p.be.Name()+".")
+	p.phase = aiIdle
+	if s := p.pending; s != nil {
+		p.pending = nil
+		return m.aiSubmit(*s)
+	}
+	return nil
+}
+
+// ---- footer ----
+
+func (m *Model) aiFooter() string {
+	p := m.ai()
+	switch p.phase {
+	case aiWaiting:
+		return hints("esc", "cancel")
+	case aiPreview:
+		return hints("enter", "send", "tab", "show or hide what is sent", "↑/↓", "scroll", "esc", "back")
+	case aiSettingUp:
+		return hints("↑/↓", "choose", "enter", "use it", "esc", "list")
+	case aiDelegate:
+		if p.dg != nil && p.dg.editing {
+			return hints("enter", "check and use", "esc", "cancel edit")
+		}
+		return hints("y", "approve (only y)", "n", "skip", "e", "edit", "s", "stop")
+	}
+	switch {
+	case p.setup != nil && len(p.lines) == 0:
+		return hints("↑/↓", "choose", "enter", "use it", "esc", "list")
+	case p.other:
+		return hints("enter", "answer", "esc", "back to the choices")
+	case p.q != nil && p.q.Kind == "multi":
+		return hints("↑/↓", "move", "space", "tick", "enter", "answer", "esc", "list", "tab", "AI ↔ list")
+	case p.q != nil:
+		return hints("↑/↓", "choose", "enter", "answer", "1-9", "pick", "esc", "list", "tab", "AI ↔ list")
+	}
+	return hints("enter", "send", "pgup", "older", "esc", "list", "tab", "AI ↔ list")
+}
+
+func errCancelled(err error) bool { return errors.Is(err, context.Canceled) }

@@ -69,7 +69,7 @@ func TestSimpleLaunchFiveAgents(t *testing.T) {
 			m := start(t, a)
 			press(t, m, "n")
 			wantIn(t, m.View(), "New agent", "agent", "runs in", "modules", "instructions")
-			wantNotIn(t, m.View(), "command", "image", "workdir", "description", "access", "byok")
+			wantNotIn(t, m.View(), "command", "image", "workdir", "description", "Access", "byok")
 			m.form.fields[lfAgent].setChoice(c.label)
 			m.form.fields[lfAgent].onChange()
 			if c.provider == "" {

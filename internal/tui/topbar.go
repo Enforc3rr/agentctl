@@ -15,7 +15,7 @@ var topTabs = []string{"Agents", "Roles", "Audit", "Settings"}
 // tabOf is the tab a screen belongs to (the nearest main screen), or -1.
 func tabOf(id screen) int {
 	switch id {
-	case scrAgents, scrDetail, scrLaunch, scrAssist, scrLogs, scrUnused:
+	case scrAgents, scrDetail, scrLaunch, scrLogs, scrUnused:
 		return 0
 	case scrRoles, scrCatalog, scrWho, scrDesign:
 		return 1

@@ -39,6 +39,8 @@ type Model struct {
 	helpMax    int  // its largest scroll, set when drawn
 	inBackdrop bool // drawing the screen behind a card: no selection bar
 	modal      *modal
+	aiCard     *aiReview // the AI panel's review card
+	aiCut      int       // rows the AI panel takes below the list while it draws
 	form       *form
 	// selectAgent / selectRole name an item to put the cursor on once the
 	// reloaded state contains it (after creating one).
@@ -248,6 +250,9 @@ func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, cmd
 	}
+	if m.aiCard != nil {
+		return m.aiCardKey(k)
+	}
 	if m.help {
 		switch k.String() {
 		case "up":
@@ -313,7 +318,7 @@ func (m *Model) bodyHeight() int {
 	if headedScreen(base) {
 		n -= 2
 	}
-	return max(3, n-1)
+	return max(3, n-1-m.aiCut)
 }
 
 // body lays out a screen's content: the title row, a blank line, then the
@@ -351,6 +356,8 @@ func (m *Model) cardString() string {
 		return m.modal.view(m.width, m.bodyTotal())
 	case m.form != nil:
 		return m.form.view(m.width, m.bodyTotal())
+	case m.aiCard != nil:
+		return m.aiCard.view(m)
 	case m.help:
 		return m.helpCard()
 	}
@@ -387,7 +394,7 @@ func (m *Model) View() string {
 		base = c.Under(m)
 		card, foot = scr.View(m)
 	}
-	m.inBackdrop = m.modal != nil || m.form != nil || m.help || carded ||
+	m.inBackdrop = m.modal != nil || m.form != nil || m.aiCard != nil || m.help || carded ||
 		(m.fx() && m.anim.lastCard != "" && m.anim.clock-m.anim.closeAt < closeDur)
 	body, bfoot := base.View(m)
 	m.inBackdrop = false
@@ -401,6 +408,8 @@ func (m *Model) View() string {
 		card, foot = m.modal.view(m.width, m.bodyTotal()), m.modal.footer()
 	case m.form != nil:
 		card, foot = m.form.view(m.width, m.bodyTotal()), m.form.footer()
+	case m.aiCard != nil:
+		card, foot = m.aiCard.view(m), m.aiCard.footer()
 	case m.help:
 		card, foot = m.helpCard(), hints("↑/↓", "scroll", "esc", "close")
 	}

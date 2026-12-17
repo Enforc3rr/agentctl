@@ -40,6 +40,9 @@ func (m *Model) selectedAgent() *model.Agent {
 }
 
 func (m *Model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.aiFocused() {
+		return m.aiKey(k)
+	}
 	if m.filtering {
 		switch k.String() {
 		case "esc":
@@ -72,9 +75,11 @@ func (m *Model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cursor = 0
 	case "end", "G":
 		m.cursor = n - 1
-	case "/":
+	case "f":
 		m.filtering = true
 		return m, m.filter.Focus()
+	case "/", "tab", "A":
+		return m, m.aiFocus()
 	case "esc":
 		m.filter.SetValue("")
 	case "r":
@@ -190,7 +195,29 @@ func agentsSummary(m *Model) string {
 }
 
 func (m *Model) agentsView() (string, string) {
-	foot := hints("enter", "open", "n", "new", "s", "start", "x", "stop", "d", "delete", "/", "filter")
+	lay := m.aiLayout()
+	if lay.mode == aiOff {
+		return m.agentsList()
+	}
+	if lay.mode == aiFull {
+		return m.aiCompose("", lay), m.aiFooter()
+	}
+	saveW, saveCut := m.width, m.aiCut
+	if lay.mode == aiSide {
+		m.width = lay.listW
+	} else {
+		m.aiCut = lay.panelH
+	}
+	list, foot := m.agentsList()
+	m.width, m.aiCut = saveW, saveCut
+	if m.aiFocused() {
+		foot = m.aiFooter()
+	}
+	return m.aiCompose(list, lay), foot
+}
+
+func (m *Model) agentsList() (string, string) {
+	foot := hints("enter", "open", "n", "new", "s", "start", "x", "stop", "d", "delete", "tab", "ask AI", "f", "filter")
 	var b strings.Builder
 	if m.filtering || m.filter.Value() != "" {
 		b.WriteString(m.filter.View() + "\n\n")
@@ -244,12 +271,13 @@ func init() {
 		Id: scrAgents, Name: "agents", SummaryFn: agentsSummary,
 		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.agentsKey(k) },
 		ViewFn: func(m *Model) (string, string) { return m.agentsView() },
-		TypeFn: func(m *Model) bool { return m.filtering },
+		TypeFn: func(m *Model) bool { return m.filtering || m.aiFocused() },
+		MsgFn:  func(m *Model, msg tea.Msg) (tea.Cmd, bool) { return m.aiMsg(msg) },
 		Rows: []HelpRow{
 			{"Agents", "↑/↓ j/k", "move"}, {"Agents", "enter", "open agent"}, {"Agents", "s / x", "start / stop agent"}, {"Agents", "e", "enrol a remote agent (one-time join command)"},
 			{"Agents", "n", "new agent: pick Claude Code, Claude API, Codex, OpenAI or OpenRouter, where it runs and permissions (tab next, ctrl+s start, esc cancel; Custom program opens the full form)"},
 			{"Agents", "d", "delete agent (asks what to do with its cloud resources)"},
-			{"Agents", "/", "filter"}, {"Agents", "r", "refresh"}, {"Agents", "R", "roles"}, {"Agents", "c", "permission catalogue"}, {"Agents", "a", "audit log"},
+			{"Agents", "f", "filter"}, {"Agents", "tab or /", "focus the AI panel: type a request, answer its questions, review, ctrl+s creates (A too)"}, {"Agents", "esc / tab", "in the AI panel: back to the list (esc while waiting cancels)"}, {"Agents", "r", "refresh"}, {"Agents", "R", "roles"}, {"Agents", "c", "permission catalogue"}, {"Agents", "a", "audit log"},
 		},
 		OtherFn: func(m *Model, msg tea.Msg) tea.Cmd {
 			if !m.filtering {

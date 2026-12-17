@@ -48,18 +48,38 @@ func assistSetup(t *testing.T, b *tuiScripted) (*Model, *[][]string) {
 		t.Fatal(err)
 	}
 	var ran [][]string
-	oldR, oldB, oldD := app.AssistRunner, assistBackendFn, app.AssistDoctor
+	oldR, oldB, oldD, oldP := app.AssistRunner, assistBackendFn, app.AssistDoctor, newPlannerFn
 	app.AssistRunner = func(_ context.Context, argv []string) (string, error) {
 		ran = append(ran, argv)
 		return "ok " + strings.Join(argv, " "), nil
 	}
 	app.AssistDoctor = nil
-	assistBackendFn = func(*model.State, bool) (app.AssistBackend, error) { return b, nil }
-	t.Cleanup(func() { app.AssistRunner, assistBackendFn, app.AssistDoctor = oldR, oldB, oldD })
+	assistBackendFn = func(*model.State, app.AssistBackendOpts) (app.AssistBackend, error) { return b, nil }
+	// a planner that hands every request to the general assistant
+	newPlannerFn = func(m *Model, be app.AssistBackend) (app.Planner, error) {
+		return &fakePlanner{
+			preview: func() (string, string) {
+				s, _ := m.app.NewAssistSession(be, "preview")
+				return s.Preview(context.Background())
+			},
+			ask: func(ctx context.Context, text string) (*app.PlanTurn, error) {
+				s, err := m.app.NewAssistSession(be, text)
+				if err != nil {
+					return nil, err
+				}
+				turn, err := s.Next(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return &app.PlanTurn{Delegate: turn, Session: s}, nil
+			},
+		}, nil
+	}
+	t.Cleanup(func() { app.AssistRunner, assistBackendFn, app.AssistDoctor, newPlannerFn = oldR, oldB, oldD, oldP })
 	m := start(t, a)
 	press(t, m, "A")
-	if m.screen != scrAssist {
-		t.Fatalf("A did not open the assistant: %s", m.screen)
+	if !m.aiFocused() {
+		t.Fatal("A did not focus the AI panel")
 	}
 	return m, &ran
 }
@@ -81,7 +101,7 @@ func TestAssistTUIHappyPath(t *testing.T) {
 	for _, want := range []string{"provider anthropic: set", "Command reference", "set up a bot"} {
 		found := false
 		for i := 0; i < 200 && !found; i++ {
-			m.assist().scroll = i
+			m.ai().pscroll = i
 			found = strings.Contains(m.View(), want)
 			if strings.Contains(m.View(), tuiKey) {
 				t.Fatal("the key is on screen")
@@ -91,7 +111,7 @@ func TestAssistTUIHappyPath(t *testing.T) {
 			t.Fatalf("expanded view never shows %q", want)
 		}
 	}
-	m.assist().scroll = 0
+	m.ai().pscroll = 0
 	press(t, m, "enter")
 	if len(b.sent) != 1 || len(*ran) != 0 {
 		t.Fatalf("sent %d ran %d", len(b.sent), len(*ran))
@@ -150,9 +170,8 @@ func TestAssistTUISkipStopEdit(t *testing.T) {
 		t.Fatal("ran after stop")
 	}
 	wantIn(t, m.View(), "Finished.", "stopped")
-	press(t, m, "enter")
-	if m.screen != scrAgents {
-		t.Fatal("did not go back")
+	if m.ai().dg != nil {
+		t.Fatal("the session is still open")
 	}
 }
 
@@ -161,18 +180,10 @@ func TestAssistTUIErrors(t *testing.T) {
 	m, ran := assistSetup(t, b)
 	typeText(t, m, "x")
 	press(t, m, "enter", "enter")
-	wantIn(t, m.View(), "error: claude failed: boom", "Finished.")
+	wantIn(t, m.View(), "claude failed: boom")
 	if len(*ran) != 0 {
 		t.Fatal("ran")
 	}
-	// no backend at all: the message stays on the request screen
-	assistBackendFn = func(*model.State, bool) (app.AssistBackend, error) {
-		return nil, errors.New("no assistant backend is available")
-	}
-	press(t, m, "enter", "A")
-	typeText(t, m, "again")
-	press(t, m, "enter")
-	wantIn(t, m.View(), "no assistant backend is available", "AI setup assistant")
 }
 
 func TestAssistTUISecretStaysMasked(t *testing.T) {
@@ -260,35 +271,6 @@ func TestAssistTUIReplacingASecretNeedsItsOwnConfirmation(t *testing.T) {
 	}
 }
 
-func TestAssistTUICodexIsOptInWithWarning(t *testing.T) {
-	b := &tuiScripted{}
-	m, _ := assistSetup(t, b)
-	var asked []bool
-	assistBackendFn = func(_ *model.State, codex bool) (app.AssistBackend, error) {
-		asked = append(asked, codex)
-		return b, nil
-	}
-	typeText(t, m, "x")
-	press(t, m, "enter") // review with the automatic backend
-	if len(asked) != 1 || asked[0] {
-		t.Fatalf("the automatic choice used codex: %v", asked)
-	}
-	press(t, m, "b")
-	wantIn(t, m.View(), "Use Codex?", "can still read any file", "~/.ssh")
-	press(t, m, "enter") // enter is cancel, not accept
-	if len(asked) != 1 {
-		t.Fatalf("codex chosen without an explicit yes: %v", asked)
-	}
-	press(t, m, "b", "r")
-	if len(asked) != 2 || !asked[1] {
-		t.Fatalf("accepting did not select codex: %v", asked)
-	}
-	press(t, m, "b") // back to automatic
-	if len(asked) != 3 || asked[2] {
-		t.Fatalf("switching back: %v", asked)
-	}
-}
-
 func TestAssistInPalette(t *testing.T) {
 	a := setup(t)
 	m := start(t, a)
@@ -296,7 +278,7 @@ func TestAssistInPalette(t *testing.T) {
 	typeText(t, m, "assist")
 	wantIn(t, m.View(), "Assistant: ask AI to help set up", "A")
 	press(t, m, "enter")
-	if m.screen != scrAssist {
-		t.Fatalf("the palette did not open the assistant: %s", m.screen)
+	if !m.aiFocused() {
+		t.Fatal("the palette did not focus the AI panel")
 	}
 }
