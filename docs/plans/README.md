@@ -51,3 +51,4 @@ Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a
 | [#33](https://github.com/Enforc3rr/agentctl/pull/33) | [New agent: two-step wizard with module roles](0033-agent-wizard.md) | merged (2026-12-16) |
 | [#34](https://github.com/Enforc3rr/agentctl/pull/34) | [Guided role creation with pickers and an AI chat](0034-role-builder.md) | merged (2026-12-16) |
 | [#36](https://github.com/Enforc3rr/agentctl/pull/36) | [Role creation text fixes](0036-role-toast-polish.md) | merged (2026-12-16) |
+| [#37](https://github.com/Enforc3rr/agentctl/pull/37) | [Faster PR CI: macOS on main only](0037-ci-trim.md) | merged (2026-12-17) |

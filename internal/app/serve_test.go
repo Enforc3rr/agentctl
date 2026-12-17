@@ -157,7 +157,9 @@ func handOver(t *testing.T, withListen bool) {
 			time.Sleep(5 * time.Millisecond)
 		}
 		t.Logf("probes=%d failed=%d worst gap=%v", probes.Load(), fails.Load(), worst)
-		if worst > 500*time.Millisecond {
+		// A broken handover leaves the socket gone for seconds. Loaded CI
+		// runners showed gaps up to ~0.7s on a working one, so allow 2s.
+		if worst > 2*time.Second {
 			t.Errorf("socket unavailable for %v during the handover", worst)
 		}
 	}()

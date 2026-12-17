@@ -80,7 +80,7 @@ Options:
 
 `make setup` runs a quick smoke test (`scripts/dev-setup.sh`); `make demo` is a scripted tour against fakecloud.
 
-CI runs `go vet`, `go test` and a build on Linux, macOS and Windows, and the end-to-end script on Linux with moto as a service container (`.github/workflows/ci.yml`).
+CI runs `go vet`, `go test` and a build on Linux and Windows for every pull request, and on Linux, macOS and Windows for every push to main (macOS runners are scarce, so they run once per merge, before any release tag), and the end-to-end script on Linux with moto as a service container (`.github/workflows/ci.yml`).
 
 ## Driving the TUI headlessly
 
