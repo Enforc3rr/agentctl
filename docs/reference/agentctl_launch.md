@@ -33,6 +33,7 @@ agentctl launch NAME --kind claude-code|codex|byok [flags]
       --image agentctl image build     container image for --runtime docker (byok: default is runtime.docker_image; claude-code and codex: agentctl/<kind>:local, see agentctl image build)
       --kind string                    claude-code, codex or byok (required)
       --model string                   model name (optional for claude-code, codex and byok anthropic; required for byok openai and openrouter)
+      --no-start                       create the agent and bind its roles but do not start it
       --preset agentctl role presets   permission preset to create (or reuse) and bind, e.g. aws-read-all (repeatable; list with agentctl role presets)
       --preset-param stringArray       parameter for a preset, key=value: repositories=api,web (github) or namespace=default (kubernetes)
       --provider string                LLM provider for byok agents: anthropic, openai, openrouter
@@ -46,7 +47,7 @@ agentctl launch NAME --kind claude-code|codex|byok [flags]
 
 ```
       --json   print machine-readable JSON
-  -y, --yes    answer yes to confirmations (for scripts)
+  -y, --yes    answer yes to confirmations (for scripts); for assist it also agrees to send the assistant's context
 ```
 
 See also: [`agentctl`](agentctl.md)

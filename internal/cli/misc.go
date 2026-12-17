@@ -738,6 +738,7 @@ func supportsLine(caps []string) string {
 		module.CapPermissions: "permission name check",
 		module.CapEdit:        "role add/remove",
 		module.CapUsage:       "unused",
+		module.CapFlow:        "AI panel questions",
 	}
 	var out []string
 	for _, c := range caps {

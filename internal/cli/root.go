@@ -72,7 +72,7 @@ Run with no arguments in a terminal to open the interactive TUI.`,
 		},
 	}
 	root.PersistentFlags().BoolVar(&g.json, "json", false, "print machine-readable JSON")
-	root.PersistentFlags().BoolVarP(&g.yes, "yes", "y", false, "answer yes to confirmations (for scripts)")
+	root.PersistentFlags().BoolVarP(&g.yes, "yes", "y", false, "answer yes to confirmations (for scripts); for assist it also agrees to send the assistant's context")
 
 	root.AddCommand(
 		initCmd(), keygenCmd(), whoamiCmd(), teamCmd(),

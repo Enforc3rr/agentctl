@@ -1,9 +1,17 @@
 # agentctl assist
 
-Ask Claude Code, Codex or a model of your own to help set agentctl up
+Ask Claude Code, Codex or a model of your own to deploy an agent or set agentctl up
 
-Describe what you want ("set up AWS for my deploy bot with S3 read access") and
-an assistant proposes agentctl commands. It can only propose: every command is
+Describe what you want. For a new agent ("deploy an agent with AWS access that
+reads all the resources") the assistant asks you the few things it needs (each
+module has its own questions), finds a matching role or offers to create one,
+and shows a plan. Nothing is created until you confirm the plan (--yes skips
+that confirm; without a terminal it prints the plan and stops). Any other
+request ("give bot the s3 role", "set up AWS") is handed to an assistant that
+proposes agentctl commands (a second request, with the workspace view and the
+command reference).
+
+That assistant can only propose: every command is
 checked against a fixed allowlist in agentctl, then shown to you, and runs only
 if you approve it (a, approve; s, skip; e, edit; q, stop). Destructive or
 granting steps ask a second time. Nothing runs through a shell.
@@ -36,6 +44,7 @@ agentctl assist [PROMPT...] [flags]
 ## Flags
 
 ```
+      --accept-warnings     also create a plan that has warnings (wildcards, data reads, Resource *); --yes alone never accepts them
       --allow-file-access   without a terminal: accept that --backend codex can read your files (with a terminal you are asked every time)
       --backend string      auto, claude, codex, anthropic, openai or openrouter (default "auto")
       --model string        model name (anthropic defaults to claude-opus-5-5; openai and openrouter need one)
@@ -46,7 +55,7 @@ agentctl assist [PROMPT...] [flags]
 
 ```
       --json   print machine-readable JSON
-  -y, --yes    answer yes to confirmations (for scripts)
+  -y, --yes    answer yes to confirmations (for scripts); for assist it also agrees to send the assistant's context
 ```
 
 See also: [`agentctl`](agentctl.md)

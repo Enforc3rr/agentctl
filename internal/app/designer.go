@@ -106,6 +106,10 @@ type Design struct {
 	cat        map[string]catEntry
 	explicit   bool
 	only       []string // modules the request was limited to
+	// overlay, when set, changes the module config the review validates
+	// against (the planner checks a role against a settings entry that is not
+	// written yet).
+	overlay func(name string, cfg map[string]any) map[string]any
 }
 
 type catEntry struct {
@@ -644,7 +648,11 @@ func (d *Design) review(r *DesignRole, edited bool) {
 	for _, x := range specResourceWarnings(r.Spec) {
 		warn("%s", x)
 	}
-	if err := m.ValidateRole(a.Env(r.Module, nil), r.Spec); err != nil {
+	env := a.Env(r.Module, nil)
+	if d.overlay != nil {
+		env.Config = d.overlay(r.Module, env.Config)
+	}
+	if err := m.ValidateRole(env, r.Spec); err != nil {
 		fail("invalid %s role spec: %v", r.Module, err)
 	}
 }

@@ -15,7 +15,7 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
     - [`agentctl agent start`](agentctl_agent_start.md) Issue fresh credentials and start the agent in its sandbox (not for remote agents)
     - [`agentctl agent stop`](agentctl_agent_stop.md) Stop the agent and wipe its local credential files
   - [`agentctl agents`](agentctl_agents.md) List agents (same as `agent list`)
-  - [`agentctl assist`](agentctl_assist.md) Ask Claude Code, Codex or a model of your own to help set agentctl up
+  - [`agentctl assist`](agentctl_assist.md) Ask Claude Code, Codex or a model of your own to deploy an agent or set agentctl up
   - [`agentctl audit`](agentctl_audit.md) Show the audit log (who granted what to which agent, when)
   - [`agentctl bind`](agentctl_bind.md) Give an agent a role: shows the plan, then creates the cloud resources
   - [`agentctl catalog`](agentctl_catalog.md) Search every permission a module can grant

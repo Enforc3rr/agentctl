@@ -37,6 +37,8 @@ type LaunchOpts struct {
 	// wins over PresetParams, which is keyed by parameter name alone.
 	PresetArgs map[string]map[string]string
 	Spec       model.ManagedSpec
+	// NoStart creates the agent and binds its roles but leaves it stopped.
+	NoStart bool
 	// ConfirmBind is called with the plan of each role before it is applied;
 	// return false (or an error) to stop. Nil applies without asking.
 	ConfirmBind func(role string, plan []module.Change) (bool, error)
@@ -209,6 +211,9 @@ func (a *App) Launch(o LaunchOpts) (*model.Agent, error) {
 		}
 		bound = append(bound, r)
 		say(fmt.Sprintf("Bound %s to %s.", o.Name, r))
+	}
+	if o.NoStart {
+		return ag, nil
 	}
 	started, err := a.StartAgent(o.Name)
 	if err != nil {

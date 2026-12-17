@@ -74,6 +74,8 @@ Every request has the same shape. Fields that don't apply to a method are left o
 | `method` | same as the first argument |
 | `config` | `modules.<name>` from `agentctl.yaml` |
 | `spec` | the role spec, for `validate`, `permissions`, `add_permissions` and `remove_permissions` |
+| `answers` | the user's answers by local question id, for `match_roles` and `build_role` |
+| `roles` | the module's existing roles (id, name, description, spec), for `match_roles` |
 | `ids` | the permission ids to add or remove, for `add_permissions` and `remove_permissions` |
 | `query` | the search text, for `catalog` only |
 | `target` | the agent, the role and the binding state, for `bind`, `unbind`, `credentials`, `effective` and `usage` |
@@ -96,7 +98,10 @@ Every request has the same shape. Fields that don't apply to a method are left o
   "detail": "",
   "ids": [ ],
   "spec": { },
-  "usage": { }
+  "usage": { },
+  "flow": { },
+  "matches": [ ],
+  "draft": { }
 }
 ```
 
@@ -123,7 +128,7 @@ Describe the module. Called by `module list`, `module info`, and before any opti
 
 The name agentctl uses always comes from the file name, whatever `info.name` says.
 
-`capabilities` is optional. It lists the extra methods the plugin implements: `check`, `permissions`, `edit` (both `add_permissions` and `remove_permissions`) and `usage`, each described under [Optional methods](#optional-methods). agentctl calls an optional method only if the plugin declares it, and ignores values it doesn't know, so a plugin without the field keeps working as before. `agentctl module info NAME` ends with a `Supports:` line naming what the module's capabilities turn on, for built-in modules and plugins alike. In `module info --json`, `capabilities` is what agentctl will actually use: the declared values it knows, or for built-in modules the interfaces they implement.
+`capabilities` is optional. It lists the extra methods the plugin implements: `check`, `permissions`, `edit` (both `add_permissions` and `remove_permissions`), `usage` and `flow` (`flow`, `match_roles` and `build_role`), each described under [Optional methods](#optional-methods). agentctl calls an optional method only if the plugin declares it, and ignores values it doesn't know, so a plugin without the field keeps working as before. `agentctl module info NAME` ends with a `Supports:` line naming what the module's capabilities turn on, for built-in modules and plugins alike. In `module info --json`, `capabilities` is what agentctl will actually use: the declared values it knows, or for built-in modules the interfaces they implement.
 
 ```json
 {"info": {"name": "echo", "capabilities": ["check", "permissions", "edit", "usage"]}}
@@ -202,7 +207,7 @@ Return human-readable lines describing what the agent can do through this bindin
 
 ## Optional methods
 
-These are the plugin side of the optional interfaces built-in modules implement (`Checker`, `PermissionRefs`, `PermissionEditor`, `UsageReporter` in `internal/module/module.go`). Declare the capability in `info` to turn each on. They are an additive part of protocol version 1.
+These are the plugin side of the optional interfaces built-in modules implement (`Checker`, `PermissionRefs`, `PermissionEditor`, `UsageReporter` in `internal/module/module.go`, `Flower` in `internal/module/flow.go`). Declare the capability in `info` to turn each on. They are an additive part of protocol version 1.
 
 ### check
 
@@ -242,6 +247,17 @@ Capability `usage`. For `agentctl unused`. The request has `target`; return what
 }}
 ```
 
+### flow, match_roles and build_role
+
+Capability `flow`. These three describe how the AI panel and `agentctl assist` set up access for your module; see [Module flows](#module-flows). `flow` returns the questions, `match_roles` (request: `answers`, `roles`) says which existing roles satisfy the answers and `build_role` (request: `answers`) proposes a new role. All three must be pure functions of the request and must not contact the provider: `config` is sent, secrets are not (a plugin cannot list options from the provider here, so give static `options`).
+
+```json
+{"flow": {"questions": [{"id": "scope", "prompt": "Which scope?", "kind": "choice", "required": true,
+                         "options": [{"value": "echo:read", "label": "Read echoes"}]}]}}
+{"matches": [{"role": "echo-reader", "reason": "only echo:read"}]}
+{"draft": {"name": "echo-reader", "description": "read echoes", "spec": {"scopes": ["echo:read"]}, "summary": "Echo · read"}}
+```
+
 ## Examples
 
 Two working plugins ship with agentctl:
@@ -276,11 +292,23 @@ Modules can implement the optional `module.Checker` interface (`Check(env *Env) 
 
 ## Optional built-in interfaces
 
-Besides `module.Checker`, built-in modules (Go, in `internal/module/module.go`) can implement these. Plugins take part in each through a capability and a protocol method (see [Optional methods](#optional-methods)); host code reaches them through `module.AsChecker`, `AsPermissionRefs`, `AsPermissionEditor` and `AsUsageReporter`, which only return plugins that declared the capability.
+Besides `module.Checker`, built-in modules (Go, in `internal/module/module.go`) can implement these. Plugins take part in each through a capability and a protocol method (see [Optional methods](#optional-methods)); host code reaches them through `module.AsChecker`, `AsPermissionRefs`, `AsPermissionEditor`, `AsUsageReporter` and `AsFlower`, which only return plugins that declared the capability.
 
 - `PermissionRefs` (capability `permissions`): `RolePermissions(spec) []string` lists the permission ids in a spec, so `role create`, `update` and `add` can check them against the catalogue and suggest the closest name.
 - `PermissionEditor` (capability `edit`): `AddPermissions(spec, ids)` and `RemovePermissions(spec, ids)` return a new spec (never change the input) for `agentctl role add` / `remove` and the TUI's "add to role". Use the same ids `RolePermissions` reports. Adding an id that is already there is a no-op; removing one that is absent must be an error naming it. Roles of modules without it get `module X does not support role add/remove: use role update`.
 - `UsageReporter` (capability `usage`): `Usage(env, target) (*Usage, error)` returns `UsageItem`s (permission, last used time, used flag) plus a `Note` about tracking limits, for `agentctl unused`. Only report what the provider really records. Modules without it print `not supported for <module>`. The AWS module does it with IAM service last accessed data; GCP's IAM Recommender could do the same later.
+
+## Module flows
+
+The AI panel (and `agentctl assist` for a new agent) asks the user a few questions, finds a role that fits the answers or builds one, and shows a plan. What it asks comes from the module, so each module adapts the conversation to its own service and the engine never switches on a module name. A module describes its flow by implementing `module.Flower` (`internal/module/flow.go`), built-in or plugin (capability `flow`, methods above):
+
+- `Flow(env) (Flow, error)`: the questions. A `FlowQuestion` has an `id` (local to the module; the engine asks it as `<module>.<id>`), a `prompt`, a `kind` (`choice`, `multi` or `text`), `required`, `depends_on` (and optionally `depends_value`) to ask it only when an earlier answer has a value, a static `options` list, `options_field` to take the options from `FieldOptions` of a role spec field (built-in modules only: the AWS account question reuses the role builder's picker and its consent rules), `allow_other`, a `default` and a `hint`. The flow may also list `presets` (ids from `agentctl role presets`) to offer next to the built role.
+- `MatchRoles(env, answers, roles) ([]RoleMatch, error)`: the existing roles of the module that satisfy the answers, best first, each with a short reason ("only one bucket"). Be strict: a role that grants more than was asked does not match.
+- `BuildRole(env, answers) (*RoleDraft, error)`: a name, description, spec and one-line summary for a new role. It is only a proposal: the engine runs the role designer's review on the spec and a new role needs the user's confirm.
+
+`answers` is keyed by the local question id; a `multi` answer is comma-separated. The engine checks everything a plugin declares: bad ids, more than 12 questions or 20 options, and unprintable text are dropped.
+
+A module without a flow still works: the engine asks one text question per simple role spec field (`string`, `[]string`, `int`, `bool`; required ones must be answered) and builds the spec from the answers. Declare a flow when the choices are better than free text, as for accounts, access levels or namespaces. The built-in flows are in `internal/modules/*/flow.go`.
 
 ## Trusting workspace plugins
 
