@@ -1,7 +1,7 @@
 # 0039: AI panel on the main screen
 
 - **PR:** #39 (branch `ai-panel`)
-- **Status:** in progress
+- **Status:** merged (2026-12-17)
 - **Area:** `internal/app`, `internal/tui`, `internal/module`
 
 ## Goal
