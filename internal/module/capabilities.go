@@ -10,6 +10,8 @@ const (
 	CapEdit        = "edit"        // methods add_permissions, remove_permissions: PermissionEditor
 	CapUsage       = "usage"       // method usage: UsageReporter
 	CapFlow        = "flow"        // methods flow, match_roles, build_role: Flower
+	// CapConnections is declared in connect.go: methods connections,
+	// discover, connect, disconnect: Connector
 )
 
 // HasCapability reports whether the plugin declares c in its info (runs
@@ -170,6 +172,9 @@ func Capabilities(m Module) []string {
 	}
 	if _, ok := AsFlower(m); ok {
 		out = append(out, CapFlow)
+	}
+	if _, ok := AsConnector(m); ok {
+		out = append(out, CapConnections)
 	}
 	return out
 }

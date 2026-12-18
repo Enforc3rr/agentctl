@@ -21,6 +21,10 @@ type modRow struct {
 	name, desc, source string
 	configured         bool
 	untrusted          bool
+	// connections: -1 when the module has none (no Connector), else how many;
+	// def is the default on this machine, "name  label rest" ("" when none).
+	connections int
+	def         string
 }
 
 type setModulesState struct {
@@ -54,6 +58,21 @@ func modRowsCmd(a *app.App) tea.Cmd {
 			if in.External {
 				r.source = "plugin"
 			}
+			r.connections = -1
+			if a.HasConnections(in.Name) {
+				r.connections = 0
+				if conns, err := a.Connections(in.Name); err == nil {
+					r.connections = len(conns)
+					for _, c := range conns {
+						if c.Default {
+							r.def = c.Name
+							if rest := strings.TrimSpace(strings.TrimPrefix(c.Label, c.Name)); rest != "" {
+								r.def += "  " + rest
+							}
+						}
+					}
+				}
+			}
 			rows = append(rows, r)
 		}
 		sort.Slice(rows, func(i, j int) bool { return rows[i].name < rows[j].name })
@@ -83,7 +102,7 @@ func (settingsModules) Init(m *Model) tea.Cmd {
 }
 func (settingsModules) Keys() []OpenKey { return nil }
 func (settingsModules) Help() []HelpRow {
-	return []HelpRow{{"Settings", "enter / e", "configure the module (form from its own config keys; saving runs its check)"}, {"Settings", "c", "run the module's check again"}}
+	return []HelpRow{{"Settings", "enter", "open the module: its connections and the default on this machine (a module without connections opens its settings form)"}, {"Settings", "e", "edit the module's settings (form from its own config keys; saving runs its check)"}, {"Settings", "c", "run the module's check again"}}
 }
 
 func (settingsModules) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
@@ -116,7 +135,14 @@ func (settingsModules) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "esc":
 		return m, m.open(scrSettings)
-	case "enter", "e":
+	case "enter":
+		if s.cursor < len(s.rows) {
+			if r := s.rows[s.cursor]; r.connections >= 0 {
+				return m, m.openModulePage(r.name)
+			}
+			return m, m.moduleForm(s.rows[s.cursor])
+		}
+	case "e":
 		if s.cursor < len(s.rows) {
 			return m, m.moduleForm(s.rows[s.cursor])
 		}
@@ -192,7 +218,7 @@ func (m *Model) moduleForm(r modRow) tea.Cmd {
 func (settingsModules) View(m *Model) (string, string) {
 	s := modState(m)
 	var b strings.Builder
-	b.WriteString(dimStyle.Render("Connect the clouds and services your agents get roles in. Press enter on one to set it up, then c to check it.") + "\n\n")
+	b.WriteString(dimStyle.Render("Where agents get permissions. ★ is the connection agentctl and the AI use on this machine.") + "\n\n")
 	if !s.loaded {
 		b.WriteString(m.spin.View() + " " + dimStyle.Render("loading…") + "\n")
 		return b.String(), hints("esc", "back")
@@ -204,30 +230,60 @@ func (settingsModules) View(m *Model) (string, string) {
 			conf = "● configured"
 		}
 		note := ""
+		if r.source == "plugin" {
+			note = "plugin"
+		}
 		if r.untrusted {
 			note = "untrusted: agentctl module trust " + r.name
 		}
-		rows = append(rows, []string{r.name, r.source, conf, note})
+		count, def := "—", "no connections"
+		if r.connections >= 0 {
+			count, def = fmt.Sprint(r.connections), "none: press enter to connect one"
+			if r.def != "" {
+				def = "★ " + r.def
+			}
+		}
+		rows = append(rows, []string{r.name, count, def, conf, note})
 	}
 	off := 0
 	b.WriteString(m.table(tableSpec{
-		id: "settings-modules", head: []string{"Module", "Source", "Status", "Note"}, rows: rows, max: []int{14, 10, 18, 60},
-		sel: s.cursor, offset: &off, visible: max(1, m.bodyHeight()-6),
+		id: "settings-modules", head: []string{"Module", "Connections", "Default on this machine", "Status", "Note"}, rows: rows, max: []int{14, 11, 40, 16, 40},
+		sel: s.cursor, offset: &off, visible: max(1, m.bodyHeight()-8),
 		cell: func(r, c int, txt string, base lipgloss.Style) string {
 			switch c {
 			case 0:
 				return base.Render(txt)
 			case 2:
+				switch {
+				case strings.HasPrefix(txt, "★"):
+					return base.Foreground(warnCol).Render("★") + base.Render(strings.TrimPrefix(txt, "★"))
+				case s.rows[r].connections < 0:
+					return base.Foreground(faint).Render(txt)
+				}
+				return base.Foreground(muted).Render(txt)
+			case 3:
 				if s.rows[r].configured {
 					return base.Foreground(okColor).Render(txt)
 				}
 				return base.Foreground(faint).Render(txt)
-			case 3:
+			case 4:
 				return base.Foreground(warnCol).Render(txt)
 			}
 			return base.Foreground(muted).Render(txt)
 		},
 	}))
+	none := ""
+	for _, r := range s.rows {
+		if r.connections < 0 {
+			none = r.name
+			break
+		}
+	}
+	foot := "Each module decides whether it has connections and how you add them."
+	if none != "" {
+		foot += " " + none + " has none."
+	}
+	b.WriteString("\n" + faintStyle.Render(foot) + "\n")
 	// Results of the checks, with the fix hint of a failure.
 	var shown bool
 	for _, r := range s.rows {
@@ -251,7 +307,7 @@ func (settingsModules) View(m *Model) (string, string) {
 			}
 		}
 	}
-	return b.String(), hints("enter", "configure", "c", "check", "esc", "back")
+	return b.String(), hints("enter", "open", "e", "edit settings", "c", "check", "esc", "back")
 }
 
 func init() { register(settingsModules{}) }

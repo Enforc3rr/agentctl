@@ -258,6 +258,17 @@ Capability `flow`. These three describe how the AI panel and `agentctl assist` s
 {"draft": {"name": "echo-reader", "description": "read echoes", "spec": {"scopes": ["echo:read"]}, "summary": "Echo · read"}}
 ```
 
+### connections, discover, connect and disconnect
+
+Capability `connections`. A module with connections (accounts, clusters, projects, organisations) opts in by declaring it; whether a module has any, and how one is added, is the module's own choice and agentctl never switches on a module name. See [Connections](#connections). All four methods get `config` but no secrets, 30 seconds and 1 MB of output, like the flow methods.
+
+- `connections` returns `{"connection_field": "account", "connections": [{"name": "prod", "label": "prod  111111111111", "detail": "profile prod-admin"}]}`: the connections in `config` (read the config only; call nothing) and the name of the role spec field that pins one.
+- `discover` returns `{"step": {...}}`, a `ConnectStep`: `title`, `hint`, `headers`, `candidates` (`id`, `columns`, `name`, `hint`, `warning`, `consent`, `connected`), `note`, and an optional manual form (`manual_label`, `manual` fields). It may read local files and must not run programs or call the provider.
+- `connect` (request: `picks`, a map from candidate id to the chosen name; `manual`, the form values; `consent`, the candidate ids the user agreed may run a program) verifies each connection really reaches what it claims and answers `{"patch": {"key": "accounts", "add": [{"name": "prod", ...}], "checked": ["prod: account 111111111111"]}}`. Refuse a `consent: true` candidate that is not in `consent`. Write nothing yourself.
+- `disconnect` (request: `name`) answers `{"patch": {"key": "accounts", "remove": ["prod"]}}`.
+
+The host validates the patch (a built-in's `ConfigEntryChecker`), refuses a name that already exists, writes `agentctl.yaml` once and audits `module.connect` or `module.disconnect` with the `checked` lines.
+
 ## Examples
 
 Two working plugins ship with agentctl:
@@ -292,7 +303,7 @@ Modules can implement the optional `module.Checker` interface (`Check(env *Env) 
 
 ## Optional built-in interfaces
 
-Besides `module.Checker`, built-in modules (Go, in `internal/module/module.go`) can implement these. Plugins take part in each through a capability and a protocol method (see [Optional methods](#optional-methods)); host code reaches them through `module.AsChecker`, `AsPermissionRefs`, `AsPermissionEditor`, `AsUsageReporter` and `AsFlower`, which only return plugins that declared the capability.
+Besides `module.Checker`, built-in modules (Go, in `internal/module/module.go`) can implement these. Plugins take part in each through a capability and a protocol method (see [Optional methods](#optional-methods)); host code reaches them through `module.AsChecker`, `AsPermissionRefs`, `AsPermissionEditor`, `AsUsageReporter`, `AsFlower` and `AsConnector`, which only return plugins that declared the capability.
 
 - `PermissionRefs` (capability `permissions`): `RolePermissions(spec) []string` lists the permission ids in a spec, so `role create`, `update` and `add` can check them against the catalogue and suggest the closest name.
 - `PermissionEditor` (capability `edit`): `AddPermissions(spec, ids)` and `RemovePermissions(spec, ids)` return a new spec (never change the input) for `agentctl role add` / `remove` and the TUI's "add to role". Use the same ids `RolePermissions` reports. Adding an id that is already there is a no-op; removing one that is absent must be an error naming it. Roles of modules without it get `module X does not support role add/remove: use role update`.
@@ -309,6 +320,18 @@ The AI panel (and `agentctl assist` for a new agent) asks the user a few questio
 `answers` is keyed by the local question id; a `multi` answer is comma-separated. The engine checks everything a plugin declares: bad ids, more than 12 questions or 20 options, and unprintable text are dropped.
 
 A module without a flow still works: the engine asks one text question per simple role spec field (`string`, `[]string`, `int`, `bool`; required ones must be answered) and builds the spec from the answers. Declare a flow when the choices are better than free text, as for accounts, access levels or namespaces. The built-in flows are in `internal/modules/*/flow.go`.
+
+## Connections
+
+Some modules manage several things of the same kind: five AWS accounts, three clusters. A module that does says so by implementing `module.Connector` (`internal/module/connect.go`; a plugin by declaring the `connections` capability): `ConnectionField`, `Connections`, `Discover`, `Connect`, `Disconnect`. The host only lists what the module returns, renders its connect step, applies the config patch it returns and remembers which connection is the default on this machine (`agentctl module default MODULE NAME`). Rules for a connector:
+
+- `Connections` and `Discover` read config and local files only. They never run a program and never call a cloud.
+- A candidate whose use runs a program or a login (`credential_process`, an exec plugin, `gcloud`) is marked `Consent`, and `Connect` refuses it unless its id is in the consent list. The host also checks this. `agentctl module connect --yes` never implies consent.
+- `Connect` verifies each connection really reaches what it claims before returning it (AWS: STS must report the account the profile says).
+- No secrets in `agentctl.yaml`: a connection that needs a token names a secret.
+- With `Env.Connection` set and the spec's connection field empty, use that connection. The host pins the resolved connection into new roles (when there are several connections, or a default), so a teammate's different default never moves a role.
+
+Resolution order: an explicit choice (the role spec field, `--connection MODULE=NAME`, an answer in the AI panel), then the default on this machine, then the only connection. The default is per machine and workspace (`$AGENTCTL_CONFIG_DIR/defaults.json`, else `$AGENTCTL_CACHE_DIR/defaults.json`, else the user config folder), never in `agentctl.yaml`.
 
 ## Trusting workspace plugins
 

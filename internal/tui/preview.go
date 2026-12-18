@@ -288,3 +288,42 @@ func (m *Model) PreviewAIOutput(line, text string) {
 
 // PreviewAIView opens the output view (the v key).
 func (m *Model) PreviewAIView() { m.PreviewKey("v") }
+
+// previewRun runs a command at once and feeds its message back (the loaders
+// of the settings screens), skipping timers.
+func (m *Model) previewRun(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	switch msg := cmd().(type) {
+	case tea.BatchMsg:
+		for _, c := range msg {
+			m.previewRun(c)
+		}
+	case nil:
+	default:
+		m.Update(msg)
+	}
+}
+
+// PreviewModules opens Settings › Modules with its rows loaded.
+func (m *Model) PreviewModules() {
+	m.previewRun(m.open(scrSetModules))
+	m.track()
+}
+
+// PreviewModulePage opens the page of a module with its connections loaded.
+func (m *Model) PreviewModulePage(mod string) {
+	m.previewRun(m.openModulePage(mod))
+	m.track()
+}
+
+// PreviewConnect opens the connect screen of a module with its step loaded.
+func (m *Model) PreviewConnect(mod string) {
+	s := connState(m)
+	s.mod, s.step, s.err, s.loading, s.cursor, s.ticked = mod, nil, "", true, 0, map[int]bool{}
+	m.open(scrSetConnect)
+	st, err := m.app.ConnectStep(mod)
+	m.Update(connectStepMsg{mod, st, err})
+	m.track()
+}

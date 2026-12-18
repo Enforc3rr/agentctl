@@ -8,6 +8,7 @@ The full, generated reference for every command and flag is in [reference/](refe
 |---|---|
 | `--json` | machine-readable output for list and show commands |
 | `-y`, `--yes` | answer yes to confirmations, for scripts |
+| `--connection MODULE=NAME` | use connection NAME of MODULE for this command instead of the default on this machine (repeatable; see [Connections](concepts.md#connections)) |
 
 Without a terminal, commands that would ask a question fail with a message naming the flag to pass instead, so scripts never hang. `agent delete` and `unbind` need `--delete-resources` or `--keep-resources` when there are cloud resources; `--yes` alone is not enough for those.
 
@@ -176,6 +177,10 @@ After `unbind` (and once per affected agent after `expire`) agentctl cleans the 
 | Command | |
 |---|---|
 | `agentctl module list` / `info MODULE` | built-in and plugin modules, their config and role spec keys |
+| `agentctl module connections MODULE` | the module's connections; `★` marks the default on this machine (`--json` too) |
+| `agentctl module connect MODULE` | connect an account, cluster or project. In a terminal it shows what the module found as a numbered list; for scripts `--pick ID[=NAME]` (repeatable) and `--manual KEY=VALUE`. A candidate that runs a program or login needs `--consent ID`; `--yes` never implies it. Each pick is checked first (AWS: STS must report the profile's account) |
+| `agentctl module disconnect MODULE CONNECTION` | remove a connection; refused while a role uses it, naming the roles |
+| `agentctl module default MODULE [CONNECTION]` | show or set the default connection on this machine (`--clear` forgets it). Stored per machine and workspace, never in `agentctl.yaml` |
 | `agentctl doctor` | check identity, workspace, modules and runtimes (see [Doctor](#doctor)) |
 | `agentctl audit` | audit log (`--agent`, `--limit`, 0 for all) |
 | `agentctl tui` | the interactive UI (also `agentctl` with no arguments in a terminal); outside a workspace it opens the first-run wizard |
@@ -219,7 +224,8 @@ Exit code `0` unless a check failed (warnings are fine), `1` otherwise. `--json`
 | `AGENTCTL_IDENTITY_FILE` | path of your identity file |
 | `AGENTCTL_IDENTITY` | the identity itself (an `AGE-SECRET-KEY-...` string), for CI |
 | `AGENTCTL_USER` | your name in a new workspace and the audit log fallback |
-| `AGENTCTL_CACHE_DIR` | cache folder for catalogues |
+| `AGENTCTL_CACHE_DIR` | cache folder for catalogues (also holds `defaults.json` when `AGENTCTL_CONFIG_DIR` is unset, so test setups stay isolated) |
+| `AGENTCTL_CONFIG_DIR` | folder of `defaults.json`, the default connection of each module on this machine (else the user config folder) |
 | `AGENTCTL_DOCKER` | docker-compatible binary to use (e.g. `podman`) |
 | `AGENTCTL_CONTROL_CA`, `AGENTCTL_CONTROL_CA_SHA256` | inside an agent: the pinned CA (PEM file, or its SHA-256) for a `tls://` control URL; see [remote agents](remote-agents.md) |
 

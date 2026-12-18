@@ -45,6 +45,12 @@ type Request struct {
 	// build_role (capability "flow").
 	Answers map[string]string `json:"answers,omitempty"`
 	Roles   []*model.Role     `json:"roles,omitempty"`
+	// Name, Picks, Manual and Consent are sent with the connections
+	// methods connect and disconnect (capability "connections").
+	Name    string            `json:"name,omitempty"`
+	Picks   map[string]string `json:"picks,omitempty"`
+	Manual  map[string]any    `json:"manual,omitempty"`
+	Consent []string          `json:"consent,omitempty"`
 
 	maxOut int // when > 0, the most stdout bytes accepted (not sent)
 }
@@ -65,6 +71,12 @@ type Response struct {
 	Flow        *Flow             `json:"flow,omitempty"`
 	Matches     []RoleMatch       `json:"matches,omitempty"`
 	Draft       *RoleDraft        `json:"draft,omitempty"`
+	// Answers of the connections methods: connections (with the name of the
+	// role spec field that pins one), discover, connect and disconnect.
+	Connections     []Connection `json:"connections,omitempty"`
+	ConnectionField string       `json:"connection_field,omitempty"`
+	Step            *ConnectStep `json:"step,omitempty"`
+	Patch           *ConfigPatch `json:"patch,omitempty"`
 }
 
 // External runs a plugin executable.
@@ -74,6 +86,7 @@ type External struct {
 	mu      sync.Mutex
 	info    *Info
 	infoErr error
+	field   string // the connection field, learned from `connections`
 }
 
 // Discover finds agentctl-module-* executables in dirs and on PATH.

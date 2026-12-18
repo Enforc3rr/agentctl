@@ -94,6 +94,7 @@ type planner struct {
 	roleSel    map[string]*roleSel
 	flows      map[string]*modFlow
 	notes      []string
+	defNotes   []string // "I'll use your default ..." lines, said with the next question
 	pending    *qdef
 	consent    *consentState
 	plan       *Plan
@@ -240,6 +241,9 @@ func (p *planner) context(ctx context.Context, st *model.State) string {
 	}
 	if len(st.Roles) == 0 {
 		b.WriteString("none\n")
+	}
+	if c := p.a.connectionsContext(p.secrets); c != "" {
+		b.WriteString("\n### Connections (the default is used when the user names none)\n" + c)
 	}
 	b.WriteString("\n### Modules and their questions\n")
 	for _, m := range p.a.Modules() {
@@ -744,6 +748,10 @@ func (p *planner) advance(ctx context.Context, msg string) (*PlanTurn, error) {
 	d, err := p.nextDef(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if len(p.defNotes) > 0 {
+		msg = strings.TrimSpace(msg + "\n" + strings.Join(p.defNotes, " "))
+		p.defNotes = nil
 	}
 	if d != nil {
 		p.pending, p.plan = d, nil

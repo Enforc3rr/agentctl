@@ -1,0 +1,267 @@
+package tui
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/module"
+	"github.com/Enforc3rr/agentctl/internal/workspace"
+)
+
+// connFake is a module with connections: accounts in its config, one profile
+// to find that needs consent and one that does not.
+type connFake struct{ editFake }
+
+func init() { module.Register(connFake{}) }
+
+func (connFake) Info() module.Info {
+	in := editFake{}.Info()
+	in.Name, in.Description = "zzconn", "module with connections"
+	in.Config = []module.Field{{Name: "region", Type: "string", Description: "region"}, {Name: "accounts", Type: "list", Description: "accounts"}}
+	in.RoleSpec = append(in.RoleSpec, module.Field{Name: "account", Type: "string"})
+	return in
+}
+func (connFake) ConnectionField() string { return "account" }
+func (connFake) Connections(env *module.Env) ([]module.Connection, error) {
+	var out []module.Connection
+	for _, m := range module.Maps(env.Config, "accounts") {
+		out = append(out, module.Connection{Name: module.Str(m, "name"), Label: module.Str(m, "name") + "  " + module.Str(m, "id"), Detail: "profile " + module.Str(m, "profile")})
+	}
+	return out, nil
+}
+func (connFake) Discover(env *module.Env) (*module.ConnectStep, error) {
+	return &module.ConnectStep{Title: "Connect a test account", Hint: "found here", Headers: []string{"Profile", "Account", "Signs in"},
+		Note: "Each pick is checked first.", ManualLabel: "+ by hand", Manual: []module.Field{{Name: "name", Required: true}, {Name: "id", Required: true}},
+		Candidates: []module.ConnectCandidate{
+			{ID: "plain", Name: "plain", Columns: []string{"plain", "333333333333", "keys"}},
+			{ID: "proc", Name: "proc", Columns: []string{"proc", "?", "credential_process"}, Consent: true, Warning: "runs a program"},
+			{ID: "evil", Name: "evil", Columns: []string{"evil\x1b[31m", "1", "x\x07"}},
+		}}, nil
+}
+func (connFake) Connect(env *module.Env, picks map[string]string, manual map[string]any, consent []string) (*module.ConfigPatch, error) {
+	p := &module.ConfigPatch{Key: "accounts"}
+	for id, name := range picks {
+		if id == "proc" && len(consent) == 0 {
+			return nil, &module.ConsentError{ID: id, Reason: "proc runs a program"}
+		}
+		p.Add = append(p.Add, map[string]any{"name": name, "id": "333333333333", "profile": id})
+		p.Checked = append(p.Checked, name+": STS says account 333333333333")
+	}
+	if len(picks) == 0 {
+		if module.Str(manual, "id") == "bad" {
+			return nil, errors.New("account mismatch")
+		}
+		p.Add = append(p.Add, map[string]any{"name": module.Str(manual, "name"), "id": module.Str(manual, "id")})
+		p.Checked = append(p.Checked, module.Str(manual, "name")+": ok")
+	}
+	return p, nil
+}
+func (connFake) Disconnect(_ *module.Env, name string) (*module.ConfigPatch, error) {
+	return &module.ConfigPatch{Key: "accounts", Remove: []string{name}}, nil
+}
+
+func connSetup(t *testing.T) (*app.App, *Model) {
+	t.Helper()
+	a := setup(t)
+	t.Setenv("AGENTCTL_CONFIG_DIR", t.TempDir())
+	if err := a.WS.UpdateConfig(func(c *workspace.Config) error {
+		c.Modules["zzconn"] = map[string]any{"region": "x", "accounts": []any{
+			map[string]any{"name": "prod", "id": "111111111111", "profile": "p1"},
+			map[string]any{"name": "dev", "id": "222222222222", "profile": "p2"},
+		}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetDefaultConnection("zzconn", "prod"); err != nil {
+		t.Fatal(err)
+	}
+	return a, start(t, a)
+}
+
+func TestModulesListShowsConnectionsAndDefault(t *testing.T) {
+	_, m := connSetup(t)
+	press(t, m, "S", "enter")
+	v := m.View()
+	wantIn(t, v, "Connections", "Default on this machine", "★ prod  111111111111", "no connections",
+		"Each module decides whether it has connections and how you add them.")
+	for _, l := range strings.Split(v, "\n") {
+		if strings.Contains(l, "zzconn") && !strings.Contains(l, " 2 ") {
+			t.Fatalf("zzconn row lacks its count: %q", l)
+		}
+	}
+}
+
+// cursorTo moves the modules list to the module.
+func cursorTo(t *testing.T, m *Model, name string) {
+	t.Helper()
+	s := modState(m)
+	for i, r := range s.rows {
+		if r.name == name {
+			s.cursor = i
+			return
+		}
+	}
+	t.Fatalf("no row %s", name)
+}
+
+func openConnPage(t *testing.T, m *Model) {
+	t.Helper()
+	press(t, m, "S", "enter")
+	cursorTo(t, m, "zzconn")
+	press(t, m, "enter")
+	if m.screen != scrSetModule {
+		t.Fatalf("screen %v", m.screen)
+	}
+}
+
+func TestModulePageListsConnectionsAndMakesDefault(t *testing.T) {
+	a, m := connSetup(t)
+	openConnPage(t, m)
+	wantIn(t, m.View(), "Connections", "★ prod", "111111111111", "profile p1", "dev", "+ Connect an account…",
+		"default on this machine: prod", "used by the AI, the TUI and the CLI when a role names no account", "Settings", "region")
+	press(t, m, "down", "enter")
+	if d, _ := a.DefaultConnection("zzconn"); d != "dev" {
+		t.Fatalf("default %q", d)
+	}
+	wantIn(t, m.View(), "default on this machine: dev")
+	// a module without connections still opens its form from enter
+	press(t, m, "esc")
+	cursorTo(t, m, "zzfail")
+	press(t, m, "enter")
+	if m.form == nil {
+		t.Fatalf("no form for a module without connections; screen %v", m.screen)
+	}
+}
+
+func TestModulePageRecheckShowsATick(t *testing.T) {
+	_, m := connSetup(t)
+	openConnPage(t, m)
+	wantIn(t, m.View(), "not checked")
+	press(t, m, "r")
+	wantIn(t, m.View(), "✓ just now")
+}
+
+func TestConnectFlowWithConsentAndNames(t *testing.T) {
+	a, m := connSetup(t)
+	openConnPage(t, m)
+	press(t, m, "c")
+	if m.screen != scrSetConnect {
+		t.Fatalf("screen %v", m.screen)
+	}
+	v := m.View()
+	wantIn(t, v, "Connect a test account", "step 1 of 2", "Profile", "plain", "credential_process", "! runs a program", "Each pick is checked first.", "Or: + by hand")
+	if strings.Contains(v, "\x1b") || strings.Contains(v, "\x07") {
+		t.Fatalf("control characters from the module reached the screen: %q", v)
+	}
+	// tick plain and proc, decline the program: nothing is added
+	press(t, m, " ", "down", " ", "enter")
+	if m.modal == nil || !strings.Contains(strings.Join(m.modal.body, " "), "runs a program") {
+		t.Fatalf("no consent prompt: %+v", m.modal)
+	}
+	press(t, m, "n")
+	if m.form != nil || m.screen != scrSetConnect {
+		t.Fatal("went on after a refusal")
+	}
+	if c, _ := a.Connections("zzconn"); len(c) != 2 {
+		t.Fatalf("added without consent: %+v", c)
+	}
+	// agree: the names form opens with the suggestions
+	press(t, m, "enter", "y")
+	if m.form == nil || !strings.Contains(m.form.title, "Name the connections") {
+		t.Fatalf("no names form: %+v", m.form)
+	}
+	if m.form.value(0) != "plain" || m.form.value(1) != "proc" {
+		t.Fatalf("names %q %q", m.form.value(0), m.form.value(1))
+	}
+	press(t, m, "ctrl+s")
+	if m.form != nil {
+		t.Fatalf("form still open: %s", m.form.err)
+	}
+	if m.screen != scrSetModule {
+		t.Fatalf("screen %v", m.screen)
+	}
+	c, _ := a.Connections("zzconn")
+	if len(c) != 4 {
+		t.Fatalf("connections %+v", c)
+	}
+	wantIn(t, m.View(), "plain", "proc")
+	st, _ := a.Load()
+	found := false
+	for _, e := range st.Audit {
+		found = found || (e.Action == "module.connect" && strings.Contains(e.Detail, "STS says account 333333333333"))
+	}
+	if !found {
+		t.Fatal("no module.connect audit entry")
+	}
+}
+
+func TestConnectManualFormShowsTheModulesError(t *testing.T) {
+	a, m := connSetup(t)
+	openConnPage(t, m)
+	press(t, m, "c", "down", "down", "down", "enter") // the manual row
+	if m.form == nil {
+		t.Fatalf("no manual form: screen %v", m.screen)
+	}
+	typeText(t, m, "x")
+	press(t, m, "tab")
+	typeText(t, m, "bad")
+	press(t, m, "ctrl+s")
+	if m.form == nil || !strings.Contains(m.form.err, "account mismatch") {
+		t.Fatalf("error not shown: %+v", m.form)
+	}
+	if c, _ := a.Connections("zzconn"); len(c) != 2 {
+		t.Fatal("added after a failed check")
+	}
+}
+
+func TestConnectNeedsATick(t *testing.T) {
+	_, m := connSetup(t)
+	openConnPage(t, m)
+	press(t, m, "c", "enter")
+	if !strings.Contains(m.flash, "tick at least one") || m.form != nil {
+		t.Fatalf("flash %q", m.flash)
+	}
+	press(t, m, "esc")
+	if m.screen != scrSetModule {
+		t.Fatalf("esc went to %v", m.screen)
+	}
+}
+
+func TestDisconnectConfirmAndPinnedRefusal(t *testing.T) {
+	a, m := connSetup(t)
+	if _, err := a.CreateRole("pinned", "zzconn", "", map[string]any{"perms": []any{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	openConnPage(t, m)
+	press(t, m, "d") // prod is pinned by the role
+	if m.modal != nil || !strings.Contains(m.flash, "pinned") {
+		t.Fatalf("pinned connection offered for disconnect: modal %v flash %q", m.modal, m.flash)
+	}
+	press(t, m, "down", "d")
+	if m.modal == nil || !m.modal.danger || !strings.Contains(m.modal.title, "dev") {
+		t.Fatalf("no confirmation: %+v", m.modal)
+	}
+	press(t, m, "c") // cancel
+	if c, _ := a.Connections("zzconn"); len(c) != 2 {
+		t.Fatal("cancel disconnected")
+	}
+	press(t, m, "d", "d")
+	if c, _ := a.Connections("zzconn"); len(c) != 1 {
+		t.Fatalf("not disconnected: %+v", c)
+	}
+	wantNotIn(t, m.View(), "222222222222")
+}
+
+func TestAIPanelHeaderShowsDefaults(t *testing.T) {
+	a, m := connSetup(t)
+	wantIn(t, m.View(), "uses", "★ zzconn prod", "Settings › Modules to change")
+	// no default: the line is gone
+	if err := a.ClearDefaultConnection("zzconn"); err != nil {
+		t.Fatal(err)
+	}
+	m2 := start(t, a)
+	wantNotIn(t, m2.View(), "Settings › Modules to change")
+}

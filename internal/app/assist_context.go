@@ -227,6 +227,10 @@ func (a *App) AssistContext(ctx context.Context, st *model.State) string {
 		fmt.Fprintf(&b, "- %s\n", m.Info().Name)
 	}
 
+	if c := a.connectionsContext(secrets); c != "" {
+		b.WriteString("\n### Connections (the default is used when a request names none)\n" + c)
+	}
+
 	b.WriteString("\n### Secrets (values are never shown)\n")
 	for _, p := range model.Providers {
 		state := "not set"

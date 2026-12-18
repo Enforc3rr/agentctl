@@ -465,7 +465,9 @@ func (m *Model) aiPanelLines(cw, h int) []string {
 			head += strings.Repeat(" ", gap) + faintStyle.Render(size)
 		}
 	}
-	out := []string{trunc(head, cw), lipgloss.NewStyle().Foreground(lineCol).Render(strings.Repeat("─", max(0, cw)))}
+	out := []string{trunc(head, cw)}
+	out = append(out, m.aiUsesLines(cw)...)
+	out = append(out, lipgloss.NewStyle().Foreground(lineCol).Render(strings.Repeat("─", max(0, cw))))
 	bodyH := max(1, h-len(out)-1)
 	var body []string
 	if m.aiCard == nil { // behind the review card the chat would show cut-off words
@@ -1336,6 +1338,68 @@ func (m *Model) aiViewLines(w, h int) []string {
 	}
 	for len(out) < h {
 		out = append(out, "")
+	}
+	return out
+}
+
+// usesCache remembers the defaults the panel header shows: reading them asks
+// every module with connections, which is too much for every frame.
+type usesCache struct {
+	at    time.Time
+	items []string
+}
+
+// aiDefaults lists "AWS prod" for each module that has a default connection
+// on this machine (refreshed at most every 2 seconds).
+func (m *Model) aiDefaults() []string {
+	c := stateOf(m, scrAIUses, func() *usesCache { return &usesCache{} })
+	if time.Since(c.at) < 2*time.Second && !c.at.IsZero() {
+		return c.items
+	}
+	c.at, c.items = time.Now(), nil
+	if m.app == nil {
+		return nil
+	}
+	for _, mod := range m.app.Modules() {
+		name := mod.Info().Name
+		if !m.app.HasConnections(name) {
+			continue
+		}
+		if d, err := m.app.DefaultConnection(name); err == nil && d != "" {
+			c.items = append(c.items, app.ModuleLabel(name)+" "+app.Printable(d))
+		}
+	}
+	return c.items
+}
+
+const scrAIUses screen = "ai-uses"
+
+// aiUsesLines is the line under the panel title: the connection the AI uses
+// for each module, wrapped, then where to change them.
+func (m *Model) aiUsesLines(cw int) []string {
+	items := m.aiDefaults()
+	if len(items) == 0 || cw < 24 {
+		return nil
+	}
+	star := lipgloss.NewStyle().Foreground(warnCol).Render("★")
+	var parts []string
+	for _, it := range items {
+		parts = append(parts, star+" "+it)
+	}
+	note := faintStyle.Render("(Settings › Modules to change)")
+	lines := aiWrap(strings.Join(parts, faintStyle.Render(" · ")), cw-5)
+	if last := len(lines) - 1; lipgloss.Width(lines[last])+1+lipgloss.Width(note) <= cw-5 {
+		lines[last] += " " + note
+	} else {
+		lines = append(lines, note)
+	}
+	var out []string
+	for i, l := range lines {
+		if i == 0 {
+			out = append(out, faintStyle.Render("uses ")+l)
+			continue
+		}
+		out = append(out, "     "+l)
 	}
 	return out
 }

@@ -1,0 +1,413 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/module"
+	"github.com/Enforc3rr/agentctl/internal/workspace"
+)
+
+// connCloud is flowCloud with connections: accounts in config, two profiles
+// to find (one needs consent).
+type connCloud struct{ flowCloud }
+
+func init() { module.Register(connCloud{}) }
+
+func (connCloud) Info() module.Info {
+	in := flowCloud{}.Info()
+	in.Name = "conncloud"
+	in.Config = append(in.Config, module.Field{Name: "accounts", Type: "list"})
+	return in
+}
+func (connCloud) ConnectionField() string { return "account" }
+func (connCloud) Connections(env *module.Env) ([]module.Connection, error) {
+	var out []module.Connection
+	for _, m := range module.Maps(env.Config, "accounts") {
+		out = append(out, module.Connection{Name: module.Str(m, "name"), Label: module.Str(m, "name") + "  " + module.Str(m, "id"), Detail: "profile " + module.Str(m, "profile")})
+	}
+	return out, nil
+}
+func (connCloud) Discover(env *module.Env) (*module.ConnectStep, error) {
+	have := map[string]bool{}
+	for _, m := range module.Maps(env.Config, "accounts") {
+		have[module.Str(m, "profile")] = true
+	}
+	return &module.ConnectStep{Title: "Connect", Headers: []string{"Profile", "How"}, Candidates: []module.ConnectCandidate{
+		{ID: "plain", Name: "plain", Columns: []string{"plain", "keys"}, Connected: have["plain"]},
+		{ID: "proc", Name: "proc", Columns: []string{"proc", "credential_process"}, Consent: true, Connected: have["proc"]},
+	}}, nil
+}
+func (connCloud) Connect(env *module.Env, picks map[string]string, manual map[string]any, consent []string) (*module.ConfigPatch, error) {
+	p := &module.ConfigPatch{Key: "accounts"}
+	for id, name := range picks {
+		if id == "proc" && !contains(consent, id) {
+			return nil, &module.ConsentError{ID: id, Reason: "proc runs a program"}
+		}
+		p.Add = append(p.Add, map[string]any{"name": name, "id": "111111111111", "profile": id})
+		p.Checked = append(p.Checked, name+": reaches 111111111111")
+	}
+	if len(picks) == 0 {
+		p.Add = append(p.Add, manual)
+		p.Checked = append(p.Checked, module.Str(manual, "name")+": ok")
+	}
+	return p, nil
+}
+func (connCloud) Disconnect(_ *module.Env, name string) (*module.ConfigPatch, error) {
+	return &module.ConfigPatch{Key: "accounts", Remove: []string{name}}, nil
+}
+
+func acct(name, id string) map[string]any {
+	return map[string]any{"name": name, "id": id, "profile": name}
+}
+
+func connApp(t *testing.T, names ...string) *App {
+	t.Helper()
+	a := newApp(t)
+	t.Setenv("AGENTCTL_CONFIG_DIR", filepath.Join(t.TempDir(), "cfg"))
+	var list []any
+	for i, n := range names {
+		list = append(list, acct(n, strings.Repeat(string(rune('1'+i)), 12)))
+	}
+	configureModule(t, a, "conncloud", map[string]any{"accounts": list})
+	return a
+}
+
+func TestConnectionsListAndDefaultStore(t *testing.T) {
+	a := connApp(t, "prod", "dev")
+	if !a.HasConnections("conncloud") || a.HasConnections("flowplain") {
+		t.Fatal("HasConnections wrong")
+	}
+	conns, err := a.Connections("conncloud")
+	if err != nil || len(conns) != 2 || conns[0].Default || conns[1].Default {
+		t.Fatalf("conns %+v err %v", conns, err)
+	}
+	if err := a.SetDefaultConnection("conncloud", "nope"); err == nil || !strings.Contains(err.Error(), "no connection") {
+		t.Fatalf("unknown name accepted: %v", err)
+	}
+	yamlBefore := readFile(t, filepath.Join(a.WS.Dir, workspace.ConfigFile))
+	if err := a.SetDefaultConnection("conncloud", "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if readFile(t, filepath.Join(a.WS.Dir, workspace.ConfigFile)) != yamlBefore {
+		t.Fatal("setting the default changed agentctl.yaml")
+	}
+	if conns, _ = a.Connections("conncloud"); !conns[1].Default || conns[0].Default {
+		t.Fatalf("default not marked: %+v", conns)
+	}
+	if got := a.Env("conncloud", nil).Connection; got != "dev" {
+		t.Fatalf("Env.Connection %q", got)
+	}
+	st, err := os.Stat(DefaultsPath())
+	if err != nil || st.Mode().Perm() != 0o600 && filepathIsUnix() {
+		t.Fatalf("defaults file %v %v", st, err)
+	}
+	if strings.Contains(readFile(t, filepath.Join(a.WS.Dir, workspace.ConfigFile)), "defaults") {
+		t.Fatal("the default leaked into agentctl.yaml")
+	}
+	if err := a.ClearDefaultConnection("conncloud"); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := a.DefaultConnection("conncloud"); d != "" {
+		t.Fatalf("not cleared: %q", d)
+	}
+}
+
+func filepathIsUnix() bool { return os.PathSeparator == '/' }
+
+func readFile(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestDefaultsAreIsolatedPerWorkspace(t *testing.T) {
+	a := connApp(t, "prod", "dev")
+	b := connApp(t, "prod", "dev")
+	t.Setenv("AGENTCTL_CONFIG_DIR", filepath.Dir(DefaultsPath())) // the same store for both
+	if a.WS.Dir == b.WS.Dir {
+		t.Fatal("same workspace")
+	}
+	if err := a.SetDefaultConnection("conncloud", "prod"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetDefaultConnection("conncloud", "dev"); err != nil {
+		t.Fatal(err)
+	}
+	da, _ := a.DefaultConnection("conncloud")
+	db, _ := b.DefaultConnection("conncloud")
+	if da != "prod" || db != "dev" {
+		t.Fatalf("defaults crossed: %q %q", da, db)
+	}
+}
+
+func TestStaleDefaultIsIgnoredWithWarning(t *testing.T) {
+	a := connApp(t, "prod", "dev")
+	var warned []string
+	a.WS.OnWarn = func(m string) { warned = append(warned, m) }
+	if err := a.SetDefaultConnection("conncloud", "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.WS.UpdateConfig(func(c *workspace.Config) error {
+		c.Modules["conncloud"]["accounts"] = []any{acct("prod", "111111111111")}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conns, err := a.Connections("conncloud")
+	if err != nil || len(conns) != 1 || conns[0].Default {
+		t.Fatalf("stale default used: %+v %v", conns, err)
+	}
+	if len(warned) == 0 || !strings.Contains(warned[0], "no longer") {
+		t.Fatalf("no warning: %v", warned)
+	}
+	// one connection left: it is the only one, so it resolves
+	if got := a.Env("conncloud", nil).Connection; got != "prod" {
+		t.Fatalf("resolved %q", got)
+	}
+}
+
+func TestResolveOrderExplicitDefaultOnly(t *testing.T) {
+	a := connApp(t, "prod", "dev")
+	if v, err := a.ResolveConnection("conncloud", ""); err != nil || v != "" {
+		t.Fatalf("several and no default: %q %v", v, err)
+	}
+	_ = a.SetDefaultConnection("conncloud", "prod")
+	if v, _ := a.ResolveConnection("conncloud", ""); v != "prod" {
+		t.Fatalf("default: %q", v)
+	}
+	if v, _ := a.ResolveConnection("conncloud", "dev"); v != "dev" {
+		t.Fatalf("explicit: %q", v)
+	}
+	a.ConnOverride = map[string]string{"conncloud": "dev"}
+	if got := a.Env("conncloud", nil).Connection; got != "dev" {
+		t.Fatalf("override: %q", got)
+	}
+	if _, err := a.ResolveConnection("conncloud", "ghost"); err == nil {
+		t.Fatal("unknown explicit accepted")
+	}
+}
+
+func TestPinOnCreate(t *testing.T) {
+	a := connApp(t, "prod", "dev")
+	_, err := a.CreateRole("r0", "conncloud", "", map[string]any{"perms": []any{"read"}})
+	if err == nil || !strings.Contains(err.Error(), "pick one: agentctl module default conncloud NAME, or set account") {
+		t.Fatalf("no default, several: %v", err)
+	}
+	_ = a.SetDefaultConnection("conncloud", "prod")
+	r, err := a.CreateRole("r1", "conncloud", "", map[string]any{"perms": []any{"read"}})
+	if err != nil || module.Str(r.Spec, "account") != "prod" {
+		t.Fatalf("not pinned: %+v %v", r, err)
+	}
+	// a teammate whose default is another account does not move the role
+	_ = a.SetDefaultConnection("conncloud", "dev")
+	st, _ := a.Load()
+	got, _ := st.Role("r1")
+	if module.Str(got.Spec, "account") != "prod" {
+		t.Fatalf("role moved with the default: %+v", got.Spec)
+	}
+	// an explicit account wins over the default
+	r2, err := a.CreateRole("r2", "conncloud", "", map[string]any{"account": "prod", "perms": []any{"read"}})
+	if err != nil || module.Str(r2.Spec, "account") != "prod" {
+		t.Fatalf("explicit lost: %+v %v", r2, err)
+	}
+	// a module without connections is left alone
+	if _, err := a.CreateRole("r3", "flowplain", "", map[string]any{"scope": "x"}); err != nil {
+		t.Fatal(err)
+	}
+	// the caller's spec map is not changed
+	spec := map[string]any{"perms": []any{"read"}}
+	if _, err := a.CreateRole("r4", "conncloud", "", spec); err != nil || spec["account"] != nil {
+		t.Fatalf("input spec changed: %v %v", spec, err)
+	}
+}
+
+func TestSingleConnectionIsNotPinned(t *testing.T) {
+	a := connApp(t, "prod")
+	r, err := a.CreateRole("r1", "conncloud", "", map[string]any{"perms": []any{"read"}})
+	if err != nil || r.Spec["account"] != nil {
+		t.Fatalf("pinned the only connection: %+v %v", r, err)
+	}
+	if got := a.Env("conncloud", nil).Connection; got != "prod" {
+		t.Fatalf("only connection not resolved: %q", got)
+	}
+}
+
+func TestConnectApplyPatchAuditAndDuplicates(t *testing.T) {
+	a := connApp(t, "prod")
+	res, err := a.Connect("conncloud", map[string]string{"plain": "dev"}, nil, nil)
+	if err != nil || len(res.Names) != 1 || res.Names[0] != "dev" {
+		t.Fatalf("connect: %+v %v", res, err)
+	}
+	conns, _ := a.Connections("conncloud")
+	if len(conns) != 2 {
+		t.Fatalf("not added: %+v", conns)
+	}
+	if _, err := a.Connect("conncloud", map[string]string{"plain": "dev"}, nil, nil); err == nil || !strings.Contains(err.Error(), "already connected") {
+		t.Fatalf("connected again: %v", err)
+	}
+	// the same name from another candidate is refused by the host
+	_ = a.ApplyConnectionPatch("conncloud", &module.ConfigPatch{Key: "accounts", Remove: []string{"dev"}})
+	if err := a.ApplyConnectionPatch("conncloud", &module.ConfigPatch{Key: "accounts", Add: []map[string]any{acct("prod", "999999999999")}}); err == nil || !strings.Contains(err.Error(), "already has prod") {
+		t.Fatalf("duplicate name: %v", err)
+	}
+	if err := a.ApplyConnectionPatch("conncloud", &module.ConfigPatch{Key: "accounts", Remove: []string{"ghost"}}); err == nil {
+		t.Fatal("removing a missing entry accepted")
+	}
+	st, _ := a.Load()
+	var connect, disconnect string
+	for _, e := range st.Audit {
+		switch e.Action {
+		case "module.connect":
+			connect = e.Detail
+		case "module.disconnect":
+			disconnect = e.Detail
+		}
+	}
+	if !strings.Contains(connect, "dev: reaches 111111111111") || disconnect != "dev" {
+		t.Fatalf("audit: %q / %q", connect, disconnect)
+	}
+}
+
+func TestConnectRefusesConsentCandidateWithoutConsent(t *testing.T) {
+	a := connApp(t, "prod")
+	_, err := a.Connect("conncloud", map[string]string{"proc": "p"}, nil, nil)
+	var ce *module.ConsentError
+	if !errors.As(err, &ce) || ce.ID != "proc" {
+		t.Fatalf("want a consent error, got %v", err)
+	}
+	if conns, _ := a.Connections("conncloud"); len(conns) != 1 {
+		t.Fatal("added without consent")
+	}
+	if _, err := a.Connect("conncloud", map[string]string{"proc": "p"}, nil, []string{"proc"}); err != nil {
+		t.Fatalf("with consent: %v", err)
+	}
+	if _, err := a.Connect("conncloud", map[string]string{"nope": "p"}, nil, nil); err == nil {
+		t.Fatal("an id the module did not offer was accepted")
+	}
+}
+
+func TestDisconnectRefusedWhilePinned(t *testing.T) {
+	a := connApp(t, "prod", "dev")
+	_ = a.SetDefaultConnection("conncloud", "prod")
+	if _, err := a.CreateRole("cloud-read", "conncloud", "", map[string]any{"perms": []any{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	err := a.Disconnect("conncloud", "prod")
+	if err == nil || !strings.Contains(err.Error(), "cloud-read") {
+		t.Fatalf("want the role named: %v", err)
+	}
+	if err := a.Disconnect("conncloud", "dev"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := a.Load()
+	_ = st
+	if err := a.WS.Update(func(st *model.State) error { st.Roles = nil; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Disconnect("conncloud", "prod"); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := a.DefaultConnection("conncloud"); d != "" {
+		t.Fatalf("default survived its connection: %q", d)
+	}
+}
+
+func TestCheckConnectionDoesNotChangeConfig(t *testing.T) {
+	a := connApp(t, "prod")
+	before := readFile(t, filepath.Join(a.WS.Dir, workspace.ConfigFile))
+	lines, err := a.CheckConnection("conncloud", "prod", nil)
+	if err != nil || len(lines) != 1 {
+		t.Fatalf("%v %v", lines, err)
+	}
+	if readFile(t, filepath.Join(a.WS.Dir, workspace.ConfigFile)) != before {
+		t.Fatal("config changed by a check")
+	}
+	if _, err := a.CheckConnection("conncloud", "ghost", nil); err == nil {
+		t.Fatal("unknown connection checked")
+	}
+}
+
+func TestPlannerFillsConnectionFromDefault(t *testing.T) {
+	a, be := plannerApp(t)
+	configureModule(t, a, "conncloud", map[string]any{"accounts": []any{acct("prod", "111111111111"), acct("dev", "222222222222")}})
+	t.Setenv("AGENTCTL_CONFIG_DIR", filepath.Join(t.TempDir(), "cfg"))
+	if err := a.SetDefaultConnection("conncloud", "prod"); err != nil {
+		t.Fatal(err)
+	}
+	be.answers = []string{strings.NewReplacer("flowcloud", "conncloud").Replace(awsAll)}
+	p := newPlanner(t, a, be)
+	turn, err := p.Ask(context.Background(), "agent that reads everything")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn.Question == nil || turn.Question.ID != "conncloud.role" {
+		t.Fatalf("the account question was asked: %+v", turn.Question)
+	}
+	if !strings.Contains(turn.Message, `I'll use your default conncloud account, prod (111111111111). Say "use dev" to pick another.`) {
+		t.Fatalf("message %q", turn.Message)
+	}
+	turn, err = p.Answer(context.Background(), "conncloud.role", "new")
+	if err != nil || turn.Plan == nil || module.Str(turn.Plan.NewRoles[0].Spec, "account") != "prod" {
+		t.Fatalf("plan %+v %v", turn, err)
+	}
+	fp1 := p.(*planner).planFP(turn.Plan)
+	// a different pinned account is a different plan
+	turn.Plan.NewRoles[0].Spec = map[string]any{"account": "dev", "perms": []any{"read"}}
+	if fp2 := p.(*planner).planFP(turn.Plan); fp1 == fp2 {
+		t.Fatal("the fingerprint does not cover the pinned connection")
+	}
+}
+
+func TestPlannerUserAnswerBeatsDefault(t *testing.T) {
+	a, be := plannerApp(t)
+	configureModule(t, a, "conncloud", map[string]any{"accounts": []any{acct("prod", "111111111111"), acct("dev", "222222222222")}})
+	t.Setenv("AGENTCTL_CONFIG_DIR", filepath.Join(t.TempDir(), "cfg"))
+	_ = a.SetDefaultConnection("conncloud", "prod")
+	be.answers = []string{strings.NewReplacer("flowcloud", "conncloud").Replace(strings.Replace(awsAll, `"flowcloud.level":"all"`, `"flowcloud.level":"all","flowcloud.account":"dev"`, 1))}
+	p := newPlanner(t, a, be)
+	turn, err := p.Ask(context.Background(), "agent that reads everything in dev")
+	if err != nil || turn.Question == nil || turn.Question.ID != "conncloud.role" {
+		t.Fatalf("%+v %v", turn, err)
+	}
+	if strings.Contains(turn.Message, "default") {
+		t.Fatalf("overrode the user's account: %q", turn.Message)
+	}
+	turn, _ = p.Answer(context.Background(), "conncloud.role", "new")
+	if turn.Plan == nil || module.Str(turn.Plan.NewRoles[0].Spec, "account") != "dev" {
+		t.Fatalf("plan %+v", turn.Plan)
+	}
+}
+
+func TestAssistContextListsConnectionsWithoutDetails(t *testing.T) {
+	a := connApp(t, "prod", "dev")
+	_ = a.SetDefaultConnection("conncloud", "prod")
+	st, _ := a.Load()
+	ctx := a.AssistContext(context.Background(), st)
+	if !strings.Contains(ctx, "conncloud (role field account)") || !strings.Contains(ctx, "prod: prod  111111111111 [default on this machine]") || !strings.Contains(ctx, "dev: dev  222222222222") {
+		t.Fatalf("context lacks the connections:\n%s", ctx)
+	}
+	if strings.Contains(ctx, "profile prod") && strings.Contains(connectionsSection(ctx), "profile ") {
+		t.Fatalf("details leaked into the connections section")
+	}
+}
+
+func connectionsSection(s string) string {
+	i := strings.Index(s, "### Connections")
+	if i < 0 {
+		return ""
+	}
+	rest := s[i:]
+	if j := strings.Index(rest[3:], "###"); j >= 0 {
+		return rest[:j+3]
+	}
+	return rest
+}

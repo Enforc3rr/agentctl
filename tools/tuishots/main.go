@@ -58,12 +58,26 @@ func run(out string, frames bool) error {
 	os.Setenv("AGENTCTL_USER", "prateek")
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	lipgloss.SetHasDarkBackground(true)
+	// A sample AWS config for the connections screens, and a default.
+	if err := writeAWSSample(tmp); err != nil {
+		return err
+	}
 	res, err := app.CreateWorkspace(context.Background(), app.NewWorkspaceOpts{Dir: filepath.Join(tmp, "acme"), Name: "acme", Member: "prateek"})
 	if err != nil {
 		return err
 	}
 	// Two modules set up, so the new-agent wizard has something to pick.
-	res.App.WS.Config.Modules = map[string]map[string]any{"aws": {"region": "eu-west-1"}, "github": {"owner": "acme"}}
+	res.App.WS.Config.Modules = map[string]map[string]any{
+		"aws": {"region": "eu-west-1", "role_prefix": "agentctl-", "accounts": []any{
+			map[string]any{"name": "prod", "id": "111111111111", "profile": "prod-admin"},
+			map[string]any{"name": "dev", "id": "222222222222", "profile": "dev"},
+			map[string]any{"name": "sandbox", "id": "444444444444", "admin_role_arn": "arn:aws:iam::444444444444:role/OrganizationAccountAccessRole"},
+		}},
+		"github": {"owner": "acme"},
+	}
+	if err := res.App.SetDefaultConnection("aws", "prod"); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
@@ -91,6 +105,13 @@ func writeShots(out string, a *app.App, fresh func(size) *tui.Model) error {
 		{"roles", func(m *tui.Model) { m.PreviewKey("R") }},
 		{"audit", func(m *tui.Model) { m.PreviewKey("a") }},
 		{"settings", func(m *tui.Model) { m.PreviewKey("S") }},
+		{"modules", func(m *tui.Model) { m.PreviewModules() }},
+		{"module-aws", func(m *tui.Model) { m.PreviewModulePage("aws") }},
+		{"connect-aws", func(m *tui.Model) {
+			m.PreviewConnect("aws")
+			m.PreviewKey("down")
+			m.PreviewKey(" ")
+		}},
 		{"secrets", func(m *tui.Model) { m.PreviewKey("K") }},
 		{"team", func(m *tui.Model) { m.PreviewKey("T") }},
 		{"sync", func(m *tui.Model) { m.PreviewKey("Y") }},
@@ -233,5 +254,42 @@ func writeFrames(out string, fresh func(size) *tui.Model) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// writeAWSSample writes an AWS config with a few kinds of profile and points
+// the AWS shared-file variables at it, so the connect screen has something to
+// show and never reads the real ~/.aws.
+func writeAWSSample(tmp string) error {
+	cfg := `[profile prod-admin]
+sso_session = acme
+sso_account_id = 111111111111
+sso_role_name = Admin
+
+[profile billing]
+sso_session = acme
+sso_account_id = 555555555555
+sso_role_name = Billing
+
+[profile ci-deployer]
+role_arn = arn:aws:iam::666666666666:role/Deployer
+source_profile = default
+
+[profile legacy]
+credential_process = /usr/local/bin/get-creds legacy
+
+[profile personal]
+aws_access_key_id = AKIAEXAMPLE
+`
+	creds := "[personal]\naws_access_key_id = AKIAEXAMPLE\naws_secret_access_key = x\n"
+	cf, kf := filepath.Join(tmp, "aws-config"), filepath.Join(tmp, "aws-credentials")
+	if err := os.WriteFile(cf, []byte(cfg), 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(kf, []byte(creds), 0o600); err != nil {
+		return err
+	}
+	os.Setenv("AWS_CONFIG_FILE", cf)
+	os.Setenv("AWS_SHARED_CREDENTIALS_FILE", kf)
 	return nil
 }

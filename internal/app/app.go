@@ -53,6 +53,12 @@ type App struct {
 
 	fieldOpts fieldOptionCache // FieldOptions answers, for the session
 
+	// ConnOverride maps a module name to the connection this command was told
+	// to use (the global --connection MODULE=NAME flag). It wins over the
+	// machine default (see Env).
+	ConnOverride map[string]string
+	connCache    connCache // plugin answers to Connections, for the session
+
 	creds credsGate // rate limit of credential issuance over the control channel
 	// credsAudit replaces the audit write of credential issuance (tests).
 	credsAudit func(agentID, action, detail string) error
@@ -118,6 +124,13 @@ func builtinNames() []string {
 
 // Env builds the module env. st may be nil (then secrets are loaded lazily).
 func (a *App) Env(name string, st *model.State) *module.Env {
+	env := a.baseEnv(name, st)
+	env.Connection = a.resolveEnvConnection(name, env)
+	return env
+}
+
+// baseEnv is Env without the connection.
+func (a *App) baseEnv(name string, st *model.State) *module.Env {
 	cache := filepath.Join(userCacheDir(), "agentctl", name)
 	_ = os.MkdirAll(cache, 0o700)
 	return &module.Env{
@@ -419,6 +432,9 @@ func (a *App) CreateRole(name, mod, desc string, spec map[string]any) (*model.Ro
 	}
 	if spec == nil {
 		spec = map[string]any{}
+	}
+	if spec, err = a.pinConnection(mod, spec); err != nil {
+		return nil, err
 	}
 	if err := m.ValidateRole(a.Env(mod, nil), spec); err != nil {
 		return nil, fmt.Errorf("invalid %s role spec: %w", mod, err)

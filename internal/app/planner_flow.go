@@ -227,9 +227,19 @@ func (p *planner) nextDef(ctx context.Context) (*qdef, error) {
 			continue
 		}
 		act := p.active(mod)
+		field := p.a.ConnectionField(mod)
 		for i, fq := range act {
 			id := mod + "." + fq.ID
 			v, has := p.answers[id]
+			if !has && field != "" && fq.ID == field {
+				// the user named no connection: use the resolved one (an
+				// answer the user gives always wins, see userGiven)
+				if conn := p.a.Env(mod, nil).Connection; conn != "" {
+					p.answers[id] = conn
+					p.defNotes = append(p.defNotes, p.a.defaultNote(mod, field, conn))
+					continue
+				}
+			}
 			if has && !p.unverified[id] {
 				continue
 			}

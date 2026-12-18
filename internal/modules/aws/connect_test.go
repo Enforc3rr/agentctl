@@ -1,0 +1,205 @@
+package aws
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/Enforc3rr/agentctl/internal/fakes"
+	"github.com/Enforc3rr/agentctl/internal/module"
+)
+
+func TestConnectionsFromAccountsAndLegacy(t *testing.T) {
+	m := &Module{}
+	conns, err := m.Connections(&module.Env{Config: map[string]any{"accounts": []any{
+		map[string]any{"name": "prod", "id": "111111111111", "profile": "prod-admin"},
+		map[string]any{"name": "sandbox", "id": "444444444444", "admin_role_arn": "arn:aws:iam::444444444444:role/OrganizationAccountAccessRole"},
+	}}})
+	if err != nil || len(conns) != 2 || conns[0].Name != "prod" || conns[0].Label != "prod  111111111111" ||
+		conns[0].Detail != "profile prod-admin" || !strings.Contains(conns[1].Detail, "admin role arn:aws:iam::444444444444") {
+		t.Fatalf("%+v %v", conns, err)
+	}
+	conns, _ = m.Connections(&module.Env{Config: map[string]any{"profile": "work"}})
+	if len(conns) != 1 || conns[0].Name != "default" || !strings.Contains(conns[0].Label, "profile work") {
+		t.Fatalf("legacy profile: %+v", conns)
+	}
+	conns, _ = m.Connections(&module.Env{Config: map[string]any{}})
+	if len(conns) != 1 || conns[0].Name != "default" || !strings.Contains(conns[0].Label, "default credential chain") {
+		t.Fatalf("legacy chain: %+v", conns)
+	}
+	if m.ConnectionField() != "account" {
+		t.Fatal("field")
+	}
+	var _ module.Connector = m
+}
+
+func TestDiscoverReadsFilesAndRunsNothing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script credential_process")
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	cfg := optConfig + "\n[profile proc]\ncredential_process = sh -c 'touch " + marker + "'\n\n[profile chained]\nrole_arn = arn:aws:iam::777777777777:role/X\nsource_profile = proc\n"
+	env := profileEnv(t, fakes.NewSTS(optKey), cfg, optCreds, []any{map[string]any{"name": "w", "id": "123456789012", "profile": "work"}})
+	st, err := (&Module{}).Discover(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]module.ConnectCandidate{}
+	for _, c := range st.Candidates {
+		by[c.ID] = c
+	}
+	if c := by["sso"]; c.Columns[1] != "555555555555" || c.Columns[2] != "SSO" || c.Consent {
+		t.Fatalf("sso %+v", c)
+	}
+	if c := by["proc"]; !c.Consent || c.Columns[2] != "credential_process" || c.Warning == "" {
+		t.Fatalf("proc %+v", c)
+	}
+	if c := by["chained"]; !c.Consent || c.Columns[1] != "777777777777" {
+		t.Fatalf("a profile that chains to a program must ask too: %+v", c)
+	}
+	if c := by["work"]; !c.Connected || c.Consent || c.Columns[2] != "access keys" {
+		t.Fatalf("work %+v", c)
+	}
+	if c := by["viarole"]; c.Columns[1] != "666666666666" || !strings.HasPrefix(c.Columns[2], "role via work") {
+		t.Fatalf("viarole %+v", c)
+	}
+	if len(st.Headers) != 3 || len(st.Manual) != 3 || st.ManualLabel == "" {
+		t.Fatalf("step %+v", st)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("Discover ran a credential_process")
+	}
+	if b, _ := os.ReadFile(marker); len(b) > 0 {
+		t.Fatal("ran")
+	}
+}
+
+func TestConnectChecksWithSTSAndReturnsEntries(t *testing.T) {
+	env := profileEnv(t, fakes.NewSTS(optKey), optConfig, optCreds, nil)
+	patch, err := (&Module{}).Connect(env, map[string]string{"work": "ops"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch.Key != "accounts" || len(patch.Add) != 1 || module.Str(patch.Add[0], "name") != "ops" ||
+		module.Str(patch.Add[0], "id") != "123456789012" || module.Str(patch.Add[0], "profile") != "work" {
+		t.Fatalf("patch %+v", patch)
+	}
+	if len(patch.Checked) != 1 || patch.Checked[0] != "ops: STS says account 123456789012" {
+		t.Fatalf("checked %v", patch.Checked)
+	}
+	if _, err := (&Module{}).Connect(env, map[string]string{"ghost": "x"}, nil, nil); err == nil {
+		t.Fatal("unknown profile accepted")
+	}
+	if _, err := (&Module{}).Connect(env, map[string]string{"broken": "b"}, nil, nil); err == nil {
+		t.Fatal("a profile STS rejects was accepted")
+	}
+}
+
+func TestConnectRefusesAProfileThatRunsAProgramWithoutConsent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script credential_process")
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	cfg := "[profile proc]\ncredential_process = sh -c 'touch " + marker + "; exit 1'\n"
+	env := profileEnv(t, fakes.NewSTS(optKey), cfg, optCreds, nil)
+	_, err := (&Module{}).Connect(env, map[string]string{"proc": "p"}, nil, nil)
+	var ce *module.ConsentError
+	if !errors.As(err, &ce) || ce.ID != "proc" {
+		t.Fatalf("want a consent error, got %v", err)
+	}
+	if _, serr := os.Stat(marker); serr == nil {
+		t.Fatal("the program ran without consent")
+	}
+	// another candidate's consent does not cover it
+	if _, err := (&Module{}).Connect(env, map[string]string{"proc": "p"}, nil, []string{"other"}); !errors.As(err, &ce) {
+		t.Fatalf("consent for another id accepted: %v", err)
+	}
+	// with consent it runs (and fails to sign in here: the point is it was allowed)
+	if _, err := (&Module{}).Connect(env, map[string]string{"proc": "p"}, nil, []string{"proc"}); err == nil || errors.As(err, &ce) {
+		t.Fatalf("with consent: %v", err)
+	}
+	if _, serr := os.Stat(marker); serr != nil {
+		t.Fatal("the program did not run after consent")
+	}
+}
+
+func TestConnectRefusesSTSAccountMismatch(t *testing.T) {
+	env := profileEnv(t, fakes.NewSTS(optKey), "", optCreds, nil)
+	_, err := (&Module{}).Connect(env, nil, map[string]any{"name": "sandbox", "id": "444444444444", "profile": "work"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "reaches account 123456789012, not 444444444444") {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := (&Module{}).Connect(env, nil, map[string]any{"name": "x", "id": "123456789012", "profile": "work"}, nil); err != nil {
+		t.Fatalf("matching id refused: %v", err)
+	}
+}
+
+func TestConnectAdminRoleManual(t *testing.T) {
+	st := fakes.NewSTS(optKey)
+	arn := "arn:aws:iam::123456789012:role/OrganizationAccountAccessRole"
+	st.AddRole(arn)
+	env := profileEnv(t, st, "", "", nil)
+	t.Setenv("AWS_ACCESS_KEY_ID", optKey)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "s")
+	p, err := (&Module{}).Connect(env, nil, map[string]any{"name": "sandbox", "id": "123456789012", "admin_role_arn": arn}, nil)
+	if err != nil || module.Str(p.Add[0], "admin_role_arn") != arn || module.Str(p.Add[0], "profile") != "" {
+		t.Fatalf("patch %+v %v", p, err)
+	}
+	if _, err := (&Module{}).Connect(env, nil, map[string]any{"name": "sandbox", "id": "111111111111", "admin_role_arn": arn}, nil); err == nil || !strings.Contains(err.Error(), "not 111111111111") {
+		t.Fatalf("role of another account accepted: %v", err)
+	}
+	if _, err := (&Module{}).Connect(env, nil, map[string]any{"name": "x", "id": "123456789012"}, nil); err == nil {
+		t.Fatal("a manual entry without a role accepted")
+	}
+	if _, err := (&Module{}).Connect(env, nil, map[string]any{"name": "x", "id": "12", "admin_role_arn": arn}, nil); err == nil {
+		t.Fatal("bad id accepted")
+	}
+}
+
+func TestDisconnect(t *testing.T) {
+	m := &Module{}
+	env := &module.Env{Config: map[string]any{"accounts": []any{map[string]any{"name": "prod", "id": "111111111111", "profile": "p"}}}}
+	p, err := m.Disconnect(env, "prod")
+	if err != nil || p.Key != "accounts" || len(p.Remove) != 1 || p.Remove[0] != "prod" {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if _, err := m.Disconnect(env, "ghost"); err == nil {
+		t.Fatal("missing account")
+	}
+	if _, err := m.Disconnect(&module.Env{Config: map[string]any{}}, "default"); err == nil || !strings.Contains(err.Error(), "config unset") {
+		t.Fatalf("legacy: %v", err)
+	}
+}
+
+func TestEnvConnectionFillsAnEmptyAccount(t *testing.T) {
+	m := &Module{}
+	env := &module.Env{Config: map[string]any{"accounts": []any{
+		map[string]any{"name": "prod", "id": "111111111111", "profile": "a"},
+		map[string]any{"name": "dev", "id": "222222222222", "profile": "b"},
+	}}}
+	spec := map[string]any{"actions": []any{"s3:GetObject"}}
+	if err := m.ValidateRole(env, spec); err == nil || !strings.Contains(err.Error(), "several accounts") {
+		t.Fatalf("without a connection: %v", err)
+	}
+	env.Connection = "dev"
+	if err := m.ValidateRole(env, spec); err != nil {
+		t.Fatalf("with Env.Connection: %v", err)
+	}
+	env.Connection = "ghost"
+	if err := m.ValidateRole(env, spec); err == nil {
+		t.Fatal("unknown connection accepted")
+	}
+	// the spec's own account wins
+	env.Connection = "ghost"
+	if err := m.ValidateRole(env, map[string]any{"account": "prod", "actions": []any{"s3:GetObject"}}); err != nil {
+		t.Fatalf("explicit account: %v", err)
+	}
+	// the legacy implicit connection
+	legacy := &module.Env{Config: map[string]any{}, Connection: "default"}
+	if err := m.ValidateRole(legacy, spec); err != nil {
+		t.Fatalf("legacy default: %v", err)
+	}
+}

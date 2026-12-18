@@ -228,6 +228,9 @@ func (w *Workspace) warn(msg string) {
 	w.OnWarn(msg)
 }
 
+// Warn delivers msg to OnWarn, once per distinct message.
+func (w *Workspace) Warn(msg string) { w.warn(msg) }
+
 func (w *Workspace) recipientsHash() string {
 	var parts []string
 	for _, r := range w.Config.Recipients {

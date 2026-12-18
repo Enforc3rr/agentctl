@@ -1,7 +1,7 @@
 # 0041: Module connections with a per-machine default (core and AWS)
 
 - **PR:** #41 (branch `connections`)
-- **Status:** in progress
+- **Status:** ready for review
 - **Area:** `internal/module/connect.go`, `internal/app`, `internal/cli`, `internal/tui`, `internal/modules/aws`, plugin protocol, docs
 
 ## Goal
@@ -14,13 +14,13 @@ Contract: `internal/module/connect.go` (`Connector`, `Connection`, `ConnectStep`
 
 ## Items
 
-- [ ] 1. App: list connections, per-machine default store, resolution into Env.Connection, pin on role create, apply ConfigPatch, audit
-- [ ] 2. Plugin protocol: connections capability
-- [ ] 3. AWS Connector
-- [ ] 4. CLI: module connections / connect / disconnect / default
-- [ ] 5. TUI: modules list column, module page, connect step, AI panel header
-- [ ] 6. AI: planner and assistant use the defaults
-- [ ] 7. Docs and tests
+- [x] 1. App: list connections, per-machine default store, resolution into Env.Connection, pin on role create, apply ConfigPatch, audit
+- [x] 2. Plugin protocol: connections capability
+- [x] 3. AWS Connector
+- [x] 4. CLI: module connections / connect / disconnect / default
+- [x] 5. TUI: modules list column, module page, connect step, AI panel header
+- [x] 6. AI: planner and assistant use the defaults
+- [x] 7. Docs and tests
 
 ## Out of scope
 
@@ -28,4 +28,16 @@ Kubernetes, GCP and GitHub connectors (#42).
 
 ## Review and fixes
 
+- Pin on create writes the connection only when there is a stored default, a `--connection` override, or several connections (then it errors without a default). A single connection with no default is left unpinned: pinning the AWS legacy implicit `default` would change every preset role's spec (presets compare specs) for no gain, and the lone connection is used at run time through `Env.Connection`.
+- `module.ConsentError` (new, `connect_ext.go`) lets Connect say which candidate needs a yes; the host checks consent itself before calling Connect too, so a plugin cannot skip it.
+- Re-check (`r` in the TUI, `App.CheckConnection`) feeds the connection's own config entry back to Connect as the manual form and discards the patch. AWS Connect accepts `profile` in the manual form for this.
+- The plugin `connections` answer carries `connection_field`; the host caches a plugin's answer per session and config.
+- Consent for AWS means a `credential_process` on the profile or anywhere along its `source_profile` chain. SSO (cached token) and web identity (token file) start no program in the SDK, so they are not consent candidates, matching mockup 16.
+- No workspace id exists, so the defaults file is keyed by the workspace's absolute (symlink-resolved) path.
+- "e edit" on the module page opens the module settings form; editing a single account entry is done there (the accounts list is YAML).
+
 ## Verification
+
+- `go test -race ./...`, `gofmt -l .`, `go vet` for linux, windows and darwin, `make lint`, codemap check: pass.
+- New tests: `internal/app/connections_test.go` (store isolation, stale default, resolution, pin, teammate default, patch audit, consent, disconnect, planner default and user answer, fingerprint, redacted context), `internal/module/connect_ext_test.go` (plugin round trip, no secrets sent, 1 MB cap), `internal/modules/aws/connect_test.go` (Discover runs nothing, STS check, mismatch, consent, admin role), `internal/cli/connect_test.go` (the four commands, `--pick`, `--consent`, `--connection`, numbered list), `internal/tui/connections_test.go` (list columns, module page, connect with consent and names, disconnect, header).
+- Screens for mockups 14 to 18: `go run ./tools/tuishots -out DIR` writes `modules`, `module-aws`, `connect-aws` and the agents screen with the "uses" line.
