@@ -243,7 +243,7 @@ func (settingsModules) View(m *Model) (string, string) {
 				def = "★ " + r.def
 			}
 		}
-		rows = append(rows, []string{r.name, count, def, conf, note})
+		rows = append(rows, []string{app.ModuleLabel(r.name), count, def, conf, note})
 	}
 	off := 0
 	b.WriteString(m.table(tableSpec{
@@ -272,18 +272,23 @@ func (settingsModules) View(m *Model) (string, string) {
 			return base.Foreground(muted).Render(txt)
 		},
 	}))
-	none := ""
+	var none []string
 	for _, r := range s.rows {
 		if r.connections < 0 {
-			none = r.name
-			break
+			none = append(none, app.ModuleLabel(r.name))
 		}
 	}
 	foot := "Each module decides whether it has connections and how you add them."
-	if none != "" {
-		foot += " " + none + " has none."
+	switch len(none) {
+	case 0:
+	case 1:
+		foot += " " + none[0] + " has none."
+	case 2:
+		foot += " " + none[0] + " and " + none[1] + " have none."
+	default:
+		foot += " " + strings.Join(none[:2], ", ") + " and " + fmt.Sprint(len(none)-2) + " more have none."
 	}
-	b.WriteString("\n" + faintStyle.Render(foot) + "\n")
+	b.WriteString("\n" + faintStyle.Render(trunc(foot, max(20, m.width-2*gutter))) + "\n")
 	// Results of the checks, with the fix hint of a failure.
 	var shown bool
 	for _, r := range s.rows {

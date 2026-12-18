@@ -65,7 +65,7 @@ func (a *App) UnusedPermissions(agentRef string, since time.Duration) ([]UsageRe
 			out = append(out, rep)
 			continue
 		}
-		u, err := ur.Usage(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State})
+		u, err := ur.Usage(a.roleEnv(r, st), module.Target{Agent: ag, Role: r, State: b.State})
 		if err != nil {
 			rep.Error = err.Error()
 			out = append(out, rep)

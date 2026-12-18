@@ -231,18 +231,19 @@ func (a *App) pinConnection(name string, spec map[string]any) (map[string]any, e
 	if err != nil {
 		return nil, err
 	}
-	// Only an explicit choice or this machine's default is written in. With
-	// a single connection and no default the role is left as it is, as
-	// before connections existed (the lone connection is used at run time).
 	v, err := a.resolve(name, "", conns)
 	if err != nil {
 		return nil, err
 	}
-	if len(conns) == 1 && a.ConnOverride[name] == "" && a.liveDefault(name, conns) == "" {
+	// Only a named connection (an entry of the module's config) is pinned,
+	// even when it is the only one: a teammate may add a second and set
+	// another default later. The implicit legacy connection has no entry
+	// and is never pinned.
+	if v != "" && a.configEntry(name, v) == nil {
 		return spec, nil
 	}
 	if v == "" {
-		if len(conns) > 1 {
+		if a.namedCount(name, conns) > 1 {
 			return nil, fmt.Errorf("%s has several connections (%s) and no default on this machine: pick one: agentctl module default %s NAME, or set %s", name, connNames(conns), name, field)
 		}
 		return spec, nil
@@ -577,4 +578,61 @@ func (a *App) defaultNote(mod, field, conn string) string {
 		msg += fmt.Sprintf(" Say \"use %s\" to pick another.", Printable(other))
 	}
 	return msg
+}
+
+// namedCount counts the connections that are entries of the module's config.
+func (a *App) namedCount(name string, conns []module.Connection) int {
+	n := 0
+	for _, c := range conns {
+		if a.configEntry(name, c.Name) != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// guardRoleConnection refuses an operation on a role that names no
+// connection while the module has several named ones. The machine default
+// never decides which account an existing role is granted in: it applies
+// when a role is created (it is pinned) and to operations without a role.
+func (a *App) guardRoleConnection(r *model.Role) error {
+	_, c, ok := a.connector(r.Module)
+	if !ok {
+		return nil
+	}
+	field := c.ConnectionField()
+	if field == "" || module.Str(r.Spec, field) != "" {
+		return nil
+	}
+	conns, err := a.rawConnections(r.Module, a.baseEnv(r.Module, nil))
+	if err != nil {
+		return nil
+	}
+	if a.namedCount(r.Module, conns) > 1 {
+		return fmt.Errorf("role %s names no %s and %s has several connections (%s); set %s=… (agentctl role update) or recreate the role", r.Name, field, r.Module, connNames(conns), field)
+	}
+	return nil
+}
+
+// roleEnv is Env for an operation on a role: the role's own connection wins;
+// an unpinned role gets the only connection, never the machine default.
+func (a *App) roleEnv(r *model.Role, st *model.State) *module.Env {
+	env := a.Env(r.Module, st)
+	_, c, ok := a.connector(r.Module)
+	if !ok {
+		return env
+	}
+	field := c.ConnectionField()
+	if field == "" {
+		return env
+	}
+	if v := module.Str(r.Spec, field); v != "" {
+		env.Connection = v
+		return env
+	}
+	env.Connection = ""
+	if conns, err := a.rawConnections(r.Module, a.baseEnv(r.Module, st)); err == nil && len(conns) == 1 {
+		env.Connection = conns[0].Name
+	}
+	return env
 }

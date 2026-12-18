@@ -28,7 +28,8 @@ Kubernetes, GCP and GitHub connectors (#42).
 
 ## Review and fixes
 
-- Pin on create writes the connection only when there is a stored default, a `--connection` override, or several connections (then it errors without a default). A single connection with no default is left unpinned: pinning the AWS legacy implicit `default` would change every preset role's spec (presets compare specs) for no gain, and the lone connection is used at run time through `Env.Connection`.
+- Pinning (revised after review): a role is pinned whenever the resolved connection is a named one, an entry of the module's config list, even when it is the only one. The implicit legacy connection (AWS `default`, no entry) is never pinned, which keeps preset spec comparisons stable. Several named connections and no default still error with "pick one".
+- At bind, credentials and dry-run time an unpinned role with several named connections is an error ("role X names no account ... set account=… or recreate it"); the machine default never applies to an existing role. `roleEnv` gives a role's operations its own connection, or the only one, never the default; the default applies to role creation (pinning) and to operations without a role (catalog, doctor, the AI's lookups).
 - `module.ConsentError` (new, `connect_ext.go`) lets Connect say which candidate needs a yes; the host checks consent itself before calling Connect too, so a plugin cannot skip it.
 - Re-check (`r` in the TUI, `App.CheckConnection`) feeds the connection's own config entry back to Connect as the manual form and discards the patch. AWS Connect accepts `profile` in the manual form for this.
 - The plugin `connections` answer carries `connection_field`; the host caches a plugin's answer per session and config.

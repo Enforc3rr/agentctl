@@ -41,6 +41,10 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
   - [`agentctl keygen`](agentctl_keygen.md) Create your identity if missing and print your public key
   - [`agentctl launch`](agentctl_launch.md) Create, give permissions to and start a managed agent in one step
   - [`agentctl module`](agentctl_module.md) List modules and see their config and role spec
+    - [`agentctl module connect`](agentctl_module_connect.md) Connect an account, cluster or project to a module
+    - [`agentctl module connections`](agentctl_module_connections.md) List a module's connections; the default on this machine is marked
+    - [`agentctl module default`](agentctl_module_default.md) Show or set the connection used when nothing names another (this machine only)
+    - [`agentctl module disconnect`](agentctl_module_disconnect.md) Remove a connection (refused while a role uses it)
     - [`agentctl module info`](agentctl_module_info.md) Show a module's config keys and role spec keys
     - [`agentctl module list`](agentctl_module_list.md) List built-in and plugin modules
     - [`agentctl module trust`](agentctl_module_trust.md) Allow a plugin from the workspace modules/ folder to run on this machine

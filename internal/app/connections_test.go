@@ -28,6 +28,9 @@ func (connCloud) Info() module.Info {
 func (connCloud) ConnectionField() string { return "account" }
 func (connCloud) Connections(env *module.Env) ([]module.Connection, error) {
 	var out []module.Connection
+	if module.Bool(env.Config, "legacy") {
+		return []module.Connection{{Name: "default", Label: "default  default chain"}}, nil
+	}
 	for _, m := range module.Maps(env.Config, "accounts") {
 		out = append(out, module.Connection{Name: module.Str(m, "name"), Label: module.Str(m, "name") + "  " + module.Str(m, "id"), Detail: "profile " + module.Str(m, "profile")})
 	}
@@ -230,14 +233,90 @@ func TestPinOnCreate(t *testing.T) {
 	}
 }
 
-func TestSingleConnectionIsNotPinned(t *testing.T) {
+func TestSingleNamedConnectionIsPinnedLegacyIsNot(t *testing.T) {
 	a := connApp(t, "prod")
 	r, err := a.CreateRole("r1", "conncloud", "", map[string]any{"perms": []any{"read"}})
-	if err != nil || r.Spec["account"] != nil {
-		t.Fatalf("pinned the only connection: %+v %v", r, err)
+	if err != nil || module.Str(r.Spec, "account") != "prod" {
+		t.Fatalf("the only named connection was not pinned: %+v %v", r, err)
 	}
 	if got := a.Env("conncloud", nil).Connection; got != "prod" {
 		t.Fatalf("only connection not resolved: %q", got)
+	}
+	// the implicit legacy connection has no config entry and is never pinned
+	l := newApp(t)
+	t.Setenv("AGENTCTL_CONFIG_DIR", filepath.Join(t.TempDir(), "cfg"))
+	configureModule(t, l, "conncloud", map[string]any{"legacy": true})
+	r, err = l.CreateRole("r1", "conncloud", "", map[string]any{"perms": []any{"read"}})
+	if err != nil || r.Spec["account"] != nil {
+		t.Fatalf("pinned the implicit connection: %+v %v", r, err)
+	}
+	if got := l.Env("conncloud", nil).Connection; got != "default" {
+		t.Fatalf("legacy not resolved: %q", got)
+	}
+}
+
+// A role made before there were several connections names none. A teammate
+// adds a second account and sets their own default: the role must not be
+// granted there, whatever the default is.
+func TestUnpinnedRoleWithSeveralConnectionsNeverUsesTheDefault(t *testing.T) {
+	a := connApp(t, "prod", "dev")
+	if err := a.WS.Update(func(st *model.State) error {
+		st.Roles = append(st.Roles, &model.Role{ID: model.NewID("ro"), Name: "old", Module: "conncloud", Spec: map[string]any{"perms": []any{"read"}}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CreateAgent(CreateAgentOpts{Name: "bot", Runtime: model.Runtime{Type: "none"}}); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Dir(DefaultsPath())
+	for i, def := range []string{"prod", "dev"} { // two machines, two defaults
+		t.Setenv("AGENTCTL_CONFIG_DIR", filepath.Join(base, "machine", string(rune('a'+i))))
+		if err := a.SetDefaultConnection("conncloud", def); err != nil {
+			t.Fatal(err)
+		}
+		_, err := a.Bind("bot", "old", "")
+		if err == nil || !strings.Contains(err.Error(), "role old names no account") || !strings.Contains(err.Error(), "set account=") {
+			t.Fatalf("default %s: bind of an unpinned role: %v", def, err)
+		}
+		// the role's own env never carries the default
+		st, _ := a.Load()
+		r, _ := st.Role("old")
+		if got := a.roleEnv(r, st).Connection; got != "" {
+			t.Fatalf("default %s leaked into the role env: %q", def, got)
+		}
+		// operations without a role still use the default
+		if got := a.Env("conncloud", nil).Connection; got != def {
+			t.Fatalf("env %q want %q", got, def)
+		}
+	}
+	// a pinned role is bound in its own account on both machines
+	r, err := a.CreateRole("new", "conncloud", "", map[string]any{"account": "prod", "perms": []any{"read"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := a.Load()
+	if got := a.roleEnv(r, st).Connection; got != "prod" {
+		t.Fatalf("pinned role env %q", got)
+	}
+	if _, err := a.Bind("bot", "new", ""); err != nil {
+		t.Fatal(err)
+	}
+	// issuing for the agent: the unpinned role fails with the same error, the pinned one does not
+	if err := a.WS.Update(func(st *model.State) error {
+		ag, _ := st.Agent("bot")
+		old, _ := st.Role("old")
+		st.Bindings = append(st.Bindings, &model.Binding{ID: model.NewID("bd"), AgentID: ag.ID, RoleID: old.ID, State: map[string]string{}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, is, err := a.IssueCredentials("bot", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if is.Failed != 1 || !strings.Contains(strings.Join(is.Errors, "|"), "role old names no account") {
+		t.Fatalf("issue: failed %d errors %v", is.Failed, is.Errors)
 	}
 }
 

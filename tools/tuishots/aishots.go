@@ -25,17 +25,19 @@ func newDemoPlanner() *demoPlanner {
 }
 
 func (d *demoPlanner) Ask(context.Context, string) (*app.PlanTurn, error) {
-	return &app.PlanTurn{Message: "Got it: a new agent with AWS read access. I'll ask 3 things.", Question: &app.PlanQuestion{
-		ID: "aws.account", Module: "aws", Step: 1, Steps: 3, Prompt: "Which account?", Kind: "choice", AllowOther: true,
-		Options: []app.PlanOption{{Value: "prod", Label: "prod  111111111111", Hint: "configured"}, {Value: "dev", Label: "dev   222222222222", Hint: "configured"}, {Value: "sandbox", Label: "sandbox 4444…", Hint: "local profile"}},
-		Next:    []string{"read everything, or settings only?", "which agent (Claude Code, Codex…)?"}}}, nil
+	// prod is the default on this machine, so the account question is
+	// answered and skipped, and the AI says so
+	return &app.PlanTurn{Message: "Got it: a new agent with AWS read access.\nI'll use your default AWS account, prod (111111111111). Say \"use dev\" to pick another.", Question: &app.PlanQuestion{
+		ID: "aws.level", Module: "aws", Step: 1, Steps: 2, Prompt: "Read everything, or settings only?", Kind: "choice",
+		Options: []app.PlanOption{{Value: "all", Label: "Read everything", Hint: "ReadOnlyAccess"}, {Value: "view", Label: "Settings only", Hint: "ViewOnlyAccess"}},
+		Next:    []string{"which agent (Claude Code, Codex…)?"}}}, nil
 }
 
 func (d *demoPlanner) Answer(_ context.Context, id, v string) (*app.PlanTurn, error) {
 	d.step++
 	if d.step == 1 {
 		return &app.PlanTurn{Message: "No role in prod reads everything yet.", Question: &app.PlanQuestion{
-			ID: "aws.role", Module: "aws", Step: 2, Steps: 3, Prompt: "No matching role. Create one?", Kind: "choice",
+			ID: "aws.role", Module: "aws", Step: 2, Steps: 2, Prompt: "No matching role. Create one?", Kind: "choice",
 			Hint:    "I can create aws-read-all-prod with ReadOnlyAccess when you confirm on the review card.",
 			Options: []app.PlanOption{{Value: "create", Label: "Create aws-read-all-prod", Hint: "new", Warning: "ReadOnlyAccess can read S3 objects and DynamoDB items"}, {Value: "pick", Label: "Pick an existing role"}}}}, nil
 	}

@@ -18,7 +18,7 @@ func init() { module.Register(connFake{}) }
 
 func (connFake) Info() module.Info {
 	in := editFake{}.Info()
-	in.Name, in.Description = "zzconn", "module with connections"
+	in.Name, in.Description = "zzzconn", "module with connections"
 	in.Config = []module.Field{{Name: "region", Type: "string", Description: "region"}, {Name: "accounts", Type: "list", Description: "accounts"}}
 	in.RoleSpec = append(in.RoleSpec, module.Field{Name: "account", Type: "string"})
 	return in
@@ -67,7 +67,7 @@ func connSetup(t *testing.T) (*app.App, *Model) {
 	a := setup(t)
 	t.Setenv("AGENTCTL_CONFIG_DIR", t.TempDir())
 	if err := a.WS.UpdateConfig(func(c *workspace.Config) error {
-		c.Modules["zzconn"] = map[string]any{"region": "x", "accounts": []any{
+		c.Modules["zzzconn"] = map[string]any{"region": "x", "accounts": []any{
 			map[string]any{"name": "prod", "id": "111111111111", "profile": "p1"},
 			map[string]any{"name": "dev", "id": "222222222222", "profile": "p2"},
 		}}
@@ -75,7 +75,7 @@ func connSetup(t *testing.T) (*app.App, *Model) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetDefaultConnection("zzconn", "prod"); err != nil {
+	if err := a.SetDefaultConnection("zzzconn", "prod"); err != nil {
 		t.Fatal(err)
 	}
 	return a, start(t, a)
@@ -87,9 +87,11 @@ func TestModulesListShowsConnectionsAndDefault(t *testing.T) {
 	v := m.View()
 	wantIn(t, v, "Connections", "Default on this machine", "★ prod  111111111111", "no connections",
 		"Each module decides whether it has connections and how you add them.")
+	wantIn(t, strings.Join(strings.Fields(v), " "), "more have none.")
+	wantNotIn(t, v, "zzzconn has none", "zzzconn and", ", zzzconn")
 	for _, l := range strings.Split(v, "\n") {
-		if strings.Contains(l, "zzconn") && !strings.Contains(l, " 2 ") {
-			t.Fatalf("zzconn row lacks its count: %q", l)
+		if strings.Contains(l, "zzzconn") && !strings.Contains(l, " 2 ") {
+			t.Fatalf("zzzconn row lacks its count: %q", l)
 		}
 	}
 }
@@ -110,7 +112,7 @@ func cursorTo(t *testing.T, m *Model, name string) {
 func openConnPage(t *testing.T, m *Model) {
 	t.Helper()
 	press(t, m, "S", "enter")
-	cursorTo(t, m, "zzconn")
+	cursorTo(t, m, "zzzconn")
 	press(t, m, "enter")
 	if m.screen != scrSetModule {
 		t.Fatalf("screen %v", m.screen)
@@ -123,7 +125,7 @@ func TestModulePageListsConnectionsAndMakesDefault(t *testing.T) {
 	wantIn(t, m.View(), "Connections", "★ prod", "111111111111", "profile p1", "dev", "+ Connect an account…",
 		"default on this machine: prod", "used by the AI, the TUI and the CLI when a role names no account", "Settings", "region")
 	press(t, m, "down", "enter")
-	if d, _ := a.DefaultConnection("zzconn"); d != "dev" {
+	if d, _ := a.DefaultConnection("zzzconn"); d != "dev" {
 		t.Fatalf("default %q", d)
 	}
 	wantIn(t, m.View(), "default on this machine: dev")
@@ -165,7 +167,7 @@ func TestConnectFlowWithConsentAndNames(t *testing.T) {
 	if m.form != nil || m.screen != scrSetConnect {
 		t.Fatal("went on after a refusal")
 	}
-	if c, _ := a.Connections("zzconn"); len(c) != 2 {
+	if c, _ := a.Connections("zzzconn"); len(c) != 2 {
 		t.Fatalf("added without consent: %+v", c)
 	}
 	// agree: the names form opens with the suggestions
@@ -183,7 +185,7 @@ func TestConnectFlowWithConsentAndNames(t *testing.T) {
 	if m.screen != scrSetModule {
 		t.Fatalf("screen %v", m.screen)
 	}
-	c, _ := a.Connections("zzconn")
+	c, _ := a.Connections("zzzconn")
 	if len(c) != 4 {
 		t.Fatalf("connections %+v", c)
 	}
@@ -212,7 +214,7 @@ func TestConnectManualFormShowsTheModulesError(t *testing.T) {
 	if m.form == nil || !strings.Contains(m.form.err, "account mismatch") {
 		t.Fatalf("error not shown: %+v", m.form)
 	}
-	if c, _ := a.Connections("zzconn"); len(c) != 2 {
+	if c, _ := a.Connections("zzzconn"); len(c) != 2 {
 		t.Fatal("added after a failed check")
 	}
 }
@@ -232,7 +234,7 @@ func TestConnectNeedsATick(t *testing.T) {
 
 func TestDisconnectConfirmAndPinnedRefusal(t *testing.T) {
 	a, m := connSetup(t)
-	if _, err := a.CreateRole("pinned", "zzconn", "", map[string]any{"perms": []any{"read"}}); err != nil {
+	if _, err := a.CreateRole("pinned", "zzzconn", "", map[string]any{"perms": []any{"read"}}); err != nil {
 		t.Fatal(err)
 	}
 	openConnPage(t, m)
@@ -245,11 +247,11 @@ func TestDisconnectConfirmAndPinnedRefusal(t *testing.T) {
 		t.Fatalf("no confirmation: %+v", m.modal)
 	}
 	press(t, m, "c") // cancel
-	if c, _ := a.Connections("zzconn"); len(c) != 2 {
+	if c, _ := a.Connections("zzzconn"); len(c) != 2 {
 		t.Fatal("cancel disconnected")
 	}
 	press(t, m, "d", "d")
-	if c, _ := a.Connections("zzconn"); len(c) != 1 {
+	if c, _ := a.Connections("zzzconn"); len(c) != 1 {
 		t.Fatalf("not disconnected: %+v", c)
 	}
 	wantNotIn(t, m.View(), "222222222222")
@@ -257,9 +259,9 @@ func TestDisconnectConfirmAndPinnedRefusal(t *testing.T) {
 
 func TestAIPanelHeaderShowsDefaults(t *testing.T) {
 	a, m := connSetup(t)
-	wantIn(t, m.View(), "uses", "★ zzconn prod", "Settings › Modules to change")
+	wantIn(t, m.View(), "uses", "★ zzzconn prod", "Settings › Modules to change")
 	// no default: the line is gone
-	if err := a.ClearDefaultConnection("zzconn"); err != nil {
+	if err := a.ClearDefaultConnection("zzzconn"); err != nil {
 		t.Fatal(err)
 	}
 	m2 := start(t, a)

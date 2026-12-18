@@ -41,6 +41,10 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `keygen` | `internal/cli/misc.go` (keygenCmd) |
 | `launch` | `internal/cli/managed.go` (launchCmd) |
 | `module` | `internal/cli/misc.go` (moduleCmd) |
+| `module connect` | `internal/cli/connect.go` (connectionCmds) |
+| `module connections` | `internal/cli/connect.go` (connectionCmds) |
+| `module default` | `internal/cli/connect.go` (connectionCmds) |
+| `module disconnect` | `internal/cli/connect.go` (connectionCmds) |
 | `module info` | `internal/cli/misc.go` (moduleCmd) |
 | `module list` | `internal/cli/misc.go` (moduleCmd) |
 | `module trust` | `internal/cli/misc.go` (moduleCmd) |
@@ -432,6 +436,11 @@ Imports: `internal/model`
   - type `ConfigPatch` - ConfigPatch changes one list key of the module's config, modules.<name>.<Key> in agentctl.yaml.
   - type `Connector` - Connector is the optional interface of a module that has connections.
   - const `CapConnections` - CapConnections is the plugin capability for Connector: methods connections, discover, connect and d…
+- `connect_ext.go`
+  - func `AsConnector` - AsConnector returns m's Connector, or false.
+  - type `ConsentError` - ConsentError is returned by Connect when a candidate needs the user's consent to run a program or a…
+  - method `(*ConsentError).Error`
+  - func `ConsentIDs` - ConsentIDs returns the sorted ids of the candidates in step that need consent, for callers that mus…
 - `external.go`
   - const `ExternalPrefix` - ExternalPrefix is the executable name prefix for plugin modules.
   - const `ProtocolVersion` - ProtocolVersion is the plugin protocol version sent in every request.
@@ -615,6 +624,7 @@ Imports: `internal/model`
   - const `DefaultHeartbeatInterval` - DefaultHeartbeatInterval is used when clock_in.interval is not set.
   - type `Config` - Config is agentctl.yaml.
   - type `Workspace` - Workspace is a loaded workspace.
+  - method `(*Workspace).Warn` - Warn delivers msg to OnWarn, once per distinct message.
   - func `IdentityPath` - IdentityPath returns where this user's age identity lives.
   - var `ErrNoIdentity` - ErrNoIdentity is wrapped by LoadIdentity when this machine has no identity file.
   - func `LoadIdentity` - LoadIdentity reads the user's identity from AGENTCTL_IDENTITY or the identity file.
@@ -744,6 +754,23 @@ Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/m
   - method `(*App).ConfigSet` - ConfigSet sets one configuration key from text (what `agentctl config set` and the TUI settings for…
   - method `(*App).ConfigUnset` - ConfigUnset removes a module config key (`config unset`): modules.<module> or modules.<module>.<key…
   - func `SetPath` - SetPath sets a nested key in a config or role-spec map (dotted path as a slice).
+- `connections.go`
+  - const `ConnectTimeout` - ConnectTimeout bounds one Connect or re-check (a cloud call per pick).
+  - type `ConnectionInfo` - ConnectionInfo is one connection of a module, with the default marked.
+  - method `(*App).HasConnections` - HasConnections reports whether the module opts in to connections.
+  - method `(*App).ConnectionField` - ConnectionField is the role spec field that pins a connection ("" for a module without connections).
+  - method `(*App).Connections` - Connections lists the connections a module has in agentctl.yaml, with this machine's default marked.
+  - method `(*App).DefaultConnection` - DefaultConnection returns this machine's default connection of a module, or "" when none is set or…
+  - method `(*App).SetDefaultConnection` - SetDefaultConnection makes conn the default of the module on this machine.
+  - method `(*App).ClearDefaultConnection` - ClearDefaultConnection forgets this machine's default of the module.
+  - method `(*App).ResolveConnection` - ResolveConnection applies the resolution order: the explicit name (when given), this command's --co…
+  - method `(*App).ConnectStep` - ConnectStep returns the module's own connect screen.
+  - type `ConnectResult` - ConnectResult is what Connect added.
+  - method `(*App).Connect` - Connect connects the picked candidates (candidate id to connection name), or the manual entry when…
+  - method `(*App).CheckConnection` - CheckConnection re-runs the module's connect check for one existing connection without changing any…
+  - method `(*App).ApplyConnectionPatch` - ApplyConnectionPatch applies a module's ConfigPatch: it validates the added entries with the module…
+  - method `(*App).Disconnect` - Disconnect removes a connection.
+  - method `(*App).RolesPinning` - RolesPinning lists the roles of the module whose connection field names conn.
 - `control.go`
   - method `(*App).ControlSocket` - ControlSocket is where `agentctl serve` listens (per machine, not shared).
   - method `(*App).ControlTokens` - ControlTokens is the per-machine store of token hashes.
@@ -756,6 +783,8 @@ Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/m
   - method `(*App).RotateToken` - RotateToken issues a new control token to a running local agent.
   - method `(*App).RotateAgentToken` - RotateAgentToken rotates one agent's token by name and audits it.
   - method `(*App).CheckSilence` - CheckSilence logs agent.silent and agent.back for running agents that stopped or resumed clocking i…
+- `defaults.go`
+  - func `DefaultsPath` - DefaultsPath is where this machine's defaults are stored: $AGENTCTL_CONFIG_DIR/defaults.json, else…
 - `designer.go`
   - type `DesignRequest` - DesignRequest is what the user asked for.
   - func `DetectReadOnly` - DetectReadOnly guesses a read-only intent from the words of a request.
@@ -1000,6 +1029,12 @@ Imports: `internal/model`, `internal/module`
 - `catalog.go`
   - var `PolicyJSURL` - PolicyJSURL is AWS's policy generator data: every service and IAM action.
   - method `(*Module).Catalog`
+- `connect.go`
+  - method `(*Module).ConnectionField` - ConnectionField is the role spec field that pins an account.
+  - method `(*Module).Connections` - Connections lists modules.aws.accounts, or the one implicit account of a legacy config.
+  - method `(*Module).Discover` - Discover reads the shared AWS config files and lists the profiles that could be connected.
+  - method `(*Module).Connect` - Connect checks the picked profiles (or the manual entry) with STS and returns the entries to add.
+  - method `(*Module).Disconnect` - Disconnect removes an account from modules.aws.accounts.
 - `edit.go`
   - method `(*Module).AddPermissions` - AddPermissions appends actions and managed policy ARNs to the spec (module.PermissionEditor).
   - method `(*Module).RemovePermissions` - RemovePermissions drops actions and managed policy ARNs from the spec (module.PermissionEditor).
@@ -1164,6 +1199,9 @@ Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`
   - method `(*Model).PreviewAIResult` - PreviewAIResult finishes the running review card with res.
   - method `(*Model).PreviewAIOutput` - PreviewAIOutput shows an assistant step that ran and printed text, with the next step open for appr…
   - method `(*Model).PreviewAIView` - PreviewAIView opens the output view (the v key).
+  - method `(*Model).PreviewModules` - PreviewModules opens Settings › Modules with its rows loaded.
+  - method `(*Model).PreviewModulePage` - PreviewModulePage opens the page of a module with its connections loaded.
+  - method `(*Model).PreviewConnect` - PreviewConnect opens the connect screen of a module with its step loaded.
 - `registry.go`
   - type `OpenKey` - OpenKey opens a screen from another one with a key.
   - type `HelpRow` - HelpRow is one row of the `?` view: a key and what it does.
