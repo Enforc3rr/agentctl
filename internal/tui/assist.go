@@ -92,7 +92,7 @@ func (m *Model) assistOnRan(msg assistRanMsg) tea.Cmd {
 	m.aiLog("raw", res)
 	if o := strings.TrimSpace(msg.out); o != "" {
 		p := m.ai()
-		p.outTitle, p.outText = printable(msg.line), clean(o)
+		p.setOut(printable(msg.line), o)
 		m.aiLog("out", p.outText)
 	}
 	return m.assistAdvance()
@@ -105,7 +105,8 @@ func (m *Model) assistFinish(note string) tea.Cmd {
 		m.aiLog("note", note)
 	}
 	m.aiLog("note", fmt.Sprintf("Finished. %d/%d steps approved.", approved(p.dg), app.AssistMaxSteps))
-	p.dg, p.phase = nil, aiIdle
+	p.dg, p.phase, p.viewing = nil, aiIdle, false
+	p.setOut("", "")
 	return loadCmd(m.app)
 }
 

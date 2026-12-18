@@ -1,7 +1,7 @@
 # 0040: Resizable AI panel and folded command output
 
 - **PR:** #40 (branch `ai-resize`)
-- **Status:** in progress (built, awaiting review)
+- **Status:** merged (2026-12-18)
 - **Area:** `internal/tui` (aipanel.go, assist rendering), `docs/tui.md`
 
 ## Goal

@@ -115,18 +115,19 @@ func outText() string {
 	for i := 0; i < 11; i++ {
 		b = append(b, fmt.Sprintf("  key_%02d                string    a very long description that goes on and on and on for quite a while e.g. something-%d", i, i))
 	}
+	b = append(b, "  long "+strings.Repeat("0123456789", 30))
 	return strings.Join(b, "\n")
 }
 
 func TestAIFoldedOutputAndViewer(t *testing.T) {
 	m := aiSetupWith(t, planFP(), 160, 40)
 	p := m.ai()
-	p.outTitle, p.outText = "agentctl module info gcp", outText()
+	p.setOut("agentctl module info gcp", outText())
 	p.phase, p.dg = aiDelegate, &assistState{phase: apSteps, idx: 0, turn: &app.AssistTurn{Proposals: []app.AssistProposal{{Step: app.AssistStep{Argv: []string{"module", "info", "gcp"}}, Why: "check"}}}}
 	m.aiLog("out", p.outText)
 	press(t, m, "ctrl+left", "ctrl+left", "ctrl+left", "ctrl+left") // 30%: narrow
 	v := m.View()
-	wantIn(t, v, "key_00", "…", "+4 lines · v view all")
+	wantIn(t, v, "key_00", "…", "+5 lines · v view all")
 	if strings.Contains(v, "key_08") {
 		t.Fatal("more than 8 lines shown")
 	}
@@ -160,7 +161,7 @@ func TestAIFoldedOutputAndViewer(t *testing.T) {
 func TestAITypingNeverFiresV(t *testing.T) {
 	m := aiSetupWith(t, planFP(), 160, 40)
 	p := m.ai()
-	p.outTitle, p.outText = "x", "a\nb"
+	p.setOut("x", "a\nb")
 	typeText(t, m, "view")
 	if p.viewing || p.in.Value() != "view" {
 		t.Fatalf("viewing %v value %q", p.viewing, p.in.Value())
@@ -170,4 +171,108 @@ func TestAITypingNeverFiresV(t *testing.T) {
 		t.Fatal("letters leaked")
 	}
 	var _ tea.Msg
+}
+
+// viewerModel opens the output view at the given width.
+func viewerModel(t *testing.T, w int) *Model {
+	t.Helper()
+	m := aiSetupWith(t, planFP(), w, 40)
+	p := m.ai()
+	p.setOut("agentctl module info gcp", outText())
+	p.phase, p.dg = aiDelegate, &assistState{phase: apSteps, idx: 0, turn: &app.AssistTurn{Proposals: []app.AssistProposal{{Step: app.AssistStep{Argv: []string{"module", "info", "gcp"}}, Why: "check"}}}}
+	press(t, m, "v")
+	if !p.viewing {
+		t.Fatal("viewer did not open")
+	}
+	return m
+}
+
+func TestAIViewerIgnoresResizeKeys(t *testing.T) {
+	m := viewerModel(t, 160)
+	p := m.ai()
+	press(t, m, "ctrl+right", "ctrl+left", "ctrl+left", "ctrl+o")
+	if m.aiPct() != 50 || p.full || !p.viewing {
+		t.Fatalf("pct %d full %v viewing %v", m.aiPct(), p.full, p.viewing)
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("AGENTCTL_CACHE_DIR"), "tui.json")); err == nil {
+		t.Fatal("tui.json written behind the viewer")
+	}
+}
+
+func TestAIViewerSidewaysClamp(t *testing.T) {
+	m := viewerModel(t, 160)
+	p := m.ai()
+	for i := 0; i < 60; i++ {
+		press(t, m, "right")
+	}
+	want := p.outWidth - (160 - 2*gutter)
+	if p.vx != want {
+		t.Fatalf("vx %d, want %d", p.vx, want)
+	}
+	if !strings.Contains(m.View(), "6789") {
+		t.Fatal("the end of the longest line is not visible")
+	}
+	press(t, m, "left")
+	if p.vx != want-8 {
+		t.Fatalf("vx after left %d", p.vx)
+	}
+}
+
+func TestAIFooters(t *testing.T) {
+	m := aiSetupWith(t, planFP(), 160, 40)
+	if f := m.aiFooter(); !strings.Contains(f, "full width") {
+		t.Fatalf("split footer %q", f)
+	}
+	press(t, m, "ctrl+o")
+	f := m.aiFooter()
+	if !strings.Contains(f, "back to split") || strings.Contains(f, "full width") {
+		t.Fatalf("full footer %q", f)
+	}
+	press(t, m, "ctrl+o")
+	p := m.ai()
+	p.phase, p.dg = aiDelegate, &assistState{phase: apSteps, idx: 0, turn: &app.AssistTurn{Proposals: []app.AssistProposal{{Why: "x"}}}}
+	if strings.Contains(m.aiFooter(), "view output") {
+		t.Fatal("v hint without output")
+	}
+	p.setOut("x", "a\nb")
+	if !strings.Contains(m.aiFooter(), "view output") {
+		t.Fatal("v hint missing with output")
+	}
+}
+
+func TestAIViewerSurvivesShrink(t *testing.T) {
+	m := viewerModel(t, 160)
+	m.Update(tea.WindowSizeMsg{Width: 90, Height: 40})
+	wantIn(t, m.View(), "Output of")
+	press(t, m, "ctrl+o", "ctrl+right")
+	if !m.ai().viewing {
+		t.Fatal("viewer closed by size keys")
+	}
+	press(t, m, "esc")
+	if m.ai().viewing {
+		t.Fatal("esc did not close the viewer")
+	}
+	if strings.Contains(m.View(), "Output of") {
+		t.Fatal("viewer still drawn")
+	}
+}
+
+func TestSaveAIPanelPctOnlyOnChange(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AGENTCTL_CACHE_DIR", dir)
+	app.SaveAIPanelPct(60)
+	f := filepath.Join(dir, "tui.json")
+	st1, err := os.Stat(f)
+	if err != nil || st1.Mode().Perm() != 0o600 && os.PathSeparator == '/' {
+		t.Fatalf("%v %v", st1, err)
+	}
+	os.Chtimes(f, st1.ModTime().Add(-3600e9), st1.ModTime().Add(-3600e9))
+	old, _ := os.Stat(f)
+	app.SaveAIPanelPct(60)
+	if now, _ := os.Stat(f); !now.ModTime().Equal(old.ModTime()) {
+		t.Fatal("rewrote an unchanged value")
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "*.tmp")); len(m) != 0 {
+		t.Fatalf("temp files left: %v", m)
+	}
 }

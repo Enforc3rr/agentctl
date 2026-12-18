@@ -202,7 +202,7 @@ func (m *Model) agentsView() (string, string) {
 	if lay.mode == aiOff {
 		return m.agentsList()
 	}
-	if p := m.ai(); p.viewing && p.focused {
+	if m.aiViewing() {
 		var out []string
 		for _, l := range m.aiViewLines(m.width-2*gutter, m.bodyTotal()-2) {
 			out = append(out, bleed+strings.Repeat(" ", gutter)+l)

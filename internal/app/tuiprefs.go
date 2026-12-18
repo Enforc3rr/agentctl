@@ -2,8 +2,10 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Per-machine TUI preferences live in the user cache folder (never in
@@ -38,14 +40,51 @@ func AIPanelPct() int {
 	return t.AIPanelPct
 }
 
-// SaveAIPanelPct remembers the AI panel width; errors are ignored.
+// SaveAIPanelPct remembers the AI panel width. It writes only when the value
+// changes, through a temp file and a rename. Errors never reach the user:
+// they go to tui.log in the same folder.
 func SaveAIPanelPct(pct int) {
 	p := tuiPrefsPath()
-	if p == "" {
+	if p == "" || AIPanelPct() == pct {
 		return
 	}
-	b, _ := json.Marshal(tuiPrefs{AIPanelPct: pct})
-	if os.MkdirAll(filepath.Dir(p), 0o700) == nil {
-		_ = os.WriteFile(p, b, 0o600)
+	if err := writeTUIPrefs(p, pct); err != nil {
+		logTUI(filepath.Dir(p), "save tui.json: "+err.Error())
 	}
+}
+
+func writeTUIPrefs(p string, pct int) error {
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	b, _ := json.Marshal(tuiPrefs{AIPanelPct: pct})
+	f, err := os.CreateTemp(dir, "tui-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(name, 0o600)
+	}
+	if err == nil {
+		err = os.Rename(name, p)
+	}
+	if err != nil {
+		os.Remove(name)
+	}
+	return err
+}
+
+func logTUI(dir, msg string) {
+	f, err := os.OpenFile(filepath.Join(dir, "tui.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s %s\n", time.Now().Format(time.RFC3339), msg)
 }

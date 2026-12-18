@@ -936,7 +936,7 @@ Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/m
   - method `(*App).PluginInfos` - PluginInfos lists discovered plugins with the hash that trusting would pin.
 - `tuiprefs.go`
   - func `AIPanelPct` - AIPanelPct returns the saved AI panel width in percent, or 0 when there is none or it is not a vali…
-  - func `SaveAIPanelPct` - SaveAIPanelPct remembers the AI panel width; errors are ignored.
+  - func `SaveAIPanelPct` - SaveAIPanelPct remembers the AI panel width.
 - `unused.go`
   - type `UsageRow` - UsageRow is one permission in an unused-permissions report.
   - type `UsageReport` - UsageReport is the usage of one binding.

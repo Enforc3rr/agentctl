@@ -276,7 +276,7 @@ func (m *Model) PreviewAIResult(res *app.PlanResult) {
 // the next step open for approval.
 func (m *Model) PreviewAIOutput(line, text string) {
 	p := m.ai()
-	p.outTitle, p.outText = line, clean(text)
+	p.setOut(line, text)
 	m.aiLog("you", "Give an agent read-only access to my GCP project")
 	m.aiLog("raw", okStyle.Render("ran ")+line)
 	m.aiLog("out", p.outText)

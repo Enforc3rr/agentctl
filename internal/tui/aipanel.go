@@ -109,6 +109,8 @@ type aiPanel struct {
 	full     bool // ctrl+o: the panel takes the whole body
 	outTitle string
 	outText  string // the newest command output, for the viewer
+	outLines []string
+	outWidth int // widest line of outText
 	outCount int
 	viewing  bool
 	vy, vx   int
@@ -286,6 +288,9 @@ func (m *Model) aiResizeKey(ks string) bool {
 		return false
 	}
 	p := m.ai()
+	if p.viewing { // the keys do nothing behind the output view
+		return true
+	}
 	pct := m.aiPct()
 	switch ks {
 	case "ctrl+o":
@@ -299,6 +304,9 @@ func (m *Model) aiResizeKey(ks string) bool {
 		pct -= 10
 	default:
 		pct += 10
+	}
+	if p.full { // no visible effect in full width
+		return true
 	}
 	p.pct = max(30, min(80, pct))
 	app.SaveAIPanelPct(p.pct)
@@ -919,7 +927,7 @@ func (m *Model) aiKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.aiResizeKey(ks) {
 		return m, nil
 	}
-	if ks == "v" && p.outText != "" && p.phase == aiDelegate && p.dg != nil && !p.dg.editing {
+	if ks == "v" && len(p.outLines) > 0 && p.phase == aiDelegate && p.dg != nil && !p.dg.editing {
 		p.viewing, p.vy, p.vx = true, 0, 0
 		return m, nil
 	}
@@ -1212,7 +1220,11 @@ func (m *Model) aiFooter() string {
 		if p.dg != nil && p.dg.editing {
 			return hints("enter", "check and use", "esc", "cancel edit")
 		}
-		return hints("y", "approve (only y)", "n", "skip", "e", "edit", "s", "stop", "v", "view output", "ctrl+←/→", "resize", "ctrl+o", "full width")
+		f := []string{"y", "approve (only y)", "n", "skip", "e", "edit", "s", "stop"}
+		if len(p.outLines) > 0 {
+			f = append(f, "v", "view output")
+		}
+		return hints(append(f, m.aiSizeHints()...)...)
 	}
 	switch {
 	case p.setup != nil && len(p.lines) == 0:
@@ -1224,10 +1236,42 @@ func (m *Model) aiFooter() string {
 	case p.q != nil:
 		return hints("↑/↓", "choose", "enter", "answer", "1-9", "pick", "esc", "list", "tab", "AI ↔ list")
 	}
-	return hints("enter", "send", "pgup", "older", "esc", "list", "tab", "AI ↔ list", "ctrl+←/→", "resize", "ctrl+o", "full width")
+	return hints(append([]string{"enter", "send", "pgup", "older", "esc", "list", "tab", "AI ↔ list"}, m.aiSizeHints()...)...)
+}
+
+// aiSizeHints are the footer hints for the size keys (none in the stacked layout).
+func (m *Model) aiSizeHints() []string {
+	switch m.aiLayout().mode {
+	case aiFull:
+		if m.width >= aiWideMin {
+			return []string{"ctrl+o", "back to split"}
+		}
+	case aiSide:
+		return []string{"ctrl+←/→", "resize", "ctrl+o", "full width"}
+	}
+	return nil
 }
 
 func errCancelled(err error) bool { return errors.Is(err, context.Canceled) }
+
+// setOut keeps the newest command output for the viewer.
+func (p *aiPanel) setOut(title, text string) {
+	p.outTitle, p.outText = title, clean(text)
+	p.outLines, p.outWidth = nil, 0
+	if p.outText == "" {
+		return
+	}
+	p.outLines = strings.Split(strings.TrimRight(p.outText, "\n"), "\n")
+	for _, l := range p.outLines {
+		p.outWidth = max(p.outWidth, ansi.StringWidth(l))
+	}
+}
+
+// aiViewing is true while the output view is on screen.
+func (m *Model) aiViewing() bool {
+	p, ok := m.screenState[scrAIPanel].(*aiPanel)
+	return ok && m.screen == scrAgents && p.viewing && p.focused && m.aiLayout().mode != aiOff
+}
 
 // aiMaxOut is how many lines of a command's output the panel shows.
 const aiMaxOut = 8
@@ -1253,7 +1297,8 @@ func aiFoldOutput(text string, cw int) []string {
 func (m *Model) aiViewKey(ks string) tea.Cmd {
 	p := m.ai()
 	page := max(1, m.bodyTotal()-4)
-	n := len(strings.Split(strings.TrimRight(clean(p.outText), "\n"), "\n"))
+	n := len(p.outLines)
+	maxX := max(0, p.outWidth-(m.width-2*gutter))
 	last := max(0, n-1)
 	switch ks {
 	case "esc", "q", "v":
@@ -1273,7 +1318,7 @@ func (m *Model) aiViewKey(ks string) tea.Cmd {
 	case "left", "h":
 		p.vx = max(0, p.vx-8)
 	case "right", "l":
-		p.vx += 8
+		p.vx = min(maxX, p.vx+8)
 	}
 	return nil
 }
@@ -1281,7 +1326,8 @@ func (m *Model) aiViewKey(ks string) tea.Cmd {
 // aiViewLines draws the output view in exactly h lines of at most w cells.
 func (m *Model) aiViewLines(w, h int) []string {
 	p := m.ai()
-	lines := strings.Split(strings.TrimRight(clean(p.outText), "\n"), "\n")
+	lines := p.outLines
+	p.vx = min(p.vx, max(0, p.outWidth-w))
 	head := "Output of " + keyStyle.Render(p.outTitle) + "  " + faintStyle.Render(fmt.Sprintf("%d lines", len(lines)))
 	out := []string{trunc(head, w), lipgloss.NewStyle().Foreground(lineCol).Render(strings.Repeat("─", max(0, w)))}
 	for i := p.vy; i < len(lines) && len(out) < h; i++ {
