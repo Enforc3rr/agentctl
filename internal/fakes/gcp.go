@@ -33,6 +33,10 @@ type GCP struct {
 	// account answer "does not exist", like GCP right after creating one.
 	SetLag   int
 	tokenSeq int
+	// DeniedPerms are permissions testIamPermissions leaves out of its answer.
+	DeniedPerms map[string]bool
+	// Tested records "project:permission,..." per testIamPermissions call.
+	Tested []string
 }
 
 // GCPRole is a predefined role in the fake catalogue.
@@ -184,6 +188,41 @@ func (g *GCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, map[string]any{"email": seg[4], "projectId": seg[2], "description": g.Descs[seg[4]]})
+	// POST /v1/projects/P:testIamPermissions
+	case r.Method == "POST" && len(seg) == 3 && seg[0] == "v1" && seg[1] == "projects" && strings.HasSuffix(seg[2], ":testIamPermissions"):
+		var req struct {
+			Permissions []string `json:"permissions"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			gerr(w, 400, err.Error())
+			return
+		}
+		if len(req.Permissions) == 0 {
+			gerr(w, 400, "Invalid JSON payload received. permissions: at least one permission is required.")
+			return
+		}
+		if len(req.Permissions) > 100 {
+			gerr(w, 400, "Too many permissions: at most 100 per request.")
+			return
+		}
+		granted := []string{}
+		for _, p := range req.Permissions {
+			if strings.Count(p, ".") < 2 || strings.ContainsAny(p, " /") {
+				gerr(w, 400, "Invalid permission name: "+p)
+				return
+			}
+			if !g.DeniedPerms[p] {
+				granted = append(granted, p)
+			}
+		}
+		project := strings.TrimSuffix(seg[2], ":testIamPermissions")
+		g.Tested = append(g.Tested, project+":"+strings.Join(req.Permissions, ","))
+		// Like the real API, an empty result is simply absent from the JSON.
+		if len(granted) == 0 {
+			writeJSON(w, map[string]any{})
+			return
+		}
+		writeJSON(w, map[string]any{"permissions": granted})
 	// POST /v1/projects/P:getIamPolicy | :setIamPolicy
 	case r.Method == "POST" && len(seg) == 3 && seg[1] == "projects" && strings.HasSuffix(seg[2], ":getIamPolicy"):
 		writeJSON(w, g.policy(strings.TrimSuffix(seg[2], ":getIamPolicy")))

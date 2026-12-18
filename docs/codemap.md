@@ -425,6 +425,13 @@ Imports: `internal/model`
   - func `AsPermissionEditor` - AsPermissionEditor returns m's PermissionEditor, or false.
   - func `AsUsageReporter` - AsUsageReporter returns m's UsageReporter, or false.
   - func `Capabilities` - Capabilities lists the optional features m supports, built-in or plugin, in Cap* order.
+- `connect.go`
+  - type `Connection` - Connection is one connection a module has in its config.
+  - type `ConnectCandidate` - ConnectCandidate is one thing a module found that could be connected, such as a profile in ~/.aws/c…
+  - type `ConnectStep` - ConnectStep is the module's own connect screen, described as data: what it found on this machine, p…
+  - type `ConfigPatch` - ConfigPatch changes one list key of the module's config, modules.<name>.<Key> in agentctl.yaml.
+  - type `Connector` - Connector is the optional interface of a module that has connections.
+  - const `CapConnections` - CapConnections is the plugin capability for Connector: methods connections, discover, connect and d…
 - `external.go`
   - const `ExternalPrefix` - ExternalPrefix is the executable name prefix for plugin modules.
   - const `ProtocolVersion` - ProtocolVersion is the plugin protocol version sent in every request.
@@ -1010,6 +1017,12 @@ Package gcp gives each agent its own GCP service account and grants it project I
 
 Imports: `internal/model`, `internal/module`
 
+- `connect.go`
+  - method `(*GCP).ConnectionField`
+  - method `(*GCP).Connections`
+  - method `(*GCP).Disconnect`
+  - method `(*GCP).Discover`
+  - method `(*GCP).Connect`
 - `edit.go`
   - method `(*GCP).AddPermissions` - AddPermissions appends roles to the spec (module.PermissionEditor).
   - method `(*GCP).RemovePermissions` - RemovePermissions drops roles from the spec (module.PermissionEditor).
@@ -1038,6 +1051,12 @@ Package github gives agents GitHub access, either as short-lived GitHub App inst
 
 Imports: `internal/model`, `internal/module`
 
+- `connect.go`
+  - method `(*GitHub).ConnectionField`
+  - method `(*GitHub).Connections`
+  - method `(*GitHub).Disconnect`
+  - method `(*GitHub).Discover`
+  - method `(*GitHub).Connect`
 - `edit.go`
   - method `(*GitHub).AddPermissions` - AddPermissions sets App permissions from name:level ids.
   - method `(*GitHub).RemovePermissions` - RemovePermissions drops App permissions by name, or by name:level when the level must match (module…
@@ -1065,6 +1084,12 @@ Package kubernetes gives each agent a ServiceAccount with a namespaced Role or C
 
 Imports: `internal/model`, `internal/module`
 
+- `connect.go`
+  - method `(*Kube).ConnectionField`
+  - method `(*Kube).Connections`
+  - method `(*Kube).Disconnect`
+  - method `(*Kube).Discover`
+  - method `(*Kube).Connect`
 - `edit.go`
   - method `(*Kube).AddPermissions` - AddPermissions sets the spec's cluster_role (module.PermissionEditor).
   - method `(*Kube).RemovePermissions` - RemovePermissions clears the spec's cluster_role (module.PermissionEditor).

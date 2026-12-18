@@ -53,12 +53,14 @@ func (k *Kube) Info() module.Info {
 			{Name: "token", Type: "string", Description: "admin bearer token in plain agentctl.yaml, which is committed: use token_secret or token_env instead"},
 			{Name: "ca_file", Type: "string", Description: "CA bundle for server"},
 			{Name: "insecure", Type: "bool", Description: "skip TLS verification (testing only)"},
+			{Name: "clusters", Type: "[]map", Description: "named connections: {name, context, kubeconfig?} or {name, server, token_secret|token_env, ca_file?}; without it the settings above are one connection named default", Example: "[{name: staging, context: gke_proj_eu_staging}]"},
 		},
 		RoleSpec: []module.Field{
 			{Name: "namespace", Type: "string", Required: true, Description: "namespace the agent gets access in", Example: "default"},
 			{Name: "cluster_role", Type: "string", Description: "existing ClusterRole to bind in the namespace (or use rules)", Example: "view"},
 			{Name: "rules", Type: "[]map", Description: "RBAC rules for a dedicated Role", Example: "[{apiGroups: [\"\"], resources: [pods], verbs: [get, list]}]"},
 			{Name: "token_seconds", Type: "int", Description: "token lifetime (default 3600, min 600)", Example: "3600"},
+			{Name: "cluster", Type: "string", Description: "name of the connection (modules.kubernetes.clusters) to bind in; default: this machine's default, else the only one", Example: "staging"},
 		},
 	}
 }
@@ -72,6 +74,24 @@ type conn struct {
 	insec  bool
 	http   *http.Client
 	ctx    context.Context
+}
+
+// execSpec is a kubeconfig user's exec credential plugin.
+type execSpec struct {
+	Command string   `yaml:"command"`
+	Args    []string `yaml:"args"`
+	Env     []struct {
+		Name  string `yaml:"name"`
+		Value string `yaml:"value"`
+	} `yaml:"env"`
+}
+
+func (e *execSpec) envList() []string {
+	var out []string
+	for _, x := range e.Env {
+		out = append(out, x.Name+"="+x.Value)
+	}
+	return out
 }
 
 type kubeconfig struct {
@@ -96,14 +116,14 @@ type kubeconfig struct {
 	Users []struct {
 		Name string `yaml:"name"`
 		User struct {
-			Token      string `yaml:"token"`
-			TokenFile  string `yaml:"tokenFile"`
-			Cert       string `yaml:"client-certificate"`
-			CertData   string `yaml:"client-certificate-data"`
-			Key        string `yaml:"client-key"`
-			KeyData    string `yaml:"client-key-data"`
-			Exec       any    `yaml:"exec"`
-			AuthPlugin any    `yaml:"auth-provider"`
+			Token      string    `yaml:"token"`
+			TokenFile  string    `yaml:"tokenFile"`
+			Cert       string    `yaml:"client-certificate"`
+			CertData   string    `yaml:"client-certificate-data"`
+			Key        string    `yaml:"client-key"`
+			KeyData    string    `yaml:"client-key-data"`
+			Exec       *execSpec `yaml:"exec"`
+			AuthPlugin any       `yaml:"auth-provider"`
 		} `yaml:"user"`
 	} `yaml:"users"`
 }
@@ -131,8 +151,20 @@ func readFileOrData(file, data, base string) ([]byte, error) {
 	return os.ReadFile(file)
 }
 
-func connect(env *module.Env) (*conn, error) {
-	cfg := env.Config
+// connect opens the connection for a role: cluster is the role spec's cluster
+// field, else env.Connection, else the legacy single config.
+func connect(env *module.Env, cluster string) (*conn, error) {
+	cfg, allowExec, err := clusterConfig(env, cluster)
+	if err != nil {
+		return nil, err
+	}
+	return buildConn(env, cfg, allowExec)
+}
+
+// buildConn turns one connection's settings (the legacy top-level keys, or a
+// clusters entry in the same shape) into a client. allowExec lets it run the
+// exec credential plugin of a kubeconfig user.
+func buildConn(env *module.Env, cfg map[string]any, allowExec bool) (*conn, error) {
 	ctx := env.Ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -170,14 +202,7 @@ func connect(env *module.Env) (*conn, error) {
 			c.caData = b
 		}
 	} else {
-		path := module.Str(cfg, "kubeconfig")
-		if path == "" {
-			path = strings.Split(os.Getenv("KUBECONFIG"), string(os.PathListSeparator))[0]
-		}
-		if path == "" {
-			path = "~/.kube/config"
-		}
-		path = expandHome(path)
+		path := kubeconfigPath(cfg)
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("kubernetes: read kubeconfig: %w (set modules.kubernetes.kubeconfig or server)", err)
@@ -227,8 +252,13 @@ func connect(env *module.Env) (*conn, error) {
 			if keyPEM, err = readFileOrData(u.User.Key, u.User.KeyData, base); err != nil {
 				return nil, err
 			}
+			if c.token == "" && certPEM == nil && u.User.Exec != nil && allowExec {
+				if c.token, err = runExec(ctx, u.User.Exec.Command, u.User.Exec.Args, u.User.Exec.envList(), base); err != nil {
+					return nil, fmt.Errorf("kubernetes: user %q exec plugin: %w", userName, err)
+				}
+			}
 			if c.token == "" && certPEM == nil && (u.User.Exec != nil || u.User.AuthPlugin != nil) {
-				return nil, fmt.Errorf("kubernetes: user %q uses an exec/auth-provider plugin, which agentctl does not run; set modules.kubernetes.server and token_env instead", userName)
+				return nil, fmt.Errorf("kubernetes: user %q uses an exec/auth-provider plugin, which agentctl runs only for a connection made with consent (exec: true in modules.kubernetes.clusters); otherwise set modules.kubernetes.server and token_env instead", userName)
 			}
 		}
 		if c.server == "" {
@@ -503,7 +533,7 @@ func (k *Kube) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Cha
 	if ns := t.State["namespace"]; ns != "" && ns != sp.namespace {
 		return nil, nil, fmt.Errorf("role namespace changed from %s to %s: unbind and bind again", ns, sp.namespace)
 	}
-	c, err := connect(env)
+	c, err := connect(env, module.Str(t.Role.Spec, "cluster"))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -671,7 +701,7 @@ func (k *Kube) Unbind(env *module.Env, t module.Target, dryRun bool) ([]module.C
 		}
 		n = resolve(t, sp)
 	}
-	c, err := connect(env)
+	c, err := connect(env, module.Str(t.Role.Spec, "cluster"))
 	if err != nil {
 		return nil, err
 	}
@@ -760,7 +790,7 @@ func (k *Kube) Credentials(env *module.Env, t module.Target) (*module.Credential
 		return nil, err
 	}
 	n := resolve(t, sp)
-	c, err := connect(env)
+	c, err := connect(env, module.Str(t.Role.Spec, "cluster"))
 	if err != nil {
 		return nil, err
 	}
@@ -813,7 +843,7 @@ func (k *Kube) Effective(env *module.Env, t module.Target) ([]string, error) {
 		return nil, err
 	}
 	n := resolve(t, sp)
-	c, err := connect(env)
+	c, err := connect(env, module.Str(t.Role.Spec, "cluster"))
 	if err != nil {
 		return nil, err
 	}
@@ -859,7 +889,7 @@ type resourceList struct {
 }
 
 func (k *Kube) Catalog(env *module.Env, query string) ([]module.Permission, error) {
-	c, err := connect(env)
+	c, err := connect(env, "")
 	if err != nil {
 		return nil, err
 	}
@@ -939,7 +969,7 @@ func (k *Kube) RolePermissions(spec map[string]any) []string {
 
 // Check reads /version with the configured credentials (module.Checker).
 func (k *Kube) Check(env *module.Env) (string, error) {
-	c, err := connect(env)
+	c, err := connect(env, "")
 	if err != nil {
 		return "", err
 	}

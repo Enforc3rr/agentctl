@@ -46,12 +46,14 @@ func (g *GCP) Info() module.Info {
 		Config: []module.Field{
 			{Name: "project", Type: "string", Description: "default project id for roles that don't set one", Example: "my-project"},
 			{Name: "access_token_env", Type: "string", Description: "env var holding an access token to use instead of Application Default Credentials", Example: "AGENTCTL_GCP_ACCESS_TOKEN"},
+			{Name: "projects", Type: "[]map", Description: "named connections: {name, project, configuration?} (a gcloud configuration, whose token comes from `gcloud auth print-access-token`) or {name, project, access_token_env}; without it project and access_token_env are one connection named default", Example: "[{name: prod, project: acme-prod, configuration: prod}]"},
 			{Name: "iam_endpoint", Type: "string", Description: "IAM API base URL", Example: "https://iam.googleapis.com"},
 			{Name: "crm_endpoint", Type: "string", Description: "Cloud Resource Manager API base URL", Example: "https://cloudresourcemanager.googleapis.com"},
 			{Name: "iamcredentials_endpoint", Type: "string", Description: "IAM Credentials API base URL", Example: "https://iamcredentials.googleapis.com"},
 		},
 		RoleSpec: []module.Field{
-			{Name: "project", Type: "string", Description: "project to grant roles in (default: config project)", Example: "my-project"},
+			{Name: "connection", Type: "string", Description: "name of the connection (modules.gcp.projects) to use; default: this machine's default, else the only one", Example: "prod"},
+			{Name: "project", Type: "string", Description: "project to grant roles in (default: the connection's project, else config project)", Example: "my-project"},
 			{Name: "roles", Type: "[]string", Required: true, Description: "IAM roles to grant", Example: "[roles/storage.objectViewer, roles/bigquery.dataEditor]"},
 			{Name: "token_lifetime_seconds", Type: "int", Description: "access token lifetime, max 3600 (default 3600)", Example: "1800"},
 		},
@@ -99,7 +101,13 @@ func (g *GCP) client(env *module.Env) (*client, error) {
 		base = &http.Client{Timeout: 60 * time.Second}
 	}
 	var ts oauth2.TokenSource
-	if name := module.Str(env.Config, "access_token_env"); name != "" {
+	if conf := module.Str(env.Config, configurationKey); conf != "" {
+		tok, err := gcloudToken(ctx, conf)
+		if err != nil {
+			return nil, err
+		}
+		ts = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: tok, TokenType: "Bearer"})
+	} else if name := module.Str(env.Config, "access_token_env"); name != "" {
 		tok := strings.TrimSpace(os.Getenv(name))
 		if tok == "" {
 			return nil, fmt.Errorf("gcp: env var %s (access_token_env) is empty", name)
@@ -458,6 +466,11 @@ func parseSpec(cfg, s map[string]any) (*spec, error) {
 }
 
 func (g *GCP) ValidateRole(env *module.Env, s map[string]any) error {
+	// A connection that can't be resolved yet (several, no default) is not
+	// an error here: the spec may name its own project.
+	if e2, err := scoped(env, s); err == nil {
+		env = e2
+	}
 	_, err := parseSpec(env.Config, s)
 	return err
 }
@@ -482,6 +495,10 @@ func target(env *module.Env, t module.Target) (*spec, string, string, error) {
 // ---------- Module ----------
 
 func (g *GCP) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Change, map[string]string, error) {
+	env, err := scoped(env, t.Role.Spec)
+	if err != nil {
+		return nil, nil, err
+	}
 	sp, project, email, err := target(env, t)
 	if err != nil {
 		return nil, nil, err
@@ -552,6 +569,10 @@ func (g *GCP) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Chan
 }
 
 func (g *GCP) Unbind(env *module.Env, t module.Target, dryRun bool) ([]module.Change, error) {
+	env, err := scoped(env, t.Role.Spec)
+	if err != nil {
+		return nil, err
+	}
 	project, email := t.State["project"], t.State["sa_email"]
 	if project == "" || email == "" {
 		_, p, e, err := target(env, t)
@@ -602,6 +623,10 @@ func (g *GCP) Unbind(env *module.Env, t module.Target, dryRun bool) ([]module.Ch
 }
 
 func (g *GCP) Credentials(env *module.Env, t module.Target) (*module.Credentials, error) {
+	env, err := scoped(env, t.Role.Spec)
+	if err != nil {
+		return nil, err
+	}
 	sp, project, email, err := target(env, t)
 	if err != nil {
 		return nil, err
@@ -641,6 +666,10 @@ func (g *GCP) Credentials(env *module.Env, t module.Target) (*module.Credentials
 }
 
 func (g *GCP) Effective(env *module.Env, t module.Target) ([]string, error) {
+	env, err := scoped(env, t.Role.Spec)
+	if err != nil {
+		return nil, err
+	}
 	_, project, email, err := target(env, t)
 	if err != nil {
 		return nil, err
@@ -731,6 +760,10 @@ func cached(env *module.Env, key string, ttl time.Duration, fetch func() ([]role
 }
 
 func (g *GCP) Catalog(env *module.Env, query string) ([]module.Permission, error) {
+	env, err := scoped(env, nil)
+	if err != nil {
+		return nil, err
+	}
 	c, err := g.client(env)
 	if err != nil {
 		return nil, err
@@ -783,6 +816,10 @@ func (g *GCP) RolePermissions(spec map[string]any) []string {
 
 // Check reads the configured project's IAM policy (module.Checker).
 func (g *GCP) Check(env *module.Env) (string, error) {
+	env, err := scoped(env, nil)
+	if err != nil {
+		return "", err
+	}
 	c, err := g.client(env)
 	if err != nil {
 		return "", err

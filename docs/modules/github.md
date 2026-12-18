@@ -31,6 +31,25 @@ Then delete the downloaded `.pem`, since the key now lives in the encrypted stat
 | `api_url` | API base URL; must be https unless the host is loopback |
 | `app_key_secret` | name of the agentctl secret holding the App's PEM private key |
 
+## Connections
+
+List the organisations or users you manage in `modules.github.orgs`:
+
+```yaml
+modules:
+  github:
+    orgs:
+      - {name: acme, owner: acme, auth: app}                        # installation looked up from the owner
+      - {name: acme-eu, owner: acme-eu, auth: app, installation_id: "45678901"}
+      - {name: me, owner: octocat, auth: pat, pat_secret: gh-pat-octocat}
+```
+
+Without `orgs`, `app_id` is one connection named `default`, and existing configs and roles keep working as they are.
+
+A role picks its connection with the spec field `org`, not `owner`: a role's `owner` is the GitHub owner of its repositories, and a connection name need not match it. The connection supplies the role's `owner`, `auth`, `installation_id` or `pat_secret` when the role leaves them out (the role's own values win, but an `owner` that differs from an explicitly chosen connection is refused). When a role names no connection, agentctl uses this machine's default connection, else the only one; with several and no default, a role must carry its own `owner`.
+
+Connecting never calls GitHub while listing: it offers the `installation_id` already configured, plus a form for an owner entered by hand. Connect then checks with GitHub: for an App, that the installation belongs to the owner (`GET /app/installations/ID` with the App's JWT, after a lookup from the owner when no id is given); for a PAT, that the token works and either is the owner's own login or can see the organisation (`GET /orgs/OWNER`). Nothing in GitHub runs a program, so no consent is needed.
+
 ## Role spec
 
 | Key | Type | Description |

@@ -35,6 +35,24 @@ Without `access_token_env`, agentctl uses Application Default Credentials (`gclo
 agentctl config set modules.gcp.project my-project
 ```
 
+## Connections
+
+List projects in `modules.gcp.projects`; each entry is one of:
+
+```yaml
+modules:
+  gcp:
+    projects:
+      - {name: prod, project: acme-prod, configuration: prod}   # a gcloud configuration
+      - {name: ci, project: acme-ci, access_token_env: AGENTCTL_GCP_CI_TOKEN}
+```
+
+Without a `projects` list, `project` and `access_token_env` (or Application Default Credentials) are one connection named `default`, and existing configs keep working.
+
+A role picks its connection with the spec field `connection`. The spec's own `project` still overrides the project of the connection. When neither is named, agentctl uses this machine's default connection, else the only one.
+
+Connecting lists the gcloud configurations on this machine (it reads `$CLOUDSDK_CONFIG` or `~/.config/gcloud/configurations/config_*`, the `[core]` project and account; it runs nothing). Every one is marked as needing consent: **getting a token runs `gcloud auth print-access-token --configuration NAME`**. After you agree, connecting runs it, then calls `projects.testIamPermissions` on the project and refuses the connection unless the token has `iam.serviceAccounts.create` and `resourcemanager.projects.setIamPolicy`. At run time a configuration connection gets its token the same way, by running gcloud (directly, no shell, 30 s timeout, with only `PATH`, `HOME`, proxy and gcloud config variables in its environment). `access_token_env` connections and Application Default Credentials work as before. A project without a gcloud configuration can be added by hand with a name, project and `access_token_env`.
+
 ## Role spec
 
 | Key | Type | Description |

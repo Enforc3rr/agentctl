@@ -43,6 +43,24 @@ or give the API server directly:
 
 agentctl reads kubeconfig users that authenticate with a token or a client certificate. Users that need an exec or auth-provider plugin (EKS, GKE and AKS default kubeconfigs) are not supported; for those, set `server` and `token_env` with a token for a ServiceAccount that has the permissions below.
 
+## Connections
+
+A module can hold several clusters. List them in `modules.kubernetes.clusters`; each entry is one of:
+
+```yaml
+modules:
+  kubernetes:
+    clusters:
+      - {name: staging, context: gke_proj_eu_staging}          # a kubeconfig context
+      - {name: prod, server: https://10.0.0.1:6443, token_secret: kube-prod-token, ca_file: /etc/ca.pem}
+```
+
+`kubeconfig` may be added to a context entry; it defaults to the top-level `kubeconfig`, then `$KUBECONFIG`, then `~/.kube/config`. Tokens stay in agentctl secrets or env vars, never in `agentctl.yaml`. Without a `clusters` list, the top-level `kubeconfig`, `context` and `server` settings are one connection named `default`, and existing configs keep working.
+
+A role picks its cluster with the spec field `cluster`. When it names none, agentctl uses this machine's default connection, else the only one.
+
+Connecting reads the contexts of your kubeconfig (file reads only: nothing runs and no cluster is called) and lists each with its API URL and user. A context whose user has an `exec` plugin or an `auth-provider` is marked as needing consent, because using it runs a program. After you agree, connecting runs the exec plugin (directly, no shell, 30 s timeout) to get a token, and the entry is saved with `exec: true`; at run time agentctl runs that plugin only for such an entry. Then connecting asks the cluster, with a `SelfSubjectAccessReview`, whether the identity may create `serviceaccounts`, `roles` and `rolebindings`, and refuses the connection if not. A cluster that is not in your kubeconfig can be added by hand with a name, API server URL, `token_secret` and optional `ca_file`.
+
 ## Role spec
 
 | Key | Type | Description |

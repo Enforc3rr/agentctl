@@ -25,6 +25,7 @@ type GitHub struct {
 	Key           *rsa.PrivateKey
 	Installations map[string]*GitHubInstallation // id -> installation
 	PATs          map[string]string              // token -> login
+	Orgs          map[string]bool                // organisations GET /orgs/NAME finds
 	Issued        []IssuedToken
 	seq           int
 }
@@ -33,6 +34,7 @@ type GitHub struct {
 type GitHubInstallation struct {
 	ID    string
 	Owner string
+	User  bool // the owner is a user, not an organisation
 	Repos []string
 }
 
@@ -58,6 +60,7 @@ func NewGitHub() (*GitHub, error) {
 			"1": {ID: "1", Owner: "acme", Repos: []string{"api", "web", "infra"}},
 		},
 		PATs: map[string]string{"ghp_fakebot": "bot"},
+		Orgs: map[string]bool{"acme": true},
 	}, nil
 }
 
@@ -162,7 +165,24 @@ func (g *GitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ghErr(w, 404, "Not Found")
 			return
 		}
-		writeJSON(w, map[string]any{"id": atoi(in.ID), "account": map[string]any{"login": in.Owner}, "app_id": atoi(g.AppID)})
+		typ := "Organization"
+		if in.User {
+			typ = "User"
+		}
+		writeJSON(w, map[string]any{"id": atoi(in.ID), "account": map[string]any{"login": in.Owner, "type": typ}, "app_id": atoi(g.AppID), "repository_selection": "selected"})
+	// GET /orgs/NAME: needs a valid user token (a JWT is not one).
+	case r.Method == "GET" && len(seg) == 2 && seg[0] == "orgs":
+		if _, ok := g.PATs[bearer]; !ok {
+			ghErr(w, 401, "Bad credentials")
+			return
+		}
+		for o := range g.Orgs {
+			if strings.EqualFold(o, seg[1]) {
+				writeJSON(w, map[string]any{"login": o, "type": "Organization"})
+				return
+			}
+		}
+		ghErr(w, 404, "Not Found")
 	case r.Method == "POST" && len(seg) == 4 && seg[0] == "app" && seg[1] == "installations" && seg[3] == "access_tokens":
 		if err := g.verifyJWT(bearer); err != nil {
 			ghErr(w, 401, err.Error())

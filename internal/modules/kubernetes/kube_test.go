@@ -252,7 +252,7 @@ func TestPerRoleKubeconfigAndGuards(t *testing.T) {
 	if err := module.CheckEndpoint("server", "http://10.0.0.1:6443"); err == nil {
 		t.Fatal("plain http accepted")
 	}
-	if _, err := connect(&module.Env{Config: map[string]any{"server": "https://k.example.com", "token_env": "HOME"}}); err == nil || !strings.Contains(err.Error(), "AGENTCTL_") {
+	if _, err := connect(&module.Env{Config: map[string]any{"server": "https://k.example.com", "token_env": "HOME"}}, ""); err == nil || !strings.Contains(err.Error(), "AGENTCTL_") {
 		t.Fatalf("arbitrary token_env accepted: %v", err)
 	}
 }
