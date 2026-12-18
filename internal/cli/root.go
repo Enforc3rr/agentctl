@@ -27,8 +27,9 @@ import (
 var Version = "dev"
 
 type globals struct {
-	json bool
-	yes  bool
+	json  bool
+	yes   bool
+	conns []string // --connection MODULE=NAME
 }
 
 var g globals
@@ -73,6 +74,8 @@ Run with no arguments in a terminal to open the interactive TUI.`,
 	}
 	root.PersistentFlags().BoolVar(&g.json, "json", false, "print machine-readable JSON")
 	root.PersistentFlags().BoolVarP(&g.yes, "yes", "y", false, "answer yes to confirmations (for scripts); for assist it also agrees to send the assistant's context")
+
+	root.PersistentFlags().StringArrayVar(&g.conns, "connection", nil, "use connection NAME of MODULE for this command, instead of the default (MODULE=NAME, repeatable)")
 
 	root.AddCommand(
 		initCmd(), keygenCmd(), whoamiCmd(), teamCmd(),
@@ -133,6 +136,16 @@ func openApp(cmd *cobra.Command) (*app.App, error) {
 	a.WS.OnWarn = func(m string) { fmt.Fprintln(cmd.ErrOrStderr(), m) }
 	a.Notice = func(m string) { fmt.Fprintln(cmd.ErrOrStderr(), m) }
 	a.Version = Version
+	for _, kv := range g.conns {
+		mod, name, ok := strings.Cut(kv, "=")
+		if !ok || mod == "" || name == "" {
+			return nil, fmt.Errorf("--connection %q: use MODULE=NAME, for example aws=prod", kv)
+		}
+		if a.ConnOverride == nil {
+			a.ConnOverride = map[string]string{}
+		}
+		a.ConnOverride[mod] = name
+	}
 	return a, nil
 }
 

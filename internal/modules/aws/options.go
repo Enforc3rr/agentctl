@@ -35,6 +35,30 @@ type profile struct {
 	accountID string // resolved: ssoID, else roleID, else an STS answer
 	static    bool   // the credentials file holds access keys for it
 	risky     bool   // something runs or contacts a service to get credentials
+	// how the profile signs in, for the connect screen
+	process, sso, web bool
+	source            string // source_profile
+	processCmd        string // credential_process
+	hasRole           bool
+}
+
+// signIn says in a few words how the profile gets credentials.
+func (p *profile) signIn() string {
+	switch {
+	case p.process:
+		return "credential_process"
+	case p.sso:
+		return "SSO"
+	case p.web:
+		return "web identity"
+	case p.hasRole && p.source != "":
+		return "role via " + p.source
+	case p.hasRole:
+		return "assumed role"
+	case p.static:
+		return "access keys"
+	}
+	return "default chain"
 }
 
 // known is the account named by the files themselves, without network:
@@ -239,6 +263,7 @@ func listProfiles() []profile {
 						cur.ssoID = v
 					}
 				case k == "role_arn":
+					cur.hasRole = true
 					if parts := strings.Split(v, ":"); len(parts) >= 5 && isAccountID(parts[4]) {
 						cur.roleID = parts[4]
 					}
@@ -249,6 +274,17 @@ func listProfiles() []profile {
 				case k == "credential_process", k == "credential_source", k == "web_identity_token_file",
 					k == "source_profile", strings.HasPrefix(k, "sso_"):
 					cur.risky = true
+					switch {
+					case k == "credential_process":
+						cur.process = true
+						cur.processCmd = v
+					case k == "web_identity_token_file":
+						cur.web = true
+					case k == "source_profile":
+						cur.source = v
+					case strings.HasPrefix(k, "sso_"):
+						cur.sso = true
+					}
 				}
 			}
 		}

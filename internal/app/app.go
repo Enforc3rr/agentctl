@@ -53,6 +53,12 @@ type App struct {
 
 	fieldOpts fieldOptionCache // FieldOptions answers, for the session
 
+	// ConnOverride maps a module name to the connection this command was told
+	// to use (the global --connection MODULE=NAME flag). It wins over the
+	// machine default (see Env).
+	ConnOverride map[string]string
+	connCache    connCache // plugin answers to Connections, for the session
+
 	creds credsGate // rate limit of credential issuance over the control channel
 	// credsAudit replaces the audit write of credential issuance (tests).
 	credsAudit func(agentID, action, detail string) error
@@ -118,6 +124,13 @@ func builtinNames() []string {
 
 // Env builds the module env. st may be nil (then secrets are loaded lazily).
 func (a *App) Env(name string, st *model.State) *module.Env {
+	env := a.baseEnv(name, st)
+	env.Connection = a.resolveEnvConnection(name, env)
+	return env
+}
+
+// baseEnv is Env without the connection.
+func (a *App) baseEnv(name string, st *model.State) *module.Env {
 	cache := filepath.Join(userCacheDir(), "agentctl", name)
 	_ = os.MkdirAll(cache, 0o700)
 	return &module.Env{
@@ -293,7 +306,7 @@ func (a *App) PlanDeleteAgent(ref string) (map[string][]module.Change, error) {
 		if err != nil {
 			return nil, err
 		}
-		ch, err := m.Unbind(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State}, true)
+		ch, err := m.Unbind(a.roleEnv(r, st), module.Target{Agent: ag, Role: r, State: b.State}, true)
 		if err != nil {
 			return nil, fmt.Errorf("plan unbind %s: %w", r.Name, err)
 		}
@@ -366,7 +379,7 @@ func (a *App) hasResources(st *model.State, ag *model.Agent, r *model.Role, b *m
 	if err != nil {
 		return true
 	}
-	ch, err := m.Unbind(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State}, true)
+	ch, err := m.Unbind(a.roleEnv(r, st), module.Target{Agent: ag, Role: r, State: b.State}, true)
 	if err != nil {
 		return true
 	}
@@ -396,7 +409,7 @@ func (a *App) releaseBinding(st *model.State, ag *model.Agent, r *model.Role, b 
 		if err != nil {
 			return err
 		}
-		if _, err := m.Unbind(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State}, false); err != nil {
+		if _, err := m.Unbind(a.roleEnv(r, st), module.Target{Agent: ag, Role: r, State: b.State}, false); err != nil {
 			return err
 		}
 		st.RemoveBinding(b.ID)
@@ -419,6 +432,9 @@ func (a *App) CreateRole(name, mod, desc string, spec map[string]any) (*model.Ro
 	}
 	if spec == nil {
 		spec = map[string]any{}
+	}
+	if spec, err = a.pinConnection(mod, spec); err != nil {
+		return nil, err
 	}
 	if err := m.ValidateRole(a.Env(mod, nil), spec); err != nil {
 		return nil, fmt.Errorf("invalid %s role spec: %w", mod, err)
@@ -456,6 +472,19 @@ func (a *App) UpdateRole(name, desc string, spec map[string]any) error {
 	if !sameSpec(spec, r.Spec) {
 		if err := m.ValidateRole(a.Env(r.Module, nil), spec); err != nil {
 			return fmt.Errorf("invalid %s role spec: %w", r.Module, err)
+		}
+	}
+	if !sameSpec(spec, r.Spec) {
+		// The connection is pinned like on create: it can be changed
+		// explicitly, never cleared, and a spec that names none gets the
+		// role's own connection (or the machine default when it had none).
+		if field := a.ConnectionField(r.Module); field != "" && module.Str(spec, field) == "" {
+			if old := module.Str(r.Spec, field); old != "" {
+				return fmt.Errorf("role %s is pinned to %s %s: the spec must keep %s (change it to another connection to move the role)", name, r.Module, old, field)
+			}
+			if spec, err = a.pinConnection(r.Module, spec); err != nil {
+				return err
+			}
 		}
 	}
 	err = a.WS.Update(func(st *model.State) error {
@@ -524,7 +553,7 @@ func (a *App) EditRolePermissions(roleName string, add, remove []string) (map[st
 		if sameSpec(next, r.Spec) {
 			return ErrNoChange // aborts the update: no save, no audit entry
 		}
-		if err := m.ValidateRole(a.Env(r.Module, st), next); err != nil {
+		if err := m.ValidateRole(a.roleEnv(r, st), next); err != nil {
 			return fmt.Errorf("invalid %s role spec: %w", r.Module, err)
 		}
 		r.Spec = next
@@ -584,7 +613,10 @@ func (a *App) PlanBind(agentRef, roleRef, adopt string) ([]module.Change, error)
 	if err != nil {
 		return nil, err
 	}
-	ch, _, err := m.Bind(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: state}, true)
+	if err := a.guardRoleConnection(r); err != nil {
+		return nil, err
+	}
+	ch, _, err := m.Bind(a.roleEnv(r, st), module.Target{Agent: ag, Role: r, State: state}, true)
 	return ch, err
 }
 
@@ -646,7 +678,10 @@ func (a *App) BindExpiring(agentRef, roleRef, adopt string, expires *time.Time) 
 		if permanent {
 			expires = nil
 		}
-		env := a.Env(r.Module, st)
+		if err := a.guardRoleConnection(r); err != nil {
+			return err
+		}
+		env := a.roleEnv(r, st)
 		target := module.Target{Agent: ag, Role: r, State: state}
 		ch, newState, err := m.Bind(env, target, false)
 		if err != nil {
@@ -749,7 +784,7 @@ func (a *App) PlanUnbind(agentRef, roleRef string) ([]module.Change, error) {
 	if err != nil {
 		return nil, err
 	}
-	return m.Unbind(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State}, true)
+	return m.Unbind(a.roleEnv(r, st), module.Target{Agent: ag, Role: r, State: b.State}, true)
 }
 
 // Unbind removes one binding, deleting or keeping its resources.
@@ -990,7 +1025,7 @@ func (a *App) Effective(agentRef, onlyModule string) ([]ModulePerms, error) {
 		mp := ModulePerms{Module: r.Module, Role: r.Name, Expiry: b.ExpiryText(time.Now())}
 		m, err := a.Module(r.Module)
 		if err == nil {
-			mp.Items, err = m.Effective(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State})
+			mp.Items, err = m.Effective(a.roleEnv(r, st), module.Target{Agent: ag, Role: r, State: b.State})
 		}
 		if err != nil {
 			mp.Error = err.Error()
@@ -1071,7 +1106,11 @@ func (a *App) IssueCredentials(agentRef, onlyModule string) (*model.Agent, *Issu
 			is.FailedRoles = append(is.FailedRoles, r.Module+"/"+r.Name)
 			continue
 		}
-		c, err := m.Credentials(a.Env(r.Module, st), module.Target{Agent: ag, Role: r, State: b.State})
+		err = a.guardRoleConnection(r)
+		var c *module.Credentials
+		if err == nil {
+			c, err = m.Credentials(a.roleEnv(r, st), module.Target{Agent: ag, Role: r, State: b.State})
+		}
 		if err != nil {
 			is.Errors = append(is.Errors, fmt.Sprintf("%s/%s: %v", r.Module, r.Name, err))
 			is.Failed++

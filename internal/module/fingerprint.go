@@ -227,3 +227,41 @@ func IsLoopbackURL(raw string) bool {
 	ip := net.ParseIP(h)
 	return ip != nil && ip.IsLoopback()
 }
+
+// FingerprintSnapshot is a copy of every recorded fingerprint of a module, so
+// the host can undo what a Connect or Disconnect wrote when it must not stand
+// (a re-check, or a config patch that was refused).
+type FingerprintSnapshot map[string]Fingerprint
+
+// SnapshotFingerprints copies the recorded fingerprints.
+func SnapshotFingerprints(cacheDir string) FingerprintSnapshot {
+	return FingerprintSnapshot(readFingerprints(cacheDir))
+}
+
+// RestoreFingerprints puts a snapshot back.
+func RestoreFingerprints(cacheDir string, s FingerprintSnapshot) error {
+	return writeFingerprints(cacheDir, map[string]Fingerprint(s))
+}
+
+// FingerprintOf returns the recorded fingerprint of a connection.
+func (s FingerprintSnapshot) Of(name string) (Fingerprint, bool) {
+	f, ok := s[name]
+	return f, ok
+}
+
+// FingerprintDiff lists the fields (sorted) that differ between two fingerprints.
+func FingerprintDiff(a, b Fingerprint) []string {
+	var out []string
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			out = append(out, k)
+		}
+	}
+	for k := range b {
+		if _, ok := a[k]; !ok {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}

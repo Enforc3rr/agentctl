@@ -43,7 +43,15 @@ func profileEnv(t *testing.T, st *fakes.STS, config, creds string, accounts []an
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
-	return &module.Env{Ctx: ctx, Config: cfg}
+	return &module.Env{Ctx: ctx, Config: cfg, CacheDir: t.TempDir()}
+}
+
+// connectedHere records the fingerprint Connect would have, so connect() trusts the entry.
+func connectedHere(t *testing.T, env *module.Env, a *account) {
+	t.Helper()
+	if err := module.RecordFingerprint(env.CacheDir, a.connName(), connectionFingerprint(parseSettings(env.Config), a)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func byValue(opts []module.FieldOption) map[string]module.FieldOption {
@@ -171,6 +179,7 @@ func TestConnectUsesAccountProfile(t *testing.T) {
 	env := profileEnv(t, st, "", optCreds, nil)
 	s := parseSettings(env.Config)
 	acct := &account{Name: "w", ID: "123456789012", Profile: "work"}
+	connectedHere(t, env, acct)
 	c, err := connect(env, s, acct)
 	if err != nil {
 		t.Fatal(err) // the env key is unknown to the fake: only the profile's key works
@@ -179,7 +188,9 @@ func TestConnectUsesAccountProfile(t *testing.T) {
 	if err != nil || cr.AccessKeyID != optKey {
 		t.Fatalf("credentials: %v %v", cr.AccessKeyID, err)
 	}
-	if _, err := connect(env, s, &account{Name: "x", ID: "1", Profile: "nope"}); err == nil {
+	nope := &account{Name: "x", ID: "1", Profile: "nope"}
+	connectedHere(t, env, nope)
+	if _, err := connect(env, s, nope); err == nil {
 		t.Fatal("a missing profile was accepted")
 	}
 }
@@ -190,7 +201,9 @@ func TestConnectRefusesProfileOfAnotherAccount(t *testing.T) {
 	st := fakes.NewSTS(optKey) // the profile reaches 123456789012
 	env := profileEnv(t, st, "", optCreds, nil)
 	s := parseSettings(env.Config)
-	_, err := connect(env, s, &account{Name: "sandbox", ID: "444444444444", Profile: "work"})
+	sb := &account{Name: "sandbox", ID: "444444444444", Profile: "work"}
+	connectedHere(t, env, sb)
+	_, err := connect(env, s, sb)
 	want := "profile work reaches account 123456789012, but modules.aws.accounts says 444444444444; fix the profile or the id"
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
@@ -208,6 +221,7 @@ func TestProfileAccountCheckExpires(t *testing.T) {
 	env := profileEnv(t, st, "", optCreds, nil)
 	s := parseSettings(env.Config)
 	acct := &account{Name: "cached", ID: "123456789012", Profile: "work"}
+	connectedHere(t, env, acct)
 	if _, err := connect(env, s, acct); err != nil {
 		t.Fatal(err)
 	}

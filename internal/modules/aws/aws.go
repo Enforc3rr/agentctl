@@ -84,6 +84,9 @@ func (s settings) resolveAccount(ref string) (*account, error) {
 			return &s.Accounts[i], nil
 		}
 	}
+	if len(s.Accounts) == 0 && ref == legacyConnection {
+		return nil, nil // the implicit connection of a config without accounts
+	}
 	if len(s.Accounts) == 0 && isAccountID(ref) {
 		return &account{ID: ref}, nil
 	}
@@ -185,6 +188,11 @@ func connect(env *module.Env, s settings, acct *account) (*clients, error) {
 		if err := checkAccountKeys(*acct); err != nil {
 			return nil, err
 		}
+		// A named connection must be the one connected on this machine: a
+		// committed change to its profile, sign-in or admin role is refused.
+		if err := checkConnectionFingerprint(env, s, acct); err != nil {
+			return nil, err
+		}
 	}
 	if acct != nil && acct.Profile != "" {
 		// the account is managed with this profile's own credentials, which must
@@ -284,6 +292,7 @@ func parseSpec(spec map[string]any, s settings) roleSpec {
 func (m *Module) ValidateRole(env *module.Env, spec map[string]any) error {
 	s := parseSettings(env.Config)
 	r := parseSpec(spec, s)
+	r.Account = withConnection(env, r.Account)
 	if len(r.Managed) == 0 && len(r.Actions) == 0 && len(r.Statements) == 0 {
 		return errors.New("set at least one of managed_policies, actions or statements")
 	}
@@ -314,6 +323,15 @@ func (m *Module) ValidateRole(env *module.Env, spec map[string]any) error {
 	return nil
 }
 
+// withConnection is the account a spec targets: its own account field, else
+// the connection the host resolved (the spec is normally pinned already).
+func withConnection(env *module.Env, account string) string {
+	if account == "" && env != nil {
+		return env.Connection
+	}
+	return account
+}
+
 func anyLen(v any) []any {
 	if l, ok := v.([]any); ok {
 		return l
@@ -327,6 +345,7 @@ func (m *Module) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.C
 	ctx := ctxOf(env)
 	s := parseSettings(env.Config)
 	r := parseSpec(t.Role.Spec, s)
+	r.Account = withConnection(env, r.Account)
 	acct, err := s.resolveAccount(r.Account)
 	if err != nil {
 		return nil, nil, err
@@ -576,7 +595,7 @@ func connectForState(env *module.Env, t module.Target) (*clients, settings, erro
 		}
 	} else {
 		var err error
-		if acct, err = s.resolveAccount(module.Str(t.Role.Spec, "account")); err != nil {
+		if acct, err = s.resolveAccount(withConnection(env, module.Str(t.Role.Spec, "account"))); err != nil {
 			return nil, s, err
 		}
 	}
@@ -766,6 +785,9 @@ func (m *Module) Check(env *module.Env) (string, error) {
 	s := parseSettings(env.Config)
 	for _, a := range s.Accounts {
 		if err := checkAccountKeys(a); err != nil {
+			return "", err
+		}
+		if err := checkConnectionFingerprint(env, s, &a); err != nil {
 			return "", err
 		}
 	}

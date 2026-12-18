@@ -21,7 +21,7 @@ func tabOf(id screen) int {
 		return 1
 	case scrAudit:
 		return 2
-	case scrSettings, scrSetModules, scrSetProviders, scrSetNetwork, scrSetGeneral,
+	case scrSettings, scrSetModules, scrSetModule, scrSetConnect, scrSetProviders, scrSetNetwork, scrSetGeneral,
 		scrTeam, scrSecrets, scrSync, scrOrphans, scrPlugins, scrDoctor:
 		return 3
 	}

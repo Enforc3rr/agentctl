@@ -90,6 +90,12 @@ A module implements six operations: validate a role spec, list its catalogue of 
 
 Module configuration (accounts, endpoints, which secret holds a key) lives in `agentctl.yaml` under `modules.<name>`. `agentctl module info <name>` prints the keys.
 
+## Connections
+
+A module that manages several accounts, clusters or projects has **connections**: AWS accounts, Kubernetes contexts, GCP projects, GitHub organisations. Whether a module has them, and how you add one, is the module's own choice (`agentctl module connections NAME`). They are shared in `agentctl.yaml`. One of them can be the **default on this machine**: stored per machine and per workspace, never in `agentctl.yaml`, because everyone's profiles differ. `agentctl module default aws prod` sets it; Settings › Modules shows it with a ★.
+
+The default is used by everything when nothing names another connection: the AI panel and assistant, the TUI and the CLI. The order is an explicit choice (a role's `account`, `--connection aws=dev`, "use dev" in the AI panel), then the default, then the only connection. A new role is **pinned** to the connection it resolved to (written into its spec), so a teammate with a different default never binds your role in another account. `agentctl module disconnect` refuses while a role uses the connection.
+
 ## Runtimes
 
 | Runtime | What `agent start` does | Credentials folder as the agent sees it |

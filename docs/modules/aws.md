@@ -37,6 +37,10 @@ Adopting an orphan keeps the IAM role and its ARN, and updates the `agentctl:age
 | `permission_boundary_arn` | boundary policy attached to every agent role |
 | `max_session_seconds` | default credential lifetime (default 3600) |
 
+### Connections
+
+Each entry of `accounts` is a connection named by `name`, and the role spec field `account` pins one. `agentctl module connections aws` lists them. `agentctl module connect aws` reads your AWS config (`~/.aws/config`, `AWS_CONFIG_FILE`), lists the profiles with their account and how they sign in, and adds the ones you pick as `{name, id, profile}` after asking STS which account each reaches: it must match the account the profile names (`sso_account_id` or the `role_arn`), and for a profile that names none the answer is recorded. A profile that runs a program to sign in (`credential_process`, also through `source_profile`) is asked about first (`--consent PROFILE` in scripts), and nothing runs before the yes. An account managed through an admin role is added by hand (`--manual name=prod --manual id=111111111111 --manual admin_role_arn=...`); the role is assumed once to check the account. `agentctl module default aws prod` picks the default on this machine. With no `accounts` at all, a top-level `profile` (or the default credential chain) is one implicit connection called `default`.
+
 ### One account
 
 With no `accounts` configured, roles are created in the account your credentials belong to:
