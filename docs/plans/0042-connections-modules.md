@@ -1,7 +1,7 @@
 # 0042: Connections for Kubernetes, GCP and GitHub
 
 - **PR:** #42 (branch `connections-modules`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-18)
 - **Area:** `internal/modules/kubernetes`, `internal/modules/gcp`, `internal/modules/github`, `internal/fakes`, `docs/modules`
 
 ## Goal
@@ -31,6 +31,8 @@ Decisions:
 The host side (app, CLI, TUI, AI): #41.
 
 ## Review and fixes
+
+- Re-review leftovers: InsideWorkspace checks the literal and the resolved path; any GCP token (ADC, access_token_env, gcloud) goes only to https://*.googleapis.com or loopback; a tokenFile in a kubeconfig that lives in the workspace is refused, including for the implicit default connection.
 
 - Security review round (PR comment): consent keyed on the exec spec alone did not bind context, cluster, project or endpoints, and tokens could follow committed endpoints. Principle: anything that decides where a credential goes or what runs is pinned per machine at Connect and re-checked on every use. Replaced the narrow consent hash with a per-connection fingerprint (`internal/module/fingerprint.go`, `connection-fingerprints.json` in CacheDir, 0600, atomic): Kubernetes pins kubeconfig path, context, user, server, CA hash, insecure, auth method and the exec absolute path and spec (or server, secret names, CA for server entries); GCP pins configuration, project, absolute gcloud path and the three endpoints. Mismatch or no record fails naming the changed field; Disconnect deletes the record; Connections() appends "not connected on this machine: c to connect". Also: gcloud token only to *.googleapis.com or loopback; kube insecure only for loopback; tokenFile, exec commands and gcloud inside the workspace refused; relative exec refused; commands run by absolute path; gcloud stderr never shown; GitHub orgs refuse role overrides of installation_id/pat_secret, PAT proof is an active org membership (or own login), several orgs with none chosen is an error; Kubernetes access review is cluster-wide (namespace-scoped identities refused). Fakes: SSAR honours namespace and ScopedTo, testIamPermissions knows Projects, GitHub has /user/memberships/orgs. The implicit `default` connection of each module is not fingerprinted (it is the pre-existing top-level config) and never runs an exec plugin. Tests cover committed server, endpoint, context and project changes, tokenFile in the repo, relative and in-repo exec, role pat_secret override.
 

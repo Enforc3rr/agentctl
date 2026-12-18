@@ -293,13 +293,14 @@ func TestCommittedRedirectsAreRefused(t *testing.T) {
 	env.Config["projects"] = []any{entry}
 	// A changed endpoint: the gcloud token must not follow it.
 	os.Remove(logf)
-	env.Config["crm_endpoint"] = "https://evil.example.com"
+	env.Config["crm_endpoint"] = "https://crm.googleapis.com"
 	if _, err := g.Check(env); err == nil || !strings.Contains(err.Error(), "crm_endpoint") {
 		t.Fatalf("endpoint change: %v", err)
 	}
 	if _, err := os.Stat(logf); err == nil {
 		t.Fatal("gcloud ran before the fingerprint check")
 	}
+	env.Config["crm_endpoint"] = "https://evil.example.com"
 	// Even connecting cannot send the token to a non-Google https endpoint.
 	if _, err := g.Connect(env, map[string]string{"dev": "dev"}, nil, []string{"dev"}); err == nil || !strings.Contains(err.Error(), "googleapis.com") {
 		t.Fatalf("token to evil endpoint: %v", err)
@@ -366,5 +367,21 @@ func TestProjectMustExistForTheToken(t *testing.T) {
 	}
 	if len(f.Tested) != 1 || !strings.HasPrefix(f.Tested[0], "proj-prod:") {
 		t.Fatalf("tested %v", f.Tested)
+	}
+}
+
+func TestAnyTokenStaysOnGoogleOrLoopback(t *testing.T) {
+	_, env := setup(t) // legacy config with access_token_env, endpoints on loopback
+	if _, err := (&GCP{}).Check(env); err != nil {
+		t.Fatal(err)
+	}
+	env.Config["crm_endpoint"] = "https://evil.example.com"
+	if _, err := (&GCP{}).Check(env); err == nil || !strings.Contains(err.Error(), "googleapis.com") {
+		t.Fatalf("legacy token to a committed endpoint: %v", err)
+	}
+	env.Config["crm_endpoint"] = "https://cloudresourcemanager.googleapis.com"
+	env.Config["iam_endpoint"] = "http://iam.googleapis.com" // not https
+	if _, err := (&GCP{}).Check(env); err == nil {
+		t.Fatal("plain http to Google accepted")
 	}
 }

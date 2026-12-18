@@ -466,7 +466,7 @@ Imports: `internal/model`
   - const `NotConnectedHere` - NotConnectedHere is appended to the Detail of a connection that has no fingerprint on this machine.
   - func `CheckFingerprint` - CheckFingerprint compares fp with what Connect recorded.
   - func `WorkspaceDir` - WorkspaceDir is the directory of the workspace agentctl.yaml: $AGENTCTL_WORKSPACE, else the nearest…
-  - func `InsideWorkspace` - InsideWorkspace reports whether path lies in the workspace directory.
+  - func `InsideWorkspace` - InsideWorkspace reports whether path lies in the workspace directory, judged on the literal path an…
   - func `ResolveCommand` - ResolveCommand returns the absolute path of a command to run.
   - func `IsLoopbackURL` - IsLoopbackURL reports whether the URL's host is localhost or a loopback IP.
 - `flow.go`

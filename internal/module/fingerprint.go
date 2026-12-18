@@ -152,7 +152,10 @@ func WorkspaceDir() string {
 	}
 }
 
-// InsideWorkspace reports whether path lies in the workspace directory.
+// InsideWorkspace reports whether path lies in the workspace directory,
+// judged on the literal path and on the symlink-resolved one: either inside
+// is enough, so neither a link out of the workspace nor a link into it hides
+// a file.
 func InsideWorkspace(path string) bool {
 	ws := WorkspaceDir()
 	if ws == "" {
@@ -162,14 +165,21 @@ func InsideWorkspace(path string) bool {
 	if err != nil {
 		return true
 	}
+	paths, roots := []string{abs}, []string{ws}
 	if r, err := filepath.EvalSymlinks(abs); err == nil {
-		abs = r
+		paths = append(paths, r)
 	}
 	if r, err := filepath.EvalSymlinks(ws); err == nil {
-		ws = r
+		roots = append(roots, r)
 	}
-	rel, err := filepath.Rel(ws, abs)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	for _, p := range paths {
+		for _, root := range roots {
+			if rel, err := filepath.Rel(root, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ResolveCommand returns the absolute path of a command to run. A command

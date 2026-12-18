@@ -102,6 +102,13 @@ func (g *GCP) client(env *module.Env) (*client, error) {
 		base = &http.Client{Timeout: 60 * time.Second}
 	}
 	var ts oauth2.TokenSource
+	// Any token (ADC, access_token_env, gcloud) goes only to Google, or to
+	// loopback for tests: a committed endpoint can't redirect it.
+	for _, u := range []string{c.iam, c.crm, c.iamcreds} {
+		if !googleOrLoopback(u) {
+			return nil, fmt.Errorf("gcp: tokens are sent only to https://*.googleapis.com (or loopback), not %s", u)
+		}
+	}
 	conf := module.Str(env.Config, configurationKey)
 	connName := module.Str(env.Config, connNameKey)
 	var gcloudPath string
@@ -126,12 +133,6 @@ func (g *GCP) client(env *module.Env) (*client, error) {
 	if conf != "" {
 		if gcloudPath == "" {
 			return nil, errors.New("gcp: a gcloud configuration needs a named connection (agentctl module connect gcp)")
-		}
-		// The gcloud token goes only to Google, or to loopback for tests.
-		for _, u := range []string{c.iam, c.crm, c.iamcreds} {
-			if !googleOrLoopback(u) {
-				return nil, fmt.Errorf("gcp: the gcloud token is sent only to https://*.googleapis.com (or loopback), not %s", u)
-			}
 		}
 		tok, err := gcloudToken(ctx, gcloudPath, conf)
 		if err != nil {

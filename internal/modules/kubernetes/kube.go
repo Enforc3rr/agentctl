@@ -266,8 +266,8 @@ func buildConn(env *module.Env, cfg map[string]any, granted bool) (*conn, error)
 			}
 			if c.token == "" && u.User.TokenFile != "" {
 				tf, _ := filepath.Abs(expandHome(u.User.TokenFile))
-				if module.InsideWorkspace(tf) {
-					return nil, fmt.Errorf("kubernetes: tokenFile %s is inside the workspace: refused", tf)
+				if module.InsideWorkspace(tf) || module.InsideWorkspace(path) {
+					return nil, fmt.Errorf("kubernetes: tokenFile %s (kubeconfig %s) is inside the workspace: refused", tf, path)
 				}
 				b, err := os.ReadFile(tf)
 				if err != nil {

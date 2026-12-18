@@ -425,3 +425,22 @@ func TestInsecureOnlyForLoopbackAndScopedIdentityRefused(t *testing.T) {
 		t.Fatalf("namespace-scoped identity: %v", err)
 	}
 }
+
+func TestLegacyTokenFileInWorkspaceKubeconfigIsRefused(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("AGENTCTL_WORKSPACE", ws)
+	secret := filepath.Join(t.TempDir(), "tok")
+	if err := os.WriteFile(secret, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeKC(t, ws, "{tokenFile: "+secret+"}") // kubeconfig lives in the repo
+	env := &module.Env{Ctx: context.Background(), CacheDir: t.TempDir(), Config: map[string]any{}}
+	if _, err := (&Kube{}).Check(env); err == nil || !strings.Contains(err.Error(), "inside the workspace") {
+		t.Fatalf("tokenFile via a kubeconfig in the repo: %v", err)
+	}
+	// The same kubeconfig outside the workspace passes the guard (it fails later: nothing listens).
+	writeKC(t, t.TempDir(), "{tokenFile: "+secret+"}")
+	if _, err := (&Kube{}).Check(env); err != nil && strings.Contains(err.Error(), "inside the workspace") {
+		t.Fatalf("outside kubeconfig refused: %v", err)
+	}
+}
