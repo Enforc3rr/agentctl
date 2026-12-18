@@ -35,6 +35,26 @@ Without `access_token_env`, agentctl uses Application Default Credentials (`gclo
 agentctl config set modules.gcp.project my-project
 ```
 
+## Connections
+
+List projects in `modules.gcp.projects`; each entry is one of:
+
+```yaml
+modules:
+  gcp:
+    projects:
+      - {name: prod, project: acme-prod, configuration: prod}   # a gcloud configuration
+      - {name: ci, project: acme-ci, access_token_env: AGENTCTL_GCP_CI_TOKEN}
+```
+
+Without a `projects` list, `project` and `access_token_env` (or Application Default Credentials) are one connection named `default`, and existing configs keep working.
+
+A role picks its connection with the spec field `connection`. The spec's own `project` still overrides the project of the connection. When neither is named, agentctl uses this machine's default connection, else the only one.
+
+Connecting lists the gcloud configurations on this machine (it reads `$CLOUDSDK_CONFIG` or `~/.config/gcloud/configurations/config_*`, the `[core]` project and account; it runs nothing). Every one is marked as needing consent: **getting a token runs `gcloud auth print-access-token --configuration NAME`**. After you agree, connecting runs it, then calls `projects.testIamPermissions` on the project and refuses the connection unless the token has `iam.serviceAccounts.create` and `resourcemanager.projects.setIamPolicy`. Connecting resolves `gcloud` to an absolute path (a relative PATH entry or a gcloud inside the workspace is refused) and runs it by that path, directly, with a 30 s timeout and a filtered environment. gcloud's stderr is never shown (errors give a fixed message and the exit code). Configuration names must be letters, digits, `-` and `_` and may not start with `-`. The gcloud token is sent only to `https://*.googleapis.com` (or loopback, for tests): an `iam_endpoint`, `crm_endpoint` or `iamcredentials_endpoint` anywhere else is refused for a configuration connection.
+
+**Per-machine pinning.** At connect time agentctl records, on this machine only (`connection-fingerprints.json` in the module cache folder, mode 0600), a fingerprint of the configuration name, project, absolute gcloud path, `access_token_env` name and the effective IAM, Resource Manager and IAM Credentials endpoints. Every use recomputes it and refuses on a difference ("connection X changed since you connected it on this machine (project); run agentctl module connect gcp again"), so a committed change can't redirect a token. A connection a teammate added has no record on your machine and must be connected locally first; the list shows "not connected on this machine: c to connect". Disconnect deletes the record. At run time a configuration connection gets its token the same way, by running gcloud. `access_token_env` connections and Application Default Credentials work as before. A project without a gcloud configuration can be added by hand with a name, project and `access_token_env`.
+
 ## Role spec
 
 | Key | Type | Description |

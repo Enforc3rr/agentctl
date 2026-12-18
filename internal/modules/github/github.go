@@ -45,8 +45,10 @@ func (g *GitHub) Info() module.Info {
 			{Name: "app_id", Type: "string", Description: "GitHub App id (for auth: app)", Example: "123456"},
 			{Name: "installation_id", Type: "string", Description: "App installation id; if empty it is looked up from the role's owner", Example: "45678901"},
 			{Name: "app_key_secret", Type: "string", Description: "name of the agentctl secret holding the App's PEM private key", Example: "github-app-key"},
+			{Name: "orgs", Type: "[]map", Description: "named connections: {name, owner, auth: app, installation_id?} or {name, owner, auth: pat, pat_secret}; roles that name one (org) take its owner, auth and installation or PAT", Example: "[{name: acme, owner: acme, auth: app}]"},
 		},
 		RoleSpec: []module.Field{
+			{Name: "org", Type: "string", Description: "name of the connection (modules.github.orgs) to use; default: this machine's default, else the only one. Not the same as owner, which stays the GitHub owner of the repositories", Example: "acme"},
 			{Name: "auth", Type: "string", Description: "app (default) or pat", Example: "app"},
 			{Name: "owner", Type: "string", Description: "organization or user that installed the App (auth: app)", Example: "acme"},
 			{Name: "repositories", Type: "[]string", Description: "repository names; empty means every repo the installation can see", Example: "[api, web]"},
@@ -136,7 +138,7 @@ func contains(l []string, s string) bool {
 }
 
 func (g *GitHub) ValidateRole(env *module.Env, s map[string]any) error {
-	sp, err := parseSpec(env.Config, s)
+	sp, err := g.spec(env, s)
 	if err != nil {
 		return err
 	}
@@ -328,7 +330,7 @@ func (g *GitHub) installationID(env *module.Env, a *api, sp *spec, state map[str
 // ---------- Module ----------
 
 func (g *GitHub) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Change, map[string]string, error) {
-	sp, err := parseSpec(env.Config, t.Role.Spec)
+	sp, err := g.spec(env, t.Role.Spec)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -398,7 +400,7 @@ func (g *GitHub) Unbind(env *module.Env, t module.Target, dryRun bool) ([]module
 }
 
 func (g *GitHub) Credentials(env *module.Env, t module.Target) (*module.Credentials, error) {
-	sp, err := parseSpec(env.Config, t.Role.Spec)
+	sp, err := g.spec(env, t.Role.Spec)
 	if err != nil {
 		return nil, err
 	}
@@ -456,7 +458,7 @@ func tokenCreds(role, tok string) *module.Credentials {
 }
 
 func (g *GitHub) Effective(env *module.Env, t module.Target) ([]string, error) {
-	sp, err := parseSpec(env.Config, t.Role.Spec)
+	sp, err := g.spec(env, t.Role.Spec)
 	if err != nil {
 		return nil, err
 	}

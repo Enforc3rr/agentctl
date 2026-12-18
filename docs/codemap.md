@@ -425,6 +425,13 @@ Imports: `internal/model`
   - func `AsPermissionEditor` - AsPermissionEditor returns m's PermissionEditor, or false.
   - func `AsUsageReporter` - AsUsageReporter returns m's UsageReporter, or false.
   - func `Capabilities` - Capabilities lists the optional features m supports, built-in or plugin, in Cap* order.
+- `connect.go`
+  - type `Connection` - Connection is one connection a module has in its config.
+  - type `ConnectCandidate` - ConnectCandidate is one thing a module found that could be connected, such as a profile in ~/.aws/c…
+  - type `ConnectStep` - ConnectStep is the module's own connect screen, described as data: what it found on this machine, p…
+  - type `ConfigPatch` - ConfigPatch changes one list key of the module's config, modules.<name>.<Key> in agentctl.yaml.
+  - type `Connector` - Connector is the optional interface of a module that has connections.
+  - const `CapConnections` - CapConnections is the plugin capability for Connector: methods connections, discover, connect and d…
 - `external.go`
   - const `ExternalPrefix` - ExternalPrefix is the executable name prefix for plugin modules.
   - const `ProtocolVersion` - ProtocolVersion is the plugin protocol version sent in every request.
@@ -450,6 +457,18 @@ Imports: `internal/model`
   - type `FieldOptioner` - FieldOptioner is an optional interface: a module that implements it can suggest values for some of…
   - func `AsFieldOptioner` - AsFieldOptioner returns m's FieldOptioner, or false.
   - type `ConfigEntryChecker` - ConfigEntryChecker is an optional interface: it validates an entry before a front end appends it to…
+- `fingerprint.go`
+  - type `Fingerprint` - Fingerprint maps a field name to its value.
+  - func `HashBytes` - HashBytes is the hex sha256 of b, for fingerprinting file contents.
+  - func `RecordFingerprint` - RecordFingerprint stores the fingerprint of a connection (atomic, 0600).
+  - func `DeleteFingerprint` - DeleteFingerprint forgets a connection (Disconnect).
+  - func `HasFingerprint` - HasFingerprint reports whether the connection was connected on this machine.
+  - const `NotConnectedHere` - NotConnectedHere is appended to the Detail of a connection that has no fingerprint on this machine.
+  - func `CheckFingerprint` - CheckFingerprint compares fp with what Connect recorded.
+  - func `WorkspaceDir` - WorkspaceDir is the directory of the workspace agentctl.yaml: $AGENTCTL_WORKSPACE, else the nearest…
+  - func `InsideWorkspace` - InsideWorkspace reports whether path lies in the workspace directory, judged on the literal path an…
+  - func `ResolveCommand` - ResolveCommand returns the absolute path of a command to run.
+  - func `IsLoopbackURL` - IsLoopbackURL reports whether the URL's host is localhost or a loopback IP.
 - `flow.go`
   - const `QuestionChoice` - Question kinds of a FlowQuestion.
   - const `QuestionMulti` - Question kinds of a FlowQuestion.
@@ -1010,6 +1029,12 @@ Package gcp gives each agent its own GCP service account and grants it project I
 
 Imports: `internal/model`, `internal/module`
 
+- `connect.go`
+  - method `(*GCP).ConnectionField`
+  - method `(*GCP).Connections`
+  - method `(*GCP).Disconnect`
+  - method `(*GCP).Discover`
+  - method `(*GCP).Connect`
 - `edit.go`
   - method `(*GCP).AddPermissions` - AddPermissions appends roles to the spec (module.PermissionEditor).
   - method `(*GCP).RemovePermissions` - RemovePermissions drops roles from the spec (module.PermissionEditor).
@@ -1038,6 +1063,12 @@ Package github gives agents GitHub access, either as short-lived GitHub App inst
 
 Imports: `internal/model`, `internal/module`
 
+- `connect.go`
+  - method `(*GitHub).ConnectionField`
+  - method `(*GitHub).Connections`
+  - method `(*GitHub).Disconnect`
+  - method `(*GitHub).Discover`
+  - method `(*GitHub).Connect`
 - `edit.go`
   - method `(*GitHub).AddPermissions` - AddPermissions sets App permissions from name:level ids.
   - method `(*GitHub).RemovePermissions` - RemovePermissions drops App permissions by name, or by name:level when the level must match (module…
@@ -1065,6 +1096,12 @@ Package kubernetes gives each agent a ServiceAccount with a namespaced Role or C
 
 Imports: `internal/model`, `internal/module`
 
+- `connect.go`
+  - method `(*Kube).ConnectionField`
+  - method `(*Kube).Connections`
+  - method `(*Kube).Disconnect`
+  - method `(*Kube).Discover`
+  - method `(*Kube).Connect`
 - `edit.go`
   - method `(*Kube).AddPermissions` - AddPermissions sets the spec's cluster_role (module.PermissionEditor).
   - method `(*Kube).RemovePermissions` - RemovePermissions clears the spec's cluster_role (module.PermissionEditor).

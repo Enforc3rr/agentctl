@@ -43,6 +43,26 @@ or give the API server directly:
 
 agentctl reads kubeconfig users that authenticate with a token or a client certificate. Users that need an exec or auth-provider plugin (EKS, GKE and AKS default kubeconfigs) are not supported; for those, set `server` and `token_env` with a token for a ServiceAccount that has the permissions below.
 
+## Connections
+
+A module can hold several clusters. List them in `modules.kubernetes.clusters`; each entry is one of:
+
+```yaml
+modules:
+  kubernetes:
+    clusters:
+      - {name: staging, context: gke_proj_eu_staging}          # a kubeconfig context
+      - {name: prod, server: https://10.0.0.1:6443, token_secret: kube-prod-token, ca_file: /etc/ca.pem}
+```
+
+`kubeconfig` may be added to a context entry; it defaults to the top-level `kubeconfig`, then `$KUBECONFIG`, then `~/.kube/config`. Tokens stay in agentctl secrets or env vars, never in `agentctl.yaml`. Without a `clusters` list, the top-level `kubeconfig`, `context` and `server` settings are one connection named `default`, and existing configs keep working.
+
+A role picks its cluster with the spec field `cluster`. When it names none, agentctl uses this machine's default connection, else the only one.
+
+Connecting reads the contexts of your kubeconfig (file reads only: nothing runs and no cluster is called) and lists each with its API URL and user. A context whose user has an `exec` plugin or an `auth-provider` is marked as needing consent, because using it runs a program. After you agree, connecting runs the exec plugin (by its absolute path, no shell, 30 s timeout) to get a token. A command with a relative path, or one that resolves inside the workspace folder, is refused. Then connecting asks the cluster, with a `SelfSubjectAccessReview` made **cluster-wide** (no namespace), whether the identity may create `serviceaccounts`, `roles` and `rolebindings`, and refuses the connection if not. A namespace-scoped identity is therefore refused: connect with a cluster-wide admin identity.
+
+**Per-machine pinning.** `agentctl.yaml` is shared, so it must never redirect a credential or change what runs. At connect time agentctl records, on this machine only (`connection-fingerprints.json` in the module cache folder, mode 0600), a fingerprint of everything that decides where the credential goes: the absolute kubeconfig path, context, user, cluster server URL, CA contents hash, insecure flag, auth method, `tokenFile` path and the exec command's absolute path and spec; for a server entry, the server, `token_secret`/`token_env` names, CA file and its hash, and insecure. Every use recomputes it and refuses on a difference ("connection X changed since you connected it on this machine (context); run agentctl module connect kubernetes again"). A connection a teammate added has no record on your machine, so it must be connected locally before its first use; the connections list shows "not connected on this machine: c to connect". Disconnect deletes the record. A kubeconfig inside the workspace gets no exception. `tokenFile` paths inside the workspace are refused, `insecure` is allowed only for loopback servers, and an `exec` key in `agentctl.yaml` is ignored as a consent source (it is refused). The implicit `default` connection (top-level `kubeconfig`, `context`, `server`) is not pinned and runs no exec plugin.
+
 ## Role spec
 
 | Key | Type | Description |

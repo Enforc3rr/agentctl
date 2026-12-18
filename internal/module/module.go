@@ -23,6 +23,10 @@ type Env struct {
 	Config   map[string]any                    // modules.<name> from agentctl.yaml
 	Secret   func(name string) (string, error) // reads a secret from the encrypted state
 	CacheDir string                            // per-module cache folder, created by the host
+	// Connection is the connection to use when the operation names none: the
+	// explicit choice, else this machine's default, else the only one (see
+	// connect.go). Empty for a module without connections.
+	Connection string
 }
 
 // Field documents one key of a role spec or module config.

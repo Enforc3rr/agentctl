@@ -26,6 +26,14 @@ type Kube struct {
 	SATokens map[string]string
 	// EmptyToken makes TokenRequest answer success with no token.
 	EmptyToken bool
+	// DenyReview lists "verb resource" pairs (such as "create rolebindings")
+	// that SelfSubjectAccessReview answers allowed: false.
+	DenyReview []string
+	// ScopedTo makes the identity namespace-scoped: reviews are allowed only
+	// in that namespace (never cluster-wide, which has an empty namespace).
+	ScopedTo string
+	// Reviews records the "verb group/resource" of each review (for tests).
+	Reviews []string
 }
 
 // NewKube returns a fake cluster with namespace default and ClusterRoles view, edit, admin.
@@ -170,9 +178,7 @@ func (k *Kube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" && r.Method == "POST" {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(201)
-		_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview", "status": map[string]any{"allowed": true}})
+		k.review(w, r)
 		return
 	}
 	seg := strings.Split(strings.Trim(p, "/"), "/")
@@ -393,3 +399,59 @@ func matchLabels(o map[string]any, sel string) bool {
 
 // Put stores an object directly (tests seed pre-existing resources).
 func (k *Kube) Put(coll, name string, obj map[string]any) { k.put(coll, name, obj) }
+
+// review answers a SelfSubjectAccessReview like the API server: the object
+// must say so (apiVersion, kind), carry exactly one of resourceAttributes
+// and nonResourceAttributes, and a resource attribute needs a verb. A
+// resource in the wrong API group is simply not allowed.
+func (k *Kube) review(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		APIVersion string `json:"apiVersion"`
+		Kind       string `json:"kind"`
+		Spec       struct {
+			ResourceAttributes *struct {
+				Namespace string `json:"namespace"`
+				Verb      string `json:"verb"`
+				Group     string `json:"group"`
+				Resource  string `json:"resource"`
+			} `json:"resourceAttributes"`
+			NonResourceAttributes map[string]any `json:"nonResourceAttributes"`
+		} `json:"spec"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		kerr(w, 400, "BadRequest", err.Error())
+		return
+	}
+	if req.Kind != "SelfSubjectAccessReview" || req.APIVersion != "authorization.k8s.io/v1" {
+		kerr(w, 400, "BadRequest", "the body must be an authorization.k8s.io/v1 SelfSubjectAccessReview")
+		return
+	}
+	ra := req.Spec.ResourceAttributes
+	if (ra == nil) == (req.Spec.NonResourceAttributes == nil) {
+		kerr(w, 422, "Invalid", "spec: Invalid value: exactly one of nonResourceAttributes or resourceAttributes must be specified")
+		return
+	}
+	allowed := true
+	if ra != nil {
+		if ra.Verb == "" || ra.Resource == "" {
+			kerr(w, 422, "Invalid", "spec.resourceAttributes: verb and resource are required")
+			return
+		}
+		group := map[string]string{"serviceaccounts": "", "roles": "rbac.authorization.k8s.io", "rolebindings": "rbac.authorization.k8s.io", "clusterroles": "rbac.authorization.k8s.io"}
+		if g, known := group[ra.Resource]; known && g != ra.Group {
+			allowed = false
+		}
+		if k.ScopedTo != "" && ra.Namespace != k.ScopedTo {
+			allowed = false
+		}
+		k.Reviews = append(k.Reviews, ra.Verb+" "+ra.Group+"/"+ra.Resource+"@"+ra.Namespace)
+		for _, d := range k.DenyReview {
+			if d == ra.Verb+" "+ra.Resource {
+				allowed = false
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview", "status": map[string]any{"allowed": allowed}})
+}

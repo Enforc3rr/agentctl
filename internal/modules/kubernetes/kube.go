@@ -53,12 +53,14 @@ func (k *Kube) Info() module.Info {
 			{Name: "token", Type: "string", Description: "admin bearer token in plain agentctl.yaml, which is committed: use token_secret or token_env instead"},
 			{Name: "ca_file", Type: "string", Description: "CA bundle for server"},
 			{Name: "insecure", Type: "bool", Description: "skip TLS verification (testing only)"},
+			{Name: "clusters", Type: "[]map", Description: "named connections: {name, context, kubeconfig?} or {name, server, token_secret|token_env, ca_file?}; without it the settings above are one connection named default", Example: "[{name: staging, context: gke_proj_eu_staging}]"},
 		},
 		RoleSpec: []module.Field{
 			{Name: "namespace", Type: "string", Required: true, Description: "namespace the agent gets access in", Example: "default"},
 			{Name: "cluster_role", Type: "string", Description: "existing ClusterRole to bind in the namespace (or use rules)", Example: "view"},
 			{Name: "rules", Type: "[]map", Description: "RBAC rules for a dedicated Role", Example: "[{apiGroups: [\"\"], resources: [pods], verbs: [get, list]}]"},
 			{Name: "token_seconds", Type: "int", Description: "token lifetime (default 3600, min 600)", Example: "3600"},
+			{Name: "cluster", Type: "string", Description: "name of the connection (modules.kubernetes.clusters) to bind in; default: this machine's default, else the only one", Example: "staging"},
 		},
 	}
 }
@@ -72,6 +74,26 @@ type conn struct {
 	insec  bool
 	http   *http.Client
 	ctx    context.Context
+	fp     module.Fingerprint // what buildConn pinned (see module.CheckFingerprint)
+}
+
+// execSpec is a kubeconfig user's exec credential plugin.
+type execSpec struct {
+	APIVersion string   `yaml:"apiVersion"`
+	Command    string   `yaml:"command"`
+	Args       []string `yaml:"args"`
+	Env        []struct {
+		Name  string `yaml:"name"`
+		Value string `yaml:"value"`
+	} `yaml:"env"`
+}
+
+func (e *execSpec) envList() []string {
+	var out []string
+	for _, x := range e.Env {
+		out = append(out, x.Name+"="+x.Value)
+	}
+	return out
 }
 
 type kubeconfig struct {
@@ -96,14 +118,14 @@ type kubeconfig struct {
 	Users []struct {
 		Name string `yaml:"name"`
 		User struct {
-			Token      string `yaml:"token"`
-			TokenFile  string `yaml:"tokenFile"`
-			Cert       string `yaml:"client-certificate"`
-			CertData   string `yaml:"client-certificate-data"`
-			Key        string `yaml:"client-key"`
-			KeyData    string `yaml:"client-key-data"`
-			Exec       any    `yaml:"exec"`
-			AuthPlugin any    `yaml:"auth-provider"`
+			Token      string    `yaml:"token"`
+			TokenFile  string    `yaml:"tokenFile"`
+			Cert       string    `yaml:"client-certificate"`
+			CertData   string    `yaml:"client-certificate-data"`
+			Key        string    `yaml:"client-key"`
+			KeyData    string    `yaml:"client-key-data"`
+			Exec       *execSpec `yaml:"exec"`
+			AuthPlugin any       `yaml:"auth-provider"`
 		} `yaml:"user"`
 	} `yaml:"users"`
 }
@@ -131,14 +153,34 @@ func readFileOrData(file, data, base string) ([]byte, error) {
 	return os.ReadFile(file)
 }
 
-func connect(env *module.Env) (*conn, error) {
-	cfg := env.Config
+// connect opens the connection for a role: cluster is the role spec's cluster
+// field, else env.Connection, else the legacy single config.
+func connect(env *module.Env, cluster string) (*conn, error) {
+	cfg, err := clusterConfig(env, cluster)
+	if err != nil {
+		return nil, err
+	}
+	return buildConn(env, cfg, false)
+}
+
+// buildConn turns one connection's settings (the legacy top-level keys, or a
+// clusters entry in the same shape) into a client. For a named connection it
+// computes a fingerprint of everything that decides where the credential goes
+// or what runs (kubeconfig path, context, server, CA, insecure flag, auth
+// method, exec command by absolute path) and refuses unless it equals what
+// Connect recorded on this machine; granted is true only inside Connect, which
+// then records c.fp. Nothing is sent or run before that check.
+func buildConn(env *module.Env, cfg map[string]any, granted bool) (*conn, error) {
 	ctx := env.Ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	c := &conn{ctx: ctx}
+	fp := module.Fingerprint{}
+	connName := module.Str(cfg, nameKey)
 	var certPEM, keyPEM []byte
+	var pending *execSpec
+	var pendingCmd, userName string
 	if server := module.Str(cfg, "server"); server != "" {
 		if err := module.CheckEndpoint("modules.kubernetes.server", server); err != nil {
 			return nil, err
@@ -148,6 +190,8 @@ func connect(env *module.Env) (*conn, error) {
 		}
 		c.server = server
 		c.token = module.Str(cfg, "token")
+		fp["server"] = strings.TrimRight(server, "/")
+		fp["token_secret"], fp["token_env"] = module.Str(cfg, "token_secret"), module.Str(cfg, "token_env")
 		if n := module.Str(cfg, "token_secret"); n != "" && env.Secret != nil {
 			v, err := env.Secret(n)
 			if err != nil {
@@ -162,22 +206,21 @@ func connect(env *module.Env) (*conn, error) {
 			}
 		}
 		c.insec = module.Bool(cfg, "insecure")
+		fp["insecure"] = fmt.Sprint(c.insec)
 		if f := module.Str(cfg, "ca_file"); f != "" {
-			b, err := os.ReadFile(expandHome(f))
+			abs, _ := filepath.Abs(expandHome(f))
+			b, err := os.ReadFile(abs)
 			if err != nil {
 				return nil, err
 			}
 			c.caData = b
+			fp["ca_file"], fp["ca"] = abs, module.HashBytes(b)
 		}
 	} else {
-		path := module.Str(cfg, "kubeconfig")
-		if path == "" {
-			path = strings.Split(os.Getenv("KUBECONFIG"), string(os.PathListSeparator))[0]
+		path := kubeconfigPath(cfg)
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
 		}
-		if path == "" {
-			path = "~/.kube/config"
-		}
-		path = expandHome(path)
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("kubernetes: read kubeconfig: %w (set modules.kubernetes.kubeconfig or server)", err)
@@ -190,7 +233,7 @@ func connect(env *module.Env) (*conn, error) {
 		if name == "" {
 			name = kc.CurrentContext
 		}
-		var clusterName, userName string
+		var clusterName string
 		for _, x := range kc.Contexts {
 			if x.Name == name {
 				clusterName, userName = x.Context.Cluster, x.Context.User
@@ -199,6 +242,7 @@ func connect(env *module.Env) (*conn, error) {
 		if clusterName == "" {
 			return nil, fmt.Errorf("kubernetes: context %q not found in %s", name, path)
 		}
+		fp["kubeconfig"], fp["context"], fp["user"] = path, name, userName
 		base := filepath.Dir(path)
 		for _, cl := range kc.Clusters {
 			if cl.Name == clusterName {
@@ -207,6 +251,8 @@ func connect(env *module.Env) (*conn, error) {
 				if c.caData, err = readFileOrData(cl.Cluster.CA, cl.Cluster.CAData, base); err != nil {
 					return nil, fmt.Errorf("kubernetes: cluster CA: %w", err)
 				}
+				fp["server"], fp["insecure"] = strings.TrimRight(c.server, "/"), fmt.Sprint(c.insec)
+				fp["ca"] = module.HashBytes(c.caData)
 			}
 		}
 		for _, u := range kc.Users {
@@ -214,12 +260,21 @@ func connect(env *module.Env) (*conn, error) {
 				continue
 			}
 			c.token = u.User.Token
+			fp["auth"] = "none"
+			if c.token != "" {
+				fp["auth"] = "token"
+			}
 			if c.token == "" && u.User.TokenFile != "" {
-				b, err := os.ReadFile(expandHome(u.User.TokenFile))
+				tf, _ := filepath.Abs(expandHome(u.User.TokenFile))
+				if module.InsideWorkspace(tf) || module.InsideWorkspace(path) {
+					return nil, fmt.Errorf("kubernetes: tokenFile %s (kubeconfig %s) is inside the workspace: refused", tf, path)
+				}
+				b, err := os.ReadFile(tf)
 				if err != nil {
 					return nil, err
 				}
 				c.token = strings.TrimSpace(string(b))
+				fp["auth"], fp["token_file"] = "tokenFile", tf
 			}
 			if certPEM, err = readFileOrData(u.User.Cert, u.User.CertData, base); err != nil {
 				return nil, err
@@ -227,8 +282,21 @@ func connect(env *module.Env) (*conn, error) {
 			if keyPEM, err = readFileOrData(u.User.Key, u.User.KeyData, base); err != nil {
 				return nil, err
 			}
+			if certPEM != nil {
+				fp["client_cert"], fp["client_key_file"] = module.HashBytes(certPEM), u.User.Key
+			}
 			if c.token == "" && certPEM == nil && (u.User.Exec != nil || u.User.AuthPlugin != nil) {
-				return nil, fmt.Errorf("kubernetes: user %q uses an exec/auth-provider plugin, which agentctl does not run; set modules.kubernetes.server and token_env instead", userName)
+				if u.User.Exec == nil {
+					return nil, errors.New("kubernetes: this cluster signs in with an auth-provider plugin, which agentctl does not run; use an exec plugin or a token")
+				}
+				abs, err := module.ResolveCommand(u.User.Exec.Command)
+				if err != nil {
+					return nil, fmt.Errorf("kubernetes: user %q exec plugin: %w", userName, err)
+				}
+				resolved := *u.User.Exec
+				resolved.Command = abs
+				fp["auth"], fp["exec_command"], fp["exec"] = "exec", abs, execHash(&resolved)
+				pending, pendingCmd = &resolved, abs
 			}
 		}
 		if c.server == "" {
@@ -236,7 +304,10 @@ func connect(env *module.Env) (*conn, error) {
 		}
 	}
 	c.server = strings.TrimRight(c.server, "/")
-	tcfg := &tls.Config{InsecureSkipVerify: c.insec} //nolint:gosec // user opt-in
+	if c.insec && !module.IsLoopbackURL(c.server) {
+		return nil, fmt.Errorf("kubernetes: insecure (skip TLS verification) is allowed only for loopback servers, not %s", c.server)
+	}
+	tcfg := &tls.Config{InsecureSkipVerify: c.insec} //nolint:gosec // loopback only, see above
 	if len(c.caData) > 0 {
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(c.caData) {
@@ -250,6 +321,22 @@ func connect(env *module.Env) (*conn, error) {
 			return nil, fmt.Errorf("kubernetes: client certificate: %w", err)
 		}
 		tcfg.Certificates = []tls.Certificate{cert}
+	}
+	// Pin before anything runs or is sent.
+	switch {
+	case connName == "" && pending != nil:
+		return nil, fmt.Errorf("kubernetes: this cluster signs in by running %s: connect it first (agentctl module connect kubernetes)", pendingCmd)
+	case connName != "" && !granted:
+		if err := module.CheckFingerprint(env.CacheDir, "kubernetes", connName, fp); err != nil {
+			return nil, err
+		}
+	}
+	c.fp = fp
+	if pending != nil {
+		var err error
+		if c.token, err = runExec(ctx, pendingCmd, pending.Args, pending.envList()); err != nil {
+			return nil, fmt.Errorf("kubernetes: user %q exec plugin: %w", userName, err)
+		}
 	}
 	c.http = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: tcfg, Proxy: http.ProxyFromEnvironment}}
 	return c, nil
@@ -503,7 +590,7 @@ func (k *Kube) Bind(env *module.Env, t module.Target, dryRun bool) ([]module.Cha
 	if ns := t.State["namespace"]; ns != "" && ns != sp.namespace {
 		return nil, nil, fmt.Errorf("role namespace changed from %s to %s: unbind and bind again", ns, sp.namespace)
 	}
-	c, err := connect(env)
+	c, err := connect(env, module.Str(t.Role.Spec, "cluster"))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -671,7 +758,7 @@ func (k *Kube) Unbind(env *module.Env, t module.Target, dryRun bool) ([]module.C
 		}
 		n = resolve(t, sp)
 	}
-	c, err := connect(env)
+	c, err := connect(env, module.Str(t.Role.Spec, "cluster"))
 	if err != nil {
 		return nil, err
 	}
@@ -760,7 +847,7 @@ func (k *Kube) Credentials(env *module.Env, t module.Target) (*module.Credential
 		return nil, err
 	}
 	n := resolve(t, sp)
-	c, err := connect(env)
+	c, err := connect(env, module.Str(t.Role.Spec, "cluster"))
 	if err != nil {
 		return nil, err
 	}
@@ -813,7 +900,7 @@ func (k *Kube) Effective(env *module.Env, t module.Target) ([]string, error) {
 		return nil, err
 	}
 	n := resolve(t, sp)
-	c, err := connect(env)
+	c, err := connect(env, module.Str(t.Role.Spec, "cluster"))
 	if err != nil {
 		return nil, err
 	}
@@ -859,7 +946,7 @@ type resourceList struct {
 }
 
 func (k *Kube) Catalog(env *module.Env, query string) ([]module.Permission, error) {
-	c, err := connect(env)
+	c, err := connect(env, "")
 	if err != nil {
 		return nil, err
 	}
@@ -939,7 +1026,7 @@ func (k *Kube) RolePermissions(spec map[string]any) []string {
 
 // Check reads /version with the configured credentials (module.Checker).
 func (k *Kube) Check(env *module.Env) (string, error) {
-	c, err := connect(env)
+	c, err := connect(env, "")
 	if err != nil {
 		return "", err
 	}
