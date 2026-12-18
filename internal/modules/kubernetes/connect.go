@@ -47,25 +47,25 @@ func clusterList(cfg map[string]any) []map[string]any { return module.Maps(cfg, 
 
 // clusterConfig picks the settings of the named cluster: an explicit name,
 // else env.Connection, else the only cluster. It also says whether the
-// kubeconfig user's exec plugin may run (only for an entry marked exec: true,
-// which Connect writes after the user agreed).
-func clusterConfig(env *module.Env, name string) (map[string]any, bool, error) {
+// kubeconfig user's exec plugin may run: that is decided per machine in
+// buildConn, never by the shared config.
+func clusterConfig(env *module.Env, name string) (map[string]any, error) {
 	if name == "" {
 		name = env.Connection
 	}
 	list := clusterList(env.Config)
 	if len(list) == 0 {
 		if name != "" && name != legacyName {
-			return nil, false, fmt.Errorf("kubernetes: no cluster %q: modules.kubernetes.clusters is empty (the single configured cluster is %q)", name, legacyName)
+			return nil, fmt.Errorf("kubernetes: no cluster %q: modules.kubernetes.clusters is empty (the single configured cluster is %q)", name, legacyName)
 		}
-		return env.Config, false, nil
+		return env.Config, nil
 	}
 	var e map[string]any
 	switch {
 	case name == "" && len(list) == 1:
 		e = list[0]
 	case name == "":
-		return nil, false, errors.New("kubernetes: several clusters are connected: name one with the role's cluster field or set a default")
+		return nil, errors.New("kubernetes: several clusters are connected: name one with the role's cluster field or set a default")
 	default:
 		for _, x := range list {
 			if module.Str(x, "name") == name {
@@ -73,24 +73,27 @@ func clusterConfig(env *module.Env, name string) (map[string]any, bool, error) {
 			}
 		}
 		if e == nil {
-			return nil, false, fmt.Errorf("kubernetes: no cluster %q in modules.kubernetes.clusters", name)
+			return nil, fmt.Errorf("kubernetes: no cluster %q in modules.kubernetes.clusters", name)
 		}
 	}
-	cfg := map[string]any{}
+	if _, ok := e["exec"]; ok {
+		return nil, fmt.Errorf("kubernetes: cluster %q sets exec in the config: exec consent is per machine: run agentctl module connect kubernetes", module.Str(e, "name"))
+	}
+	cfg := map[string]any{nameKey: module.Str(e, "name")}
 	if module.Str(e, "server") != "" {
 		for _, key := range []string{"server", "token_secret", "token_env", "ca_file", "insecure"} {
 			if v, ok := e[key]; ok {
 				cfg[key] = v
 			}
 		}
-		return cfg, false, nil
+		return cfg, nil
 	}
 	cfg["kubeconfig"] = module.Str(e, "kubeconfig")
 	if cfg["kubeconfig"] == "" {
 		cfg["kubeconfig"] = module.Str(env.Config, "kubeconfig")
 	}
 	cfg["context"] = module.Str(e, "context")
-	return cfg, module.Bool(e, "exec"), nil
+	return cfg, nil
 }
 
 func (k *Kube) Connections(env *module.Env) ([]module.Connection, error) {
@@ -317,7 +320,7 @@ func (k *Kube) Connect(env *module.Env, picks map[string]string, manual map[stri
 		if runs && !consented[id] {
 			return nil, fmt.Errorf("%s: context %q runs a program from your kubeconfig and needs your consent", name, id)
 		}
-		cfg := map[string]any{"kubeconfig": module.Str(env.Config, "kubeconfig"), "context": id}
+		cfg := map[string]any{"kubeconfig": module.Str(env.Config, "kubeconfig"), "context": id, nameKey: name}
 		c, err := buildConn(env, cfg, runs)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
@@ -331,7 +334,9 @@ func (k *Kube) Connect(env *module.Env, picks map[string]string, manual map[stri
 			entry["kubeconfig"] = kcfg
 		}
 		if runs {
-			entry["exec"] = true
+			if err := recordConsent(env, name, path, kc, user); err != nil {
+				return nil, fmt.Errorf("%s: record consent on this machine: %w", name, err)
+			}
 		}
 		patch.Add = append(patch.Add, entry)
 		patch.Checked = append(patch.Checked, line)

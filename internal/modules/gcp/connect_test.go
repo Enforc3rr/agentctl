@@ -235,3 +235,34 @@ func TestGcloudConfigurationNameIsValidated(t *testing.T) {
 		t.Fatal("flag-like configuration accepted")
 	}
 }
+
+func TestConsentIsPerMachineAndConfigNameValidated(t *testing.T) {
+	_, env, _ := gcloudFixture(t)
+	g := &GCP{}
+	patch, err := g.Connect(env, map[string]string{"prod": "prod"}, nil, []string{"prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(env.CacheDir, "gcloud-consent.json"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("consent file %v %v", fi, err)
+	}
+	env.Config["projects"] = []any{patch.Add[0]}
+	if _, err := g.Check(env); err != nil {
+		t.Fatalf("consented machine: %v", err)
+	}
+	// Machine B: a different CacheDir has no consent, and gcloud must not run.
+	b := *env
+	b.CacheDir = t.TempDir()
+	if _, err := g.Check(&b); err == nil || !strings.Contains(err.Error(), "needs your OK on this machine") {
+		t.Fatalf("consent carried over: %v", err)
+	}
+	// A committed configuration name that looks like a flag is refused.
+	env.Config["projects"] = []any{map[string]any{"name": "x", "project": "p", "configuration": "-account=evil"}}
+	if _, err := g.Check(env); err == nil || !strings.Contains(err.Error(), "invalid gcloud configuration") {
+		t.Fatalf("flag-like name: %v", err)
+	}
+	if _, err := g.Connect(env, map[string]string{"-x": "x"}, nil, []string{"-x"}); err == nil {
+		t.Fatal("flag-like pick accepted")
+	}
+}

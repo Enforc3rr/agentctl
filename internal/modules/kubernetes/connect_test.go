@@ -49,7 +49,7 @@ users:
 		t.Fatal(err)
 	}
 	t.Setenv("KUBECONFIG", kc)
-	return prod, dev, kc, &module.Env{Ctx: context.Background(), Config: map[string]any{}}
+	return prod, dev, kc, &module.Env{Ctx: context.Background(), CacheDir: t.TempDir(), Config: map[string]any{}}
 }
 
 func TestDiscoverMarksExecConsent(t *testing.T) {
@@ -158,23 +158,58 @@ func TestConnectConsentRunsExecPlugin(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell plugin")
 	}
-	_, _, _, env := kcFixture(t)
+	_, _, kc, env := kcFixture(t)
 	k := &Kube{}
 	patch, err := k.Connect(env, map[string]string{"sso": "sso"}, nil, []string{"sso"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if patch.Add[0]["exec"] != true {
-		t.Fatalf("entry %+v", patch.Add[0])
+	if _, has := patch.Add[0]["exec"]; has {
+		t.Fatalf("consent must not be written to the shared config: %+v", patch.Add[0])
 	}
-	// At run time the exec plugin runs only for an entry marked exec: true.
+	fi, err := os.Stat(filepath.Join(env.CacheDir, "exec-consent.json"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("consent file: %v %v", fi, err)
+	}
 	env.Config["clusters"] = []any{patch.Add[0]}
 	if _, err := k.Check(env); err != nil {
+		t.Fatalf("consented plugin must run: %v", err)
+	}
+
+	// Machine B: another CacheDir has no consent.
+	envB := *env
+	envB.CacheDir = t.TempDir()
+	if _, err := k.Check(&envB); err == nil || !strings.Contains(err.Error(), "needs your OK on this machine") {
+		t.Fatalf("consent carried to another machine: %v", err)
+	}
+
+	// The command changed after consent: refused.
+	data, _ := os.ReadFile(kc)
+	other := filepath.Join(filepath.Dir(kc), "other.sh")
+	if err := os.WriteFile(other, []byte("#!/bin/sh\necho '{\"status\":{\"token\":\"prod-admin\"}}'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	delete(patch.Add[0], "exec")
-	if _, err := k.Check(env); err == nil || !strings.Contains(err.Error(), "consent") {
-		t.Fatalf("exec without the flag must not run: %v", err)
+	var swapped []string
+	for _, l := range strings.Split(string(data), "\n") {
+		if i := strings.Index(l, "command: "); i >= 0 {
+			l = l[:i] + "command: " + other + "}}}"
+		}
+		swapped = append(swapped, l)
+	}
+	if err := os.WriteFile(kc, []byte(strings.Join(swapped, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Check(env); err == nil || !strings.Contains(err.Error(), other) {
+		t.Fatalf("changed exec command ran: %v", err)
+	}
+}
+
+func TestCommittedExecFlagIsRefused(t *testing.T) {
+	_, _, _, env := kcFixture(t)
+	env.Config["clusters"] = []any{map[string]any{"name": "x", "context": "sso", "exec": true}}
+	_, err := (&Kube{}).Check(env)
+	if err == nil || !strings.Contains(err.Error(), "exec consent is per machine") {
+		t.Fatalf("exec: true in config: %v", err)
 	}
 }
 

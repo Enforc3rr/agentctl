@@ -30,6 +30,8 @@ const (
 	// configurationKey is an internal config key set by scoped for a gcloud
 	// configuration connection. A user-written key of that name is ignored.
 	configurationKey = "\x00configuration"
+	connNameKey      = "\x00connection"
+	grantedKey       = "\x00granted"
 )
 
 var _ module.Connector = (*GCP)(nil)
@@ -56,7 +58,7 @@ func scoped(env *module.Env, spec map[string]any) (*module.Env, error) {
 	list := projectList(env.Config)
 	cfg := make(map[string]any, len(env.Config)+2)
 	for k, v := range env.Config {
-		if k != configurationKey {
+		if k != configurationKey && k != connNameKey && k != grantedKey {
 			cfg[k] = v
 		}
 	}
@@ -87,7 +89,11 @@ func scoped(env *module.Env, spec map[string]any) (*module.Env, error) {
 	delete(cfg, "project")
 	delete(cfg, "access_token_env")
 	cfg["project"] = module.Str(e, "project")
+	cfg[connNameKey] = module.Str(e, "name")
 	if conf := module.Str(e, "configuration"); conf != "" {
+		if !confRe.MatchString(conf) {
+			return nil, fmt.Errorf("gcp: connection %q: invalid gcloud configuration name %q (letters, digits, - and _, not starting with -)", module.Str(e, "name"), conf)
+		}
 		cfg[configurationKey] = conf
 	} else if v := module.Str(e, "access_token_env"); v != "" {
 		cfg["access_token_env"] = v
@@ -333,9 +339,15 @@ func (g *GCP) Connect(env *module.Env, picks map[string]string, manual map[strin
 		if err != nil {
 			return err
 		}
+		scopedEnv.Config[grantedKey] = true // the user just agreed
 		line, err := g.verifyProject(scopedEnv, name, module.Str(entry, "project"))
 		if err != nil {
 			return err
+		}
+		if conf := module.Str(entry, "configuration"); conf != "" {
+			if err := recordConsent(env, name, conf); err != nil {
+				return fmt.Errorf("%s: record consent on this machine: %w", name, err)
+			}
 		}
 		patch.Add = append(patch.Add, entry)
 		patch.Checked = append(patch.Checked, line)

@@ -102,6 +102,9 @@ func (g *GCP) client(env *module.Env) (*client, error) {
 	}
 	var ts oauth2.TokenSource
 	if conf := module.Str(env.Config, configurationKey); conf != "" {
+		if env.Config[grantedKey] != true && !hasConsent(env, module.Str(env.Config, connNameKey), conf) {
+			return nil, fmt.Errorf("gcp: this connection signs in by running gcloud (configuration %s); agentctl needs your OK on this machine: agentctl module connect gcp (or r re-check in Settings)", conf)
+		}
 		tok, err := gcloudToken(ctx, conf)
 		if err != nil {
 			return nil, err

@@ -21,7 +21,7 @@ Implements `module.Connector` (internal/module/connect.go) in each module; confi
 
 Decisions:
 
-- Kubernetes: `clusters` entries are a kubeconfig context or a server with a token. A context whose user has an exec plugin is a Consent candidate; Connect runs the plugin (no shell, 30 s) and writes `exec: true`, and run time runs a plugin only for entries with that flag, so a committed entry can't make a machine run a program it never agreed to. Role field `cluster`.
+- Kubernetes: `clusters` entries are a kubeconfig context or a server with a token. A context whose user has an exec plugin is a Consent candidate; Connect runs the plugin (no shell, 30 s) and records consent per machine (see Review and fixes). Role field `cluster`.
 - GCP: `projects` entries are a gcloud configuration or an `access_token_env`. Every configuration is Consent. Role field `connection`; the spec `project` still wins. gcloud runs through exec.Command with a timeout and a filtered environment; configuration names are validated so they can't become flags.
 - GitHub: the role field is a new `org`, not `owner`. A role's owner is the GitHub owner of its repositories and need not equal a connection's name, and many existing roles carry an owner with no connection. `org` supplies owner, auth, installation_id and pat_secret to roles that leave them out. Discover calls no cloud: it offers the configured installation_id and a manual form (the exception the brief allowed was not needed). Listing all installations with GET /app/installations is left out.
 - All three: the name `default` is reserved for the legacy single config; legacy configs are one implicit connection `default`.
@@ -31,6 +31,8 @@ Decisions:
 The host side (app, CLI, TUI, AI): #41.
 
 ## Review and fixes
+
+- Security (coordinator review): the first version wrote `exec: true` into the shared agentctl.yaml and ran a kubeconfig exec plugin for such entries. Failure scenario: anyone who can commit adds `{name: x, kubeconfig: ./evil.yaml, context: c, exec: true}`, and every teammate's agentctl runs evil.yaml's plugin. Fixed: `exec` in config is refused; consent is stored per machine in env.CacheDir (`exec-consent.json`, 0600, atomic) as a sha256 of the exec spec keyed by connection name and absolute kubeconfig path; run time runs a plugin only if the hash matches, else it fails asking for `agentctl module connect kubernetes`. GCP does the same for gcloud (`gcloud-consent.json`) and validates configuration names (no leading `-`). Tests: committed exec refused, changed command refused, consent on one CacheDir not valid on another, flag-like configuration refused.
 
 - The fake SelfSubjectAccessReview used to answer allowed for anything; it now validates the object and the API group, and can deny pairs (`DenyReview`).
 - A global `installation_id` is dropped when a GitHub org entry is used, so it can't leak into another organisation.

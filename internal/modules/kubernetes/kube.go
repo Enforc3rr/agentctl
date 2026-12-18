@@ -78,9 +78,10 @@ type conn struct {
 
 // execSpec is a kubeconfig user's exec credential plugin.
 type execSpec struct {
-	Command string   `yaml:"command"`
-	Args    []string `yaml:"args"`
-	Env     []struct {
+	APIVersion string   `yaml:"apiVersion"`
+	Command    string   `yaml:"command"`
+	Args       []string `yaml:"args"`
+	Env        []struct {
 		Name  string `yaml:"name"`
 		Value string `yaml:"value"`
 	} `yaml:"env"`
@@ -154,17 +155,19 @@ func readFileOrData(file, data, base string) ([]byte, error) {
 // connect opens the connection for a role: cluster is the role spec's cluster
 // field, else env.Connection, else the legacy single config.
 func connect(env *module.Env, cluster string) (*conn, error) {
-	cfg, allowExec, err := clusterConfig(env, cluster)
+	cfg, err := clusterConfig(env, cluster)
 	if err != nil {
 		return nil, err
 	}
-	return buildConn(env, cfg, allowExec)
+	return buildConn(env, cfg, false)
 }
 
 // buildConn turns one connection's settings (the legacy top-level keys, or a
-// clusters entry in the same shape) into a client. allowExec lets it run the
-// exec credential plugin of a kubeconfig user.
-func buildConn(env *module.Env, cfg map[string]any, allowExec bool) (*conn, error) {
+// clusters entry in the same shape) into a client. A kubeconfig user whose
+// sign-in runs a program is served only if this machine recorded consent for
+// exactly that program (see consent.go), or granted is true: Connect passes it
+// for a candidate the user has just agreed to.
+func buildConn(env *module.Env, cfg map[string]any, granted bool) (*conn, error) {
 	ctx := env.Ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -252,13 +255,17 @@ func buildConn(env *module.Env, cfg map[string]any, allowExec bool) (*conn, erro
 			if keyPEM, err = readFileOrData(u.User.Key, u.User.KeyData, base); err != nil {
 				return nil, err
 			}
-			if c.token == "" && certPEM == nil && u.User.Exec != nil && allowExec {
+			if c.token == "" && certPEM == nil && (u.User.Exec != nil || u.User.AuthPlugin != nil) {
+				what := "an auth-provider plugin"
+				if u.User.Exec != nil {
+					what = u.User.Exec.Command
+				}
+				if u.User.Exec == nil || !(granted || hasConsent(env, module.Str(cfg, nameKey), path, u.User.Exec)) {
+					return nil, fmt.Errorf("kubernetes: this cluster signs in by running %s; agentctl needs your OK on this machine: agentctl module connect kubernetes (or r re-check in Settings)", what)
+				}
 				if c.token, err = runExec(ctx, u.User.Exec.Command, u.User.Exec.Args, u.User.Exec.envList(), base); err != nil {
 					return nil, fmt.Errorf("kubernetes: user %q exec plugin: %w", userName, err)
 				}
-			}
-			if c.token == "" && certPEM == nil && (u.User.Exec != nil || u.User.AuthPlugin != nil) {
-				return nil, fmt.Errorf("kubernetes: user %q uses an exec/auth-provider plugin, which agentctl runs only for a connection made with consent (exec: true in modules.kubernetes.clusters); otherwise set modules.kubernetes.server and token_env instead", userName)
 			}
 		}
 		if c.server == "" {
