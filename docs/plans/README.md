@@ -56,4 +56,5 @@ Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a
 | [#39](https://github.com/Enforc3rr/agentctl/pull/39) | [AI panel on the main screen](0039-ai-panel.md) | merged (2026-12-17) |
 | [#40](https://github.com/Enforc3rr/agentctl/pull/40) | [Resizable AI panel and folded command output](0040-ai-panel-resize.md) | merged (2026-12-18) |
 | [#42](https://github.com/Enforc3rr/agentctl/pull/42) | [Connections for Kubernetes, GCP and GitHub](0042-connections-modules.md) | merged (2026-12-18) |
+| [#43](https://github.com/Enforc3rr/agentctl/pull/43) | [Connect flow polish from the first real-binary run](0043-connect-polish.md) | in progress |
 | [#41](https://github.com/Enforc3rr/agentctl/pull/41) | [Module connections with a per-machine default (core and AWS)](0041-connections.md) | merged (2026-12-18) |
