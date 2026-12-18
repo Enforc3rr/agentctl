@@ -81,3 +81,31 @@ func aiShots() []shot {
 		}},
 	}
 }
+
+const demoOut = `Config (agentctl.yaml → modules.gcp):
+  project                string    default project id for roles that don't set one   e.g. my-project
+  access_token_env       string    env var holding an access token instead of ADC    e.g. AGENTCTL_GCP_ACCESS_TOKEN
+  iam_endpoint           string    IAM API base URL                                  e.g. https://iam.googleapis.com
+  crm_endpoint           string    Cloud Resource Manager API base URL               e.g. https://cloudresourcemanager.googleapis.com
+  iamcredentials_endpoint string   IAM Credentials API base URL                      e.g. https://iamcredentials.googleapis.com
+
+Role spec (agentctl role create NAME -m gcp --set key=value):
+  project                string    project to grant roles in (default: config project)
+  roles                  []string  IAM roles to grant (required)
+  token_lifetime_seconds int       access token lifetime, max 3600 (default 3600)
+
+Supports: doctor credential check, permission name check, role add/remove, AI panel questions`
+
+// aiWideShots are the 160-column frames: the half layout and the viewer.
+func aiWideShots() []shot {
+	out := func(m *tui.Model) {
+		m.PreviewAI(newDemoPlanner(), "claude")
+		m.PreviewAIOutput("agentctl module info gcp", demoOut)
+	}
+	return []shot{
+		{"ai-half", out},
+		{"ai-70", func(m *tui.Model) { out(m); m.PreviewKey("ctrl+right"); m.PreviewKey("ctrl+right") }},
+		{"ai-full", func(m *tui.Model) { out(m); m.PreviewKey("ctrl+o") }},
+		{"ai-output", func(m *tui.Model) { out(m); m.PreviewAIView() }},
+	}
+}

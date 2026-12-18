@@ -105,6 +105,16 @@ type aiPanel struct {
 
 	dg *assistState // the delegate's steps, while phase is aiDelegate
 
+	pct      int  // width of the side panel in percent (0: not read yet)
+	full     bool // ctrl+o: the panel takes the whole body
+	outTitle string
+	outText  string // the newest command output, for the viewer
+	outLines []string
+	outWidth int // widest line of outText
+	outCount int
+	viewing  bool
+	vy, vx   int
+
 	// pendingCmd keeps the last request's command for the preview tool.
 	pendingCmd tea.Cmd
 }
@@ -165,7 +175,7 @@ func (m *Model) aiFocus() tea.Cmd {
 
 func (m *Model) aiUnfocus() {
 	p := m.ai()
-	p.focused = false
+	p.focused, p.full, p.viewing = false, false, false
 	p.in.Blur()
 }
 
@@ -235,11 +245,15 @@ func (m *Model) aiLayout() aiLay {
 		return aiLay{}
 	}
 	r := m.bodyTotal() - 2
+	p, _ := m.screenState[scrAIPanel].(*aiPanel)
 	if m.width >= aiWideMin {
-		pw := min(48, 44+(m.width-aiWideMin)/10)
+		if p != nil && p.full && p.focused {
+			return aiLay{aiFull, 0, m.width, r}
+		}
+		pw := m.width * m.aiPct() / 100
+		pw = max(min(pw, m.width-40), 44)
 		return aiLay{aiSide, m.width - pw, pw, r}
 	}
-	p, _ := m.screenState[scrAIPanel].(*aiPanel)
 	if r < 6 {
 		return aiLay{}
 	}
@@ -250,6 +264,64 @@ func (m *Model) aiLayout() aiLay {
 		return aiLay{aiColl, m.width, m.width, 1}
 	}
 	return aiLay{aiStack, m.width, m.width, min(14, max(12, r*2/3))}
+}
+
+// aiPct is the side panel's width in percent: the saved one, else 50.
+func (m *Model) aiPct() int {
+	p := m.ai()
+	if p.pct == 0 {
+		p.pct = app.AIPanelPct()
+		if p.pct == 0 {
+			p.pct = 50
+		}
+	}
+	return p.pct
+}
+
+// aiResizeKey handles ctrl+left, ctrl+right and ctrl+o (side layout only;
+// the stacked layout has no resize and ctrl+o does nothing there).
+func (m *Model) aiResizeKey(ks string) bool {
+	if ks != "ctrl+left" && ks != "ctrl+right" && ks != "ctrl+o" {
+		return false
+	}
+	if m.aiLayout().mode == aiOff || m.width < aiWideMin {
+		return false
+	}
+	p := m.ai()
+	if p.viewing { // the keys do nothing behind the output view
+		return true
+	}
+	pct := m.aiPct()
+	switch ks {
+	case "ctrl+o":
+		p.full = !p.full
+		if p.full {
+			p.focused = true
+			p.in.Focus()
+		}
+		return true
+	case "ctrl+left":
+		pct -= 10
+	default:
+		pct += 10
+	}
+	if p.full { // no visible effect in full width
+		return true
+	}
+	p.pct = max(30, min(80, pct))
+	app.SaveAIPanelPct(p.pct)
+	return true
+}
+
+// aiSizeLabel is the size shown in the panel header.
+func (m *Model) aiSizeLabel() string {
+	switch m.aiLayout().mode {
+	case aiFull:
+		return "full width · ctrl+o back to split"
+	case aiSide:
+		return fmt.Sprintf("%d%% · ctrl+←/→", m.aiPct())
+	}
+	return ""
 }
 
 // aiCompose puts the list and the panel together.
@@ -379,10 +451,18 @@ func (m *Model) aiPanelLines(cw, h int) []string {
 	default:
 		head = keyStyle.Bold(true).Render("✦ AI") + "  " + faintStyle.Render("not set up")
 	}
+	size := m.aiSizeLabel()
 	if !p.focused {
 		hint := faintStyle.Render("tab or / to ask")
+		if size != "" {
+			hint = faintStyle.Render(size)
+		}
 		if gap := cw - lipgloss.Width(head) - lipgloss.Width(hint); gap > 1 {
 			head += strings.Repeat(" ", gap) + hint
+		}
+	} else if size != "" {
+		if gap := cw - lipgloss.Width(head) - lipgloss.Width(size); gap > 1 {
+			head += strings.Repeat(" ", gap) + faintStyle.Render(size)
 		}
 	}
 	out := []string{trunc(head, cw), lipgloss.NewStyle().Foreground(lineCol).Render(strings.Repeat("─", max(0, cw)))}
@@ -461,7 +541,7 @@ func (m *Model) aiBody(cw, bodyH int) []string {
 }
 
 func (m *Model) aiRenderLine(l aiLine, cw int) []string {
-	if l.who != "raw" {
+	if l.who != "raw" && l.who != "out" {
 		l.text = clean(l.text)
 	}
 	var label string
@@ -477,11 +557,14 @@ func (m *Model) aiRenderLine(l aiLine, cw int) []string {
 		st = okStyle
 	case "note":
 		st = dimStyle
-	case "raw":
+	case "raw", "out":
 		st = lipgloss.NewStyle()
 	}
 	const lw = 4
 	var out []string
+	if l.who == "out" {
+		return aiFoldOutput(l.text, cw)
+	}
 	if label != "" {
 		for i, w := range aiWrap(l.text, cw-lw) {
 			pre := strings.Repeat(" ", lw)
@@ -838,6 +921,16 @@ func (m *Model) aiMsg(msg tea.Msg) (tea.Cmd, bool) {
 func (m *Model) aiKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	p := m.ai()
 	ks := k.String()
+	if p.viewing {
+		return m, m.aiViewKey(ks)
+	}
+	if m.aiResizeKey(ks) {
+		return m, nil
+	}
+	if ks == "v" && len(p.outLines) > 0 && p.phase == aiDelegate && p.dg != nil && !p.dg.editing {
+		p.viewing, p.vy, p.vx = true, 0, 0
+		return m, nil
+	}
 	switch ks {
 	case "pgup":
 		p.scroll += 5
@@ -1113,6 +1206,9 @@ func (m *Model) aiSetupDone() tea.Cmd {
 
 func (m *Model) aiFooter() string {
 	p := m.ai()
+	if p.viewing {
+		return hints("↑/↓", "scroll", "pgup/pgdn", "page", "←/→", "scroll sideways", "esc", "back to the AI")
+	}
 	switch p.phase {
 	case aiWaiting:
 		return hints("esc", "cancel")
@@ -1124,7 +1220,11 @@ func (m *Model) aiFooter() string {
 		if p.dg != nil && p.dg.editing {
 			return hints("enter", "check and use", "esc", "cancel edit")
 		}
-		return hints("y", "approve (only y)", "n", "skip", "e", "edit", "s", "stop")
+		f := []string{"y", "approve (only y)", "n", "skip", "e", "edit", "s", "stop"}
+		if len(p.outLines) > 0 {
+			f = append(f, "v", "view output")
+		}
+		return hints(append(f, m.aiSizeHints()...)...)
 	}
 	switch {
 	case p.setup != nil && len(p.lines) == 0:
@@ -1136,7 +1236,106 @@ func (m *Model) aiFooter() string {
 	case p.q != nil:
 		return hints("↑/↓", "choose", "enter", "answer", "1-9", "pick", "esc", "list", "tab", "AI ↔ list")
 	}
-	return hints("enter", "send", "pgup", "older", "esc", "list", "tab", "AI ↔ list")
+	return hints(append([]string{"enter", "send", "pgup", "older", "esc", "list", "tab", "AI ↔ list"}, m.aiSizeHints()...)...)
+}
+
+// aiSizeHints are the footer hints for the size keys (none in the stacked layout).
+func (m *Model) aiSizeHints() []string {
+	switch m.aiLayout().mode {
+	case aiFull:
+		if m.width >= aiWideMin {
+			return []string{"ctrl+o", "back to split"}
+		}
+	case aiSide:
+		return []string{"ctrl+←/→", "resize", "ctrl+o", "full width"}
+	}
+	return nil
 }
 
 func errCancelled(err error) bool { return errors.Is(err, context.Canceled) }
+
+// setOut keeps the newest command output for the viewer.
+func (p *aiPanel) setOut(title, text string) {
+	p.outTitle, p.outText = title, clean(text)
+	p.outLines, p.outWidth = nil, 0
+	if p.outText == "" {
+		return
+	}
+	p.outLines = strings.Split(strings.TrimRight(p.outText, "\n"), "\n")
+	for _, l := range p.outLines {
+		p.outWidth = max(p.outWidth, ansi.StringWidth(l))
+	}
+}
+
+// aiViewing is true while the output view is on screen.
+func (m *Model) aiViewing() bool {
+	p, ok := m.screenState[scrAIPanel].(*aiPanel)
+	return ok && m.screen == scrAgents && p.viewing && p.focused && m.aiLayout().mode != aiOff
+}
+
+// aiMaxOut is how many lines of a command's output the panel shows.
+const aiMaxOut = 8
+
+// aiFoldOutput shows command output as it is: no word wrap, every line cut at
+// the panel edge with "…", at most aiMaxOut lines, then how many are left.
+func aiFoldOutput(text string, cw int) []string {
+	lines := strings.Split(strings.TrimRight(clean(text), "\n"), "\n")
+	var out []string
+	for i, l := range lines {
+		if i == aiMaxOut {
+			break
+		}
+		out = append(out, "  "+dimStyle.Render(ansi.Truncate(strings.TrimRight(l, " "), max(1, cw-2), "…")))
+	}
+	if n := len(lines) - aiMaxOut; n > 0 {
+		out = append(out, "  "+faintStyle.Render(fmt.Sprintf("+%d lines · v view all", n)))
+	}
+	return append(out, "")
+}
+
+// aiViewKey handles the keys of the full-screen output view.
+func (m *Model) aiViewKey(ks string) tea.Cmd {
+	p := m.ai()
+	page := max(1, m.bodyTotal()-4)
+	n := len(p.outLines)
+	maxX := max(0, p.outWidth-(m.width-2*gutter))
+	last := max(0, n-1)
+	switch ks {
+	case "esc", "q", "v":
+		p.viewing = false
+	case "up", "k":
+		p.vy = max(0, p.vy-1)
+	case "down", "j":
+		p.vy = min(last, p.vy+1)
+	case "pgup":
+		p.vy = max(0, p.vy-page)
+	case "pgdown":
+		p.vy = min(last, p.vy+page)
+	case "home", "g":
+		p.vy, p.vx = 0, 0
+	case "end", "G":
+		p.vy = max(0, n-page)
+	case "left", "h":
+		p.vx = max(0, p.vx-8)
+	case "right", "l":
+		p.vx = min(maxX, p.vx+8)
+	}
+	return nil
+}
+
+// aiViewLines draws the output view in exactly h lines of at most w cells.
+func (m *Model) aiViewLines(w, h int) []string {
+	p := m.ai()
+	lines := p.outLines
+	p.vx = min(p.vx, max(0, p.outWidth-w))
+	head := "Output of " + keyStyle.Render(p.outTitle) + "  " + faintStyle.Render(fmt.Sprintf("%d lines", len(lines)))
+	out := []string{trunc(head, w), lipgloss.NewStyle().Foreground(lineCol).Render(strings.Repeat("─", max(0, w)))}
+	for i := p.vy; i < len(lines) && len(out) < h; i++ {
+		l := ansi.Cut(lines[i], p.vx, p.vx+w)
+		out = append(out, l)
+	}
+	for len(out) < h {
+		out = append(out, "")
+	}
+	return out
+}

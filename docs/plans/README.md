@@ -54,3 +54,4 @@ Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a
 | [#37](https://github.com/Enforc3rr/agentctl/pull/37) | [Faster PR CI: macOS on main only](0037-ci-trim.md) | merged (2026-12-17) |
 | [#38](https://github.com/Enforc3rr/agentctl/pull/38) | [AI deploy planner with per-module flows](0038-ai-planner.md) | merged (2026-12-17) |
 | [#39](https://github.com/Enforc3rr/agentctl/pull/39) | [AI panel on the main screen](0039-ai-panel.md) | merged (2026-12-17) |
+| [#40](https://github.com/Enforc3rr/agentctl/pull/40) | [Resizable AI panel and folded command output](0040-ai-panel-resize.md) | merged (2026-12-18) |
