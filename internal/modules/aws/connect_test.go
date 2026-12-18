@@ -241,9 +241,12 @@ func TestFingerprintRecordedAtConnectAndCheckedOnUse(t *testing.T) {
 	if _, err := connect(env, s, &account{Name: "other", ID: "123456789012", Profile: "work"}); err == nil || !strings.Contains(err.Error(), "was not connected on this machine") {
 		t.Fatalf("never connected: %v", err)
 	}
-	// the legacy implicit connection is not pinned (acct nil / "default")
-	if err := checkConnectionFingerprint(env, s, &account{Name: legacyConnection}); err != nil {
-		t.Fatal(err)
+	// an entry NAMED default is refused, not exempted
+	if err := checkConnectionFingerprint(env, s, &account{Name: "default", ID: "123456789012", Profile: "work"}); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("default entry: %v", err)
+	}
+	if _, err := connect(env, s, &account{Name: "Default", ID: "123456789012", Profile: "work"}); err == nil {
+		t.Fatal("connect accepted an entry named Default")
 	}
 }
 

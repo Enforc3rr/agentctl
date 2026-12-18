@@ -85,8 +85,14 @@ func connectionFingerprint(s settings, a *account) module.Fingerprint {
 // connected on this machine or whose pinned settings changed. The implicit
 // legacy connection has no entry and is not pinned.
 func checkConnectionFingerprint(env *module.Env, s settings, a *account) error {
-	if a.connName() == "" || a.connName() == legacyConnection {
-		return nil
+	// connect() only has an account for a real accounts entry; the implicit
+	// legacy connection is a nil account. An entry named "default" is not
+	// that: it is refused, never exempted.
+	if strings.EqualFold(a.connName(), legacyConnection) {
+		return fmt.Errorf("aws: modules.aws.accounts has an entry named %q, which is reserved for the legacy single-account setup; rename it", a.connName())
+	}
+	if a.connName() == "" {
+		return errors.New("aws: an accounts entry has neither name nor id")
 	}
 	return module.CheckFingerprint(env.CacheDir, "aws", a.connName(), connectionFingerprint(s, a))
 }

@@ -478,6 +478,11 @@ Imports: `internal/model`
   - func `InsideWorkspace` - InsideWorkspace reports whether path lies in the workspace directory, judged on the literal path an…
   - func `ResolveCommand` - ResolveCommand returns the absolute path of a command to run.
   - func `IsLoopbackURL` - IsLoopbackURL reports whether the URL's host is localhost or a loopback IP.
+  - type `FingerprintSnapshot` - FingerprintSnapshot is a copy of every recorded fingerprint of a module, so the host can undo what…
+  - func `SnapshotFingerprints` - SnapshotFingerprints copies the recorded fingerprints.
+  - func `RestoreFingerprints` - RestoreFingerprints puts a snapshot back.
+  - method `(FingerprintSnapshot).Of` - FingerprintOf returns the recorded fingerprint of a connection.
+  - func `FingerprintDiff` - FingerprintDiff lists the fields (sorted) that differ between two fingerprints.
 - `flow.go`
   - const `QuestionChoice` - Question kinds of a FlowQuestion.
   - const `QuestionMulti` - Question kinds of a FlowQuestion.

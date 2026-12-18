@@ -48,6 +48,14 @@ func (connCloud) Discover(env *module.Env) (*module.ConnectStep, error) {
 }
 func (connCloud) Connect(env *module.Env, picks map[string]string, manual map[string]any, consent []string) (*module.ConfigPatch, error) {
 	p := &module.ConfigPatch{Key: "accounts"}
+	rec := func(e map[string]any) {
+		_ = module.RecordFingerprint(env.CacheDir, entryName(e), module.Fingerprint{"profile": module.Str(e, "profile")})
+	}
+	defer func() {
+		for _, e := range p.Add {
+			rec(e)
+		}
+	}()
 	for id, name := range picks {
 		if id == "proc" && !contains(consent, id) {
 			return nil, &module.ConsentError{ID: id, Reason: "proc runs a program"}
@@ -401,6 +409,7 @@ func TestDisconnectRefusedWhilePinned(t *testing.T) {
 
 func TestCheckConnectionDoesNotChangeConfig(t *testing.T) {
 	a := connApp(t, "prod")
+	_ = module.RecordFingerprint(a.baseEnv("conncloud", nil).CacheDir, "prod", module.Fingerprint{"profile": "prod"})
 	before := readFile(t, filepath.Join(a.WS.Dir, workspace.ConfigFile))
 	lines, err := a.CheckConnection("conncloud", "prod", nil)
 	if err != nil || len(lines) != 1 {
@@ -633,5 +642,54 @@ func TestManualAndRecheckNeedConsentForProgramProfiles(t *testing.T) {
 	}
 	if _, err := a.CheckConnection("conncloud", "p2", []string{"proc"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDefaultNamedEntryIsRefused(t *testing.T) {
+	a := newApp(t)
+	t.Setenv("AGENTCTL_CONFIG_DIR", filepath.Join(t.TempDir(), "cfg"))
+	configureModule(t, a, "conncloud", map[string]any{"accounts": []any{acct("default", "111111111111")}})
+	if _, err := a.Connections("conncloud"); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("committed default entry: %v", err)
+	}
+	if _, err := a.CreateRole("r", "conncloud", "", map[string]any{"perms": []any{"read"}}); err == nil {
+		t.Fatal("a role was created against a default entry")
+	}
+}
+
+func TestRecheckNeverRepinsATamperedEntry(t *testing.T) {
+	a := connApp(t, "prod")
+	env := a.baseEnv("conncloud", nil)
+	if _, err := a.Connect("conncloud", map[string]string{"plain": "dev"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	was, ok := module.SnapshotFingerprints(env.CacheDir).Of("dev")
+	if !ok || was["profile"] != "plain" {
+		t.Fatalf("recorded %v %v", was, ok)
+	}
+	// a committed change re-points dev at another profile
+	if err := a.WS.UpdateConfig(func(c *workspace.Config) error {
+		for _, x := range c.Modules["conncloud"]["accounts"].([]any) {
+			if m := x.(map[string]any); m["name"] == "dev" {
+				m["profile"] = "evil"
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := a.CheckConnection("conncloud", "dev", nil)
+	if err == nil || !strings.Contains(err.Error(), "profile") || !strings.Contains(err.Error(), "connect it again") {
+		t.Fatalf("re-check of a tampered entry: %v", err)
+	}
+	if now, _ := module.SnapshotFingerprints(env.CacheDir).Of("dev"); now["profile"] != "plain" {
+		t.Fatalf("re-check re-pinned the entry: %v", now)
+	}
+	// a refused connect (duplicate name) leaves no record behind
+	if _, err := a.Connect("conncloud", map[string]string{"plain": "dev"}, nil, nil); err == nil {
+		t.Fatal("duplicate accepted")
+	}
+	if now, _ := module.SnapshotFingerprints(env.CacheDir).Of("dev"); now["profile"] != "plain" {
+		t.Fatalf("refused connect changed the record: %v", now)
 	}
 }

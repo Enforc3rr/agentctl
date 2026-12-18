@@ -63,11 +63,31 @@ func (a *App) ConnectionField(name string) string {
 	return ""
 }
 
+// reservedDefault refuses a connection list entry named "default": that name
+// belongs to the implicit single-connection setup, and an entry carrying it
+// would be exempt from per-connection checks.
+func reservedDefault(m module.Module, cfg map[string]any) error {
+	for _, f := range m.Info().Config {
+		if f.Type != "list" && f.Type != "[]map" {
+			continue
+		}
+		for _, e := range module.Maps(cfg, f.Name) {
+			if strings.EqualFold(entryName(e), "default") {
+				return fmt.Errorf("modules.%s.%s: the name \"default\" is reserved for the legacy single-connection setup; rename the entry", m.Info().Name, f.Name)
+			}
+		}
+	}
+	return nil
+}
+
 // rawConnections lists the module's connections, caching a plugin's answer.
 func (a *App) rawConnections(name string, env *module.Env) ([]module.Connection, error) {
 	m, c, ok := a.connector(name)
 	if !ok {
 		return nil, fmt.Errorf("module %s has no connections", name)
+	}
+	if err := reservedDefault(m, env.Config); err != nil {
+		return nil, err
 	}
 	if _, ext := m.(*module.External); !ext {
 		return c.Connections(env)
@@ -334,11 +354,15 @@ func (a *App) Connect(name string, picks map[string]string, manual map[string]an
 	ctx, cancel := context.WithTimeout(env.Ctx, ConnectTimeout)
 	defer cancel()
 	env.Ctx = ctx
+	snap := module.SnapshotFingerprints(env.CacheDir)
 	patch, err := c.Connect(env, picks, manual, used)
 	if err != nil {
+		_ = module.RestoreFingerprints(env.CacheDir, snap)
 		return nil, err
 	}
 	if err := a.ApplyConnectionPatch(name, patch); err != nil {
+		// a fingerprint stands only for a connection that was written
+		_ = module.RestoreFingerprints(env.CacheDir, snap)
 		return nil, err
 	}
 	res := &ConnectResult{Checked: patch.Checked}
@@ -375,9 +399,25 @@ func (a *App) CheckConnection(name, conn string, consent []string) ([]string, er
 	ctx, cancel := context.WithTimeout(env.Ctx, ConnectTimeout)
 	defer cancel()
 	env.Ctx = ctx
+	// A re-check never re-pins: whatever Connect recorded is undone, and a
+	// fingerprint that differs from the recorded one is reported instead.
+	snap := module.SnapshotFingerprints(env.CacheDir)
 	patch, err := c.Connect(env, nil, entry, used)
+	now := module.SnapshotFingerprints(env.CacheDir)
+	if rerr := module.RestoreFingerprints(env.CacheDir, snap); rerr != nil {
+		return nil, rerr
+	}
 	if err != nil {
 		return nil, err
+	}
+	if was, ok := snap.Of(conn); ok {
+		if cur, ok := now.Of(conn); ok {
+			if d := module.FingerprintDiff(was, cur); len(d) > 0 {
+				return nil, fmt.Errorf("%s: connection %s changed since you connected it on this machine (%s); this check did not re-pin it: connect it again (c) to accept the change", name, conn, strings.Join(d, ", "))
+			}
+		}
+	} else if _, ok := now.Of(conn); ok {
+		return nil, fmt.Errorf("%s: connection %s was not connected on this machine: connect it (c) instead of re-checking", name, conn)
 	}
 	if len(patch.Checked) == 0 {
 		return []string{conn + ": checked"}, nil
@@ -634,11 +674,14 @@ func (a *App) Disconnect(name, conn string) error {
 	ctx, cancel := context.WithTimeout(env.Ctx, ConnectTimeout)
 	defer cancel()
 	env.Ctx = ctx
+	snap := module.SnapshotFingerprints(env.CacheDir)
 	patch, err := c.Disconnect(env, conn)
 	if err != nil {
+		_ = module.RestoreFingerprints(env.CacheDir, snap)
 		return err
 	}
 	if err := a.applyPatch(name, patch, conn); err != nil {
+		_ = module.RestoreFingerprints(env.CacheDir, snap) // the entry stays: so does its record
 		return err
 	}
 	if a.storedDefault(name) == conn {
@@ -780,7 +823,7 @@ func (a *App) guardRoleConnection(r *model.Role) error {
 	}
 	conns, err := a.rawConnections(r.Module, a.baseEnv(r.Module, nil))
 	if err != nil {
-		return nil
+		return err
 	}
 	if a.namedCount(r.Module, conns) > 1 {
 		return fmt.Errorf("role %s names no %s and %s has several connections (%s); set %s=… (agentctl role update) or recreate the role", r.Name, field, r.Module, connNames(conns), field)
