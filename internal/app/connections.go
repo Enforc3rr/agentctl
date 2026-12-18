@@ -422,13 +422,13 @@ func (a *App) configEntry(name, conn string) map[string]any {
 	return nil
 }
 
-var connNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var connNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
 // patchListKey is the one config key a connection patch may touch: a field
 // of the module's own Info().Config of type "list".
 func patchListKey(m module.Module, key string) bool {
 	for _, f := range m.Info().Config {
-		if f.Name == key && f.Type == "list" {
+		if f.Name == key && (f.Type == "list" || f.Type == "[]map") {
 			return true
 		}
 	}
@@ -443,11 +443,11 @@ func checkPatchEntry(e map[string]any, nested bool) error {
 	if n == "" {
 		return errors.New("a connection needs a name")
 	}
-	if n == "default" {
+	if strings.EqualFold(n, "default") {
 		return errors.New(`the connection name "default" is reserved`)
 	}
 	if !connNameRe.MatchString(n) {
-		return fmt.Errorf("connection name %q: use lowercase letters, digits and dashes (at most 63 characters)", Printable(n))
+		return fmt.Errorf("connection name %q: use letters, digits, . _ - (at most 63 characters)", Printable(n))
 	}
 	for k, v := range e {
 		switch x := v.(type) {

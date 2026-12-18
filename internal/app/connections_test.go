@@ -499,7 +499,7 @@ func TestPatchKeyEntriesAndRemoveAreValidated(t *testing.T) {
 		"unknown key":     {Key: "profile", Add: []map[string]any{acct("x", "1")}},
 		"reserved name":   {Key: "accounts", Add: []map[string]any{acct("default", "1")}},
 		"bad name":        {Key: "accounts", Add: []map[string]any{{"name": "../x"}}},
-		"upper name":      {Key: "accounts", Add: []map[string]any{{"name": "Prod2"}}},
+		"slash name":      {Key: "accounts", Add: []map[string]any{{"name": "a/b"}}},
 		"newline value":   {Key: "accounts", Add: []map[string]any{{"name": "x", "id": "1\n2"}}},
 		"ansi value":      {Key: "accounts", Add: []map[string]any{{"name": "x", "id": "\x1b[31m"}}},
 		"nested map":      {Key: "accounts", Add: []map[string]any{{"name": "x", "admin": map[string]any{"a": "b"}}}},

@@ -188,6 +188,11 @@ func connect(env *module.Env, s settings, acct *account) (*clients, error) {
 		if err := checkAccountKeys(*acct); err != nil {
 			return nil, err
 		}
+		// A named connection must be the one connected on this machine: a
+		// committed change to its profile, sign-in or admin role is refused.
+		if err := checkConnectionFingerprint(env, s, acct); err != nil {
+			return nil, err
+		}
 	}
 	if acct != nil && acct.Profile != "" {
 		// the account is managed with this profile's own credentials, which must
@@ -780,6 +785,9 @@ func (m *Module) Check(env *module.Env) (string, error) {
 	s := parseSettings(env.Config)
 	for _, a := range s.Accounts {
 		if err := checkAccountKeys(a); err != nil {
+			return "", err
+		}
+		if err := checkConnectionFingerprint(env, s, &a); err != nil {
 			return "", err
 		}
 	}

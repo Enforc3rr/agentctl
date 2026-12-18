@@ -14,6 +14,93 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/module"
 )
 
+// connName is the name an account entry is known by.
+func (a account) connName() string {
+	if a.Name != "" {
+		return a.Name
+	}
+	return a.ID
+}
+
+// signInOf says how one profile signs in, command included for a program.
+func signInOf(p profile) string {
+	switch {
+	case p.process:
+		return "credential_process:" + p.processCmd
+	case p.sso:
+		return "sso"
+	case p.web:
+		return "web_identity"
+	case p.static:
+		return "static"
+	case p.hasRole:
+		return "role"
+	}
+	return "chain"
+}
+
+// chainOf describes a profile and its source_profile chain with each
+// profile's sign-in method: "dev(role)>base(sso)".
+func chainOf(profiles map[string]profile, name string) string {
+	var parts []string
+	seen := map[string]bool{}
+	for name != "" && !seen[name] {
+		seen[name] = true
+		p, ok := profiles[name]
+		if !ok {
+			parts = append(parts, name+"(missing)")
+			break
+		}
+		parts = append(parts, name+"("+signInOf(p)+")")
+		name = p.source
+	}
+	return strings.Join(parts, ">")
+}
+
+// connectionFingerprint pins, for one named account on this machine, what
+// decides which credentials the connection uses: the profile, its
+// source_profile chain and sign-in methods (with the credential_process
+// command), the admin role (and the operator profile that assumes it), the
+// account id and the endpoint. It is recorded at Connect and compared at every
+// use, so a committed agentctl.yaml cannot re-point a name at another profile.
+func connectionFingerprint(s settings, a *account) module.Fingerprint {
+	profiles := map[string]profile{}
+	for _, p := range listProfiles() {
+		profiles[p.name] = p
+	}
+	fp := module.Fingerprint{"id": a.ID, "endpoint": s.Endpoint}
+	if a.Profile != "" {
+		fp["profile"] = a.Profile
+		fp["sign_in"] = chainOf(profiles, a.Profile)
+	}
+	if a.AdminRoleARN != "" {
+		fp["admin_role_arn"] = a.AdminRoleARN
+		fp["operator_profile"] = s.Profile
+		fp["operator_sign_in"] = chainOf(profiles, s.Profile)
+	}
+	return fp
+}
+
+// checkConnectionFingerprint refuses a named connection that was never
+// connected on this machine or whose pinned settings changed. The implicit
+// legacy connection has no entry and is not pinned.
+func checkConnectionFingerprint(env *module.Env, s settings, a *account) error {
+	if a.connName() == "" || a.connName() == legacyConnection {
+		return nil
+	}
+	return module.CheckFingerprint(env.CacheDir, "aws", a.connName(), connectionFingerprint(s, a))
+}
+
+func recordFingerprints(env *module.Env, s settings, entries []map[string]any) error {
+	for _, e := range entries {
+		a := account{Name: module.Str(e, "name"), ID: module.Str(e, "id"), AdminRoleARN: module.Str(e, "admin_role_arn"), Profile: module.Str(e, "profile")}
+		if err := module.RecordFingerprint(env.CacheDir, a.connName(), connectionFingerprint(s, &a)); err != nil {
+			return fmt.Errorf("%s: record this connection on this machine: %w", a.connName(), err)
+		}
+	}
+	return nil
+}
+
 // legacyConnection is the name of the one implicit connection of a config
 // that has no modules.aws.accounts (a top-level profile or the default chain).
 const legacyConnection = "default"
@@ -48,6 +135,9 @@ func (m *Module) Connections(env *module.Env) ([]module.Connection, error) {
 			detail = "admin role " + a.AdminRoleARN
 		default:
 			detail = "operator credentials"
+		}
+		if !module.HasFingerprint(env.CacheDir, name) {
+			detail += module.NotConnectedHere
 		}
 		out = append(out, module.Connection{Name: name, Label: label, Detail: detail})
 	}
@@ -182,6 +272,9 @@ func (m *Module) Connect(env *module.Env, picks map[string]string, manual map[st
 		}
 		patch.Checked = append(patch.Checked, fmt.Sprintf("%s: STS says account %s", name, id))
 	}
+	if err := recordFingerprints(env, s, patch.Add); err != nil {
+		return nil, err
+	}
 	return patch, nil
 }
 
@@ -261,6 +354,9 @@ func (m *Module) Disconnect(env *module.Env, name string) (*module.ConfigPatch, 
 			n := a.Name
 			if n == "" {
 				n = a.ID
+			}
+			if err := module.DeleteFingerprint(env.CacheDir, n); err != nil {
+				return nil, err
 			}
 			return &module.ConfigPatch{Key: "accounts", Remove: []string{n}}, nil
 		}

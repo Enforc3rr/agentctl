@@ -19,7 +19,7 @@ func TestConnectionsFromAccountsAndLegacy(t *testing.T) {
 		map[string]any{"name": "sandbox", "id": "444444444444", "admin_role_arn": "arn:aws:iam::444444444444:role/OrganizationAccountAccessRole"},
 	}}})
 	if err != nil || len(conns) != 2 || conns[0].Name != "prod" || conns[0].Label != "prod  111111111111" ||
-		conns[0].Detail != "profile prod-admin" || !strings.Contains(conns[1].Detail, "admin role arn:aws:iam::444444444444") {
+		conns[0].Detail != "profile prod-admin"+module.NotConnectedHere || !strings.Contains(conns[1].Detail, "admin role arn:aws:iam::444444444444") {
 		t.Fatalf("%+v %v", conns, err)
 	}
 	conns, _ = m.Connections(&module.Env{Config: map[string]any{"profile": "work"}})
@@ -201,5 +201,78 @@ func TestEnvConnectionFillsAnEmptyAccount(t *testing.T) {
 	legacy := &module.Env{Config: map[string]any{}, Connection: "default"}
 	if err := m.ValidateRole(legacy, spec); err != nil {
 		t.Fatalf("legacy default: %v", err)
+	}
+}
+
+// Connect pins the connection on this machine; every use compares it.
+func TestFingerprintRecordedAtConnectAndCheckedOnUse(t *testing.T) {
+	env := profileEnv(t, fakes.NewSTS(optKey), optConfig, optCreds, nil)
+	m := &Module{}
+	patch, err := m.Connect(env, map[string]string{"work": "ops"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !module.HasFingerprint(env.CacheDir, "ops") {
+		t.Fatal("Connect recorded nothing")
+	}
+	entry := patch.Add[0]
+	env.Config["accounts"] = []any{entry}
+	s := parseSettings(env.Config)
+	acct := &account{Name: "ops", ID: "123456789012", Profile: "work"}
+	if _, err := connect(env, s, acct); err != nil {
+		t.Fatalf("connected entry refused: %v", err)
+	}
+	if conns, _ := m.Connections(env); strings.Contains(conns[0].Detail, "not connected") {
+		t.Fatalf("detail still says not connected: %q", conns[0].Detail)
+	}
+	// a committed change points the name at another profile
+	_, err = connect(env, s, &account{Name: "ops", ID: "123456789012", Profile: "viarole"})
+	if err == nil || !strings.Contains(err.Error(), "changed since you connected it on this machine") || !strings.Contains(err.Error(), "profile") {
+		t.Fatalf("re-pointed profile: %v", err)
+	}
+	// the sign-in of the same profile changed (it now signs in with a program)
+	if err := os.WriteFile(os.Getenv("AWS_CONFIG_FILE"), []byte(optConfig+"\n[profile work]\ncredential_process = /bin/true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connect(env, s, acct); err == nil || !strings.Contains(err.Error(), "sign_in") {
+		t.Fatalf("sign-in change: %v", err)
+	}
+	// a name never connected here
+	if _, err := connect(env, s, &account{Name: "other", ID: "123456789012", Profile: "work"}); err == nil || !strings.Contains(err.Error(), "was not connected on this machine") {
+		t.Fatalf("never connected: %v", err)
+	}
+	// the legacy implicit connection is not pinned (acct nil / "default")
+	if err := checkConnectionFingerprint(env, s, &account{Name: legacyConnection}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFingerprintCoversAdminRoleAndDisconnectForgets(t *testing.T) {
+	st := fakes.NewSTS(optKey)
+	arn := "arn:aws:iam::123456789012:role/OrganizationAccountAccessRole"
+	st.AddRole(arn)
+	env := profileEnv(t, st, "", "", nil)
+	t.Setenv("AWS_ACCESS_KEY_ID", optKey)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "s")
+	m := &Module{}
+	p, err := m.Connect(env, nil, map[string]any{"name": "sandbox", "id": "123456789012", "admin_role_arn": arn}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Config["accounts"] = []any{p.Add[0]}
+	s := parseSettings(env.Config)
+	if err := checkConnectionFingerprint(env, s, &s.Accounts[0]); err != nil {
+		t.Fatal(err)
+	}
+	other := s.Accounts[0]
+	other.AdminRoleARN = "arn:aws:iam::123456789012:role/Other"
+	if err := checkConnectionFingerprint(env, s, &other); err == nil || !strings.Contains(err.Error(), "admin_role_arn") {
+		t.Fatalf("admin role change: %v", err)
+	}
+	if _, err := m.Disconnect(env, "sandbox"); err != nil {
+		t.Fatal(err)
+	}
+	if module.HasFingerprint(env.CacheDir, "sandbox") {
+		t.Fatal("disconnect kept the fingerprint")
 	}
 }

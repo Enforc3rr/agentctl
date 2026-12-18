@@ -1,7 +1,7 @@
 # 0041: Module connections with a per-machine default (core and AWS)
 
 - **PR:** #41 (branch `connections`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-18)
 - **Area:** `internal/module/connect.go`, `internal/app`, `internal/cli`, `internal/tui`, `internal/modules/aws`, plugin protocol, docs
 
 ## Goal
@@ -36,6 +36,12 @@ Kubernetes, GCP and GitHub connectors (#42).
 - Consent for AWS means a `credential_process` on the profile or anywhere along its `source_profile` chain. SSO (cached token) and web identity (token file) start no program in the SDK, so they are not consent candidates, matching mockup 16.
 - No workspace id exists, so the defaults file is keyed by the workspace's absolute (symlink-resolved) path.
 - "e edit" on the module page opens the module settings form; editing a single account entry is done there (the accounts list is YAML).
+- Security review fixes. `App.ApplyConnectionPatch` is connect-only (Add; Remove refused). The patch of a Disconnect goes through the internal `applyPatch` and may remove only the one name being disconnected and add nothing. `Key` must be a list the module declares in `Info().Config` (type `list` or `[]map`); anything else is refused. Entries are validated by the host: a name matching `[A-Za-z0-9][A-Za-z0-9._-]{0,62}` (the same rule the Kubernetes, GCP and GitHub modules already use; deviation from the review's lowercase-only regex, which would refuse GitHub org names with capitals), the reserved `default` refused in any case, string values without control or format characters, nested lists or maps only when the module has a `ConfigEntryChecker`, then the checker's own rules. The audit action follows the operation and the `Checked` lines go through `Printable` with a 160-character cap per line, at most 8 lines and 600 characters in all.
+- AWS re-pointing. Each named AWS connection has a per-machine fingerprint (`internal/module/fingerprint.go`): account id, endpoint, the profile and its `source_profile` chain with each sign-in method (sso, web identity, static, role, credential_process with its command), and for admin-role entries the `admin_role_arn` plus the operator profile and its chain. Connect records it (re-check refreshes it), Disconnect deletes it, and `connect()` (bind, issue, catalog, dry-run) and `Check` (doctor) recompute it and refuse on a change or when the connection was never connected here, with #42's wording and the `not connected on this machine: c to connect` detail suffix. The STS account check stays at Connect and on use as #34 does it. The implicit legacy `default` connection is not pinned.
+- `UpdateRole` pins like create when the spec changes: a spec without the connection field gets the resolved named connection; a role that was pinned cannot lose the pin; an explicit change to another connection is allowed.
+- Disconnect matches roles by connection name and by any plain value of the connection's config entry (an AWS role naming the account id), and refuses removing the last named connection while any role names a connection. Entries with only an `id` count as named (the id is their name) and are pinned.
+- Manual forms and re-checks: the host refuses a Consent candidate whose id appears in the entry (an AWS `profile`) unless it is in the consent list, then passes the consent to the module. A manual `admin_role_arn` entry is verified by assuming the role and checking the STS account before it is added (already in `aws.Connect`, now tested).
+- Not done (nits): the defaults file still has no lock between processes.
 
 ## Verification
 

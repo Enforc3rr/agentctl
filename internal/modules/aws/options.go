@@ -38,6 +38,7 @@ type profile struct {
 	// how the profile signs in, for the connect screen
 	process, sso, web bool
 	source            string // source_profile
+	processCmd        string // credential_process
 	hasRole           bool
 }
 
@@ -276,6 +277,7 @@ func listProfiles() []profile {
 					switch {
 					case k == "credential_process":
 						cur.process = true
+						cur.processCmd = v
 					case k == "web_identity_token_file":
 						cur.web = true
 					case k == "source_profile":
