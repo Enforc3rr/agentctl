@@ -457,6 +457,18 @@ Imports: `internal/model`
   - type `FieldOptioner` - FieldOptioner is an optional interface: a module that implements it can suggest values for some of…
   - func `AsFieldOptioner` - AsFieldOptioner returns m's FieldOptioner, or false.
   - type `ConfigEntryChecker` - ConfigEntryChecker is an optional interface: it validates an entry before a front end appends it to…
+- `fingerprint.go`
+  - type `Fingerprint` - Fingerprint maps a field name to its value.
+  - func `HashBytes` - HashBytes is the hex sha256 of b, for fingerprinting file contents.
+  - func `RecordFingerprint` - RecordFingerprint stores the fingerprint of a connection (atomic, 0600).
+  - func `DeleteFingerprint` - DeleteFingerprint forgets a connection (Disconnect).
+  - func `HasFingerprint` - HasFingerprint reports whether the connection was connected on this machine.
+  - const `NotConnectedHere` - NotConnectedHere is appended to the Detail of a connection that has no fingerprint on this machine.
+  - func `CheckFingerprint` - CheckFingerprint compares fp with what Connect recorded.
+  - func `WorkspaceDir` - WorkspaceDir is the directory of the workspace agentctl.yaml: $AGENTCTL_WORKSPACE, else the nearest…
+  - func `InsideWorkspace` - InsideWorkspace reports whether path lies in the workspace directory.
+  - func `ResolveCommand` - ResolveCommand returns the absolute path of a command to run.
+  - func `IsLoopbackURL` - IsLoopbackURL reports whether the URL's host is localhost or a loopback IP.
 - `flow.go`
   - const `QuestionChoice` - Question kinds of a FlowQuestion.
   - const `QuestionMulti` - Question kinds of a FlowQuestion.

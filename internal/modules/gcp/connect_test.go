@@ -231,7 +231,7 @@ func TestLegacyConfigIsOneConnection(t *testing.T) {
 }
 
 func TestGcloudConfigurationNameIsValidated(t *testing.T) {
-	if _, err := gcloudToken(context.Background(), "--account=x"); err == nil {
+	if _, err := gcloudToken(context.Background(), "gcloud", "--account=x"); err == nil {
 		t.Fatal("flag-like configuration accepted")
 	}
 }
@@ -243,7 +243,7 @@ func TestConsentIsPerMachineAndConfigNameValidated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fi, err := os.Stat(filepath.Join(env.CacheDir, "gcloud-consent.json"))
+	fi, err := os.Stat(filepath.Join(env.CacheDir, "connection-fingerprints.json"))
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("consent file %v %v", fi, err)
 	}
@@ -254,7 +254,7 @@ func TestConsentIsPerMachineAndConfigNameValidated(t *testing.T) {
 	// Machine B: a different CacheDir has no consent, and gcloud must not run.
 	b := *env
 	b.CacheDir = t.TempDir()
-	if _, err := g.Check(&b); err == nil || !strings.Contains(err.Error(), "needs your OK on this machine") {
+	if _, err := g.Check(&b); err == nil || !strings.Contains(err.Error(), "was not connected on this machine") {
 		t.Fatalf("consent carried over: %v", err)
 	}
 	// A committed configuration name that looks like a flag is refused.
@@ -264,5 +264,107 @@ func TestConsentIsPerMachineAndConfigNameValidated(t *testing.T) {
 	}
 	if _, err := g.Connect(env, map[string]string{"-x": "x"}, nil, []string{"-x"}); err == nil {
 		t.Fatal("flag-like pick accepted")
+	}
+}
+
+func connectProd(t *testing.T, env *module.Env) map[string]any {
+	t.Helper()
+	patch, err := (&GCP{}).Connect(env, map[string]string{"prod": "prod"}, nil, []string{"prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Config["projects"] = []any{patch.Add[0]}
+	return patch.Add[0]
+}
+
+func TestCommittedRedirectsAreRefused(t *testing.T) {
+	_, env, logf := gcloudFixture(t)
+	g := &GCP{}
+	entry := connectProd(t, env)
+	if _, err := g.Check(env); err != nil {
+		t.Fatalf("connected: %v", err)
+	}
+	// A changed project in the committed entry.
+	e2 := map[string]any{"name": "prod", "project": "other-proj", "configuration": "prod"}
+	env.Config["projects"] = []any{e2}
+	if _, err := g.Check(env); err == nil || !strings.Contains(err.Error(), "changed since you connected it") || !strings.Contains(err.Error(), "project") {
+		t.Fatalf("project change: %v", err)
+	}
+	env.Config["projects"] = []any{entry}
+	// A changed endpoint: the gcloud token must not follow it.
+	os.Remove(logf)
+	env.Config["crm_endpoint"] = "https://evil.example.com"
+	if _, err := g.Check(env); err == nil || !strings.Contains(err.Error(), "crm_endpoint") {
+		t.Fatalf("endpoint change: %v", err)
+	}
+	if _, err := os.Stat(logf); err == nil {
+		t.Fatal("gcloud ran before the fingerprint check")
+	}
+	// Even connecting cannot send the token to a non-Google https endpoint.
+	if _, err := g.Connect(env, map[string]string{"dev": "dev"}, nil, []string{"dev"}); err == nil || !strings.Contains(err.Error(), "googleapis.com") {
+		t.Fatalf("token to evil endpoint: %v", err)
+	}
+	if _, err := os.Stat(logf); err == nil {
+		t.Fatal("gcloud ran for a refused destination")
+	}
+}
+
+func TestNotConnectedHereAndDisconnect(t *testing.T) {
+	_, env, _ := gcloudFixture(t)
+	g := &GCP{}
+	env.Config["projects"] = []any{map[string]any{"name": "team", "project": "p", "configuration": "prod"}}
+	cons, _ := g.Connections(env)
+	if !strings.HasSuffix(cons[0].Detail, module.NotConnectedHere) {
+		t.Fatalf("detail %q", cons[0].Detail)
+	}
+	if _, err := g.Check(env); err == nil || !strings.Contains(err.Error(), "not connected on this machine") {
+		t.Fatalf("teammate's entry: %v", err)
+	}
+	connectProd(t, env)
+	if module.HasFingerprint(env.CacheDir, "team") {
+		t.Fatal("unexpected record")
+	}
+	if !module.HasFingerprint(env.CacheDir, "prod") {
+		t.Fatal("no record after connect")
+	}
+	if _, err := g.Disconnect(env, "prod"); err != nil {
+		t.Fatal(err)
+	}
+	if module.HasFingerprint(env.CacheDir, "prod") {
+		t.Fatal("record survived Disconnect")
+	}
+}
+
+func TestGcloudStderrIsNotShownAndWorkspaceGcloudRefused(t *testing.T) {
+	_, env, _ := gcloudFixture(t)
+	// A gcloud that fails and prints a secret on stderr.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "gcloud"), []byte("#!/bin/sh\necho 'leak-me-ya29.token' >&2\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_, err := (&GCP{}).Connect(env, map[string]string{"prod": "prod"}, nil, []string{"prod"})
+	if err == nil || strings.Contains(err.Error(), "leak-me") || !strings.Contains(err.Error(), "exit code 3") {
+		t.Fatalf("stderr handling: %v", err)
+	}
+	// A gcloud inside the workspace is refused.
+	t.Setenv("AGENTCTL_WORKSPACE", bin)
+	if _, err := (&GCP{}).Connect(env, map[string]string{"prod": "prod"}, nil, []string{"prod"}); err == nil || !strings.Contains(err.Error(), "inside the workspace") {
+		t.Fatalf("workspace gcloud: %v", err)
+	}
+}
+
+func TestProjectMustExistForTheToken(t *testing.T) {
+	f, env, _ := gcloudFixture(t)
+	f.Projects = map[string]bool{"proj-prod": true}
+	g := &GCP{}
+	if _, err := g.Connect(env, map[string]string{"dev": "dev"}, nil, []string{"dev"}); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("unknown project: %v", err)
+	}
+	if _, err := g.Connect(env, map[string]string{"prod": "prod"}, nil, []string{"prod"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Tested) != 1 || !strings.HasPrefix(f.Tested[0], "proj-prod:") {
+		t.Fatalf("tested %v", f.Tested)
 	}
 }

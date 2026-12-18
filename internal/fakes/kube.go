@@ -29,6 +29,9 @@ type Kube struct {
 	// DenyReview lists "verb resource" pairs (such as "create rolebindings")
 	// that SelfSubjectAccessReview answers allowed: false.
 	DenyReview []string
+	// ScopedTo makes the identity namespace-scoped: reviews are allowed only
+	// in that namespace (never cluster-wide, which has an empty namespace).
+	ScopedTo string
 	// Reviews records the "verb group/resource" of each review (for tests).
 	Reviews []string
 }
@@ -438,7 +441,10 @@ func (k *Kube) review(w http.ResponseWriter, r *http.Request) {
 		if g, known := group[ra.Resource]; known && g != ra.Group {
 			allowed = false
 		}
-		k.Reviews = append(k.Reviews, ra.Verb+" "+ra.Group+"/"+ra.Resource)
+		if k.ScopedTo != "" && ra.Namespace != k.ScopedTo {
+			allowed = false
+		}
+		k.Reviews = append(k.Reviews, ra.Verb+" "+ra.Group+"/"+ra.Resource+"@"+ra.Namespace)
 		for _, d := range k.DenyReview {
 			if d == ra.Verb+" "+ra.Resource {
 				allowed = false

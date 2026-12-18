@@ -114,6 +114,9 @@ func (g *GCP) Connections(env *module.Env) ([]module.Connection, error) {
 		} else {
 			c.Detail = "Application Default Credentials"
 		}
+		if !module.HasFingerprint(env.CacheDir, c.Name) {
+			c.Detail += module.NotConnectedHere
+		}
 		out = append(out, c)
 	}
 	if len(list) == 0 && (module.Str(env.Config, "project") != "" || module.Str(env.Config, "access_token_env") != "") {
@@ -125,6 +128,9 @@ func (g *GCP) Connections(env *module.Env) ([]module.Connection, error) {
 func (g *GCP) Disconnect(env *module.Env, name string) (*module.ConfigPatch, error) {
 	for _, e := range projectList(env.Config) {
 		if module.Str(e, "name") == name {
+			if err := module.DeleteFingerprint(env.CacheDir, name); err != nil {
+				return nil, err
+			}
 			return &module.ConfigPatch{Key: "projects", Remove: []string{name}}, nil
 		}
 	}
@@ -210,24 +216,39 @@ func gcloudEnv() []string {
 	return out
 }
 
-// gcloudToken runs `gcloud auth print-access-token --configuration NAME`
-// directly (no shell) with a timeout and a filtered environment.
-func gcloudToken(ctx context.Context, conf string) (string, error) {
+// googleOrLoopback reports whether a token may be sent to this endpoint.
+func googleOrLoopback(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if u.Scheme == "https" && strings.HasSuffix(u.Hostname(), ".googleapis.com") {
+		return true
+	}
+	return module.IsLoopbackURL(raw)
+}
+
+// gcloudToken runs `gcloud auth print-access-token --configuration NAME` by
+// the absolute path resolved and pinned by the caller, directly (no shell),
+// with a timeout and a filtered environment. gcloud's stderr is never put in
+// the error: it can echo account names, paths or tokens.
+func gcloudToken(ctx context.Context, gcloud, conf string) (string, error) {
 	if !confRe.MatchString(conf) {
 		return "", fmt.Errorf("gcp: invalid gcloud configuration name %q", conf)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "gcloud", "auth", "print-access-token", "--configuration", conf)
+	cmd := exec.CommandContext(ctx, gcloud, "auth", "print-access-token", "--configuration", conf)
 	cmd.Env = gcloudEnv()
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	var out bytes.Buffer
+	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errb.String())
-		if len(msg) > 200 {
-			msg = msg[:200]
+		code := -1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			code = ee.ExitCode()
 		}
-		return "", fmt.Errorf("gcp: gcloud auth print-access-token --configuration %s failed: %w %s", conf, err, msg)
+		return "", fmt.Errorf("gcp: gcloud auth print-access-token for configuration %s failed (exit code %d)", conf, code)
 	}
 	tok := strings.TrimSpace(out.String())
 	if tok == "" {
@@ -281,17 +302,17 @@ var neededPermissions = []string{"iam.serviceAccounts.create", "resourcemanager.
 
 // verifyProject asks Cloud Resource Manager which of the permissions the
 // token has on the project.
-func (g *GCP) verifyProject(env *module.Env, name, project string) (string, error) {
+func (g *GCP) verifyProject(env *module.Env, name, project string) (string, module.Fingerprint, error) {
 	c, err := g.client(env)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	var res struct {
 		Permissions []string `json:"permissions"`
 	}
 	err = c.do("POST", c.crm+"/v1/projects/"+url.PathEscape(project)+":testIamPermissions", map[string]any{"permissions": neededPermissions}, &res)
 	if err != nil {
-		return "", fmt.Errorf("%s: test permissions on %s: %w", name, project, err)
+		return "", nil, fmt.Errorf("%s: test permissions on %s: %w", name, project, err)
 	}
 	have := map[string]bool{}
 	for _, p := range res.Permissions {
@@ -304,9 +325,9 @@ func (g *GCP) verifyProject(env *module.Env, name, project string) (string, erro
 		}
 	}
 	if len(missing) > 0 {
-		return "", fmt.Errorf("%s: missing %s on project %s", name, strings.Join(missing, " and "), project)
+		return "", nil, fmt.Errorf("%s: missing %s on project %s", name, strings.Join(missing, " and "), project)
 	}
-	return fmt.Sprintf("%s: may create service accounts and set IAM policy on %s (testIamPermissions)", name, project), nil
+	return fmt.Sprintf("%s: may create service accounts and set IAM policy on %s (testIamPermissions)", name, project), c.fp, nil
 }
 
 func (g *GCP) Connect(env *module.Env, picks map[string]string, manual map[string]any, consent []string) (*module.ConfigPatch, error) {
@@ -340,14 +361,12 @@ func (g *GCP) Connect(env *module.Env, picks map[string]string, manual map[strin
 			return err
 		}
 		scopedEnv.Config[grantedKey] = true // the user just agreed
-		line, err := g.verifyProject(scopedEnv, name, module.Str(entry, "project"))
+		line, fp, err := g.verifyProject(scopedEnv, name, module.Str(entry, "project"))
 		if err != nil {
 			return err
 		}
-		if conf := module.Str(entry, "configuration"); conf != "" {
-			if err := recordConsent(env, name, conf); err != nil {
-				return fmt.Errorf("%s: record consent on this machine: %w", name, err)
-			}
+		if err := module.RecordFingerprint(env.CacheDir, name, fp); err != nil {
+			return fmt.Errorf("%s: record this connection on this machine: %w", name, err)
 		}
 		patch.Add = append(patch.Add, entry)
 		patch.Checked = append(patch.Checked, line)

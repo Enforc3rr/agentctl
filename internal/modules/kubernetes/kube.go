@@ -74,6 +74,7 @@ type conn struct {
 	insec  bool
 	http   *http.Client
 	ctx    context.Context
+	fp     module.Fingerprint // what buildConn pinned (see module.CheckFingerprint)
 }
 
 // execSpec is a kubeconfig user's exec credential plugin.
@@ -163,17 +164,23 @@ func connect(env *module.Env, cluster string) (*conn, error) {
 }
 
 // buildConn turns one connection's settings (the legacy top-level keys, or a
-// clusters entry in the same shape) into a client. A kubeconfig user whose
-// sign-in runs a program is served only if this machine recorded consent for
-// exactly that program (see consent.go), or granted is true: Connect passes it
-// for a candidate the user has just agreed to.
+// clusters entry in the same shape) into a client. For a named connection it
+// computes a fingerprint of everything that decides where the credential goes
+// or what runs (kubeconfig path, context, server, CA, insecure flag, auth
+// method, exec command by absolute path) and refuses unless it equals what
+// Connect recorded on this machine; granted is true only inside Connect, which
+// then records c.fp. Nothing is sent or run before that check.
 func buildConn(env *module.Env, cfg map[string]any, granted bool) (*conn, error) {
 	ctx := env.Ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	c := &conn{ctx: ctx}
+	fp := module.Fingerprint{}
+	connName := module.Str(cfg, nameKey)
 	var certPEM, keyPEM []byte
+	var pending *execSpec
+	var pendingCmd, userName string
 	if server := module.Str(cfg, "server"); server != "" {
 		if err := module.CheckEndpoint("modules.kubernetes.server", server); err != nil {
 			return nil, err
@@ -183,6 +190,8 @@ func buildConn(env *module.Env, cfg map[string]any, granted bool) (*conn, error)
 		}
 		c.server = server
 		c.token = module.Str(cfg, "token")
+		fp["server"] = strings.TrimRight(server, "/")
+		fp["token_secret"], fp["token_env"] = module.Str(cfg, "token_secret"), module.Str(cfg, "token_env")
 		if n := module.Str(cfg, "token_secret"); n != "" && env.Secret != nil {
 			v, err := env.Secret(n)
 			if err != nil {
@@ -197,15 +206,21 @@ func buildConn(env *module.Env, cfg map[string]any, granted bool) (*conn, error)
 			}
 		}
 		c.insec = module.Bool(cfg, "insecure")
+		fp["insecure"] = fmt.Sprint(c.insec)
 		if f := module.Str(cfg, "ca_file"); f != "" {
-			b, err := os.ReadFile(expandHome(f))
+			abs, _ := filepath.Abs(expandHome(f))
+			b, err := os.ReadFile(abs)
 			if err != nil {
 				return nil, err
 			}
 			c.caData = b
+			fp["ca_file"], fp["ca"] = abs, module.HashBytes(b)
 		}
 	} else {
 		path := kubeconfigPath(cfg)
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("kubernetes: read kubeconfig: %w (set modules.kubernetes.kubeconfig or server)", err)
@@ -218,7 +233,7 @@ func buildConn(env *module.Env, cfg map[string]any, granted bool) (*conn, error)
 		if name == "" {
 			name = kc.CurrentContext
 		}
-		var clusterName, userName string
+		var clusterName string
 		for _, x := range kc.Contexts {
 			if x.Name == name {
 				clusterName, userName = x.Context.Cluster, x.Context.User
@@ -227,6 +242,7 @@ func buildConn(env *module.Env, cfg map[string]any, granted bool) (*conn, error)
 		if clusterName == "" {
 			return nil, fmt.Errorf("kubernetes: context %q not found in %s", name, path)
 		}
+		fp["kubeconfig"], fp["context"], fp["user"] = path, name, userName
 		base := filepath.Dir(path)
 		for _, cl := range kc.Clusters {
 			if cl.Name == clusterName {
@@ -235,6 +251,8 @@ func buildConn(env *module.Env, cfg map[string]any, granted bool) (*conn, error)
 				if c.caData, err = readFileOrData(cl.Cluster.CA, cl.Cluster.CAData, base); err != nil {
 					return nil, fmt.Errorf("kubernetes: cluster CA: %w", err)
 				}
+				fp["server"], fp["insecure"] = strings.TrimRight(c.server, "/"), fmt.Sprint(c.insec)
+				fp["ca"] = module.HashBytes(c.caData)
 			}
 		}
 		for _, u := range kc.Users {
@@ -242,12 +260,21 @@ func buildConn(env *module.Env, cfg map[string]any, granted bool) (*conn, error)
 				continue
 			}
 			c.token = u.User.Token
+			fp["auth"] = "none"
+			if c.token != "" {
+				fp["auth"] = "token"
+			}
 			if c.token == "" && u.User.TokenFile != "" {
-				b, err := os.ReadFile(expandHome(u.User.TokenFile))
+				tf, _ := filepath.Abs(expandHome(u.User.TokenFile))
+				if module.InsideWorkspace(tf) {
+					return nil, fmt.Errorf("kubernetes: tokenFile %s is inside the workspace: refused", tf)
+				}
+				b, err := os.ReadFile(tf)
 				if err != nil {
 					return nil, err
 				}
 				c.token = strings.TrimSpace(string(b))
+				fp["auth"], fp["token_file"] = "tokenFile", tf
 			}
 			if certPEM, err = readFileOrData(u.User.Cert, u.User.CertData, base); err != nil {
 				return nil, err
@@ -255,17 +282,21 @@ func buildConn(env *module.Env, cfg map[string]any, granted bool) (*conn, error)
 			if keyPEM, err = readFileOrData(u.User.Key, u.User.KeyData, base); err != nil {
 				return nil, err
 			}
+			if certPEM != nil {
+				fp["client_cert"], fp["client_key_file"] = module.HashBytes(certPEM), u.User.Key
+			}
 			if c.token == "" && certPEM == nil && (u.User.Exec != nil || u.User.AuthPlugin != nil) {
-				what := "an auth-provider plugin"
-				if u.User.Exec != nil {
-					what = u.User.Exec.Command
+				if u.User.Exec == nil {
+					return nil, errors.New("kubernetes: this cluster signs in with an auth-provider plugin, which agentctl does not run; use an exec plugin or a token")
 				}
-				if u.User.Exec == nil || !(granted || hasConsent(env, module.Str(cfg, nameKey), path, u.User.Exec)) {
-					return nil, fmt.Errorf("kubernetes: this cluster signs in by running %s; agentctl needs your OK on this machine: agentctl module connect kubernetes (or r re-check in Settings)", what)
-				}
-				if c.token, err = runExec(ctx, u.User.Exec.Command, u.User.Exec.Args, u.User.Exec.envList(), base); err != nil {
+				abs, err := module.ResolveCommand(u.User.Exec.Command)
+				if err != nil {
 					return nil, fmt.Errorf("kubernetes: user %q exec plugin: %w", userName, err)
 				}
+				resolved := *u.User.Exec
+				resolved.Command = abs
+				fp["auth"], fp["exec_command"], fp["exec"] = "exec", abs, execHash(&resolved)
+				pending, pendingCmd = &resolved, abs
 			}
 		}
 		if c.server == "" {
@@ -273,7 +304,10 @@ func buildConn(env *module.Env, cfg map[string]any, granted bool) (*conn, error)
 		}
 	}
 	c.server = strings.TrimRight(c.server, "/")
-	tcfg := &tls.Config{InsecureSkipVerify: c.insec} //nolint:gosec // user opt-in
+	if c.insec && !module.IsLoopbackURL(c.server) {
+		return nil, fmt.Errorf("kubernetes: insecure (skip TLS verification) is allowed only for loopback servers, not %s", c.server)
+	}
+	tcfg := &tls.Config{InsecureSkipVerify: c.insec} //nolint:gosec // loopback only, see above
 	if len(c.caData) > 0 {
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(c.caData) {
@@ -287,6 +321,22 @@ func buildConn(env *module.Env, cfg map[string]any, granted bool) (*conn, error)
 			return nil, fmt.Errorf("kubernetes: client certificate: %w", err)
 		}
 		tcfg.Certificates = []tls.Certificate{cert}
+	}
+	// Pin before anything runs or is sent.
+	switch {
+	case connName == "" && pending != nil:
+		return nil, fmt.Errorf("kubernetes: this cluster signs in by running %s: connect it first (agentctl module connect kubernetes)", pendingCmd)
+	case connName != "" && !granted:
+		if err := module.CheckFingerprint(env.CacheDir, "kubernetes", connName, fp); err != nil {
+			return nil, err
+		}
+	}
+	c.fp = fp
+	if pending != nil {
+		var err error
+		if c.token, err = runExec(ctx, pendingCmd, pending.Args, pending.envList()); err != nil {
+			return nil, fmt.Errorf("kubernetes: user %q exec plugin: %w", userName, err)
+		}
 	}
 	c.http = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: tcfg, Proxy: http.ProxyFromEnvironment}}
 	return c, nil

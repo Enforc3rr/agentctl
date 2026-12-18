@@ -35,6 +35,10 @@ type GCP struct {
 	tokenSeq int
 	// DeniedPerms are permissions testIamPermissions leaves out of its answer.
 	DeniedPerms map[string]bool
+	// Projects, when set, are the only projects that exist: testIamPermissions
+	// on any other answers 403, like the real API for an unknown or
+	// inaccessible project.
+	Projects map[string]bool
 	// Tested records "project:permission,..." per testIamPermissions call.
 	Tested []string
 }
@@ -216,6 +220,10 @@ func (g *GCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		project := strings.TrimSuffix(seg[2], ":testIamPermissions")
+		if len(g.Projects) > 0 && !g.Projects[project] {
+			gerr(w, 403, "The caller does not have permission")
+			return
+		}
 		g.Tested = append(g.Tested, project+":"+strings.Join(req.Permissions, ","))
 		// Like the real API, an empty result is simply absent from the JSON.
 		if len(granted) == 0 {

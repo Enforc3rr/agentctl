@@ -67,6 +67,7 @@ type client struct {
 	ctx                context.Context
 	iam, crm, iamcreds string
 	defaultProject     string
+	fp                 module.Fingerprint // pinned per connection (see module.CheckFingerprint)
 }
 
 func endpoint(cfg map[string]any, key, def string) string {
@@ -101,11 +102,38 @@ func (g *GCP) client(env *module.Env) (*client, error) {
 		base = &http.Client{Timeout: 60 * time.Second}
 	}
 	var ts oauth2.TokenSource
-	if conf := module.Str(env.Config, configurationKey); conf != "" {
-		if env.Config[grantedKey] != true && !hasConsent(env, module.Str(env.Config, connNameKey), conf) {
-			return nil, fmt.Errorf("gcp: this connection signs in by running gcloud (configuration %s); agentctl needs your OK on this machine: agentctl module connect gcp (or r re-check in Settings)", conf)
+	conf := module.Str(env.Config, configurationKey)
+	connName := module.Str(env.Config, connNameKey)
+	var gcloudPath string
+	if connName != "" {
+		fp := module.Fingerprint{"project": module.Str(env.Config, "project"), "iam_endpoint": c.iam, "crm_endpoint": c.crm, "iamcredentials_endpoint": c.iamcreds,
+			"configuration": conf, "access_token_env": module.Str(env.Config, "access_token_env")}
+		if conf != "" {
+			p, err := module.ResolveCommand("gcloud")
+			if err != nil {
+				return nil, fmt.Errorf("gcp: gcloud: %w", err)
+			}
+			gcloudPath = p
+			fp["gcloud"] = p
 		}
-		tok, err := gcloudToken(ctx, conf)
+		if env.Config[grantedKey] != true {
+			if err := module.CheckFingerprint(env.CacheDir, "gcp", connName, fp); err != nil {
+				return nil, err
+			}
+		}
+		c.fp = fp
+	}
+	if conf != "" {
+		if gcloudPath == "" {
+			return nil, errors.New("gcp: a gcloud configuration needs a named connection (agentctl module connect gcp)")
+		}
+		// The gcloud token goes only to Google, or to loopback for tests.
+		for _, u := range []string{c.iam, c.crm, c.iamcreds} {
+			if !googleOrLoopback(u) {
+				return nil, fmt.Errorf("gcp: the gcloud token is sent only to https://*.googleapis.com (or loopback), not %s", u)
+			}
+		}
+		tok, err := gcloudToken(ctx, gcloudPath, conf)
 		if err != nil {
 			return nil, err
 		}

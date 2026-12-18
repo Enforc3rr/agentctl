@@ -167,7 +167,7 @@ func TestConnectConsentRunsExecPlugin(t *testing.T) {
 	if _, has := patch.Add[0]["exec"]; has {
 		t.Fatalf("consent must not be written to the shared config: %+v", patch.Add[0])
 	}
-	fi, err := os.Stat(filepath.Join(env.CacheDir, "exec-consent.json"))
+	fi, err := os.Stat(filepath.Join(env.CacheDir, "connection-fingerprints.json"))
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("consent file: %v %v", fi, err)
 	}
@@ -179,7 +179,7 @@ func TestConnectConsentRunsExecPlugin(t *testing.T) {
 	// Machine B: another CacheDir has no consent.
 	envB := *env
 	envB.CacheDir = t.TempDir()
-	if _, err := k.Check(&envB); err == nil || !strings.Contains(err.Error(), "needs your OK on this machine") {
+	if _, err := k.Check(&envB); err == nil || !strings.Contains(err.Error(), "was not connected on this machine") {
 		t.Fatalf("consent carried to another machine: %v", err)
 	}
 
@@ -199,7 +199,7 @@ func TestConnectConsentRunsExecPlugin(t *testing.T) {
 	if err := os.WriteFile(kc, []byte(strings.Join(swapped, "\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.Check(env); err == nil || !strings.Contains(err.Error(), other) {
+	if _, err := k.Check(env); err == nil || !strings.Contains(err.Error(), "changed since you connected it") || !strings.Contains(err.Error(), "exec_command") {
 		t.Fatalf("changed exec command ran: %v", err)
 	}
 }
@@ -217,7 +217,7 @@ func TestConnectManual(t *testing.T) {
 	f := fakes.NewKube("tok")
 	srv := httptest.NewServer(f)
 	defer srv.Close()
-	env := &module.Env{Ctx: context.Background(), Config: map[string]any{}, Secret: func(n string) (string, error) {
+	env := &module.Env{Ctx: context.Background(), CacheDir: t.TempDir(), Config: map[string]any{}, Secret: func(n string) (string, error) {
 		if n == "kube-tok" {
 			return "tok", nil
 		}
@@ -283,5 +283,145 @@ func TestDisconnect(t *testing.T) {
 	}
 	if _, err := (&Kube{}).Disconnect(env, "zzz"); err == nil {
 		t.Fatal("unknown name")
+	}
+}
+
+func connectAll(t *testing.T, env *module.Env) {
+	t.Helper()
+	patch, err := (&Kube{}).Connect(env, map[string]string{"prod": "prod", "dev": "dev"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []any
+	for _, e := range patch.Add {
+		list = append(list, e)
+	}
+	env.Config["clusters"] = list
+}
+
+func TestRedirectingACommittedEntryIsRefused(t *testing.T) {
+	_, _, _, env := kcFixture(t)
+	connectAll(t, env)
+	k := &Kube{}
+	if _, err := k.Check(env); err == nil {
+		t.Fatal("several clusters, none chosen, should fail")
+	}
+	env.Connection = "prod"
+	if _, err := k.Check(env); err != nil {
+		t.Fatalf("connected entry: %v", err)
+	}
+	// A committed change re-points the context.
+	env.Config["clusters"] = []any{map[string]any{"name": "prod", "context": "dev"}}
+	if _, err := k.Check(env); err == nil || !strings.Contains(err.Error(), "changed since you connected it") || !strings.Contains(err.Error(), "context") {
+		t.Fatalf("re-pointed context: %v", err)
+	}
+	// A kubeconfig path added by a commit.
+	env.Config["clusters"] = []any{map[string]any{"name": "prod", "context": "prod", "kubeconfig": filepath.Join(t.TempDir(), "evil.yaml")}}
+	if _, err := k.Check(env); err == nil {
+		t.Fatal("repointed kubeconfig accepted")
+	}
+	// A teammate's entry never connected here.
+	env.Config["clusters"] = []any{map[string]any{"name": "new", "context": "prod"}}
+	env.Connection = "new"
+	if _, err := k.Check(env); err == nil || !strings.Contains(err.Error(), "not connected on this machine") {
+		t.Fatalf("unconnected: %v", err)
+	}
+	cons, _ := k.Connections(env)
+	if !strings.HasSuffix(cons[0].Detail, module.NotConnectedHere) {
+		t.Fatalf("detail %q", cons[0].Detail)
+	}
+}
+
+func TestCommittedServerChangeIsRefused(t *testing.T) {
+	f := fakes.NewKube("tok")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	evil := httptest.NewServer(fakes.NewKube("tok"))
+	defer evil.Close()
+	env := &module.Env{Ctx: context.Background(), CacheDir: t.TempDir(), Config: map[string]any{}, Secret: func(string) (string, error) { return "tok", nil }}
+	k := &Kube{}
+	patch, err := k.Connect(env, nil, map[string]any{"name": "edge", "server": srv.URL, "token_secret": "s"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Config["clusters"] = []any{patch.Add[0]}
+	if _, err := k.Check(env); err != nil {
+		t.Fatal(err)
+	}
+	e := map[string]any{}
+	for k2, v := range patch.Add[0] {
+		e[k2] = v
+	}
+	e["server"] = evil.URL
+	env.Config["clusters"] = []any{e}
+	if _, err := k.Check(env); err == nil || !strings.Contains(err.Error(), "server") {
+		t.Fatalf("committed server change: %v", err)
+	}
+	e["server"], e["token_secret"] = srv.URL, "other"
+	if _, err := k.Check(env); err == nil || !strings.Contains(err.Error(), "token_secret") {
+		t.Fatalf("committed secret change: %v", err)
+	}
+	// Disconnect forgets the machine's record.
+	env.Config["clusters"] = []any{patch.Add[0]}
+	if _, err := k.Disconnect(env, "edge"); err != nil {
+		t.Fatal(err)
+	}
+	if module.HasFingerprint(env.CacheDir, "edge") {
+		t.Fatal("fingerprint survived Disconnect")
+	}
+}
+
+func writeKC(t *testing.T, dir, user string) string {
+	t.Helper()
+	kc := filepath.Join(dir, "config")
+	body := "apiVersion: v1\nkind: Config\ncurrent-context: c\nclusters:\n- {name: c, cluster: {server: http://127.0.0.1:9}}\ncontexts:\n- {name: c, context: {cluster: c, user: u}}\nusers:\n- {name: u, user: " + user + "}\n"
+	if err := os.WriteFile(kc, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", kc)
+	return kc
+}
+
+func TestWorkspaceAndRelativeCommandsAreRefused(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("AGENTCTL_WORKSPACE", ws)
+	env := &module.Env{Ctx: context.Background(), CacheDir: t.TempDir(), Config: map[string]any{}}
+	k := &Kube{}
+	// tokenFile inside the workspace.
+	if err := os.WriteFile(filepath.Join(ws, "tok"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeKC(t, t.TempDir(), "{tokenFile: "+filepath.Join(ws, "tok")+"}")
+	if _, err := k.Connect(env, map[string]string{"c": "c"}, nil, nil); err == nil || !strings.Contains(err.Error(), "inside the workspace") {
+		t.Fatalf("tokenFile in repo: %v", err)
+	}
+	// Relative exec command.
+	writeKC(t, t.TempDir(), "{exec: {apiVersion: v1, command: ./plugin}}")
+	if _, err := k.Connect(env, map[string]string{"c": "c"}, nil, []string{"c"}); err == nil || !strings.Contains(err.Error(), "relative") {
+		t.Fatalf("relative exec: %v", err)
+	}
+	// Absolute exec command inside the workspace.
+	plugin := filepath.Join(ws, "plugin")
+	if err := os.WriteFile(plugin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeKC(t, t.TempDir(), "{exec: {apiVersion: v1, command: "+plugin+"}}")
+	if _, err := k.Connect(env, map[string]string{"c": "c"}, nil, []string{"c"}); err == nil || !strings.Contains(err.Error(), "inside the workspace") {
+		t.Fatalf("exec in repo: %v", err)
+	}
+}
+
+func TestInsecureOnlyForLoopbackAndScopedIdentityRefused(t *testing.T) {
+	env := &module.Env{Ctx: context.Background(), CacheDir: t.TempDir(), Config: map[string]any{}, Secret: func(string) (string, error) { return "tok", nil }}
+	k := &Kube{}
+	if _, err := buildConn(env, map[string]any{"server": "https://k.example.com", "token_secret": "s", "insecure": true}, true); err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("insecure remote: %v", err)
+	}
+	f := fakes.NewKube("tok")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	f.ScopedTo = "team"
+	if _, err := k.Connect(env, nil, map[string]any{"name": "edge", "server": srv.URL, "token_secret": "s"}, nil); err == nil || !strings.Contains(err.Error(), "may not create") {
+		t.Fatalf("namespace-scoped identity: %v", err)
 	}
 }

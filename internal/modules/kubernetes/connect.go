@@ -24,7 +24,10 @@ import (
 // implicit connection named "default". The role spec field "cluster" pins
 // the connection (module.Connector).
 
-const legacyName = "default"
+const (
+	legacyName = "default"
+	nameKey    = "\x00name" // internal cfg key: the connection name, set by clusterConfig and Connect
+)
 
 var _ module.Connector = (*Kube)(nil)
 
@@ -108,6 +111,9 @@ func (k *Kube) Connections(env *module.Env) ([]module.Connection, error) {
 			c.Label = c.Name + "  " + module.Str(e, "context")
 			c.Detail = "kubeconfig context " + module.Str(e, "context")
 		}
+		if !module.HasFingerprint(env.CacheDir, c.Name) {
+			c.Detail += module.NotConnectedHere
+		}
 		out = append(out, c)
 	}
 	if len(list) == 0 {
@@ -124,6 +130,9 @@ func (k *Kube) Connections(env *module.Env) ([]module.Connection, error) {
 func (k *Kube) Disconnect(env *module.Env, name string) (*module.ConfigPatch, error) {
 	for _, e := range clusterList(env.Config) {
 		if module.Str(e, "name") == name {
+			if err := module.DeleteFingerprint(env.CacheDir, name); err != nil {
+				return nil, err
+			}
 			return &module.ConfigPatch{Key: "clusters", Remove: []string{name}}, nil
 		}
 	}
@@ -224,7 +233,10 @@ const rbacGroup = "rbac.authorization.k8s.io"
 func verify(c *conn, name string) (string, error) {
 	var denied []string
 	for _, r := range reviewResources {
-		attrs := map[string]any{"verb": "create", "resource": r.resource, "namespace": "default"}
+		// Cluster-wide (no namespace): the identity must be able to create these
+		// in any namespace a role may name. A namespace-scoped identity is
+		// refused; connect it with a cluster-wide admin identity instead.
+		attrs := map[string]any{"verb": "create", "resource": r.resource}
 		if r.group != "" {
 			attrs["group"] = r.group
 		}
@@ -244,7 +256,7 @@ func verify(c *conn, name string) (string, error) {
 	if len(denied) > 0 {
 		return "", fmt.Errorf("%s: this identity may not create %s, which binding needs", name, strings.Join(denied, ", "))
 	}
-	return name + ": may create serviceaccounts, roles and rolebindings (SelfSubjectAccessReview)", nil
+	return name + ": may create serviceaccounts, roles and rolebindings cluster-wide (SelfSubjectAccessReview)", nil
 }
 
 func (k *Kube) Connect(env *module.Env, picks map[string]string, manual map[string]any, consent []string) (*module.ConfigPatch, error) {
@@ -268,7 +280,7 @@ func (k *Kube) Connect(env *module.Env, picks map[string]string, manual map[stri
 		if err := add(name); err != nil {
 			return nil, err
 		}
-		cfg := map[string]any{}
+		cfg := map[string]any{nameKey: name}
 		entry := map[string]any{"name": name}
 		for _, key := range []string{"server", "token_secret", "token_env", "ca_file"} {
 			if v := module.Str(manual, key); v != "" {
@@ -281,13 +293,16 @@ func (k *Kube) Connect(env *module.Env, picks map[string]string, manual map[stri
 		if cfg["token_secret"] != nil && env.Secret == nil {
 			return nil, errors.New("no secret store to read token_secret")
 		}
-		c, err := buildConn(env, cfg, false)
+		c, err := buildConn(env, cfg, true)
 		if err != nil {
 			return nil, err
 		}
 		line, err := verify(c, name)
 		if err != nil {
 			return nil, err
+		}
+		if err := module.RecordFingerprint(env.CacheDir, name, c.fp); err != nil {
+			return nil, fmt.Errorf("%s: record this connection on this machine: %w", name, err)
 		}
 		patch.Add = append(patch.Add, entry)
 		patch.Checked = append(patch.Checked, line)
@@ -321,7 +336,7 @@ func (k *Kube) Connect(env *module.Env, picks map[string]string, manual map[stri
 			return nil, fmt.Errorf("%s: context %q runs a program from your kubeconfig and needs your consent", name, id)
 		}
 		cfg := map[string]any{"kubeconfig": module.Str(env.Config, "kubeconfig"), "context": id, nameKey: name}
-		c, err := buildConn(env, cfg, runs)
+		c, err := buildConn(env, cfg, true)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
@@ -333,10 +348,8 @@ func (k *Kube) Connect(env *module.Env, picks map[string]string, manual map[stri
 		if kcfg := module.Str(env.Config, "kubeconfig"); kcfg != "" {
 			entry["kubeconfig"] = kcfg
 		}
-		if runs {
-			if err := recordConsent(env, name, path, kc, user); err != nil {
-				return nil, fmt.Errorf("%s: record consent on this machine: %w", name, err)
-			}
+		if err := module.RecordFingerprint(env.CacheDir, name, c.fp); err != nil {
+			return nil, fmt.Errorf("%s: record this connection on this machine: %w", name, err)
 		}
 		patch.Add = append(patch.Add, entry)
 		patch.Checked = append(patch.Checked, line)
@@ -346,16 +359,21 @@ func (k *Kube) Connect(env *module.Env, picks map[string]string, manual map[stri
 
 // ---------- exec credential plugin ----------
 
+func execHash(e *execSpec) string {
+	b, _ := json.Marshal(struct {
+		APIVersion string   `json:"apiVersion"`
+		Command    string   `json:"command"`
+		Args       []string `json:"args"`
+		Env        []string `json:"env"`
+	}{e.APIVersion, e.Command, e.Args, e.envList()})
+	return module.HashBytes(b)
+}
+
 // runExec runs a kubeconfig exec credential plugin (client.authentication.k8s.io
-// ExecCredential) and returns its token. It runs the program directly, never
-// through a shell, with a timeout and without agentctl's own variables.
-func runExec(ctx context.Context, command string, args, env []string, base string) (string, error) {
-	if command == "" {
-		return "", errors.New("exec: no command")
-	}
-	if strings.ContainsRune(command, filepath.Separator) && !filepath.IsAbs(command) {
-		command = filepath.Join(base, command)
-	}
+// ExecCredential) and returns its token. command is an absolute path
+// resolved and pinned by buildConn. It runs directly, never through a shell,
+// with a timeout and without agentctl's own variables.
+func runExec(ctx context.Context, command string, args, env []string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, command, args...)
@@ -366,8 +384,8 @@ func runExec(ctx context.Context, command string, args, env []string, base strin
 	}
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Env = append(cmd.Env, `KUBERNETES_EXEC_INFO={"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","spec":{"interactive":false}}`)
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	var out bytes.Buffer
+	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("%s failed: %w", filepath.Base(command), err)
 	}

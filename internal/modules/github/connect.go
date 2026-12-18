@@ -56,7 +56,7 @@ func (g *GitHub) spec(env *module.Env, s map[string]any) (*spec, error) {
 	case name == "" && len(list) == 1:
 		e = list[0]
 	case name == "":
-		return parseSpec(env.Config, s) // several orgs and none chosen: the role must say everything itself
+		return nil, errors.New("github: several orgs are connected and none is chosen: set the role's org field or this machine's default")
 	default:
 		for _, x := range list {
 			if module.Str(x, "name") == name {
@@ -73,6 +73,16 @@ func (g *GitHub) spec(env *module.Env, s map[string]any) (*spec, error) {
 			return nil, fmt.Errorf("github: role owner %q differs from org %q (owner %s)", so, module.Str(e, "name"), owner)
 		}
 		return parseSpec(env.Config, s)
+	}
+	// A role that pins a connection may not carry its own installation or
+	// secret: they would bypass what Connect verified for that owner.
+	for _, key := range []string{"installation_id", "pat_secret"} {
+		if v := module.Str(s, key); v != "" && v != module.Str(e, key) {
+			if explicit {
+				return nil, fmt.Errorf("github: role %s %q differs from org %q: a role that uses an org takes its %s from the connection", key, v, module.Str(e, "name"), key)
+			}
+			return parseSpec(env.Config, s)
+		}
 	}
 	auth := strings.ToLower(module.Str(e, "auth"))
 	if auth == "" {
@@ -289,15 +299,20 @@ func (g *GitHub) Connect(env *module.Env, picks map[string]string, manual map[st
 		if _, err := a.do("GET", "/user", tok, nil, &u); err != nil {
 			return nil, fmt.Errorf("%s: check PAT %s: %w", name, secret, err)
 		}
+		// Public visibility of an organisation proves nothing: require an
+		// active membership. A user owner must be the token's own login.
 		how := "is the owner's own login"
 		if !strings.EqualFold(u.Login, owner) {
-			var o struct {
-				Login string `json:"login"`
+			var m struct {
+				State string `json:"state"`
 			}
-			if _, err := a.do("GET", "/orgs/"+url.PathEscape(owner), tok, nil, &o); err != nil {
-				return nil, fmt.Errorf("%s: the token of %s cannot see %s: %w", name, u.Login, owner, err)
+			if _, err := a.do("GET", "/user/memberships/orgs/"+url.PathEscape(owner), tok, nil, &m); err != nil {
+				return nil, fmt.Errorf("%s: %s is not a member of %s: %w", name, u.Login, owner, err)
 			}
-			how = "sees organisation " + o.Login
+			if m.State != "active" {
+				return nil, fmt.Errorf("%s: membership of %s in %s is %q, not active", name, u.Login, owner, m.State)
+			}
+			how = "is an active member of " + owner
 		}
 		patch.Add = append(patch.Add, map[string]any{"name": name, "owner": owner, "auth": "pat", "pat_secret": secret})
 		patch.Checked = append(patch.Checked, fmt.Sprintf("%s: PAT of %s %s", name, u.Login, how))

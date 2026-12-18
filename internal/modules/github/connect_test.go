@@ -91,11 +91,14 @@ func TestConnectManualPAT(t *testing.T) {
 	f, env := setup(t, nil)
 	f.PATs["ghp_fakebot"] = "bot"
 	g := &GitHub{}
+	f.Orgs["globex"] = true
+	f.Orgs["initech"] = true
+	f.Memberships["bot"]["initech"] = "pending"
 	patch, err := g.Connect(env, nil, map[string]any{"name": "acme-pat", "owner": "acme", "auth": "pat", "pat_secret": "pat-bot"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if patch.Add[0]["pat_secret"] != "pat-bot" || patch.Add[0]["token"] != nil || !strings.Contains(patch.Checked[0], "sees organisation acme") {
+	if patch.Add[0]["pat_secret"] != "pat-bot" || patch.Add[0]["token"] != nil || !strings.Contains(patch.Checked[0], "active member of acme") {
 		t.Fatalf("%+v", patch)
 	}
 	if _, err := g.Connect(env, nil, map[string]any{"name": "bot", "owner": "bot", "auth": "pat", "pat_secret": "pat-bot"}, nil); err != nil {
@@ -103,6 +106,8 @@ func TestConnectManualPAT(t *testing.T) {
 	}
 	for name, m := range map[string]map[string]any{
 		"invisible owner": {"name": "z", "owner": "ghost", "auth": "pat", "pat_secret": "pat-bot"},
+		"public org only": {"name": "z", "owner": "globex", "auth": "pat", "pat_secret": "pat-bot"},
+		"pending member":  {"name": "z", "owner": "initech", "auth": "pat", "pat_secret": "pat-bot"},
 		"bad token":       {"name": "z", "owner": "acme", "auth": "pat", "pat_secret": "pat-bad"},
 		"missing secret":  {"name": "z", "owner": "acme", "auth": "pat", "pat_secret": "nope"},
 		"app key secret":  {"name": "z", "owner": "acme", "auth": "pat", "pat_secret": "gh-app"},
@@ -163,14 +168,20 @@ func TestOrgRouting(t *testing.T) {
 	if _, err := bind(appSpec(map[string]any{"org": "zzz"})); err == nil {
 		t.Fatal("unknown org accepted")
 	}
-	// Several orgs, nothing chosen: a role that says it all still works as before.
+	// Several orgs, nothing chosen: an error, not a fallback to legacy.
 	env.Connection = ""
-	if st, err = bind(appSpec(map[string]any{"owner": "acme"})); err != nil || st["installation_id"] != "1" {
-		t.Fatalf("self-contained role: %v %v", st, err)
+	if _, err = bind(appSpec(map[string]any{"owner": "acme"})); err == nil || !strings.Contains(err.Error(), "several orgs") {
+		t.Fatalf("ambiguous: %v", err)
 	}
-	delete(env.Config, "installation_id")
-	if _, err := bind(appSpec(nil)); err == nil {
-		t.Fatal("role without owner and org accepted with several orgs")
+	// A role pinning an org cannot carry its own secret or installation.
+	if _, err := bind(map[string]any{"org": "p", "pat_secret": "pat-bad"}); err == nil || !strings.Contains(err.Error(), "differs") {
+		t.Fatalf("role overriding pat_secret: %v", err)
+	}
+	if _, err := bind(appSpec(map[string]any{"org": "a", "installation_id": "2"})); err == nil || !strings.Contains(err.Error(), "differs") {
+		t.Fatalf("role overriding installation_id: %v", err)
+	}
+	if _, err := bind(map[string]any{"org": "p", "pat_secret": "pat-bot"}); err != nil {
+		t.Fatalf("same secret as the connection: %v", err)
 	}
 	// Credentials mint through the chosen installation.
 	tg := tgt(appSpec(map[string]any{"org": "g"}))
