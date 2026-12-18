@@ -474,6 +474,19 @@ func (a *App) UpdateRole(name, desc string, spec map[string]any) error {
 			return fmt.Errorf("invalid %s role spec: %w", r.Module, err)
 		}
 	}
+	if !sameSpec(spec, r.Spec) {
+		// The connection is pinned like on create: it can be changed
+		// explicitly, never cleared, and a spec that names none gets the
+		// role's own connection (or the machine default when it had none).
+		if field := a.ConnectionField(r.Module); field != "" && module.Str(spec, field) == "" {
+			if old := module.Str(r.Spec, field); old != "" {
+				return fmt.Errorf("role %s is pinned to %s %s: the spec must keep %s (change it to another connection to move the role)", name, r.Module, old, field)
+			}
+			if spec, err = a.pinConnection(r.Module, spec); err != nil {
+				return err
+			}
+		}
+	}
 	err = a.WS.Update(func(st *model.State) error {
 		r, err := st.Role(name)
 		if err != nil {

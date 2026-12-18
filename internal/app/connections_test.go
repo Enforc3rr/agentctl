@@ -32,7 +32,7 @@ func (connCloud) Connections(env *module.Env) ([]module.Connection, error) {
 		return []module.Connection{{Name: "default", Label: "default  default chain"}}, nil
 	}
 	for _, m := range module.Maps(env.Config, "accounts") {
-		out = append(out, module.Connection{Name: module.Str(m, "name"), Label: module.Str(m, "name") + "  " + module.Str(m, "id"), Detail: "profile " + module.Str(m, "profile")})
+		out = append(out, module.Connection{Name: entryName(m), Label: entryName(m) + "  " + module.Str(m, "id"), Detail: "profile " + module.Str(m, "profile")})
 	}
 	return out, nil
 }
@@ -334,12 +334,11 @@ func TestConnectApplyPatchAuditAndDuplicates(t *testing.T) {
 		t.Fatalf("connected again: %v", err)
 	}
 	// the same name from another candidate is refused by the host
-	_ = a.ApplyConnectionPatch("conncloud", &module.ConfigPatch{Key: "accounts", Remove: []string{"dev"}})
+	if err := a.Disconnect("conncloud", "dev"); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.ApplyConnectionPatch("conncloud", &module.ConfigPatch{Key: "accounts", Add: []map[string]any{acct("prod", "999999999999")}}); err == nil || !strings.Contains(err.Error(), "already has prod") {
 		t.Fatalf("duplicate name: %v", err)
-	}
-	if err := a.ApplyConnectionPatch("conncloud", &module.ConfigPatch{Key: "accounts", Remove: []string{"ghost"}}); err == nil {
-		t.Fatal("removing a missing entry accepted")
 	}
 	st, _ := a.Load()
 	var connect, disconnect string
@@ -489,4 +488,150 @@ func connectionsSection(s string) string {
 		return rest[:j+3]
 	}
 	return rest
+}
+
+func patchErr(a *App, p *module.ConfigPatch) error { return a.ApplyConnectionPatch("conncloud", p) }
+
+func TestPatchKeyEntriesAndRemoveAreValidated(t *testing.T) {
+	a := connApp(t, "prod", "dev")
+	for name, p := range map[string]*module.ConfigPatch{
+		"scalar key":      {Key: "region", Add: []map[string]any{acct("x", "1")}},
+		"unknown key":     {Key: "profile", Add: []map[string]any{acct("x", "1")}},
+		"reserved name":   {Key: "accounts", Add: []map[string]any{acct("default", "1")}},
+		"bad name":        {Key: "accounts", Add: []map[string]any{{"name": "../x"}}},
+		"upper name":      {Key: "accounts", Add: []map[string]any{{"name": "Prod2"}}},
+		"newline value":   {Key: "accounts", Add: []map[string]any{{"name": "x", "id": "1\n2"}}},
+		"ansi value":      {Key: "accounts", Add: []map[string]any{{"name": "x", "id": "\x1b[31m"}}},
+		"nested map":      {Key: "accounts", Add: []map[string]any{{"name": "x", "admin": map[string]any{"a": "b"}}}},
+		"connect removes": {Key: "accounts", Remove: []string{"dev"}},
+		"add and remove":  {Key: "accounts", Add: []map[string]any{acct("x", "1")}, Remove: []string{"dev"}},
+	} {
+		if err := patchErr(a, p); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if conns, _ := a.Connections("conncloud"); len(conns) != 2 {
+		t.Fatalf("config changed by refused patches: %+v", conns)
+	}
+	// a disconnect may remove only the one name, and add nothing
+	if err := a.applyPatch("conncloud", &module.ConfigPatch{Key: "accounts", Remove: []string{"prod", "dev"}}, "dev"); err == nil {
+		t.Error("disconnect removed two")
+	}
+	if err := a.applyPatch("conncloud", &module.ConfigPatch{Key: "accounts", Remove: []string{"prod"}}, "dev"); err == nil {
+		t.Error("disconnect removed another name")
+	}
+	if err := a.applyPatch("conncloud", &module.ConfigPatch{Key: "accounts", Remove: []string{"dev"}, Add: []map[string]any{acct("x", "1")}}, "dev"); err == nil {
+		t.Error("disconnect added")
+	}
+}
+
+func TestPatchAuditLinesAreSanitized(t *testing.T) {
+	a := connApp(t, "prod")
+	long := strings.Repeat("z", 5000)
+	err := patchErr(a, &module.ConfigPatch{Key: "accounts", Add: []map[string]any{acct("dev", "222222222222")},
+		Checked: []string{"ok\nmodule.disconnect forged \x1b[31m", long}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := a.Load()
+	for _, e := range st.Audit {
+		if e.Action == "module.connect" {
+			if strings.ContainsAny(e.Detail, "\n\x1b") || len(e.Detail) > 700 {
+				t.Fatalf("audit not sanitized (%d): %q", len(e.Detail), e.Detail)
+			}
+			return
+		}
+	}
+	t.Fatal("no connect audit line")
+}
+
+func TestUpdateRolePinsAndKeepsPin(t *testing.T) {
+	a := connApp(t, "prod", "dev")
+	_ = a.SetDefaultConnection("conncloud", "prod")
+	if _, err := a.CreateRole("r1", "conncloud", "", map[string]any{"perms": []any{"read"}, "account": "dev"}); err != nil {
+		t.Fatal(err)
+	}
+	// clearing is refused
+	if err := a.UpdateRole("r1", "", map[string]any{"perms": []any{"read", "write"}}); err == nil || !strings.Contains(err.Error(), "pinned to") {
+		t.Fatalf("cleared pin: %v", err)
+	}
+	// an explicit change is allowed
+	if err := a.UpdateRole("r1", "", map[string]any{"perms": []any{"read"}, "account": "prod"}); err != nil {
+		t.Fatal(err)
+	}
+	// a role stored without a pin gets one on update (the machine default)
+	if err := a.WS.Update(func(st *model.State) error {
+		st.Roles = append(st.Roles, &model.Role{ID: model.NewID("ro"), Name: "old", Module: "conncloud", Spec: map[string]any{"perms": []any{"read"}}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UpdateRole("old", "", map[string]any{"perms": []any{"read", "write"}}); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := a.Load()
+	r, _ := st.Role("old")
+	if module.Str(r.Spec, "account") != "prod" {
+		t.Fatalf("update did not pin: %v", r.Spec)
+	}
+}
+
+func TestDisconnectMatchesRolesByIDAndLastConnection(t *testing.T) {
+	a := connApp(t, "prod", "dev") // ids 111111111111 and 222222222222
+	if err := a.WS.Update(func(st *model.State) error {
+		st.Roles = append(st.Roles, &model.Role{ID: model.NewID("ro"), Name: "byid", Module: "conncloud", Spec: map[string]any{"perms": []any{"read"}, "account": "222222222222"}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Disconnect("conncloud", "dev"); err == nil || !strings.Contains(err.Error(), "byid") {
+		t.Fatalf("role naming the id survived disconnect: %v", err)
+	}
+	// the last connection cannot go while a role names one
+	if err := a.WS.Update(func(st *model.State) error {
+		st.Roles[0].Spec["account"] = "gone"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Disconnect("conncloud", "prod"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Disconnect("conncloud", "dev"); err == nil || !strings.Contains(err.Error(), "last one") {
+		t.Fatalf("last connection removed while a role names one: %v", err)
+	}
+}
+
+func TestIDOnlyEntriesArePinned(t *testing.T) {
+	a := newApp(t)
+	t.Setenv("AGENTCTL_CONFIG_DIR", filepath.Join(t.TempDir(), "cfg"))
+	configureModule(t, a, "conncloud", map[string]any{"accounts": []any{map[string]any{"id": "111111111111"}}})
+	r, err := a.CreateRole("idonly", "conncloud", "", map[string]any{"perms": []any{"read"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if module.Str(r.Spec, "account") != "111111111111" {
+		t.Fatalf("id-only entry not pinned: %v", r.Spec)
+	}
+	if err := a.Disconnect("conncloud", "111111111111"); err == nil {
+		t.Fatal("disconnected an id-only entry a role pins")
+	}
+}
+
+func TestManualAndRecheckNeedConsentForProgramProfiles(t *testing.T) {
+	a := connApp(t, "prod")
+	var ce *module.ConsentError
+	_, err := a.Connect("conncloud", nil, map[string]any{"name": "p2", "id": "111111111111", "profile": "proc"}, nil)
+	if !errors.As(err, &ce) || ce.ID != "proc" {
+		t.Fatalf("manual entry without consent: %v", err)
+	}
+	if _, err := a.Connect("conncloud", nil, map[string]any{"name": "p2", "id": "111111111111", "profile": "proc"}, []string{"proc"}); err != nil {
+		t.Fatalf("with consent: %v", err)
+	}
+	if _, err := a.CheckConnection("conncloud", "p2", nil); !errors.As(err, &ce) {
+		t.Fatalf("re-check without consent: %v", err)
+	}
+	if _, err := a.CheckConnection("conncloud", "p2", []string{"proc"}); err != nil {
+		t.Fatal(err)
+	}
 }

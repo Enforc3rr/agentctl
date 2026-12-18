@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
@@ -321,6 +323,13 @@ func (a *App) Connect(name string, picks map[string]string, manual map[string]an
 			}
 		}
 	}
+	if len(manual) > 0 {
+		u, err := a.manualConsent(name, manual, consent)
+		if err != nil {
+			return nil, err
+		}
+		used = append(used, u...)
+	}
 	env := a.baseEnv(name, nil)
 	ctx, cancel := context.WithTimeout(env.Ctx, ConnectTimeout)
 	defer cancel()
@@ -358,11 +367,15 @@ func (a *App) CheckConnection(name, conn string, consent []string) ([]string, er
 	if entry == nil {
 		return nil, fmt.Errorf("%s: %s is not an entry of agentctl.yaml (a legacy setting): nothing to re-check", name, conn)
 	}
+	used, err := a.manualConsent(name, entry, consent)
+	if err != nil {
+		return nil, err
+	}
 	env := a.baseEnv(name, nil)
 	ctx, cancel := context.WithTimeout(env.Ctx, ConnectTimeout)
 	defer cancel()
 	env.Ctx = ctx
-	patch, err := c.Connect(env, nil, entry, consent)
+	patch, err := c.Connect(env, nil, entry, used)
 	if err != nil {
 		return nil, err
 	}
@@ -372,11 +385,32 @@ func (a *App) CheckConnection(name, conn string, consent []string) ([]string, er
 	return patch.Checked, nil
 }
 
+// manualConsent is the host's consent gate for a manual form or a re-check:
+// a plain value of the entry that is the id of a candidate marked Consent
+// (an AWS profile that runs a program) needs that id in consent. It returns
+// the consented ids the entry uses, to hand to the module.
+func (a *App) manualConsent(name string, entry map[string]any, consent []string) ([]string, error) {
+	step, err := a.ConnectStep(name)
+	if err != nil || step == nil {
+		return nil, nil // the module's own checks still run
+	}
+	var used []string
+	for _, cd := range step.Candidates {
+		if cd.Consent && entryHolds(entry, cd.ID) {
+			if !contains(consent, cd.ID) {
+				return nil, &module.ConsentError{ID: cd.ID, Reason: "checking " + cd.ID + " runs a program or a login: consent needed (--consent " + cd.ID + ")"}
+			}
+			used = append(used, cd.ID)
+		}
+	}
+	return used, nil
+}
+
 // configEntry finds the entry called conn in any list of modules.<name>.
 func (a *App) configEntry(name, conn string) map[string]any {
 	for k, v := range a.WS.ModuleConfig(name) {
 		for _, m := range module.Maps(map[string]any{k: v}, k) {
-			if module.Str(m, "name") == conn {
+			if entryName(m) == conn {
 				cp := map[string]any{}
 				for k, x := range m {
 					cp[k] = x
@@ -388,17 +422,99 @@ func (a *App) configEntry(name, conn string) map[string]any {
 	return nil
 }
 
-// ApplyConnectionPatch applies a module's ConfigPatch: it validates the added
-// entries with the module's ConfigEntryChecker, refuses a name that exists,
-// writes agentctl.yaml once and audits module.connect or module.disconnect
-// with the patch's Checked lines.
+var connNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+// patchListKey is the one config key a connection patch may touch: a field
+// of the module's own Info().Config of type "list".
+func patchListKey(m module.Module, key string) bool {
+	for _, f := range m.Info().Config {
+		if f.Name == key && f.Type == "list" {
+			return true
+		}
+	}
+	return false
+}
+
+// checkPatchEntry validates one added entry: a sane name (never the reserved
+// legacy one), scalar values without control characters, nested values only
+// when the module's own checker is there to judge them.
+func checkPatchEntry(e map[string]any, nested bool) error {
+	n := module.Str(e, "name")
+	if n == "" {
+		return errors.New("a connection needs a name")
+	}
+	if n == "default" {
+		return errors.New(`the connection name "default" is reserved`)
+	}
+	if !connNameRe.MatchString(n) {
+		return fmt.Errorf("connection name %q: use lowercase letters, digits and dashes (at most 63 characters)", Printable(n))
+	}
+	for k, v := range e {
+		switch x := v.(type) {
+		case string:
+			if hasControl(x) || hasControl(k) {
+				return fmt.Errorf("connection %s: %s has control characters", n, Printable(k))
+			}
+		case bool, int, int64, float64, nil:
+		default:
+			if !nested {
+				return fmt.Errorf("connection %s: %s must be a plain value, not a list or map", n, Printable(k))
+			}
+		}
+	}
+	return nil
+}
+
+func hasControl(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// auditText makes module text safe for the audit log and caps its length.
+func auditText(s string, n int) string {
+	return truncate(Printable(s), n)
+}
+
+// ApplyConnectionPatch applies the patch of a Connect: it may only add. See
+// applyPatch.
 func (a *App) ApplyConnectionPatch(name string, p *module.ConfigPatch) error {
+	if p != nil && len(p.Remove) > 0 {
+		return errors.New("a connect patch may only add connections")
+	}
+	return a.applyPatch(name, p, "")
+}
+
+// applyPatch validates a module's ConfigPatch and writes agentctl.yaml once.
+// Key must be a list the module declares in its config. A connect patch
+// (disconnect == "") only adds; the patch of a Disconnect only removes the
+// one name being disconnected. Added entries are validated here and with the
+// module's ConfigEntryChecker; a name that exists is refused. The audit line
+// is module.connect or module.disconnect with the sanitized Checked lines.
+func (a *App) applyPatch(name string, p *module.ConfigPatch, disconnect string) error {
 	if p == nil || p.Key == "" {
 		return errors.New("the module returned no config change")
 	}
 	m, err := a.Module(name)
 	if err != nil {
 		return err
+	}
+	if !patchListKey(m, p.Key) {
+		return fmt.Errorf("module %s may not change modules.%s.%s: it is not a list the module declares", name, name, Printable(p.Key))
+	}
+	if disconnect == "" && len(p.Remove) > 0 {
+		return errors.New("a connect patch may only add connections")
+	}
+	if disconnect != "" {
+		if len(p.Add) > 0 {
+			return errors.New("a disconnect patch may only remove a connection")
+		}
+		if len(p.Remove) != 1 || p.Remove[0] != disconnect {
+			return fmt.Errorf("a disconnect of %s may remove only %s", Printable(disconnect), Printable(disconnect))
+		}
 	}
 	checker, _ := m.(module.ConfigEntryChecker)
 	err = a.WS.UpdateConfigState(func(cfg *workspace.Config, st *model.State) error {
@@ -415,25 +531,25 @@ func (a *App) ApplyConnectionPatch(name string, p *module.ConfigPatch) error {
 		var kept []any
 		removed := map[string]bool{}
 		for _, x := range list {
-			if mm, ok := x.(map[string]any); ok && drop[module.Str(mm, "name")] {
-				removed[module.Str(mm, "name")] = true
+			if mm, ok := x.(map[string]any); ok && drop[entryName(mm)] {
+				removed[entryName(mm)] = true
 				continue
 			}
 			kept = append(kept, x)
 		}
 		for _, n := range p.Remove {
 			if !removed[n] {
-				return fmt.Errorf("modules.%s.%s has no entry named %s", name, p.Key, n)
+				return fmt.Errorf("modules.%s.%s has no entry named %s", name, p.Key, Printable(n))
 			}
 		}
 		for _, e := range p.Add {
-			n := module.Str(e, "name")
-			if n == "" {
-				return errors.New("a connection needs a name")
+			if err := checkPatchEntry(e, checker != nil); err != nil {
+				return err
 			}
+			n := module.Str(e, "name")
 			existing := module.Maps(map[string]any{p.Key: kept}, p.Key)
 			for _, ex := range existing {
-				if module.Str(ex, "name") == n {
+				if entryName(ex) == n {
 					return fmt.Errorf("modules.%s.%s already has %s", name, p.Key, n)
 				}
 			}
@@ -454,21 +570,38 @@ func (a *App) ApplyConnectionPatch(name string, p *module.ConfigPatch) error {
 		for _, e := range p.Add {
 			names = append(names, module.Str(e, "name"))
 		}
-		if len(p.Add) == 0 {
+		if disconnect != "" {
 			action = "module.disconnect"
 			names = p.Remove
 		}
 		detail := strings.Join(names, ", ")
-		if len(p.Checked) > 0 {
-			detail += ": " + strings.Join(p.Checked, "; ")
+		for i, c := range p.Checked {
+			if i == 8 {
+				detail += "; ..."
+				break
+			}
+			if i == 0 {
+				detail += ": "
+			} else {
+				detail += "; "
+			}
+			detail += auditText(c, 160)
 		}
-		st.Log(a.Actor(), action, name, detail)
+		st.Log(a.Actor(), action, name, truncate(detail, 600))
 		return nil
 	})
 	a.fieldOpts.mu.Lock()
 	a.fieldOpts.m = nil // the choices changed
 	a.fieldOpts.mu.Unlock()
 	return err
+}
+
+// entryName is the name a connection entry goes by: its name, else its id.
+func entryName(e map[string]any) string {
+	if n := module.Str(e, "name"); n != "" {
+		return n
+	}
+	return module.Str(e, "id")
 }
 
 // Disconnect removes a connection. It refuses while a role pins it, naming
@@ -492,6 +625,11 @@ func (a *App) Disconnect(name, conn string) error {
 	if len(roles) > 0 {
 		return fmt.Errorf("%s connection %s is used by role %s: change or delete them first", name, conn, strings.Join(roles, ", "))
 	}
+	if a.configEntry(name, conn) != nil && a.namedCount(name, conns) == 1 {
+		if pinned := a.pinnedRoles(name); len(pinned) > 0 {
+			return fmt.Errorf("%s connection %s is the last one and roles name a connection (%s): change or delete them first", name, conn, strings.Join(pinned, ", "))
+		}
+	}
 	env := a.baseEnv(name, nil)
 	ctx, cancel := context.WithTimeout(env.Ctx, ConnectTimeout)
 	defer cancel()
@@ -500,7 +638,7 @@ func (a *App) Disconnect(name, conn string) error {
 	if err != nil {
 		return err
 	}
-	if err := a.ApplyConnectionPatch(name, patch); err != nil {
+	if err := a.applyPatch(name, patch, conn); err != nil {
 		return err
 	}
 	if a.storedDefault(name) == conn {
@@ -509,7 +647,9 @@ func (a *App) Disconnect(name, conn string) error {
 	return nil
 }
 
-// RolesPinning lists the roles of the module whose connection field names conn.
+// RolesPinning lists the roles of the module whose connection field resolves
+// to conn: it names the connection, or holds any plain value of its config
+// entry (an AWS role may name an account by id).
 func (a *App) RolesPinning(name, conn string) ([]string, error) {
 	field := a.ConnectionField(name)
 	if field == "" {
@@ -519,13 +659,47 @@ func (a *App) RolesPinning(name, conn string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	entry := a.configEntry(name, conn)
 	var out []string
 	for _, r := range st.Roles {
-		if r.Module == name && module.Str(r.Spec, field) == conn {
+		if r.Module != name {
+			continue
+		}
+		v := module.Str(r.Spec, field)
+		if v == "" {
+			continue
+		}
+		if v == conn || entryHolds(entry, v) {
 			out = append(out, r.Name)
 		}
 	}
 	return out, nil
+}
+
+// entryHolds reports whether a string value of the entry equals v.
+func entryHolds(entry map[string]any, v string) bool {
+	for _, x := range entry {
+		if s, ok := x.(string); ok && s == v {
+			return true
+		}
+	}
+	return false
+}
+
+// pinnedRoles lists the roles of the module that name any connection.
+func (a *App) pinnedRoles(name string) []string {
+	field := a.ConnectionField(name)
+	st, err := a.Load()
+	if field == "" || err != nil {
+		return nil
+	}
+	var out []string
+	for _, r := range st.Roles {
+		if r.Module == name && module.Str(r.Spec, field) != "" {
+			out = append(out, r.Name)
+		}
+	}
+	return out
 }
 
 // connectionsContext lists each module's connections and its default for a
