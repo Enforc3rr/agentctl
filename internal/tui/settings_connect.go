@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -131,6 +132,9 @@ func (m *Model) consentThenNames(s *connectState, picks []int, i int, consent []
 		next := i + 1
 		id := c.ID
 		body := []string{"Checking " + app.Printable(id) + " runs a program or a login on this machine."}
+		if c.Hint != "" {
+			body = []string{"Checking " + app.Printable(id) + " runs: " + app.Printable(c.Hint)}
+		}
 		if c.Warning != "" {
 			body = append(body, app.Printable(c.Warning))
 		}
@@ -141,13 +145,32 @@ func (m *Model) consentThenNames(s *connectState, picks []int, i int, consent []
 				{"y", "yes, run it to check", func() tea.Cmd {
 					return m.consentThenNames(s, picks, next, append(append([]string(nil), consent...), id))
 				}},
-				{"n", "no, skip", nil},
+				{"n", "no, skip", func() tea.Cmd {
+					return m.skipConsent(s, picks, picks[i])
+				}},
 			},
 			cursor: 1,
 		}
 		return nil
 	}
 	return m.namesForm(s, picks, consent)
+}
+
+// skipConsent unticks the candidate the user declined and goes on with the
+// other ticks; with none left it stays on step 1 with a hint.
+func (m *Model) skipConsent(s *connectState, picks []int, skipped int) tea.Cmd {
+	s.ticked[skipped] = false
+	var rest []int
+	for _, p := range picks {
+		if p != skipped {
+			rest = append(rest, p)
+		}
+	}
+	if len(rest) == 0 {
+		m.setFlash(false, "skipped %s: tick another with space", app.Printable(s.step.Candidates[skipped].ID))
+		return nil
+	}
+	return m.consentThenNames(s, rest, 0, nil)
 }
 
 func (m *Model) namesForm(s *connectState, picks []int, consent []string) tea.Cmd {
@@ -204,6 +227,10 @@ func (m *Model) runConnect(f *form, mod string, picks map[string]string, manual 
 	return m.saveCmd(f, "checking with "+app.ModuleLabel(mod)+"…", "Connected", func() error {
 		var err error
 		res, err = a.Connect(mod, picks, manual, consent)
+		var fe *module.FriendlyError
+		if errors.As(err, &fe) {
+			a.LogDetail("connect " + mod + ": " + fe.Detail())
+		}
 		return err
 	}, func(m *Model) tea.Cmd {
 		if res != nil {

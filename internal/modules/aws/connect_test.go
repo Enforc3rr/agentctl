@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/smithy-go"
+
 	"github.com/Enforc3rr/agentctl/internal/fakes"
 	"github.com/Enforc3rr/agentctl/internal/module"
 )
@@ -129,7 +131,7 @@ func TestConnectRefusesAProfileThatRunsAProgramWithoutConsent(t *testing.T) {
 func TestConnectRefusesSTSAccountMismatch(t *testing.T) {
 	env := profileEnv(t, fakes.NewSTS(optKey), "", optCreds, nil)
 	_, err := (&Module{}).Connect(env, nil, map[string]any{"name": "sandbox", "id": "444444444444", "profile": "work"}, nil)
-	if err == nil || !strings.Contains(err.Error(), "reaches account 123456789012, not 444444444444") {
+	if err == nil || !strings.Contains(err.Error(), "STS reports account 123456789012, not 444444444444") {
 		t.Fatalf("err %v", err)
 	}
 	if _, err := (&Module{}).Connect(env, nil, map[string]any{"name": "x", "id": "123456789012", "profile": "work"}, nil); err != nil {
@@ -277,5 +279,75 @@ func TestFingerprintCoversAdminRoleAndDisconnectForgets(t *testing.T) {
 	}
 	if module.HasFingerprint(env.CacheDir, "sandbox") {
 		t.Fatal("disconnect kept the fingerprint")
+	}
+}
+
+func TestFriendlyMapsCommonFailures(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"failed to refresh cached credentials, the SSO session has expired or is invalid: open /h/.aws/sso/cache/abc.json", "SSO session expired or never started: run aws sso login --profile prod"},
+		{"operation error STS: GetCallerIdentity, get identity: failed to retrieve credentials: NoCredentialProviders", "no credentials for profile prod"},
+		{"Get \"https://sts.amazonaws.com\": dial tcp: lookup sts.amazonaws.com: no such host", "cannot reach AWS STS"},
+		{"failed to get shared config profile, prod", "no such profile prod"},
+	}
+	for _, c := range cases {
+		err := friendly(errors.New(c.in), "prod")
+		var fe *module.FriendlyError
+		if !errors.As(err, &fe) || !strings.HasPrefix(err.Error(), c.want) {
+			t.Errorf("%q -> %v", c.in, err)
+		}
+		if strings.Contains(err.Error(), "/h/.aws") || fe.Detail() != c.in {
+			t.Errorf("short line leaks or detail lost: %q / %q", err, fe.Detail())
+		}
+	}
+	err := friendly(&smithy.GenericAPIError{Code: "AccessDenied", Message: "nope"}, "prod")
+	if !strings.HasPrefix(err.Error(), "access denied for profile prod") {
+		t.Errorf("access denied: %v", err)
+	}
+}
+
+func TestMismatchIsOneShortLine(t *testing.T) {
+	env := profileEnv(t, fakes.NewSTS(optKey), "", optCreds, nil)
+	_, err := (&Module{}).Connect(env, nil, map[string]any{"name": "s", "id": "444444444444", "profile": "work"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "STS reports account 123456789012, not 444444444444, for profile work") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestStaticKeysInConfigShowAccessKeys(t *testing.T) {
+	cfg := "[profile inconf]\naws_access_key_id = AKIAXXXX\naws_secret_access_key = s\n\n[profile plain]\nregion = us-east-1\n"
+	env := profileEnv(t, fakes.NewSTS(optKey), cfg, optCreds, nil)
+	st, err := (&Module{}).Discover(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range st.Candidates {
+		switch c.ID {
+		case "inconf":
+			if c.Columns[2] != "access keys" {
+				t.Errorf("inconf: %v", c.Columns)
+			}
+		case "plain":
+			if c.Columns[2] != "default chain" {
+				t.Errorf("plain: %v", c.Columns)
+			}
+		}
+	}
+}
+
+func TestConsentHintCarriesTheCleanedCommand(t *testing.T) {
+	long := strings.Repeat("a", 80)
+	cfg := "[profile p1]\ncredential_process = /usr/bin/false\n\n[profile p2]\ncredential_process = /bin/x \x1b[31m" + long + "\n\n[profile p3]\nrole_arn = arn:aws:iam::777777777777:role/X\nsource_profile = p1\n"
+	env := profileEnv(t, fakes.NewSTS(optKey), cfg, optCreds, nil)
+	st, _ := (&Module{}).Discover(env)
+	by := map[string]module.ConnectCandidate{}
+	for _, c := range st.Candidates {
+		by[c.ID] = c
+	}
+	if by["p1"].Hint != "/usr/bin/false" || by["p3"].Hint != "/usr/bin/false" {
+		t.Errorf("hints %q %q", by["p1"].Hint, by["p3"].Hint)
+	}
+	h := by["p2"].Hint
+	if strings.ContainsRune(h, 0x1b) || !strings.HasSuffix(h, "…") || len([]rune(h)) != 61 {
+		t.Errorf("p2 hint %q", h)
 	}
 }

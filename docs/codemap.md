@@ -441,6 +441,10 @@ Imports: `internal/model`
   - type `ConsentError` - ConsentError is returned by Connect when a candidate needs the user's consent to run a program or a…
   - method `(*ConsentError).Error`
   - func `ConsentIDs` - ConsentIDs returns the sorted ids of the candidates in step that need consent, for callers that mus…
+  - type `FriendlyError` - FriendlyError is a failure with a short, safe line for the user (the reason and the fix) and the fu…
+  - method `(*FriendlyError).Error`
+  - method `(*FriendlyError).Unwrap`
+  - method `(*FriendlyError).Detail` - Detail is the full error text, or the short line when there is no cause.
 - `external.go`
   - const `ExternalPrefix` - ExternalPrefix is the executable name prefix for plugin modules.
   - const `ProtocolVersion` - ProtocolVersion is the plugin protocol version sent in every request.
@@ -990,6 +994,7 @@ Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/m
 - `tuiprefs.go`
   - func `AIPanelPct` - AIPanelPct returns the saved AI panel width in percent, or 0 when there is none or it is not a vali…
   - func `SaveAIPanelPct` - SaveAIPanelPct remembers the AI panel width.
+  - method `(*App).LogDetail` - LogDetail appends a full error to tui.log in the workspace's local folder.
 - `unused.go`
   - type `UsageRow` - UsageRow is one permission in an unused-permissions report.
   - type `UsageReport` - UsageReport is the usage of one binding.

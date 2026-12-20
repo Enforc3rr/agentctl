@@ -53,6 +53,7 @@ func connectionCmds() []*cobra.Command {
 	}
 
 	var picks, consent, manual []string
+	var verbose bool
 	connect := &cobra.Command{
 		Use:   "connect MODULE",
 		Short: "Connect an account, cluster or project to a module",
@@ -68,11 +69,12 @@ implies it.`,
 			if err != nil {
 				return err
 			}
-			return runConnect(cmd, a, args[0], picks, manual, consent)
+			return runConnect(cmd, a, args[0], picks, manual, consent, verbose)
 		},
 	}
 	connect.Flags().StringArrayVar(&picks, "pick", nil, "candidate ID or ID=NAME to connect (repeatable)")
 	connect.Flags().StringArrayVar(&consent, "consent", nil, "candidate ID that may run a program or a login to be checked (repeatable)")
+	connect.Flags().BoolVar(&verbose, "verbose", false, "print the full error of a failed check")
 	connect.Flags().StringArrayVar(&manual, "manual", nil, "KEY=VALUE of the module's manual form (repeatable)")
 
 	disconnect := &cobra.Command{
@@ -151,7 +153,7 @@ A role created without a connection is pinned to it.`,
 	return []*cobra.Command{list, connect, disconnect, def}
 }
 
-func runConnect(cmd *cobra.Command, a *app.App, mod string, picks, manual, consent []string) error {
+func runConnect(cmd *cobra.Command, a *app.App, mod string, picks, manual, consent []string, verbose bool) error {
 	w := cmd.OutOrStdout()
 	if !a.HasConnections(mod) {
 		return fmt.Errorf("module %s has no connections", mod)
@@ -199,6 +201,10 @@ func runConnect(cmd *cobra.Command, a *app.App, mod string, picks, manual, conse
 	}
 	res, err := a.Connect(mod, pickMap, manualMap, consent)
 	if err != nil {
+		var fe *module.FriendlyError
+		if verbose && errors.As(err, &fe) {
+			fmt.Fprintf(cmd.ErrOrStderr(), "detail: %s\n", fe.Detail())
+		}
 		return err
 	}
 	for _, l := range res.Checked {

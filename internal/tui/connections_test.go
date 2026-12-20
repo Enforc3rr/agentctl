@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -36,7 +37,7 @@ func (connFake) Discover(env *module.Env) (*module.ConnectStep, error) {
 		Note: "Each pick is checked first.", ManualLabel: "+ by hand", Manual: []module.Field{{Name: "name", Required: true}, {Name: "id", Required: true}},
 		Candidates: []module.ConnectCandidate{
 			{ID: "plain", Name: "plain", Columns: []string{"plain", "333333333333", "keys"}},
-			{ID: "proc", Name: "proc", Columns: []string{"proc", "?", "credential_process"}, Consent: true, Warning: "runs a program"},
+			{ID: "proc", Name: "proc", Columns: []string{"proc", "?", "credential_process"}, Consent: true, Warning: "runs a program", Hint: "/usr/bin/false\x1b[31m"},
 			{ID: "evil", Name: "evil", Columns: []string{"evil\x1b[31m", "1", "x\x07"}},
 		}}, nil
 }
@@ -50,6 +51,9 @@ func (connFake) Connect(env *module.Env, picks map[string]string, manual map[str
 		p.Checked = append(p.Checked, name+": STS says account 333333333333")
 	}
 	if len(picks) == 0 {
+		if module.Str(manual, "id") == "friendly" {
+			return nil, &module.FriendlyError{Short: "SSO session expired or never started: run aws sso login --profile x", Err: errors.New("open /home/u/.aws/sso/cache/sso.json: no such file")}
+		}
 		if module.Str(manual, "id") == "bad" {
 			return nil, errors.New("account mismatch")
 		}
@@ -160,18 +164,20 @@ func TestConnectFlowWithConsentAndNames(t *testing.T) {
 	}
 	// tick plain and proc, decline the program: nothing is added
 	press(t, m, " ", "down", " ", "enter")
-	if m.modal == nil || !strings.Contains(strings.Join(m.modal.body, " "), "runs a program") {
-		t.Fatalf("no consent prompt: %+v", m.modal)
+	if m.modal == nil || !strings.Contains(strings.Join(m.modal.body, " "), "Checking proc runs: /usr/bin/false") || strings.Contains(strings.Join(m.modal.body, " "), "\x1b") {
+		t.Fatalf("no consent prompt with the command: %+v", m.modal)
 	}
+	// decline: proc is unticked and the rest carry on to the names form
 	press(t, m, "n")
-	if m.form != nil || m.screen != scrSetConnect {
-		t.Fatal("went on after a refusal")
+	if m.form == nil || m.form.value(0) != "plain" || len(m.form.fields) != 1 {
+		t.Fatalf("a refusal must go on with the other ticks: %+v", m.form)
 	}
 	if c, _ := a.Connections("zzzconn"); len(c) != 2 {
 		t.Fatalf("added without consent: %+v", c)
 	}
-	// agree: the names form opens with the suggestions
-	press(t, m, "enter", "y")
+	press(t, m, "esc")
+	// tick proc again and agree: the names form opens with the suggestions
+	press(t, m, " ", "enter", "y")
 	if m.form == nil || !strings.Contains(m.form.title, "Name the connections") {
 		t.Fatalf("no names form: %+v", m.form)
 	}
@@ -266,4 +272,35 @@ func TestAIPanelHeaderShowsDefaults(t *testing.T) {
 	}
 	m2 := start(t, a)
 	wantNotIn(t, m2.View(), "Settings › Modules to change")
+}
+
+func TestSkipTheOnlyTickStaysOnStepOne(t *testing.T) {
+	_, m := connSetup(t)
+	openConnPage(t, m)
+	press(t, m, "c", "down", " ", "enter", "n")
+	if m.form != nil || m.screen != scrSetConnect || m.modal != nil {
+		t.Fatalf("should stay on step 1: form %v screen %v", m.form, m.screen)
+	}
+	wantIn(t, m.View(), "skipped proc", "[ ]")
+	press(t, m, "enter")
+	if m.form != nil {
+		t.Fatal("proc stayed ticked after skip")
+	}
+}
+
+func TestConnectErrorLogsFullDetailShowsShort(t *testing.T) {
+	a, m := connSetup(t)
+	openConnPage(t, m)
+	press(t, m, "c", "down", "down", "down", "enter")
+	typeText(t, m, "x")
+	press(t, m, "tab")
+	typeText(t, m, "friendly")
+	press(t, m, "ctrl+s")
+	if m.form == nil || !strings.Contains(m.form.err, "SSO session expired") || strings.Contains(m.form.err, "/sso/cache/") {
+		t.Fatalf("short line expected: %+v", m.form)
+	}
+	b, err := os.ReadFile(a.WS.LocalPath("tui.log"))
+	if err != nil || !strings.Contains(string(b), "/sso/cache/sso.json") {
+		t.Fatalf("full error not in tui.log: %v %q", err, b)
+	}
 }
