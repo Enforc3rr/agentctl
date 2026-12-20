@@ -1,7 +1,7 @@
 # 0043: Connect flow polish from the first real-binary run
 
 - **PR:** #43 (branch `connect-polish`)
-- **Status:** merged (2026-12-18)
+- **Status:** merged (2026-12-20)
 - **Area:** `internal/tui` (connect screen), `internal/modules/aws` (discover labels, check errors)
 
 ## Goal
@@ -21,7 +21,7 @@ Fix what a smoke test of the real binary after #41 and #42 showed, on 2026-12-18
 
 ## Review and fixes
 
-- Reproduced with a temp workspace and temp AWS files (SSO profile, role profile with a static-keys source, credential_process profile; credentials file missing).
+- Reproduced in tests with temp AWS files, and checked by hand in the real binary on 2026-12-20 (temp workspace and AWS files (SSO profile, role profile with a static-keys source, credential_process profile; credentials file missing): skip unticks, "access keys", the dialog shows /usr/bin/false, the form shows the SSO line, and the full error is in tui.log.
 - Skip: `skipConsent` unticks the declined candidate and goes on with the other ticks; with none left it stays on step 1 with a flash hint.
 - Errors: `module.FriendlyError` (short line plus the full cause); `aws.friendly` maps SSO expiry, missing credentials, rejected keys, access denied, network and missing profile; an account mismatch reads "STS reports account A, not B, for profile X". TUI writes the full error to tui.log (`App.LogDetail`); `agentctl module connect --verbose` prints it as `detail:` on stderr.
 - Label: access keys in the config file now count (`profile.keys`); the fingerprint input `static` is unchanged. Other labels checked against the profile type: SSO, web identity, credential_process, role via X, assumed role, default chain.
