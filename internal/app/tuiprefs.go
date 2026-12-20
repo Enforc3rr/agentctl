@@ -88,3 +88,15 @@ func logTUI(dir, msg string) {
 	defer f.Close()
 	fmt.Fprintf(f, "%s %s\n", time.Now().Format(time.RFC3339), msg)
 }
+
+// LogDetail appends a full error to tui.log in the workspace's local folder.
+func (a *App) LogDetail(msg string) {
+	if a == nil || a.WS == nil {
+		return
+	}
+	dir := a.WS.LocalPath()
+	if os.MkdirAll(dir, 0o700) != nil {
+		return
+	}
+	logTUI(dir, msg)
+}

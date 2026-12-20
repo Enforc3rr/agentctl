@@ -34,6 +34,7 @@ type profile struct {
 	roleID    string // the account of role_arn
 	accountID string // resolved: ssoID, else roleID, else an STS answer
 	static    bool   // the credentials file holds access keys for it
+	keys      bool   // access keys in either file (for the label)
 	risky     bool   // something runs or contacts a service to get credentials
 	// how the profile signs in, for the connect screen
 	process, sso, web bool
@@ -55,7 +56,7 @@ func (p *profile) signIn() string {
 		return "role via " + p.source
 	case p.hasRole:
 		return "assumed role"
-	case p.static:
+	case p.keys:
 		return "access keys"
 	}
 	return "default chain"
@@ -190,11 +191,11 @@ func (m *Module) resolveProfiles(ctx context.Context, s settings, ps []profile) 
 func callerAccount(ctx context.Context, s settings, profileName string) (string, error) {
 	cfg, err := s.profileConfig(ctx, profileName)
 	if err != nil {
-		return "", errors.New("cannot load the profile")
+		return "", friendly(err, profileName)
 	}
 	id, err := s.stsClient(cfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
-		return "", errors.New("sts get-caller-identity failed")
+		return "", friendly(err, profileName)
 	}
 	if a := sdk.ToString(id.Account); a != "" {
 		return a, nil
@@ -268,6 +269,7 @@ func listProfiles() []profile {
 						cur.roleID = parts[4]
 					}
 				case k == "aws_access_key_id":
+					cur.keys = true
 					if !isConfig {
 						cur.static = true
 					}

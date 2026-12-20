@@ -199,6 +199,9 @@ func (m *Module) Discover(env *module.Env) (*module.ConnectStep, error) {
 		}
 		if c.Consent {
 			c.Warning = "runs a program"
+			if cmd := processCommand(byName, p.name); cmd != "" {
+				c.Hint = cmd
+			}
 		}
 		step.Candidates = append(step.Candidates, c)
 	}
@@ -318,15 +321,15 @@ func hasStr(l []string, s string) bool {
 func checkProfile(ctx context.Context, s settings, profileName, want string) (string, error) {
 	cfg, err := s.profileConfig(ctx, profileName)
 	if err != nil {
-		return "", fmt.Errorf("profile %s: cannot load it: %w", profileName, err)
+		return "", friendly(err, profileName)
 	}
 	id, err := s.stsClient(cfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
-		return "", fmt.Errorf("profile %s: sts get-caller-identity failed: %w", profileName, err)
+		return "", friendly(err, profileName)
 	}
 	got := sdk.ToString(id.Account)
 	if want != "" && got != want {
-		return "", fmt.Errorf("profile %s reaches account %s, not %s: fix the profile or the id", profileName, got, want)
+		return "", fmt.Errorf("STS reports account %s, not %s, for profile %s: fix the profile or the id", got, want, profileName)
 	}
 	return got, nil
 }
@@ -336,7 +339,7 @@ func checkProfile(ctx context.Context, s settings, profileName, want string) (st
 func checkAdminRole(ctx context.Context, s settings, arn string) (string, error) {
 	base, err := s.baseConfig(ctx)
 	if err != nil {
-		return "", fmt.Errorf("load AWS credentials: %w", err)
+		return "", friendly(err, "")
 	}
 	c := base.Copy()
 	c.Credentials = sdk.NewCredentialsCache(stscreds.NewAssumeRoleProvider(s.stsClient(base), arn, func(o *stscreds.AssumeRoleOptions) {
@@ -344,7 +347,12 @@ func checkAdminRole(ctx context.Context, s settings, arn string) (string, error)
 	}))
 	id, err := s.stsClient(c).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
-		return "", fmt.Errorf("assume %s: %w", arn, err)
+		fe := friendly(err, "")
+		var f *module.FriendlyError
+		if errors.As(fe, &f) {
+			f.Short = "cannot assume " + arn + ": " + f.Short
+		}
+		return "", fe
 	}
 	return sdk.ToString(id.Account), nil
 }
@@ -368,4 +376,37 @@ func (m *Module) Disconnect(env *module.Env, name string) (*module.ConfigPatch, 
 		}
 	}
 	return nil, fmt.Errorf("no account %q in modules.aws.accounts", name)
+}
+
+// processCommand finds the credential_process along the profile's
+// source_profile chain, cleaned and cut for display.
+func processCommand(profiles map[string]profile, name string) string {
+	seen := map[string]bool{}
+	for name != "" && !seen[name] {
+		seen[name] = true
+		p, ok := profiles[name]
+		if !ok {
+			return ""
+		}
+		if p.process {
+			return shorten(p.processCmd, 60)
+		}
+		name = p.source
+	}
+	return ""
+}
+
+// shorten drops control characters and cuts s to n runes with an ellipsis.
+func shorten(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+			return ' '
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
 }

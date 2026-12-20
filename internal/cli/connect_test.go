@@ -209,3 +209,18 @@ func TestModuleWithoutConnectionsIsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectFailureIsShortAndVerboseShowsDetail(t *testing.T) {
+	awsSetup(t, "[profile sso]\nsso_account_id = 555555555555\nsso_start_url = https://x.invalid\nsso_region = us-east-1\nsso_role_name = R\n")
+	_, errOut, err := run(t, "module", "connect", "aws", "--pick", "sso=s")
+	if err == nil || !strings.Contains(err.Error(), "SSO session expired or never started: run aws sso login --profile sso") {
+		t.Fatalf("short error expected: %v", err)
+	}
+	if strings.Contains(errOut, "detail:") || strings.Contains(err.Error(), "get-caller-identity") {
+		t.Fatalf("detail shown without --verbose: %q %v", errOut, err)
+	}
+	_, errOut, err = run(t, "module", "connect", "aws", "--pick", "sso=s", "--verbose")
+	if err == nil || !strings.Contains(errOut, "detail:") || strings.Contains(errOut, "s3cr3tvalue") {
+		t.Fatalf("--verbose: %q %v", errOut, err)
+	}
+}

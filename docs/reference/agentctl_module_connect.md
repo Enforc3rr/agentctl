@@ -19,6 +19,7 @@ agentctl module connect MODULE [flags]
       --consent stringArray   candidate ID that may run a program or a login to be checked (repeatable)
       --manual stringArray    KEY=VALUE of the module's manual form (repeatable)
       --pick stringArray      candidate ID or ID=NAME to connect (repeatable)
+      --verbose               print the full error of a failed check
 ```
 
 ## Global flags

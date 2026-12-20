@@ -111,3 +111,22 @@ func ConsentIDs(step *ConnectStep) []string {
 	sort.Strings(out)
 	return out
 }
+
+// FriendlyError is a failure with a short, safe line for the user (the
+// reason and the fix) and the full underlying error for logs and --verbose.
+// Error returns only the short line.
+type FriendlyError struct {
+	Short string
+	Err   error
+}
+
+func (e *FriendlyError) Error() string { return e.Short }
+func (e *FriendlyError) Unwrap() error { return e.Err }
+
+// Detail is the full error text, or the short line when there is no cause.
+func (e *FriendlyError) Detail() string {
+	if e.Err == nil {
+		return e.Short
+	}
+	return e.Err.Error()
+}
