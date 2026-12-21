@@ -50,11 +50,14 @@ The question in the AI panel (#47), other modules' command sets, alerts (#46).
 
 ## Review and fixes
 
-(filled in after the review pass below)
+Self-review of the refusal matrix found one real problem: the first GCP `--zones` pattern was rejected by RE2 (nested repeat count), so contract validation caught it and the pattern was simplified. No other fixes were needed after the tests.
 
 ## Verification
 
-(filled in at the end)
+- gofmt clean; `make lint`; `go vet ./...` for linux, windows and darwin; `go run ./tools/codemap -check`; `go run ./docs/gen docs/reference`.
+- `go test -race ./...` passed twice (exit 0). CI on the pushed branch: codemap, e2e, install-script, plan, test (ubuntu) and test (windows) all passed.
+- Tests use fake `gcloud` scripts, a fake `docker` and fake modules; no real cloud, LLM API, gcloud, claude or codex was run.
+- Not run: `make e2e` and `make demo` locally; anything needing a real claude, codex, gcloud or Docker (see Follow-ups).
 
 ## Follow-ups
 
