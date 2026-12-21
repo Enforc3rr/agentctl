@@ -59,3 +59,4 @@ Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a
 | [#43](https://github.com/Enforc3rr/agentctl/pull/43) | [Connect flow polish from the first real-binary run](0043-connect-polish.md) | merged (2026-12-20) |
 | [#41](https://github.com/Enforc3rr/agentctl/pull/41) | [Module connections with a per-machine default (core and AWS)](0041-connections.md) | merged (2026-12-18) |
 | [#44](https://github.com/Enforc3rr/agentctl/pull/44) | [Schedules, run records and transcripts for managed agents](0044-schedules-transcripts.md) | merged (2026-12-21) |
+| [#45](https://github.com/Enforc3rr/agentctl/pull/45) | [Module command sets for managed agents](0045-module-commands.md) | in progress |
