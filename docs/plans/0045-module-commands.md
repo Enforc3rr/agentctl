@@ -1,7 +1,7 @@
 # 0045: Module command sets for managed agents
 
 - **PR:** #45 (branch `commands`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-21)
 - **Area:** `internal/module`, `internal/modules/gcp`, `internal/agentrun`, `internal/app`, `internal/cli`, `internal/tui`, docs
 
 ## Goal
