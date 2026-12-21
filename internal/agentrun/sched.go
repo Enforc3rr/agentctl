@@ -377,5 +377,66 @@ func (s *Supervisor) runScheduled(ctx context.Context, trigger string) {
 	if !same {
 		prev, _ = transcript.LastReply(s.o.Dir)
 	}
+	s.waitCredentials(ctx)
 	s.turn(ctx, schedulePrompt(s.o.Task, prev, same), transcript.KindSchedule, trigger, !same, false)
+}
+
+// ExpiryFile is the file in the credentials folder that holds the time the
+// agent's cloud credentials run out (RFC 3339, no secrets). The host writes it
+// with every set of credentials; the supervisor only reads it.
+const ExpiryFile = "credentials-expiry"
+
+// CredWait is how long a scheduled run waits for the host to renew credentials
+// that have expired (the host renews them on its own: see internal/app/renewal.go).
+const CredWait = 30 * time.Second
+
+// credentialsExpiry reads ExpiryFile; ok is false when there is none (no roles,
+// an older start) or it is not a time.
+func credentialsExpiry(credDir string) (t time.Time, ok bool) {
+	if credDir == "" {
+		return time.Time{}, false
+	}
+	d, err := safefs.Open(credDir)
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer d.Close()
+	b, _, err := d.ReadFile(ExpiryFile, 256)
+	if err != nil {
+		return time.Time{}, false
+	}
+	t, err = time.Parse(time.RFC3339, strings.TrimSpace(string(b)))
+	return t, err == nil
+}
+
+// waitCredentials delays a scheduled run whose credentials have run out (the
+// machine slept through the renewal, say) for up to CredWait, until the host
+// has written new ones. The run then goes ahead either way: not every task
+// needs the cloud, and the error names what to do.
+func (s *Supervisor) waitCredentials(ctx context.Context) {
+	clock := s.o.Clock
+	exp, ok := credentialsExpiry(s.o.CredDir)
+	if !ok || clock.Now().Round(0).Before(exp) {
+		return
+	}
+	s.o.Log.Printf("schedule: the agent's cloud credentials ran out at %s; waiting up to %s for the host to renew them", exp.Local().Format("15:04:05"), s.o.CredWait)
+	deadline := clock.Now().Round(0).Add(s.o.CredWait)
+	for ctx.Err() == nil {
+		t := clock.NewTimer(500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C():
+		}
+		now := clock.Now().Round(0)
+		if n, ok := credentialsExpiry(s.o.CredDir); ok && now.Before(n) {
+			s.o.Log.Printf("schedule: credentials renewed, running now")
+			return
+		}
+		if !now.Before(deadline) {
+			s.o.Log.Printf("schedule: credentials were not renewed in %s; running anyway (see `agentctl agent show` for why renewal fails)", s.o.CredWait)
+			return
+		}
+	}
 }

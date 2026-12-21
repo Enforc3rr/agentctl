@@ -49,6 +49,11 @@ type Options struct {
 	Recheck time.Duration
 	// ControlPoll is how often the control files are looked at (default 1s).
 	ControlPoll time.Duration
+	// CredDir is the credentials folder as the supervisor sees it; with it a
+	// scheduled run waits for renewal when the credentials have expired.
+	CredDir string
+	// CredWait bounds that wait (default CredWait).
+	CredWait time.Duration
 	// Secrets returns the values to remove from transcripts (read per run).
 	Secrets func() []string
 }
@@ -74,6 +79,9 @@ func (o *Options) defaults() {
 	}
 	if o.Recheck <= 0 {
 		o.Recheck = 30 * time.Second
+	}
+	if o.CredWait <= 0 {
+		o.CredWait = CredWait
 	}
 	if o.ControlPoll <= 0 {
 		o.ControlPoll = time.Second

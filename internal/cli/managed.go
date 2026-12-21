@@ -167,7 +167,7 @@ func agentRunCmd() *cobra.Command {
 			hb, _ := time.ParseDuration(os.Getenv("AGENTCTL_HEARTBEAT_INTERVAL"))
 			sup := agentrun.NewSupervisor(agentrun.Options{
 				URL: url, Token: agentTokenOrEmpty, Dir: dir, Driver: drv, Task: l.Spec.Task, Log: lg, Heartbeat: hb,
-				Schedule: l.Spec.Schedule,
+				Schedule: l.Spec.Schedule, CredDir: os.Getenv("AGENTCTL_CREDENTIALS_DIR"),
 				// Removed from transcripts: the provider key, the control token and the
 				// credential values in the agent's environment.
 				Secrets: func() []string {

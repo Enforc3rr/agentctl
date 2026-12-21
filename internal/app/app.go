@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"fmt"
 	"github.com/Enforc3rr/agentctl/internal/safefs"
 	"io"
@@ -1193,7 +1194,7 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 		return "", err
 	}
 	for name, content := range is.Files {
-		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." || name == "credentials.env" || name == control.TokenFile || name == control.CAFile || name == agentrun.KeyFile {
+		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." || name == "credentials.env" || name == control.TokenFile || name == control.CAFile || name == agentrun.KeyFile || name == agentrun.ExpiryFile {
 			return "", fmt.Errorf("module returned unsafe file name %q", name)
 		}
 		if err := cd.WriteFile(name, []byte(content), fileMode); err != nil {
@@ -1208,12 +1209,21 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 			return "", err
 		}
 		for _, n := range names {
-			if _, keep := is.Files[n]; keep || n == "credentials.env" || n == control.TokenFile || n == control.CAFile || n == agentrun.KeyFile {
+			if _, keep := is.Files[n]; keep || n == "credentials.env" || n == control.TokenFile || n == control.CAFile || n == agentrun.KeyFile || n == agentrun.ExpiryFile {
 				continue
 			}
 			if err := cd.RemoveAll(n); err != nil {
 				return "", err
 			}
+		}
+	}
+	if !is.Partial { // a one-module issue knows only its own expiry
+		if is.Expires != nil {
+			if err := cd.WriteFile(agentrun.ExpiryFile, []byte(is.Expires.UTC().Format(time.RFC3339)+"\n"), fileMode); err != nil {
+				return "", err
+			}
+		} else if err := cd.Remove(agentrun.ExpiryFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
 		}
 	}
 	rt, err := runtime.Get(ag.Runtime.Type)
