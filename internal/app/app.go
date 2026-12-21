@@ -370,6 +370,9 @@ func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
 	// must keep its credentials folder too.
 	if removed {
 		_ = os.RemoveAll(a.WS.LocalPath("agents", agentID))
+		_ = a.ControlTokens().Do(func(*control.Tx) error { a.endRenewalRun(agentID); return nil })
+		_ = os.Remove(a.WS.LocalPath(renewLockName(agentID)))
+		_ = os.Remove(a.renewLogPath(agentID))
 		a.revokeControl(agentID)
 		_ = a.ChatStore().Remove(agentID)
 	}
@@ -1295,6 +1298,14 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 		return nil, fmt.Errorf("agent %s is already running", ag.Name)
 	}
 	a.removeSecret(ag.ID) // leftovers of a crash or reboot
+	// A new run number for the renewal process (after the "already running"
+	// check: a refused start must not end the running agent's renewal).
+	renewRun := ""
+	if st1, lerr := a.Load(); lerr == nil && renewalWanted(st1, ag) {
+		if renewRun, err = a.beginRenewalRun(ag.ID); err != nil {
+			return nil, fmt.Errorf("prepare credential renewal: %w", err)
+		}
+	}
 	env := map[string]string{}
 	for k, v := range is.Env {
 		env[k] = v
@@ -1361,6 +1372,13 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 		ag = cur
 		return nil
 	})
+	if renewRun != "" {
+		if err != nil {
+			a.endRenewalRun(ag.ID)
+		} else {
+			a.startRenewal(ag, renewRun)
+		}
+	}
 	return ag, err
 }
 

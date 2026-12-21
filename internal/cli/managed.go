@@ -184,6 +184,63 @@ func agentRunCmd() *cobra.Command {
 	}
 }
 
+// agentCredsCmd is the renewal process `agent start` leaves running on the
+// host for an agent with roles: it re-issues the agent's credential files
+// before they expire and ends when the agent stops (internal/app/renewal.go).
+func agentCredsCmd() *cobra.Command {
+	var run string
+	var wait time.Duration
+	c := &cobra.Command{
+		Use:    "agent-creds AGENT_ID --run NUMBER",
+		Short:  "Keep a running agent's cloud credentials fresh (started by `agentctl agent start`)",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if run == "" {
+				return errors.New("agent-creds only works when started by `agentctl agent start`")
+			}
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			lg := log.New(cmd.ErrOrStderr(), "", log.LstdFlags)
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			// A watchdog on the real clock: when the agent is stopped or started
+			// again, end the loop, and if it is stuck in a slow cloud call, exit
+			// anyway after a grace period (no orphan outlives its agent).
+			done := make(chan struct{})
+			defer close(done)
+			go func() {
+				t := time.NewTicker(2 * time.Second)
+				defer t.Stop()
+				for {
+					select {
+					case <-done:
+						return
+					case <-t.C:
+						if !a.RenewalRunIs(args[0], run) {
+							cancel()
+							select {
+							case <-done:
+							case <-time.After(20 * time.Second):
+								os.Exit(0)
+							}
+							return
+						}
+					}
+				}
+			}()
+			return a.RunRenewal(ctx, app.RenewOpts{AgentID: args[0], Run: run, WaitLock: wait, Logf: lg.Printf})
+		},
+	}
+	c.Flags().StringVar(&run, "run", "", "the run number `agent start` gave this process")
+	c.Flags().DurationVar(&wait, "wait-lock", 0, "wait this long for an older renewal process of the agent to end")
+	return c
+}
+
 // agentToolsCmd is the MCP server claude and codex start for the run_command
 // tool (see internal/agentcmd). It reads commands.json from the agent folder
 // and serves JSON-RPC on stdin and stdout.

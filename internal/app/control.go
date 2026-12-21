@@ -105,6 +105,7 @@ func (a *App) wipeCredentials(agentID string) {
 			err = derr
 		}
 		x.Remove(agentID)
+		a.endRenewalRun(agentID) // no renewal may write after this step
 		return err
 	})
 	if err != nil {

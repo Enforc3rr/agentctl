@@ -136,14 +136,15 @@ var authFailure = regexp.MustCompile(`(?i)\b401\b|unauthenticated|invalid[ _-]*(
 func looksUnauthenticated(s string) bool { return authFailure.MatchString(s) }
 
 // authHint tells the operator (through the model) what to do about rejected
-// credentials. Renewal is not automatic.
+// credentials. They are renewed on the host, so a rejection usually means the
+// operator's own login ran out.
 func (r *Runner) authHint() string {
 	who := "this agent"
 	if r.Rules.Agent != "" {
 		who = "agent " + quote(r.Rules.Agent)
 	}
-	return "The credentials of " + who + " were rejected: they are probably expired or revoked. Ask the operator to run `agentctl refresh` to issue new ones" +
-		" (credentials are not renewed automatically yet)."
+	return "The credentials of " + who + " were rejected: they are probably expired or revoked. They are renewed automatically while the operator's own cloud login is valid, so the login may have run out: ask the operator to sign in again" +
+		" (`agentctl agent show` says if renewal is failing) or to run `agentctl refresh` to issue new ones."
 }
 
 func looksDenied(s string) bool {

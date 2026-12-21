@@ -47,12 +47,13 @@ func agentListCmd() *cobra.Command {
 			if g.json {
 				type row struct {
 					*model.Agent
-					Modules  []string          `json:"modules"`
-					Activity *control.Activity `json:"activity"`
+					Modules  []string           `json:"modules"`
+					Activity *control.Activity  `json:"activity"`
+					Renewal  *app.RenewalStatus `json:"renewal"`
 				}
 				var rows []row
 				for _, ag := range st.Agents {
-					r := row{Agent: ag, Modules: st.ModulesForAgent(ag.ID)}
+					r := row{Agent: ag, Modules: st.ModulesForAgent(ag.ID), Renewal: a.Renewal(st, ag)}
 					if x, ok := act[ag.ID]; ok {
 						r.Activity = &x
 					}
@@ -77,7 +78,11 @@ func agentListCmd() *cobra.Command {
 				if x, ok := act[ag.ID]; ok {
 					cell = x.Short(time.Now())
 				}
-				rows = append(rows, []string{ag.Name, ag.Kind, ag.Status, cell, ag.Runtime.Type, mods, fmt.Sprint(len(st.BindingsForAgent(ag.ID))), ag.ID})
+				status := ag.Status
+				if rn := a.Renewal(st, ag); rn != nil && rn.Short() != "" {
+					status += " (" + rn.Short() + ")"
+				}
+				rows = append(rows, []string{ag.Name, ag.Kind, status, cell, ag.Runtime.Type, mods, fmt.Sprint(len(st.BindingsForAgent(ag.ID))), ag.ID})
 			}
 			table(cmd.OutOrStdout(), "NAME\tKIND\tSTATUS\tACTIVITY\tRUNTIME\tMODULES\tROLES\tID", rows)
 			return nil
@@ -199,7 +204,7 @@ func agentShowCmd() *cobra.Command {
 						roles = append(roles, map[string]any{"role": r.Name, "module": r.Module, "state": b.State, "bound_at": b.CreatedAt, "bound_by": b.CreatedBy, "expires_at": b.ExpiresAt})
 					}
 				}
-				return printJSON(cmd.OutOrStdout(), map[string]any{"agent": ag, "roles": roles, "permissions": perms, "activity": activity})
+				return printJSON(cmd.OutOrStdout(), map[string]any{"agent": ag, "roles": roles, "permissions": perms, "activity": activity, "renewal": a.Renewal(st, ag)})
 			}
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "Agent      %s (%s)\nKind       %s\nStatus     %s\nRuntime    %s", ag.Name, ag.ID, ag.Kind, ag.Status, ag.Runtime.Type)
@@ -213,6 +218,9 @@ func agentShowCmd() *cobra.Command {
 				fmt.Fprintf(w, "  handle=%s", ag.Runtime.Handle)
 			}
 			fmt.Fprintf(w, "\nActivity   %s\n", activityLong(activity))
+			if rn := a.Renewal(st, ag); rn != nil {
+				fmt.Fprintf(w, "Renewal    %s\n", renewalLong(rn))
+			}
 			if ag.Managed != nil {
 				fmt.Fprintf(w, "Managed    %s\n", describeManaged(ag.Managed))
 			}
@@ -249,6 +257,28 @@ func agentShowCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// renewalLong describes the automatic credential renewal in `agent show`.
+func renewalLong(r *app.RenewalStatus) string {
+	switch r.State {
+	case app.RenewalOK:
+		if r.Next.IsZero() {
+			return "automatic, working"
+		}
+		return "automatic, working; next at " + r.Next.Local().Format("15:04:05")
+	case app.RenewalNotRunning:
+		return "NOT RUNNING: " + r.Fix
+	}
+	s := "FAILING"
+	if r.State == app.RenewalNeedsLogin {
+		s = "NEEDS SIGN-IN"
+	}
+	if !r.Since.IsZero() {
+		s += " since " + r.Since.Local().Format("15:04:05")
+	}
+	s += ": " + r.Error + "\n           fix: " + r.Fix
+	return s
 }
 
 // activityLong is the one-line activity for `agent show`.
