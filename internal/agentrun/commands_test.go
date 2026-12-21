@@ -31,21 +31,21 @@ func testRules(t *testing.T) *agentcmd.Rules {
 
 func TestClaudeGetsOneMCPToolOnTopOfTheAccessFlags(t *testing.T) {
 	const tool = "mcp__agentctl__run_command"
-	cfg := `--mcp-config={"mcpServers":{"agentctl":{"args":["agent-tools","--agent-dir","/a"],"command":"/bin/agentctl"}}}`
-	eq(t, claudeArgsTool(model.ManagedSpec{Access: model.AccessRead}, "/w", "", false, false, "/bin/agentctl", "/a"), []string{
+	cfg := `--mcp-config={"mcpServers":{"agentctl":{"args":["agent-tools","--agent-dir","/a","--rules-sha256","H"],"command":"/bin/agentctl"}}}`
+	eq(t, claudeArgsTool(model.ManagedSpec{Access: model.AccessRead}, "/w", "", false, false, "/bin/agentctl", "/a", "H"), []string{
 		"-p", "--output-format", "json", "--setting-sources", "user",
 		"--restricted", "--tools=Read,Grep,Glob", "--permission-mode", "dontAsk",
 		"--allowedTools=Read(//w/**),Grep,Glob," + tool, cfg, "--strict-mcp-config"})
-	eq(t, claudeArgsTool(model.ManagedSpec{Access: model.AccessEdit}, "/w", "s1", false, false, "/bin/agentctl", "/a"), []string{
+	eq(t, claudeArgsTool(model.ManagedSpec{Access: model.AccessEdit}, "/w", "s1", false, false, "/bin/agentctl", "/a", "H"), []string{
 		"-p", "--output-format", "json", "--setting-sources", "user",
 		"--restricted", "--permission-mode", "acceptEdits", "--allowedTools=" + tool, cfg, "--strict-mcp-config", "--resume", "s1"})
 	// full access has a shell: no tool, no MCP configuration
-	eq(t, claudeArgsTool(model.ManagedSpec{Access: model.AccessFull}, "/w", "", false, false, "/bin/agentctl", "/a"), []string{
+	eq(t, claudeArgsTool(model.ManagedSpec{Access: model.AccessFull}, "/w", "", false, false, "/bin/agentctl", "/a", "H"), []string{
 		"-p", "--output-format", "json", "--setting-sources", "user", "--dangerously-skip-permissions"})
 	// no rules, no tool
-	eq(t, claudeArgsTool(model.ManagedSpec{Access: model.AccessEdit}, "/w", "", false, false, "", ""), claudeArgs(model.ManagedSpec{Access: model.AccessEdit}, "/w", "", false))
+	eq(t, claudeArgsTool(model.ManagedSpec{Access: model.AccessEdit}, "/w", "", false, false, "", "", ""), claudeArgs(model.ManagedSpec{Access: model.AccessEdit}, "/w", "", false))
 	// the tool never comes with a Bash allowance
-	for _, a := range claudeArgsTool(model.ManagedSpec{Access: model.AccessRead}, "/w", "", false, false, "/bin/agentctl", "/a") {
+	for _, a := range claudeArgsTool(model.ManagedSpec{Access: model.AccessRead}, "/w", "", false, false, "/bin/agentctl", "/a", "H") {
 		if strings.Contains(a, "Bash") {
 			t.Fatal(a)
 		}
@@ -53,55 +53,57 @@ func TestClaudeGetsOneMCPToolOnTopOfTheAccessFlags(t *testing.T) {
 }
 
 func TestCodexGetsTheMCPServerThroughConfigOverrides(t *testing.T) {
-	got := codexArgsTool(model.ManagedSpec{Access: model.AccessRead}, "", "/o", `C:\agentctl.exe`, `C:\a b`)
+	got := codexArgsTool(model.ManagedSpec{Access: model.AccessRead}, "", "/o", `C:\agentctl.exe`, `C:\a b`, "H")
 	want := []string{"exec", "--skip-git-repo-check", "--json", "--output-last-message", "/o",
 		"-c", `mcp_servers.agentctl.command="C:\\agentctl.exe"`,
-		"-c", `mcp_servers.agentctl.args=["agent-tools","--agent-dir","C:\\a b"]`,
+		"-c", `mcp_servers.agentctl.args=["agent-tools","--agent-dir","C:\\a b","--rules-sha256","H"]`,
 		"--sandbox", "read-only", "-"}
 	eq(t, got, want)
-	eq(t, codexArgsTool(model.ManagedSpec{Access: model.AccessFull}, "", "/o", "/x", "/a"), codexArgs(model.ManagedSpec{Access: model.AccessFull}, "", "/o"))
+	eq(t, codexArgsTool(model.ManagedSpec{Access: model.AccessFull}, "", "/o", "/x", "/a", "H"), codexArgs(model.ManagedSpec{Access: model.AccessFull}, "", "/o"))
 }
 
 func TestToolInputIsShownAsTheCommandLine(t *testing.T) {
-	l, ok := argvLine([]any{"gcloud", "compute", "instances", "list", "--filter=status=RUNNING AND name~x", "--limit=5"})
+	l, ok := argvLine([]any{"gcloud", "compute", "instances", "list", "--filter=status=RUNNING AND name~x", "--limit=5"}, func(s string) string { return s })
 	if !ok || l != `gcloud compute instances list "--filter=status=RUNNING AND name~x" --limit=5` {
 		t.Fatalf("%q", l)
 	}
-	if _, ok := argvLine([]any{1}); ok {
+	if _, ok := argvLine([]any{1}, func(s string) string { return s }); ok {
 		t.Fatal("numbers")
 	}
 }
 
 func TestRulesFileRoundTripAndRefusals(t *testing.T) {
 	dir := t.TempDir()
-	if r, err := ReadRules(dir); r != nil || err != nil {
+	if r, err := ReadRules(dir, ""); r != nil || err != nil {
 		t.Fatalf("no file: %v %v", r, err)
 	}
 	r := testRules(t)
-	if err := WriteRules(dir, r, 0o600); err != nil {
-		t.Fatal(err)
+	hash, err := WriteRules(dir, r, 0o600)
+	if err != nil || len(hash) != 64 {
+		t.Fatalf("%q %v", hash, err)
 	}
-	got, err := ReadRules(dir)
+	got, err := ReadRules(dir, hash)
 	if err != nil || len(got.Sets) != 1 || got.Sets[0].ID != "read-vms" {
 		t.Fatalf("%+v %v", got, err)
 	}
-	// a shell smuggled into the file is refused when it is read
+	// a shell smuggled into the file is refused when it is read, even with a
+	// matching hash (the validation is the second line)
 	b, _ := os.ReadFile(filepath.Join(dir, RulesFile))
 	bad := strings.Replace(string(b), `"program": "gcloud"`, `"program": "bash"`, 1)
 	if err := os.WriteFile(filepath.Join(dir, RulesFile), []byte(bad), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadRules(dir); err == nil {
+	if _, err := ReadRules(dir, HashRules([]byte(bad))); err == nil {
 		t.Fatal("a shell in commands.json was accepted")
 	}
 	if err := os.WriteFile(filepath.Join(dir, RulesFile), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadRules(dir); err == nil {
+	if _, err := ReadRules(dir, HashRules([]byte("{"))); err == nil {
 		t.Fatal("garbage accepted")
 	}
 	ClearRules(dir)
-	if r, err := ReadRules(dir); r != nil || err != nil {
+	if r, err := ReadRules(dir, ""); r != nil || err != nil {
 		t.Fatalf("after clear: %v %v", r, err)
 	}
 	// a link in place of the file is not followed
@@ -109,10 +111,44 @@ func TestRulesFileRoundTripAndRefusals(t *testing.T) {
 		other := filepath.Join(t.TempDir(), "x.json")
 		_ = os.WriteFile(other, b, 0o600)
 		if err := os.Symlink(other, filepath.Join(dir, RulesFile)); err == nil {
-			if r, err := ReadRules(dir); r != nil || err == nil {
+			if r, err := ReadRules(dir, hash); r != nil || err == nil {
 				t.Fatalf("a linked commands.json was read: %v %v", r, err)
 			}
 		}
+	}
+}
+
+// A commands.json the agent changed, planted or deleted switches everything
+// off: the host's hash is what counts.
+func TestTamperedRulesFileIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	hash, err := WriteRules(dir, testRules(t), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, RulesFile)
+	orig, _ := os.ReadFile(path)
+	// a harmless-looking edit: the file is still valid rules
+	edited := strings.Replace(string(orig), `"title": `, `"title": "x`, 1)
+	if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := ReadRules(dir, hash); r != nil || err == nil || !strings.Contains(err.Error(), "hash check failed") {
+		t.Fatalf("edited file accepted: %v %v", r, err)
+	}
+	// a file with no hash from the host (planted)
+	if r, err := ReadRules(dir, ""); r != nil || err == nil {
+		t.Fatalf("planted file accepted: %v %v", r, err)
+	}
+	// the file deleted
+	_ = os.Remove(path)
+	if r, err := ReadRules(dir, hash); r != nil || err == nil {
+		t.Fatalf("missing file accepted: %v %v", r, err)
+	}
+	// the original again is fine
+	_ = os.WriteFile(path, orig, 0o600)
+	if r, err := ReadRules(dir, hash); err != nil || r == nil {
+		t.Fatalf("%v %v", r, err)
 	}
 }
 
@@ -167,5 +203,14 @@ func TestByokRunCommandGoesThroughTheRules(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("%d run_command tools", n)
+	}
+}
+
+func TestArgvIsRedactedBeforeItIsQuoted(t *testing.T) {
+	// a secret with a space and a quote in it would not match once quoted
+	red := func(s string) string { return strings.ReplaceAll(s, `s3 "cret`, "[x]") }
+	l, ok := argvLine([]any{"gcloud", "--filter=name=s3 \"cret"}, red)
+	if !ok || strings.Contains(l, "cret") || !strings.Contains(l, "[x]") {
+		t.Fatalf("%q", l)
 	}
 }

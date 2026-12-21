@@ -57,7 +57,7 @@ func claudeArgs(spec model.ManagedSpec, workdir, sessionID string, fresh bool) [
 // --include-partial-messages ("Include partial message chunks as they
 // arrive") only works with --print and --output-format=stream-json.
 func claudeArgsFor(spec model.ManagedSpec, workdir, sessionID string, fresh, stream bool) []string {
-	return claudeArgsTool(spec, workdir, sessionID, fresh, stream, "", "")
+	return claudeArgsTool(spec, workdir, sessionID, fresh, stream, "", "", "")
 }
 
 // claudeToolName is how claude names agentctl's one tool: mcp__SERVER__TOOL.
@@ -70,7 +70,7 @@ const claudeToolName = "mcp__" + agentcmd.ServerName + "__" + agentcmd.ToolName
 // (2.1.x): --mcp-config takes JSON strings, --strict-mcp-config ignores all
 // other MCP configuration, --allowedTools takes tool names. The variadic
 // options are written with = so they cannot swallow the next flag.
-func claudeArgsTool(spec model.ManagedSpec, workdir, sessionID string, fresh, stream bool, exe, agentDir string) []string {
+func claudeArgsTool(spec model.ManagedSpec, workdir, sessionID string, fresh, stream bool, exe, agentDir, rulesHash string) []string {
 	withTool := exe != "" && spec.Access != model.AccessFull
 	args := []string{"-p", "--output-format", "json", "--setting-sources", "user"}
 	if stream {
@@ -90,7 +90,7 @@ func claudeArgsTool(spec model.ManagedSpec, workdir, sessionID string, fresh, st
 	}
 	if withTool {
 		cfg, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{agentcmd.ServerName: map[string]any{
-			"command": exe, "args": []string{"agent-tools", "--agent-dir", agentDir},
+			"command": exe, "args": []string{"agent-tools", "--agent-dir", agentDir, "--rules-sha256", rulesHash},
 		}}})
 		args = append(args, "--mcp-config="+string(cfg), "--strict-mcp-config")
 	}
@@ -155,7 +155,7 @@ func (d *claudeDriver) run(ctx context.Context, prompt, id string, st *Streamer,
 	rec.SetSession(id)
 	stream := st != nil || rec != nil
 	wd := absWorkdir(d.cfg.Workdir)
-	cmd := exec.CommandContext(ctx, d.bin, claudeArgsTool(d.cfg.Spec, wd, id, fresh, stream, d.toolExe(), d.cfg.Dir)...)
+	cmd := exec.CommandContext(ctx, d.bin, claudeArgsTool(d.cfg.Spec, wd, id, fresh, stream, d.toolExe(), d.cfg.Dir, d.cfg.RulesHash)...)
 	cmd.Dir = d.cfg.Workdir
 	cmd.Env = d.cfg.Env
 	cmd.Stdin = strings.NewReader(prompt)
@@ -383,8 +383,10 @@ func toolInputText(rec *transcript.Run, raw json.RawMessage) string {
 			return c
 		}
 		if l, ok := o["argv"].([]any); ok && len(o) == 1 {
-			if line, ok := argvLine(l); ok {
-				return rec.RedactJSON(line)
+			// Each argument is redacted before it is quoted: a secret that
+			// quoting would change (a quote, a backslash) must still be found.
+			if line, ok := argvLine(l, rec.Redact); ok {
+				return line
 			}
 		}
 	}
@@ -415,15 +417,16 @@ func toolResultText(raw json.RawMessage) string {
 	return string(bytes.TrimSpace(raw))
 }
 
-// argvLine shows a run_command call as one line with each argument quoted
-// only when it needs it, so what ran is exact and readable.
-func argvLine(l []any) (string, bool) {
+// argvLine shows a run_command call as one line with each argument redacted,
+// then quoted only when it needs it, so what ran is readable.
+func argvLine(l []any, redact func(string) string) (string, bool) {
 	var parts []string
 	for _, x := range l {
 		a, ok := x.(string)
 		if !ok {
 			return "", false
 		}
+		a = redact(a)
 		if a == "" || strings.ContainsAny(a, " \t\"'\\$`;&|<>()*?[]{}!#~") {
 			b, _ := json.Marshal(a)
 			a = string(b)

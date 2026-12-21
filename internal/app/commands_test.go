@@ -114,7 +114,7 @@ func TestStartResolvesTheTickedSetsIntoRules(t *testing.T) {
 	}
 	defer a.StopAgent("mon")
 	dir := agentDirOf(t, a, "mon")
-	rules, err := agentrun.ReadRules(dir)
+	rules, err := readRules(dir)
 	if err != nil || rules == nil {
 		t.Fatalf("%v %v", rules, err)
 	}
@@ -161,7 +161,7 @@ func TestStartResolvesTheTickedSetsIntoRules(t *testing.T) {
 	if _, err := a.StartAgent("mon"); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := agentrun.ReadRules(dir); r != nil || err != nil {
+	if r, err := readRules(dir); r != nil || err != nil {
 		t.Fatalf("stale rules after the sets were removed: %v %v", r, err)
 	}
 }
@@ -177,7 +177,7 @@ func TestStartRefusesWhatItCannotResolve(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "never uses yours") {
 			t.Fatalf("%v", err)
 		}
-		if r, _ := agentrun.ReadRules(agentDirOf(t, a, "mon")); r != nil {
+		if r, _ := readRules(agentDirOf(t, a, "mon")); r != nil {
 			t.Fatal("rules were left behind by a refused start")
 		}
 	})
@@ -248,7 +248,7 @@ func TestAccessFullHasNoRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.StopAgent("mon")
-	if r, _ := agentrun.ReadRules(agentDirOf(t, a, "mon")); r != nil {
+	if r, _ := readRules(agentDirOf(t, a, "mon")); r != nil {
 		t.Fatal("rules for an agent that has a shell")
 	}
 	info, err := a.AgentCommands("mon")
@@ -293,7 +293,7 @@ func TestSetAgentCommandsAuditsValidatesAndSaysWhenItApplies(t *testing.T) {
 	if _, running, err = a.SetAgentCommands("mon", nil, []model.CommandRef{write}); err != nil || !running {
 		t.Fatalf("running=%v %v", running, err)
 	}
-	rules, _ := agentrun.ReadRules(agentDirOf(t, a, "mon"))
+	rules, _ := readRules(agentDirOf(t, a, "mon"))
 	if rules == nil || len(rules.Sets) != 2 {
 		t.Fatalf("a change must not touch a running agent's rules: %+v", rules)
 	}
@@ -322,4 +322,15 @@ func TestCreateWithAnUnknownSetCreatesNothing(t *testing.T) {
 	if _, err := ParseCommandRefs([]string{"nocolon"}); err == nil {
 		t.Fatal("bad ref")
 	}
+}
+
+// readRules reads the rules the way the supervisor would: against the hash of
+// the file as the host wrote it ("" when there is no file).
+func readRules(dir string) (*agentcmd.Rules, error) {
+	b, err := os.ReadFile(filepath.Join(dir, agentrun.RulesFile))
+	h := ""
+	if err == nil {
+		h = agentrun.HashRules(b)
+	}
+	return agentrun.ReadRules(dir, h)
 }

@@ -43,7 +43,7 @@ func newCodex(c Config) (Driver, error) {
 // outFile is where codex writes its last message. sessionID "" starts a new
 // session.
 func codexArgs(spec model.ManagedSpec, sessionID, outFile string) []string {
-	return codexArgsTool(spec, sessionID, outFile, "", "")
+	return codexArgsTool(spec, sessionID, outFile, "", "", "")
 }
 
 // codexArgsTool is codexArgs that also registers agentctl's run_command tool
@@ -51,13 +51,13 @@ func codexArgs(spec model.ManagedSpec, sessionID, outFile string) []string {
 // the key names (mcp_servers.NAME.command and .args) follow the Codex docs from
 // memory and codex is not installed here. Values are TOML; a JSON string is a
 // valid TOML basic string for the paths used.
-func codexArgsTool(spec model.ManagedSpec, sessionID, outFile, exe, agentDir string) []string {
+func codexArgsTool(spec model.ManagedSpec, sessionID, outFile, exe, agentDir, rulesHash string) []string {
 	args := []string{"exec", "--skip-git-repo-check", "--json", "--output-last-message", outFile}
 	if exe != "" && spec.Access != model.AccessFull {
 		q := func(s string) string { b, _ := json.Marshal(s); return string(b) }
 		args = append(args,
 			"-c", "mcp_servers."+agentcmd.ServerName+".command="+q(exe),
-			"-c", "mcp_servers."+agentcmd.ServerName+".args="+"["+q("agent-tools")+","+q("--agent-dir")+","+q(agentDir)+"]")
+			"-c", "mcp_servers."+agentcmd.ServerName+".args="+"["+q("agent-tools")+","+q("--agent-dir")+","+q(agentDir)+","+q("--rules-sha256")+","+q(rulesHash)+"]")
 	}
 	switch spec.Access {
 	case model.AccessRead:
@@ -136,7 +136,7 @@ func (d *codexDriver) run(ctx context.Context, prompt, id string, persist bool) 
 	outFile := filepath.Join(d.cfg.Dir, "codex-last-message.txt")
 	_ = os.Remove(outFile)
 	defer os.Remove(outFile)
-	cmd := exec.CommandContext(ctx, d.bin, codexArgsTool(d.cfg.Spec, id, outFile, d.toolExe(), d.cfg.Dir)...)
+	cmd := exec.CommandContext(ctx, d.bin, codexArgsTool(d.cfg.Spec, id, outFile, d.toolExe(), d.cfg.Dir, d.cfg.RulesHash)...)
 	cmd.Dir = d.cfg.Workdir
 	cmd.Env = d.cfg.Env
 	cmd.Stdin = strings.NewReader(prompt)

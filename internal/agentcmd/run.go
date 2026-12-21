@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -69,7 +70,7 @@ func (r *Runner) exec(ctx context.Context, m *Match) (string, error) {
 		return "", fmt.Errorf("the %s module gave this agent no credentials for its commands: refusing to run %s (it would use no login at all, and agentctl never uses yours)", m.Set.Module, m.Program)
 	}
 	if err := r.checkFiles(me.Files); err != nil {
-		return "", fmt.Errorf("this agent has no usable credentials for %s (%v): bind a role and restart it with `agentctl agent start`; agentctl never falls back to your own login", m.Set.Module, err)
+		return "", fmt.Errorf("this agent has no usable credentials for %s (%v): the operator must bind a role and restart the agent; agentctl never falls back to anyone's own login", m.Set.Module, err)
 	}
 	prog, err := r.program(m.Program)
 	if err != nil {
@@ -77,7 +78,7 @@ func (r *Runner) exec(ctx context.Context, m *Match) (string, error) {
 	}
 	scratch, err := os.MkdirTemp("", "agentctl-cmd-")
 	if err != nil {
-		return "", fmt.Errorf("cannot make a private folder for the command: %w", err)
+		return "", errors.New("cannot make a private folder for the command")
 	}
 	defer os.RemoveAll(scratch)
 	timeout := r.Timeout
@@ -94,7 +95,11 @@ func (r *Runner) exec(ctx context.Context, m *Match) (string, error) {
 	ownGroup(cmd)
 	lb := &limited{max: MaxOutput}
 	cmd.Stdout, cmd.Stderr = lb, lb
+	// Linux ties the parent-death signal to the thread that starts the
+	// command, so this goroutine keeps its thread until the command ends.
+	runtime.LockOSThread()
 	runErr := cmd.Run()
+	runtime.UnlockOSThread()
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -109,17 +114,36 @@ func (r *Runner) exec(ctx context.Context, m *Match) (string, error) {
 		var ee *exec.ExitError
 		if errors.As(runErr, &ee) {
 			msg := fmt.Sprintf("%s\n[exit status %d]", out, ee.ExitCode())
-			if me.Hint != "" && looksDenied(out) {
+			if looksUnauthenticated(out) {
+				msg += "\n" + r.authHint()
+			} else if me.Hint != "" && looksDenied(out) {
 				msg += "\n" + me.Hint
 			}
 			return "", errors.New(msg)
 		}
-		return "", fmt.Errorf("cannot run %s: %v", m.Program, runErr)
+		return "", fmt.Errorf("cannot run %s", m.Program)
 	}
 	if out == "" {
 		out = "(no output)"
 	}
 	return out, nil
+}
+
+// authFailure matches the ways a cloud tool says its credentials were
+// rejected (as opposed to a permission the role lacks).
+var authFailure = regexp.MustCompile(`(?i)\b401\b|unauthenticated|invalid[ _-]*(grant|credentials?|token)|(token|credentials?)[^\n]{0,30}expired|expired[^\n]{0,30}(token|credentials?)|reauthentication`)
+
+func looksUnauthenticated(s string) bool { return authFailure.MatchString(s) }
+
+// authHint tells the operator (through the model) what to do about rejected
+// credentials. Renewal is not automatic.
+func (r *Runner) authHint() string {
+	who := "this agent"
+	if r.Rules.Agent != "" {
+		who = "agent " + quote(r.Rules.Agent)
+	}
+	return "The credentials of " + who + " were rejected: they are probably expired or revoked. Ask the operator to run `agentctl refresh` to issue new ones" +
+		" (credentials are not renewed automatically yet)."
 }
 
 func looksDenied(s string) bool {
@@ -134,13 +158,13 @@ func (r *Runner) checkFiles(names []string) error {
 	}
 	d, err := safefs.Open(r.Rules.CredDir)
 	if err != nil {
-		return fmt.Errorf("credentials folder: %v", err)
+		return errors.New("the credentials folder cannot be opened")
 	}
 	defer d.Close()
 	for _, n := range names {
 		b, _, err := d.ReadFile(n, 1<<16)
 		if err != nil {
-			return fmt.Errorf("credential file %s: %v", n, err)
+			return fmt.Errorf("credential file %s cannot be read", n)
 		}
 		if len(bytes.TrimSpace(b)) == 0 {
 			return fmt.Errorf("credential file %s is empty", n)
@@ -296,10 +320,10 @@ func (r *Runner) checkProgram(p, name, goos string) (string, error) {
 		return "", err
 	}
 	if !fi.Mode().IsRegular() || (goos != "windows" && fi.Mode()&0o111 == 0) {
-		return "", fmt.Errorf("%s at %s is not an executable file", name, p)
+		return "", fmt.Errorf("%s is not an executable file", name)
 	}
 	if r.forbidden(p) {
-		return "", fmt.Errorf("%s at %s is inside the workspace or the agent's folders: refusing to run a program the agent could have written", name, p)
+		return "", fmt.Errorf("%s is inside the workspace or the agent's folders: refusing to run a program the agent could have written", name)
 	}
 	return p, nil
 }

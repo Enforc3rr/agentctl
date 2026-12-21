@@ -150,15 +150,17 @@ func agentRunCmd() *cobra.Command {
 				}
 			}
 			lg := log.New(cmd.ErrOrStderr(), "", log.LstdFlags)
-			rules, err := agentrun.ReadRules(dir)
+			rulesHash := os.Getenv(agentrun.RulesHashEnv)
+			_ = os.Unsetenv(agentrun.RulesHashEnv)
+			rules, err := agentrun.ReadRules(dir, rulesHash)
 			if err != nil {
-				return fmt.Errorf("the command rules cannot be read (refusing to start without them): %w", err)
+				return fmt.Errorf("the command rules cannot be used (refusing to start without them): %w", err)
 			}
 			exe, _ := os.Executable()
 			if rules != nil && exe == "" {
 				return errors.New("cannot find the agentctl binary to serve the run_command tool")
 			}
-			drv, err := agentrun.New(agentrun.Config{Kind: l.Kind, Spec: l.Spec, Name: l.Name, APIKey: apiKey, Dir: dir, Workdir: wd, Env: env, Log: lg.Printf, Rules: rules, Exe: exe})
+			drv, err := agentrun.New(agentrun.Config{Kind: l.Kind, Spec: l.Spec, Name: l.Name, APIKey: apiKey, Dir: dir, Workdir: wd, Env: env, Log: lg.Printf, Rules: rules, RulesHash: rulesHash, Exe: exe})
 			if err != nil {
 				return err
 			}
@@ -186,7 +188,7 @@ func agentRunCmd() *cobra.Command {
 // tool (see internal/agentcmd). It reads commands.json from the agent folder
 // and serves JSON-RPC on stdin and stdout.
 func agentToolsCmd() *cobra.Command {
-	var dir string
+	var dir, hash string
 	c := &cobra.Command{
 		Use:    "agent-tools",
 		Short:  "Serve a managed agent's run_command tool over MCP (started by claude or codex)",
@@ -196,7 +198,9 @@ func agentToolsCmd() *cobra.Command {
 			if dir == "" {
 				return errors.New("agent-tools needs --agent-dir")
 			}
-			rules, err := agentrun.ReadRules(dir)
+			// read once, checked against the hash the supervisor was started
+			// with (given on this process's command line), kept in memory
+			rules, err := agentrun.ReadRules(dir, hash)
 			if err != nil {
 				return err
 			}
@@ -211,6 +215,7 @@ func agentToolsCmd() *cobra.Command {
 		},
 	}
 	c.Flags().StringVar(&dir, "agent-dir", "", "the agent's folder")
+	c.Flags().StringVar(&hash, "rules-sha256", "", "SHA-256 of commands.json, given by the supervisor")
 	return c
 }
 

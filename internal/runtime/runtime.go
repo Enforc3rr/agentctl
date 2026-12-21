@@ -61,6 +61,7 @@ type ManagedMounts struct {
 	Binary  string // host path of a Linux agentctl for the container's architecture
 	Workdir string // host working folder to mount at ContainerWorkdir; "" when it is inside AgentDir
 	User    string // "uid:gid" to run as; "" for the image's user
+	Rules   string // host path of commands.json, mounted read-only over the file in the agent folder; "" when none
 	Secret  string // host folder holding only the provider key file; mounted read-write
 	// ReadOnly makes the root filesystem read-only (tmpfs /tmp).
 	ReadOnly bool
@@ -364,6 +365,13 @@ func dockerRunArgs(s Spec, name, credDir, envFile, goos string) (args []string, 
 			{m.Binary, ContainerBinary, "ro"},
 		} {
 			a, err := mountArg(mt[0], mt[1], mt[2])
+			if err != nil {
+				return nil, "", err
+			}
+			args = append(args, a...)
+		}
+		if m.Rules != "" {
+			a, err := mountArg(m.Rules, cdir+"/commands.json", "ro")
 			if err != nil {
 				return nil, "", err
 			}

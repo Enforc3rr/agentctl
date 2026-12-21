@@ -45,6 +45,8 @@ type Set struct {
 // access.
 type Rules struct {
 	Version int `json:"version"`
+	// Agent is the agent's name, for hints shown to the model.
+	Agent string `json:"agent,omitempty"`
 	// CredDir is the credentials folder as the agent sees it.
 	CredDir string `json:"cred_dir"`
 	// Forbidden are folders a program must not live in (the workspace, the
@@ -64,6 +66,9 @@ func (r *Rules) Validate() error {
 	}
 	if r.CredDir == "" {
 		return errors.New("commands.json has no credentials folder")
+	}
+	if len(r.Agent) > 100 || strings.ContainsAny(r.Agent, "\x00\r\n`") {
+		return errors.New("commands.json has an invalid agent name")
 	}
 	for _, s := range r.Sets {
 		if err := module.ValidateCommandSets([]module.CommandSet{{ID: s.ID, Title: s.Title, Commands: s.Commands}}); err != nil {

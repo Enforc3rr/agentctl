@@ -70,3 +70,32 @@ func TestWriteCredentialsRefusesLinks(t *testing.T) {
 		t.Fatalf("%q", b)
 	}
 }
+
+// Stopping an agent removes its credentials folder, and a link the agent put
+// there must not lead the removal to someone else's files.
+func TestStopRemovesCredentialsWithoutFollowingLinks(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	a := newApp(t)
+	ag, err := a.CreateAgent(CreateAgentOpts{Name: "bot", Kind: "custom", Runtime: model.Runtime{Type: "local", Command: []string{"true"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := a.WS.AgentDir(ag.ID)
+	victim := t.TempDir()
+	keep := filepath.Join(victim, "keep.txt")
+	if err := os.WriteFile(keep, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(dir, "credentials")); err != nil {
+		t.Skip("no symlinks")
+	}
+	a.wipeCredentials(ag.ID)
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("the removal followed the link: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "credentials")); err == nil {
+		t.Fatal("the link is still there")
+	}
+}

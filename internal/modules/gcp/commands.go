@@ -108,6 +108,8 @@ func (g *GCP) CommandEnv(env *module.Env, t module.Target) (*module.CommandEnv, 
 			"CLOUDSDK_CORE_DISABLE_PROMPTS":                   "1",
 			"CLOUDSDK_CORE_DISABLE_USAGE_REPORTING":           "true",
 			"CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK": "true",
+			// On a GCE host the metadata server is a way back to the host's own identity.
+			"CLOUDSDK_CORE_CHECK_GCE_METADATA": "false",
 		},
 		Files: []string{file},
 		Vars:  map[string]string{"project": project},

@@ -243,7 +243,7 @@ func (a *App) resolveCommandRules(st *model.State, ag *model.Agent, agentDir, wo
 	if err := a.CheckCommandRefs(m.Commands); err != nil {
 		return nil, fmt.Errorf("agent %s: %w (an unknown command set refuses the start)", ag.Name, err)
 	}
-	rules := &agentcmd.Rules{Version: agentcmd.RulesVersion, Modules: map[string]agentcmd.ModuleEnv{}}
+	rules := &agentcmd.Rules{Version: agentcmd.RulesVersion, Agent: ag.Name, Modules: map[string]agentcmd.ModuleEnv{}}
 	if inDocker {
 		rules.CredDir = runtime.ContainerCredDir
 		rules.Forbidden = []string{runtime.ContainerAgentDir(ag.ID), runtime.ContainerCredDir, runtime.ContainerWorkdir}
@@ -329,23 +329,26 @@ func (a *App) resolveCommandRules(st *model.State, ag *model.Agent, agentDir, wo
 // writeCommandRules resolves the rules and leaves them (or, with none,
 // nothing) in the agent's folder. Called from prepareManaged, so a start
 // that cannot resolve them fails before the agent runs.
-func (a *App) writeCommandRules(ag *model.Agent, agentDir, workdir string, inDocker bool) error {
+//
+// It returns the SHA-256 of the file ("" when there are no rules), which the
+// caller passes to the supervisor in its environment (agentrun.RulesHashEnv).
+func (a *App) writeCommandRules(ag *model.Agent, agentDir, workdir string, inDocker bool) (string, error) {
 	st, err := a.Load()
 	if err != nil {
-		return err
+		return "", err
 	}
 	cur, err := st.Agent(ag.ID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	rules, err := a.resolveCommandRules(st, cur, agentDir, workdir, inDocker)
 	if err != nil {
 		agentrun.ClearRules(agentDir)
-		return err
+		return "", err
 	}
 	if rules == nil {
 		agentrun.ClearRules(agentDir)
-		return nil
+		return "", nil
 	}
 	mode := os.FileMode(0o600)
 	if inDocker {

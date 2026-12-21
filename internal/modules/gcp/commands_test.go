@@ -61,6 +61,15 @@ func TestCommandEnvIsTheAgentsOwnRole(t *testing.T) {
 	if !strings.HasPrefix(ce.Env["CLOUDSDK_CONFIG"], module.ScratchPlaceholder) || ce.Env["CLOUDSDK_CORE_DISABLE_PROMPTS"] != "1" {
 		t.Fatalf("%+v", ce)
 	}
+	// on a GCE host the metadata server is a way back to the host's own
+	// identity: gcloud must never ask it
+	for _, proj := range []string{"prateek-devbox", "other-project-1"} {
+		tg.Role.Spec = map[string]any{"project": proj, "roles": []any{"roles/compute.viewer"}}
+		c2, err := g.CommandEnv(env, tg)
+		if err != nil || c2.Env["CLOUDSDK_CORE_CHECK_GCE_METADATA"] != "false" {
+			t.Fatalf("metadata check not off for %s: %+v %v", proj, c2, err)
+		}
+	}
 	for k := range ce.Env {
 		if k == "CLOUDSDK_CORE_ACCOUNT" || k == "GOOGLE_APPLICATION_CREDENTIALS" || k == "CLOUDSDK_AUTH_ACCESS_TOKEN" || k == "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" {
 			t.Errorf("the environment sets %s", k)

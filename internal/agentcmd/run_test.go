@@ -256,3 +256,39 @@ func TestResolveOnWindowsRefusesCmdScripts(t *testing.T) {
 func (r *Rules) checkProgramFor(p string) (string, error) {
 	return (&Runner{Rules: r}).checkProgram(p, "gcloud", "windows")
 }
+
+func TestRunnerAuthFailureNamesTheAgentAndRefresh(t *testing.T) {
+	for _, msg := range []string{
+		"ERROR: (gcloud.compute.instances.list) HTTP 401 Unauthorized",
+		"ERROR: invalid_grant: Token has been expired or revoked.",
+		"UNAUTHENTICATED: Request had invalid authentication credentials.",
+		"ERROR: Reauthentication failed.",
+	} {
+		e := newRunEnv(t, "echo '"+msg+"' >&2; exit 1")
+		e.r.Rules.Agent = "vm-monitor"
+		res := e.r.Run(context.Background(), []string{"gcloud", "compute", "instances", "list"})
+		if !res.IsError || !strings.Contains(res.Text, `"vm-monitor"`) || !strings.Contains(res.Text, "agentctl refresh") || !strings.Contains(res.Text, "not renewed automatically") {
+			t.Errorf("%q: %+v", msg, res)
+		}
+	}
+	// a permission error is not an authentication error
+	e := newRunEnv(t, "echo 'PERMISSION_DENIED: 403' >&2; exit 1")
+	e.r.Rules.Agent = "vm-monitor"
+	if res := e.r.Run(context.Background(), []string{"gcloud", "compute", "instances", "list"}); strings.Contains(res.Text, "agentctl refresh") {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestRunnerErrorsShownToTheAgentHaveNoHostPaths(t *testing.T) {
+	e := newRunEnv(t, "echo ok")
+	_ = os.Remove(filepath.Join(e.cred, "tok"))
+	res := e.r.Run(context.Background(), []string{"gcloud", "compute", "instances", "list"})
+	if !res.IsError || strings.Contains(res.Text, e.cred) || strings.Contains(res.Text, string(filepath.Separator)+"tmp") {
+		t.Fatalf("%+v", res)
+	}
+	e.r.Rules.CredDir = filepath.Join(e.cred, "nope")
+	res = e.r.Run(context.Background(), []string{"gcloud", "compute", "instances", "list"})
+	if !res.IsError || strings.Contains(res.Text, e.cred) {
+		t.Fatalf("%+v", res)
+	}
+}

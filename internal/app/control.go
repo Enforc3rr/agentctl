@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -13,6 +14,7 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/runtime"
+	"github.com/Enforc3rr/agentctl/internal/safefs"
 	"github.com/Enforc3rr/agentctl/internal/workspace"
 )
 
@@ -93,7 +95,15 @@ func (a *App) revokeControl(agentID string) {
 // Failures are reported on stderr, like revokeControl.
 func (a *App) wipeCredentials(agentID string) {
 	err := a.ControlTokens().Do(func(x *control.Tx) error {
-		err := os.RemoveAll(a.WS.LocalPath("agents", agentID, "credentials"))
+		// through safefs: the agent folder is the agent's, a link in it must
+		// not lead the removal out of it
+		var err error
+		if d, derr := safefs.Open(a.WS.LocalPath("agents", agentID)); derr == nil {
+			err = d.RemoveAll("credentials")
+			d.Close()
+		} else if !errors.Is(derr, fs.ErrNotExist) {
+			err = derr
+		}
 		x.Remove(agentID)
 		return err
 	})

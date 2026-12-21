@@ -196,3 +196,11 @@ func TestCommandSummary(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestLaunchersAreDenied(t *testing.T) {
+	for _, p := range []string{"ionice", "flock", "npx", "uvx", "bunx", "pipx", "taskset", "nice", "env", "xargs", "bash", "python3", "sudo", "timeout"} {
+		if err := CheckProgram(p); err == nil {
+			t.Errorf("%s is allowed", p)
+		}
+	}
+}

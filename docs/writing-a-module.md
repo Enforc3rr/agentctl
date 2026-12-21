@@ -260,6 +260,8 @@ Capability `flow`. These three describe how the AI panel and `agentctl assist` s
 
 ### commands and command_env
 
+A plugin is trusted code: it runs with your rights, and the program names agentctl denies (shells, interpreters and launchers such as `env`, `xargs`, `ionice`, `flock`, `npx`, `uvx`, `pipx`) are a safety net, not a complete list. Only install plugins you trust. Return `CLOUDSDK`-style variables that stop a tool from finding someone else's identity (for gcloud, `CLOUDSDK_CORE_CHECK_GCE_METADATA=false`).
+
 Capability `commands`. A module can offer named sets of commands for managed agents that have no shell (see [Module command sets](managed-agents.md#module-command-sets)); agentctl checks every call against your rules and runs the program itself. Both methods must be pure: they must not contact the provider, `config` is sent and secrets are not (30 seconds, 1 MB of output).
 
 `commands` returns `command_sets`:

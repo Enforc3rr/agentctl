@@ -1398,8 +1398,16 @@ func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]st
 		def = r
 	}
 	agentrun.ClearControl(agentDir) // the state says what the schedule is
-	if err := a.writeCommandRules(ag, agentDir, resolved, mounts != nil); err != nil {
+	rulesHash, err := a.writeCommandRules(ag, agentDir, resolved, mounts != nil)
+	if err != nil {
 		return nil, err
+	}
+	if rulesHash != "" {
+		env[agentrun.RulesHashEnv] = rulesHash
+		if mounts != nil {
+			// a second, read-only mount over the file in the read-write agent mount
+			mounts.Rules = filepath.Join(agentDir, agentrun.RulesFile)
+		}
 	}
 	if err := agentrun.WriteLaunch(agentDir, agentrun.Launch{Kind: ag.Kind, Name: ag.Name, Spec: *ag.Managed}); err != nil {
 		return nil, err

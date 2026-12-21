@@ -200,7 +200,7 @@ Package transcript records what a managed agent does in each turn, as it happens
 Imports: `internal/safefs`
 
 - `redact.go`: Mask, Redactor, NewRedactor, (*Redactor).Redact, (*Redactor).RedactJSON, EnvSecrets
-- `transcript.go`: KindSchedule, KindChat, KindTask, StatusRunning, StatusCompleted, StatusFailed, StatusSkipped, StatusInterrupted, LevelOK, LevelWarning, LevelAlert, LevelUnknown, EvPrompt, EvText, EvTool, EvResult, EvDenied, EvReply, EvError, EvNote, MaxResult, MaxText, StaleAfter, Event, Meta, (Meta).Took, DirName, ValidID, Dir, Recorder, NewRecorder, (*Recorder).SetClock, (*Recorder).Begin, (*Recorder).Skipped, (*Recorder).SweepInterrupted, Run, (*Run).ID, (*Run).RedactJSON, (*Run).Event, (*Run).Prompt, (*Run).Text, (*Run).Reply, (*Run).Error, (*Run).Note, (*Run).Tool, (*Run).Result, (*Run).Denied, (*Run).SetSession, (*Run).AddTokens, (*Run).End, WithRun, FromContext, ErrNoRun, MaxReadSize, List, Count, Latest, Resolve, Neighbour, Read, Delete, DeleteAll, LastReply, ParseLevel, Summarize, SafeText, (Meta).LevelOrStatus, FormatTokens
+- `transcript.go`: KindSchedule, KindChat, KindTask, StatusRunning, StatusCompleted, StatusFailed, StatusSkipped, StatusInterrupted, LevelOK, LevelWarning, LevelAlert, LevelUnknown, EvPrompt, EvText, EvTool, EvResult, EvDenied, EvReply, EvError, EvNote, MaxResult, MaxText, StaleAfter, Event, Meta, (Meta).Took, DirName, ValidID, Dir, Recorder, NewRecorder, (*Recorder).SetClock, (*Recorder).Begin, (*Recorder).Skipped, (*Recorder).SweepInterrupted, Run, (*Run).ID, (*Run).Redact, (*Run).RedactJSON, (*Run).Event, (*Run).Prompt, (*Run).Text, (*Run).Reply, (*Run).Error, (*Run).Note, (*Run).Tool, (*Run).Result, (*Run).Denied, (*Run).SetSession, (*Run).AddTokens, (*Run).End, WithRun, FromContext, ErrNoRun, MaxReadSize, List, Count, Latest, Resolve, Neighbour, Read, Delete, DeleteAll, LastReply, ParseLevel, Summarize, SafeText, (Meta).LevelOrStatus, FormatTokens
 
 ### `github.com/Enforc3rr/agentctl/internal/agentrun`
 
@@ -210,7 +210,7 @@ Imports: `internal/agentcmd`, `internal/control`, `internal/model`, `internal/mo
 
 - `ask.go`: Ask
 - `byok_provider.go`: DefaultAnthropicModel, DefaultOpenAIModel, DefaultOpenRouterModel
-- `commands.go`: RulesFile, WriteRules, ClearRules, ReadRules
+- `commands.go`: RulesFile, RulesHashEnv, WriteRules, HashRules, ClearRules, ReadRules
 - `driver.go`: Driver, WithFresh, Config, Factory, Register, New, Preflight, Launch, WriteLaunch, ReadLaunch, ChildEnv, Limit, Truncate, KeyFile, KeyFileEnv, DockerKey, KeyEnv, SecretMount, ReadKeyFile
 - `harden_linux.go`: HardenProcess, Dumpable
 - `harden_other.go`: HardenProcess, Dumpable

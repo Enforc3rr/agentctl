@@ -242,6 +242,15 @@ var deniedPrograms = map[string]bool{
 	"telnet": true, "curl": true, "wget": true, "git": true, "make": true, "gmake": true, "cron": true,
 	"osascript": true, "wscript": true, "cscript": true, "mshta": true, "rundll32": true, "regsvr32": true,
 	"msiexec": true, "tclsh": true, "wish": true, "java": true, "docker": true, "podman": true,
+	// launchers and wrappers that run another program named in their arguments
+	"ionice": true, "flock": true, "taskset": true, "chrt": true, "numactl": true, "runuser": true,
+	"setpriv": true, "capsh": true, "unbuffer": true, "faketime": true, "parallel": true, "systemd-run": true,
+	"at": true, "batch": true, "crontab": true, "toybox": true, "rlwrap": true, "fakeroot": true, "proot": true,
+	"bwrap": true, "firejail": true, "pkexec": true, "run0": true, "dbus-launch": true, "xdg-open": true, "open": true,
+	"npx": true, "pnpx": true, "pnpm": true, "npm": true, "yarn": true, "bunx": true, "uvx": true, "uv": true,
+	"pipx": true, "pip": true, "poetry": true, "tox": true, "nix-shell": true, "nix": true, "cargo": true,
+	"start": true, "forfiles": true, "schtasks": true, "wmic": true, "bitsadmin": true, "certutil": true,
+	"conhost": true, "wt": true, "cmd.exe": true, "xterm": true, "gnome-terminal": true, "kubectl-exec": true,
 }
 
 var deniedProgramPrefixes = []string{"python", "ruby", "perl", "php", "node", "lua", "deno", "bun", "pwsh", "powershell", "bash", "zsh", "tcl", "groovy", "julia", "rscript", "swift"}
