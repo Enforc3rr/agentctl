@@ -430,6 +430,21 @@ func (d Docker) ImageArch(image string) (string, error) {
 	return out, nil
 }
 
+// HasProgram checks that a bare program name is on the PATH inside image (it
+// starts a throwaway container with no network, running `sh -c 'command -v'`).
+// The image needs a POSIX shell for this check; the agent itself never gets one
+// from it. The program name must already be a bare name (module.CheckProgram).
+func (d Docker) HasProgram(image, program string) error {
+	out, err := d.run("run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c", `command -v -- "$1"`, "sh", program)
+	if err != nil {
+		return fmt.Errorf("%s was not found in the image %s (or the image has no sh to check with): the image must contain it: %v", program, image, err)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(out), "/") {
+		return fmt.Errorf("%s in the image %s is not a program file on PATH (got %q)", program, image, out)
+	}
+	return nil
+}
+
 func (d Docker) Status(a *model.Agent) (string, error) {
 	if a.Runtime.Handle == "" {
 		if a.Status == "" {

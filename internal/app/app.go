@@ -209,6 +209,9 @@ func (a *App) CreateAgent(o CreateAgentOpts) (*model.Agent, error) {
 		if err := module.CheckEndpoint("--base-url", o.Managed.BaseURL); err != nil {
 			return nil, err
 		}
+		if err := a.CheckCommandRefs(o.Managed.Commands); err != nil {
+			return nil, err
+		}
 		switch {
 		case o.Runtime.Type != "docker" && o.Runtime.Image != "":
 			return nil, errors.New("--image only applies to the docker runtime")
@@ -1383,6 +1386,9 @@ func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]st
 		def = r
 	}
 	agentrun.ClearControl(agentDir) // the state says what the schedule is
+	if err := a.writeCommandRules(ag, agentDir, resolved, mounts != nil); err != nil {
+		return nil, err
+	}
 	if err := agentrun.WriteLaunch(agentDir, agentrun.Launch{Kind: ag.Kind, Name: ag.Name, Spec: *ag.Managed}); err != nil {
 		return nil, err
 	}

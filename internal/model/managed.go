@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -60,6 +61,50 @@ type ManagedSpec struct {
 	ExtraArgs []string `yaml:"extra_args,omitempty" json:"extra_args,omitempty"`
 	// Schedule repeats Task on a timetable (see Schedule). It needs a Task.
 	Schedule *Schedule `yaml:"schedule,omitempty" json:"schedule,omitempty"`
+	// Commands are the module command sets the agent may run through its
+	// run_command tool (read and edit access; full has a shell anyway).
+	Commands []CommandRef `yaml:"commands,omitempty" json:"commands,omitempty"`
+}
+
+// CommandRef names one command set of one module.
+type CommandRef struct {
+	Module string `yaml:"module" json:"module"`
+	Set    string `yaml:"set" json:"set"`
+}
+
+func (c CommandRef) String() string { return c.Module + ":" + c.Set }
+
+// ParseCommandRef reads "MODULE:SET".
+func ParseCommandRef(s string) (CommandRef, error) {
+	m, set, ok := strings.Cut(strings.TrimSpace(s), ":")
+	if !ok || m == "" || set == "" || strings.Contains(set, ":") {
+		return CommandRef{}, fmt.Errorf("%q: use MODULE:SET, for example gcp:read-vms (see `agentctl module commands MODULE`)", s)
+	}
+	return CommandRef{Module: m, Set: set}, nil
+}
+
+// MaxCommandRefs bounds the ticked sets of one agent.
+const MaxCommandRefs = 32
+
+// AddCommands returns refs with add included and remove removed, sorted and
+// without repeats.
+func AddCommands(refs, add, remove []CommandRef) []CommandRef {
+	set := map[CommandRef]bool{}
+	for _, r := range refs {
+		set[r] = true
+	}
+	for _, r := range add {
+		set[r] = true
+	}
+	for _, r := range remove {
+		delete(set, r)
+	}
+	var out []CommandRef
+	for r := range set {
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
 }
 
 // IsManagedKind reports whether kind is one agentctl can launch itself.
@@ -88,6 +133,9 @@ func (m *ManagedSpec) Normalize() {
 	if m.Schedule != nil {
 		m.Schedule.Normalize()
 	}
+	if len(m.Commands) > 0 {
+		m.Commands = AddCommands(m.Commands, nil, nil)
+	}
 }
 
 // ValidateManaged checks a spec against the agent's kind and runtime type.
@@ -115,6 +163,14 @@ func ValidateManaged(kind, runtimeType string, hasCommand bool, m *ManagedSpec) 
 		}
 		if err := m.Schedule.Validate(); err != nil {
 			return err
+		}
+	}
+	if len(m.Commands) > MaxCommandRefs {
+		return fmt.Errorf("at most %d command sets", MaxCommandRefs)
+	}
+	for _, c := range m.Commands {
+		if _, err := ParseCommandRef(c.String()); err != nil {
+			return fmt.Errorf("command set %q: use MODULE:SET", c.String())
 		}
 	}
 	for _, a := range m.ExtraArgs {

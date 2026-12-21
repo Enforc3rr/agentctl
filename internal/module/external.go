@@ -77,6 +77,9 @@ type Response struct {
 	ConnectionField string       `json:"connection_field,omitempty"`
 	Step            *ConnectStep `json:"step,omitempty"`
 	Patch           *ConfigPatch `json:"patch,omitempty"`
+	// Answers of the commands methods (capability "commands").
+	CommandSets []CommandSet `json:"command_sets,omitempty"`
+	CommandEnv  *CommandEnv  `json:"command_env,omitempty"`
 }
 
 // External runs a plugin executable.
