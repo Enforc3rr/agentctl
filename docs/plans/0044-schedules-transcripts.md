@@ -1,7 +1,7 @@
 # 0044: Schedules, run records and transcripts for managed agents
 
 - **PR:** #44 (branch `schedules`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-21)
 - **Area:** `internal/model`, `internal/agentrun`, `internal/app`, `internal/cli`, `internal/tui`, `docs/managed-agents.md`
 
 ## Goal
