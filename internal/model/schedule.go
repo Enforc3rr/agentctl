@@ -172,7 +172,9 @@ func (s *Schedule) Next(now, last time.Time) time.Time {
 // for the same local date, so a clock stepped back (or the repeated hour of a
 // DST change) does not run it again. An occurrence on a later date than now
 // is not believed (the clock was set back a long way, or the value is bogus)
-// and is ignored, so it cannot stall the schedule.
+// and is ignored, so it cannot stall the schedule. So is one that is not at
+// this schedule's time of day: the time was changed since (or the time zone),
+// and today's run at the new time is still due.
 func (s *Schedule) NextAfter(now, last, occ time.Time) time.Time {
 	if s == nil || s.Validate() != nil {
 		return time.Time{}
@@ -190,20 +192,15 @@ func (s *Schedule) NextAfter(now, last, occ time.Time) time.Time {
 	h, m, _ := parseAt(s.At)
 	y, mo, d := now.Date()
 	var ran time.Time // local date of the occurrence that already ran
-	if !occ.IsZero() {
-		oy, om, od := occ.In(now.Location()).Date()
+	if occ = occ.In(now.Location()); !occ.IsZero() && s.occursAt(occ) {
+		oy, om, od := occ.Date()
 		ran = time.Date(oy, om, od, 0, 0, 0, 0, time.UTC)
 		if ran.After(time.Date(y, mo, d, 0, 0, 0, 0, time.UTC)) {
 			ran = time.Time{}
 		}
 	}
 	for i := 0; i < 9; i++ {
-		c := time.Date(y, mo, d+i, h, m, 0, 0, now.Location())
-		if c.Hour() != h || c.Minute() != m {
-			// The time does not exist (the clock jumped forward): Go picks an
-			// hour too early, so run right after the gap instead.
-			c = c.Add(time.Hour)
-		}
+		c := atOn(y, mo, d+i, h, m, now.Location())
 		if !c.After(now) {
 			continue
 		}
@@ -216,6 +213,24 @@ func (s *Schedule) NextAfter(now, last, occ time.Time) time.Time {
 		return c
 	}
 	return time.Time{}
+}
+
+// atOn is h:m on a date. When that time does not exist (the clock jumped
+// forward) Go picks an hour too early, so it is right after the gap instead.
+func atOn(y int, mo time.Month, d, h, m int, loc *time.Location) time.Time {
+	c := time.Date(y, mo, d, h, m, 0, 0, loc)
+	if c.Hour() != h || c.Minute() != m {
+		c = c.Add(time.Hour)
+	}
+	return c
+}
+
+// occursAt reports whether t is at the schedule's time of day on its date.
+func (s *Schedule) occursAt(t time.Time) bool {
+	h, m, _ := parseAt(s.At)
+	y, mo, d := t.Date()
+	c := atOn(y, mo, d, h, m, t.Location())
+	return c.Hour() == t.Hour() && c.Minute() == t.Minute()
 }
 
 func (s *Schedule) hasDay(w time.Weekday) bool {

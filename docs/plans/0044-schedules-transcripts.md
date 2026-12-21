@@ -60,6 +60,11 @@ Review of 2026-12-21 (PR comment). Each fix has a regression test.
 
 Also from the owner: at 120 columns with the AI panel open the agents list used to hide Schedule and Last run. A narrow list with any scheduled agent now drops Modules and Roles (and Activity, Runtime) and shows one compact Last run column (`2m ago · alert`, `—`, `paused`); a list with room keeps Schedule and Last run in full. Test: `TestNarrowListShowsCompactLastRun`; tuishots frames regenerated.
 
+### Final check
+
+- **Changing `--at` after today's run skipped today's run at the new time.** With 08:00 already run and `--at` changed to 18:00 at 09:00, the next run was tomorrow, because any stored occurrence on today's date suppressed the day. A stored occurrence now counts only when it is at the schedule's current time of day, which also covers a time zone change (`TestNextAfterChangedTime`).
+- `TestRotateVsStop` failed once in CI. #44 does not change that path: `StopAgent` removes the credentials folder without the token lock, so a rotation at the same moment can leave a token file behind (already revoked). To be fixed in #45.
+
 ## Verification
 
 Run on the final tree of this branch:

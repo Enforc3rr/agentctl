@@ -194,3 +194,31 @@ func TestAtNotRunTwiceSameDate(t *testing.T) {
 		t.Fatalf("spring forward ran twice: %v", got)
 	}
 }
+
+// Changing --at (or the time zone) after today's run must not skip today's run
+// at the new time; the same time is still not run twice.
+func TestNextAfterChangedTime(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip(err)
+	}
+	ran := time.Date(2026, 12, 21, 8, 0, 0, 0, ny)
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, ny)
+	s := &Schedule{At: "18:00"}
+	if got, want := s.NextAfter(now, ran, ran), time.Date(2026, 12, 21, 18, 0, 0, 0, ny); !got.Equal(want) {
+		t.Errorf("changed time: got %v, want %v", got, want)
+	}
+	s.At = "08:00"
+	tokyo := time.FixedZone("JST", 9*3600)
+	ran = time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC) // 03:00 on the 22nd in Tokyo
+	now = time.Date(2026, 12, 22, 7, 0, 0, 0, tokyo)
+	if got, want := s.NextAfter(now, ran, ran), time.Date(2026, 12, 22, 8, 0, 0, 0, tokyo); !got.Equal(want) {
+		t.Errorf("changed zone: got %v, want %v", got, want)
+	}
+	// 02:30 does not exist on 8 March 2026, so it runs at 03:30; not twice.
+	s.At = "02:30"
+	ran = s.NextAfter(time.Date(2026, 3, 8, 1, 0, 0, 0, ny), time.Time{}, time.Time{})
+	if got := s.NextAfter(ran.Add(-10*time.Minute), ran, ran); got.In(ny).Day() != 9 {
+		t.Errorf("shifted time ran twice: %v", got)
+	}
+}
