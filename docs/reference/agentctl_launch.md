@@ -28,8 +28,11 @@ agentctl launch NAME --kind claude-code|codex|byok [flags]
       --access string                  the agent's own tool access: read, edit (default) or full
       --agentctl-binary string         Linux agentctl binary to run in the container (default: this binary on Linux, else the matching release; config runtime.agentctl_binary)
       --arg stringArray                extra argument for the claude/codex command line (repeatable)
+      --at string                      repeat the task at this local time, HH:MM; needs --task
       --base-url string                API address for byok agents (compatible endpoints; https, or http to localhost)
       --container-user string          UID[:GID] the container runs as (docker; default: you, or a non-root user if you are root)
+      --days string                    with --at: weekdays, e.g. mon,tue or weekdays (default every day)
+      --every string                   repeat the task at this interval, 1m to 7d (5m, 1h, 1d); needs --task
       --image agentctl image build     container image for --runtime docker (byok: default is runtime.docker_image; claude-code and codex: agentctl/<kind>:local, see agentctl image build)
       --kind string                    claude-code, codex or byok (required)
       --model string                   model name (optional for claude-code, codex and byok anthropic; required for byok openai and openrouter)
@@ -39,6 +42,7 @@ agentctl launch NAME --kind claude-code|codex|byok [flags]
       --provider string                LLM provider for byok agents: anthropic, openai, openrouter
       --role stringArray               role to bind (repeatable)
       --runtime string                 local, or docker (the agent runs in a container; needs control.listen, see docs/managed-agents.md) (default "local")
+      --session string                 scheduled runs: fresh (default, a new session each time) or same (continue the chat session)
       --task string                    first instruction, run once when the agent first starts
       --workdir string                 folder the agent works in (default: a private folder in the agent's state)
 ```

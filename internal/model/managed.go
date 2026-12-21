@@ -58,6 +58,8 @@ type ManagedSpec struct {
 	Access string `yaml:"access,omitempty" json:"access,omitempty"`
 	// ExtraArgs are appended to the claude/codex command line.
 	ExtraArgs []string `yaml:"extra_args,omitempty" json:"extra_args,omitempty"`
+	// Schedule repeats Task on a timetable (see Schedule). It needs a Task.
+	Schedule *Schedule `yaml:"schedule,omitempty" json:"schedule,omitempty"`
 }
 
 // IsManagedKind reports whether kind is one agentctl can launch itself.
@@ -83,6 +85,9 @@ func (m *ManagedSpec) Normalize() {
 	if m.Access == "" {
 		m.Access = AccessEdit
 	}
+	if m.Schedule != nil {
+		m.Schedule.Normalize()
+	}
 }
 
 // ValidateManaged checks a spec against the agent's kind and runtime type.
@@ -103,6 +108,14 @@ func ValidateManaged(kind, runtimeType string, hasCommand bool, m *ManagedSpec) 
 	}
 	if len(m.Task) > MaxTask {
 		return fmt.Errorf("task is too long (max %d KiB)", MaxTask>>10)
+	}
+	if m.Schedule != nil {
+		if strings.TrimSpace(m.Task) == "" {
+			return errors.New("a schedule needs a task: what should the agent do on each run? (--task)")
+		}
+		if err := m.Schedule.Validate(); err != nil {
+			return err
+		}
 	}
 	for _, a := range m.ExtraArgs {
 		if strings.ContainsAny(a, "\x00\n\r") {

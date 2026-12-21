@@ -154,18 +154,24 @@ type State struct {
 //
 // 3 added Agent.Managed (launched agents): an older build would drop the spec
 // on its next save and silently turn the agent into one with no command.
-const StateVersion = 3
+//
+// 4 added ManagedSpec.Schedule.
+const StateVersion = 4
 
-// FormatVersion is the format version to write: 3 only when some agent has a
-// managed spec (an older build would drop it), else 2, so workspaces that do
-// not use managed agents still open in older builds.
+// FormatVersion is the format version to write: 4 only when some agent has a
+// schedule, 3 when some agent has a managed spec (an older build would drop
+// them), else 2, so workspaces that use neither still open in older builds.
 func (s *State) FormatVersion() int {
+	v := StateVersion - 2
 	for _, a := range s.Agents {
-		if a.Managed != nil {
+		if a.Managed != nil && a.Managed.Schedule != nil {
 			return StateVersion
 		}
+		if a.Managed != nil {
+			v = StateVersion - 1
+		}
 	}
-	return StateVersion - 1
+	return v
 }
 
 // New returns an empty state.

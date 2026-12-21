@@ -1382,6 +1382,7 @@ func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]st
 	if r, err := evalExisting(def); err == nil {
 		def = r
 	}
+	agentrun.ClearControl(agentDir) // the state says what the schedule is
 	if err := agentrun.WriteLaunch(agentDir, agentrun.Launch{Kind: ag.Kind, Name: ag.Name, Spec: *ag.Managed}); err != nil {
 		return nil, err
 	}

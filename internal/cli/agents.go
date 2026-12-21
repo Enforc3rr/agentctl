@@ -23,7 +23,7 @@ func agentsAlias() *cobra.Command {
 
 func agentCmd() *cobra.Command {
 	c := &cobra.Command{Use: "agent", Short: "Create, inspect, start, stop and delete agents"}
-	c.AddCommand(agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentEnrollCmd(), agentRevokeCmd(), agentRotateTokenCmd(), agentLogsCmd())
+	c.AddCommand(agentScheduleCmd(), agentRunsCmd(), agentRunNowCmd(), agentTranscriptCmd(), agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentEnrollCmd(), agentRevokeCmd(), agentRotateTokenCmd(), agentLogsCmd())
 	return c
 }
 
@@ -127,10 +127,14 @@ func agentCreateCmd() *cobra.Command {
 			if len(env) == 0 {
 				env = nil
 			}
+			managed := mf.spec(cmd, kind, false, len(command) > 0)
+			if mf.err != nil {
+				return mf.err
+			}
 			ag, err := a.CreateAgent(app.CreateAgentOpts{
 				Name: args[0], Kind: kind, Description: desc, Labels: lab,
 				Runtime: model.Runtime{Type: rt, Image: image, Command: command, Workdir: workdir, Env: env},
-				Managed: mf.spec(cmd, kind, false, len(command) > 0),
+				Managed: managed,
 			})
 			if err != nil {
 				return err
@@ -140,6 +144,7 @@ func agentCreateCmd() *cobra.Command {
 			}
 			if ag.Managed != nil {
 				warnArgs(cmd.ErrOrStderr(), ag.Managed.ExtraArgs)
+				warnSchedule(cmd.ErrOrStderr(), ag.Managed.Schedule)
 				fmt.Fprintf(cmd.OutOrStdout(), "Created managed agent %s (%s, %s).\nNext: give it permissions with `agentctl bind %s <role>`, then `agentctl agent start %s`.\n", ag.Name, ag.ID, ag.Kind, ag.Name, ag.Name)
 				return nil
 			}
@@ -283,6 +288,9 @@ Without --delete-resources or --keep-resources you are asked every time.`,
 			plans, err := a.PlanDeleteAgent(args[0])
 			if err != nil {
 				return err
+			}
+			if n := a.CountRuns(args[0]); n > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "This also deletes the agent's folder, with its %d recorded run(s) and transcripts.\n", n)
 			}
 			mode := app.ModeDelete
 			switch {

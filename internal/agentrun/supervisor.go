@@ -5,15 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/control"
+	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/safefs"
+	"github.com/Enforc3rr/agentctl/internal/transcript"
 )
 
 // Options configure a supervisor.
@@ -34,6 +39,18 @@ type Options struct {
 	TurnTimeout time.Duration
 	// MaxBackoff bounds the wait between reconnects (default 30s).
 	MaxBackoff time.Duration
+	// Schedule repeats Task on a timetable; it replaces the one-time first
+	// task. schedule.json in Dir (see WriteScheduleFile) overrides it live.
+	Schedule *model.Schedule
+	// Clock is the time source of the schedule (default: the real one).
+	Clock Clock
+	// Recheck is how often the next run is worked out again from the wall
+	// clock, for suspend and clock changes (default 30s).
+	Recheck time.Duration
+	// ControlPoll is how often the control files are looked at (default 1s).
+	ControlPoll time.Duration
+	// Secrets returns the values to remove from transcripts (read per run).
+	Secrets func() []string
 }
 
 func (o *Options) defaults() {
@@ -52,18 +69,30 @@ func (o *Options) defaults() {
 	if o.Log == nil {
 		o.Log = log.New(io.Discard, "", 0)
 	}
+	if o.Clock == nil {
+		o.Clock = realClock{}
+	}
+	if o.Recheck <= 0 {
+		o.Recheck = 30 * time.Second
+	}
+	if o.ControlPoll <= 0 {
+		o.ControlPoll = time.Second
+	}
 }
 
 // Supervisor is the loop of one managed agent.
 type Supervisor struct {
 	o Options
 
-	mu     sync.Mutex
-	state  string // idle or working
-	task   string
-	failed bool // the control server is currently unreachable
-	wake   chan struct{}
-	urlFn  func() string // tests: where the server is right now
+	mu      sync.Mutex
+	state   string // idle or working
+	task    string
+	failed  bool // the control server is currently unreachable
+	wake    chan struct{}
+	busy    atomic.Bool // a turn is running
+	rec     *transcript.Recorder
+	spoolMu sync.Mutex
+	urlFn   func() string // tests: where the server is right now
 	// deltaFn, if set, replaces the delivery of deltas (tests).
 	deltaFn func(id, text string, reset bool) error
 }
@@ -71,7 +100,8 @@ type Supervisor struct {
 // NewSupervisor returns a supervisor.
 func NewSupervisor(o Options) *Supervisor {
 	o.defaults()
-	return &Supervisor{o: o, state: control.StateIdle, task: "waiting for messages", wake: make(chan struct{}, 1)}
+	rec := transcript.NewRecorder(o.Dir, o.Secrets, o.Log.Printf)
+	return &Supervisor{o: o, rec: rec, state: control.StateIdle, task: "waiting for messages", wake: make(chan struct{}, 1)}
 }
 
 func (s *Supervisor) url() string {
@@ -158,27 +188,59 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	defer wg.Wait()
 	defer cancel()
 
-	if s.o.Task != "" && !s.taskDone() {
+	s.rec.SweepInterrupted()
+	s.cleanStart()
+	if s.resolveSchedule() != nil {
+		// The schedule replaces the one-time first task (and a later --off
+		// must not make it run).
+		s.markTaskDone()
+	} else if s.o.Task != "" && !s.taskDone() {
 		// The reply has nowhere to go until serve is up.
 		if !s.waitReachable(ctx) {
 			return failure()
 		}
 		s.markTaskDone() // before the turn: at most once, like a chat message
 		s.o.Log.Printf("running the first task")
-		s.handle(ctx, s.o.Task)
+		s.turn(ctx, s.o.Task, transcript.KindTask, "", false, true)
 	}
 
+	// Three goroutines besides the heartbeat: the chat long poll, the
+	// scheduler, and this one, which alone runs turns (so they never overlap
+	// and a slow poll never delays a tick).
+	chatCh := make(chan []string)
+	runCh := make(chan string, 1)
+	wg.Add(2)
+	go func() { defer wg.Done(); s.poll(ctx, chatCh, fatal) }()
+	go func() { defer wg.Done(); s.scheduler(ctx, runCh) }()
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case msgs := <-chatCh:
+			s.turn(ctx, strings.Join(msgs, "\n\n"), transcript.KindChat, "", false, true)
+		case trigger := <-runCh:
+			s.runScheduled(ctx, trigger)
+		}
+	}
+	cancel()
+	wg.Wait()
+	return failure()
+}
+
+// poll receives chat messages (the long poll) and hands them to the turn
+// loop; it also delivers kept replies first, in order.
+func (s *Supervisor) poll(ctx context.Context, out chan<- []string, fatal func(error)) {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		if s.spoolLen() > 0 {
 			ok, err := s.flushSpool(ctx)
 			if err != nil {
 				s.o.Log.Printf("control token rejected: exiting")
-				return err
+				fatal(err)
+				return
 			}
 			if !ok {
 				if !sleep(ctx, backoff) {
-					break
+					return
 				}
 				if backoff *= 2; backoff > s.o.MaxBackoff {
 					backoff = s.o.MaxBackoff
@@ -186,18 +248,25 @@ func (s *Supervisor) Run(ctx context.Context) error {
 				continue
 			}
 		}
+		// Take messages only while no turn is active; they wait in serve.
+		for s.busy.Load() {
+			if !sleep(ctx, 50*time.Millisecond) {
+				return
+			}
+		}
 		msgs, err := s.recv(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
-				break
+				return
 			}
 			if errors.Is(err, control.ErrUnauthorized) {
 				s.o.Log.Printf("control token rejected: exiting")
-				return err
+				fatal(err)
+				return
 			}
 			s.note(err)
 			if !sleep(ctx, backoff) {
-				break
+				return
 			}
 			if backoff *= 2; backoff > s.o.MaxBackoff {
 				backoff = s.o.MaxBackoff
@@ -207,12 +276,49 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		s.note(nil)
 		backoff = time.Second
 		if len(msgs) > 0 {
-			s.handle(ctx, strings.Join(msgs, "\n\n"))
+			// The batch is out of serve's queue now and only in memory. If a turn
+			// started while the poll was in flight, it waits here for the turn
+			// loop. If the agent is stopped first, the batch is not run: the
+			// operator is told to send it again. A hard kill (no stop) still
+			// loses it, as it always did.
+			select {
+			case out <- msgs:
+			case <-ctx.Done():
+				s.tellNotHandled(ctx, len(msgs))
+				return
+			}
 		}
 	}
-	cancel()
-	wg.Wait()
-	return failure()
+}
+
+// tellNotHandled answers, through the normal reply path (with its spool
+// fallback), for a batch taken from serve that was never started. It runs
+// inside the stop grace period: the poll goroutine is waited for.
+func (s *Supervisor) tellNotHandled(ctx context.Context, n int) {
+	word := "messages"
+	if n == 1 {
+		word = "message"
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	s.reply(rctx, fmt.Sprintf("(%d %s not handled: the agent was stopped; send them again)", n, word), "")
+}
+
+// cleanStart removes what an earlier run left behind: the old chat-pending.json
+// (no longer used; deleted without reading it) and temp files of a write that
+// was cut short.
+func (s *Supervisor) cleanStart() {
+	d, err := safefs.Open(s.o.Dir)
+	if err != nil {
+		return
+	}
+	defer d.Close()
+	_ = d.Remove("chat-pending.json")
+	d.RemoveStaleTemps(time.Minute)
+	if t, err := safefs.Open(s.o.Dir, transcript.DirName); err == nil {
+		t.RemoveStaleTemps(time.Minute)
+		t.Close()
+	}
 }
 
 func (s *Supervisor) recv(ctx context.Context) ([]string, error) {
@@ -265,33 +371,61 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// handle runs one turn and sends the reply. A failed turn is never retried
-// (it may have had side effects); the operator is told, the details stay in
-// the log.
-func (s *Supervisor) handle(ctx context.Context, prompt string) {
-	s.setState(control.StateWorking, "working on a message")
+// turn runs one turn and records it. A chat or first-task turn (toChat) sends
+// the reply to the chat; a scheduled one leaves it in the transcript. A failed
+// turn is never retried (it may have had side effects); the operator is told,
+// the details stay in the log and the transcript. fresh runs it in a new
+// session that leaves the chat session alone.
+func (s *Supervisor) turn(ctx context.Context, prompt, kind, trigger string, fresh, toChat bool) {
+	s.busy.Store(true)
+	defer s.busy.Store(false)
+	what := "working on a message"
+	if kind == transcript.KindSchedule {
+		what = "scheduled run"
+	}
+	s.setState(control.StateWorking, what)
 	defer s.setState(control.StateIdle, "waiting for messages")
-	tctx, cancel := context.WithTimeout(ctx, s.o.TurnTimeout)
+	run := s.rec.Begin(kind, trigger)
+	run.Prompt(prompt)
+	tctx, cancel := context.WithTimeout(transcript.WithRun(ctx, run), s.o.TurnTimeout)
+	if fresh {
+		tctx = WithFresh(tctx)
+	}
 	var reply, streamID string
 	var err error
-	if sd, ok := s.o.Driver.(StreamDriver); ok {
+	sd, canStream := s.o.Driver.(StreamDriver)
+	if canStream && toChat {
 		st := NewStreamer(s.deltaSender())
 		reply, err = sd.TurnStream(tctx, prompt, st)
 		st.Close() // before the final message, which must come after the last delta
 		streamID = st.ID()
+	} else if canStream {
+		reply, err = sd.TurnStream(tctx, prompt, nil)
 	} else {
 		reply, err = s.o.Driver.Turn(tctx, prompt)
 	}
 	cancel()
-	if ctx.Err() != nil {
+	switch {
+	case ctx.Err() != nil:
+		run.End(transcript.StatusInterrupted, "", "stopped during a turn")
 		s.o.Log.Printf("stopped during a turn")
 		return
-	}
-	if err != nil {
+	case err != nil:
+		run.Error(err.Error())
+		run.End(transcript.StatusFailed, "", err.Error())
 		s.o.Log.Printf("turn failed: %v", err)
 		reply = "(turn failed; see agent.log)"
+	default:
+		run.Reply(reply)
+		level := ""
+		if kind == transcript.KindSchedule {
+			level = transcript.ParseLevel(reply)
+		}
+		run.End(transcript.StatusCompleted, level, transcript.Summarize(reply))
 	}
-	s.reply(ctx, FormatReply(reply), streamID)
+	if toChat {
+		s.reply(ctx, FormatReply(reply), streamID)
+	}
 }
 
 // FormatReply makes a driver's reply fit the chat: cleaned, never empty, cut
@@ -350,7 +484,11 @@ func (s *Supervisor) spoolRead() []string {
 	return out
 }
 
-func (s *Supervisor) spoolLen() int { return len(s.spoolRead()) }
+func (s *Supervisor) spoolLen() int {
+	s.spoolMu.Lock()
+	defer s.spoolMu.Unlock()
+	return len(s.spoolRead())
+}
 
 func (s *Supervisor) spoolWrite(items []string) {
 	if len(items) == 0 {
@@ -368,12 +506,18 @@ func (s *Supervisor) spoolWrite(items []string) {
 	}
 }
 
-func (s *Supervisor) spoolAdd(text string) { s.spoolWrite(append(s.spoolRead(), text)) }
+func (s *Supervisor) spoolAdd(text string) {
+	s.spoolMu.Lock()
+	defer s.spoolMu.Unlock()
+	s.spoolWrite(append(s.spoolRead(), text))
+}
 
 // flushSpool sends the kept replies in order. It returns false (and keeps the
 // rest) at the first one that cannot be delivered; err is set when the token
 // is rejected.
 func (s *Supervisor) flushSpool(ctx context.Context) (ok bool, err error) {
+	s.spoolMu.Lock()
+	defer s.spoolMu.Unlock()
 	items := s.spoolRead()
 	for len(items) > 0 {
 		e := control.Send(s.url(), s.o.Token(), control.Request{Type: "send", Text: items[0]}, 5*time.Second)

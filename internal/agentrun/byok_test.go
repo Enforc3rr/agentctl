@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/transcript"
 )
 
 const testKey = "sk-test-SECRETKEY-1234567890"
@@ -1118,5 +1119,37 @@ func TestBYOKBodyReadErrorIsRetried(t *testing.T) {
 	got, err := d.Turn(context.Background(), "x")
 	if err != nil || got != "second try" || api.count() != 2 {
 		t.Fatalf("%q %v after %d requests", got, err, api.count())
+	}
+}
+
+func TestBYOKFreshRunLeavesChatHistoryAndRecords(t *testing.T) {
+	api := newFakeAPI(t, func(n int, r recorded, w http.ResponseWriter) { jsonOut(w, oaiText(fmt.Sprintf("answer %d", n))) })
+	d := newTestBYOK(t, openaiSpec(), api, nil)
+	if _, err := d.Turn(context.Background(), "chat one"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(filepath.Join(d.dir, "history.json"))
+	rec := transcript.NewRecorder(d.dir, nil, t.Logf)
+	run := rec.Begin(transcript.KindSchedule, "timer")
+	if _, err := d.Turn(WithFresh(transcript.WithRun(context.Background(), run)), "scheduled"); err != nil {
+		t.Fatal(err)
+	}
+	run.End(transcript.StatusCompleted, "unknown", "")
+	// The fresh request had no chat history; the file and the next chat turn are as before.
+	if ms := msgsOf(api.req(1)); len(ms) != 2 || ms[1]["content"] != "scheduled" {
+		t.Fatalf("fresh request: %v", ms)
+	}
+	after, _ := os.ReadFile(filepath.Join(d.dir, "history.json"))
+	if string(before) != string(after) {
+		t.Fatal("a fresh run changed history.json")
+	}
+	if _, err := d.Turn(context.Background(), "chat two"); err != nil {
+		t.Fatal(err)
+	}
+	if ms := msgsOf(api.req(2)); len(ms) != 4 || ms[1]["content"] != "chat one" {
+		t.Fatalf("chat after fresh: %v", ms)
+	}
+	if _, evs, _ := transcript.Read(d.dir, run.ID()); len(evs) != 1 || evs[0].Type != transcript.EvText {
+		t.Fatalf("events %+v", evs)
 	}
 }

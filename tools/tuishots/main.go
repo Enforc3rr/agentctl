@@ -86,7 +86,7 @@ func run(out string, frames bool) error {
 	if frames {
 		return writeFrames(out, fresh)
 	}
-	return writeShots(out, res.App, fresh)
+	return writeShots(out, res.App, now, fresh)
 }
 
 func write(path, s string) error {
@@ -98,7 +98,7 @@ type shot struct {
 	set  func(m *tui.Model)
 }
 
-func writeShots(out string, a *app.App, fresh func(size) *tui.Model) error {
+func writeShots(out string, a *app.App, now time.Time, fresh func(size) *tui.Model) error {
 	shots := []shot{
 		{"agents", func(m *tui.Model) {}},
 		{"detail", func(m *tui.Model) { m.PreviewDetail("ag_7f3k2q", tui.SamplePerms()) }},
@@ -150,6 +150,38 @@ func writeShots(out string, a *app.App, fresh func(size) *tui.Model) error {
 			sh.set(m)
 			m.PreviewSettleKeepToast()
 			if err := write(filepath.Join(out, fmt.Sprintf("%s-%dx%d.ansi", sh.name, s.w, s.h)), m.View()); err != nil {
+				return err
+			}
+		}
+		// the schedule screens (agents list with Schedule and Last run, Runs, transcript)
+		for _, sh := range []struct {
+			name string
+			view bool
+			keys []string
+		}{{"agents-schedule", false, nil}, {"runs", true, []string{"t"}}, {"transcript", true, []string{"t", "enter"}}} {
+			st, last, runs, info, view := tui.SampleSchedule(now)
+			m := tui.NewPreview(a, st, s.w, s.h)
+			m.PreviewLastRuns(last)
+			if sh.name != "agents-schedule" {
+				id := "ag_4d8n1w"
+				if sh.name == "runs" {
+					m.PreviewRuns(id, runs, info, nil)
+				} else {
+					m.PreviewRuns(id, runs, info, view)
+				}
+			}
+			m.PreviewSettleKeepToast()
+			if err := write(filepath.Join(out, fmt.Sprintf("%s-%dx%d.ansi", sh.name, s.w, s.h)), m.View()); err != nil {
+				return err
+			}
+		}
+		// the narrower layout has no side panel: the list gets the Schedule and Last run columns
+		if s.w == 120 {
+			st, last, _, _, _ := tui.SampleSchedule(now)
+			m := tui.NewPreview(a, st, 100, 30)
+			m.PreviewLastRuns(last)
+			m.PreviewSettleKeepToast()
+			if err := write(filepath.Join(out, "agents-schedule-100x30.ansi"), m.View()); err != nil {
 				return err
 			}
 		}

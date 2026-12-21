@@ -19,6 +19,7 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/transcript"
 )
 
 // Model is the TUI state. It is exported so tests can drive it.
@@ -29,6 +30,7 @@ type Model struct {
 
 	st         *model.State
 	act        map[string]control.Activity // clock-in activity of running agents
+	lastRuns   map[string]transcript.Meta  // newest run of each managed agent
 	loadErr    error
 	flash      string
 	flashOK    bool
@@ -175,6 +177,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if msg.err == nil {
 			m.st = msg.st
 			m.act = msg.act
+			m.lastRuns = msg.last
 			if m.screen == scrNotMember {
 				m.screen = scrAgents
 			}

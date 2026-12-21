@@ -19,8 +19,12 @@ Create, inspect, start, stop and delete agents
 - [`agentctl agent logs`](agentctl_agent_logs.md) Print the agent's output
 - [`agentctl agent revoke`](agentctl_agent_revoke.md) Cut an agent's access to agentctl serve now
 - [`agentctl agent rotate-token`](agentctl_agent_rotate-token.md) Issue a new control token to a running agent
+- [`agentctl agent run-now`](agentctl_agent_run-now.md) Ask a running agent for one scheduled run, now
+- [`agentctl agent runs`](agentctl_agent_runs.md) List the recorded runs of a managed agent (scheduled, chat and first task)
+- [`agentctl agent schedule`](agentctl_agent_schedule.md) Show or change how often a managed agent repeats its task
 - [`agentctl agent show`](agentctl_agent_show.md) Show an agent, its roles and its effective permissions
 - [`agentctl agent start`](agentctl_agent_start.md) Issue fresh credentials and start the agent in its sandbox (not for remote agents)
 - [`agentctl agent stop`](agentctl_agent_stop.md) Stop the agent and wipe its local credential files
+- [`agentctl agent transcript`](agentctl_agent_transcript.md) Print the transcript of one run
 
 See also: [`agentctl`](agentctl.md)

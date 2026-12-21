@@ -11,6 +11,7 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/transcript"
 )
 
 func (m *Model) visibleAgents() []*model.Agent {
@@ -91,6 +92,10 @@ func (m *Model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		if a := m.selectedAgent(); a != nil {
 			return m, m.openDetail(a.ID)
+		}
+	case "t":
+		if a := m.selectedAgent(); a != nil {
+			return m, m.openRuns(a)
 		}
 	case "n":
 		m.launchForm()
@@ -228,8 +233,52 @@ func (m *Model) agentsView() (string, string) {
 	return m.aiCompose(list, lay), foot
 }
 
+// anySchedule reports whether some agent repeats its task.
+func (m *Model) anySchedule() bool {
+	if m.st == nil {
+		return false
+	}
+	for _, a := range m.st.Agents {
+		if a.Managed != nil && a.Managed.Schedule != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// lastRunText is "2 min ago · alert" for the Last run column.
+func lastRunText(r transcript.Meta) string {
+	w := levelWord(r)
+	t := r.Start
+	if !r.End.IsZero() {
+		t = r.End
+	}
+	return ago(t) + " · " + w
+}
+
+// lastRunCompact is "2m ago · alert" for a narrow list.
+func lastRunCompact(r transcript.Meta) string {
+	t := r.Start
+	if !r.End.IsZero() {
+		t = r.End
+	}
+	d := time.Since(t)
+	var a string
+	switch {
+	case d < time.Minute:
+		a = "now"
+	case d < time.Hour:
+		a = fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 48*time.Hour:
+		a = fmt.Sprintf("%dh ago", int(d.Hours()))
+	default:
+		a = fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	}
+	return a + " · " + levelWord(r)
+}
+
 func (m *Model) agentsList() (string, string) {
-	foot := hints("enter", "open", "n", "new", "s", "start", "x", "stop", "d", "delete", "tab", "ask AI", "f", "filter")
+	foot := hints("enter", "open", "n", "new", "s", "start", "x", "stop", "t", "runs", "d", "delete", "tab", "ask AI", "f", "filter")
 	var b strings.Builder
 	if m.filtering || m.filter.Value() != "" {
 		b.WriteString(m.filter.View() + "\n\n")
@@ -249,8 +298,8 @@ func (m *Model) agentsList() (string, string) {
 		b.WriteString(dimStyle.Render("No agent matches the filter. Press esc to clear it.") + "\n")
 		return b.String(), foot
 	}
-	header := []string{"Name", "Kind", "Status", "Activity", "Runtime", "Modules", "Roles"}
-	caps := []int{30, 14, 11, 20, 8, 30, 5}
+	header := []string{"Name", "Kind", "Status", "Activity", "Runtime", "Modules", "Roles", "Schedule", "Last run", "Last run"}
+	caps := []int{30, 14, 11, 20, 8, 30, 5, 22, 26, 22}
 	// a narrow list (next to the AI panel) drops Activity first, then Runtime
 	keep := []int{0, 1, 2, 3, 4, 5, 6}
 	if m.width < 90 {
@@ -259,13 +308,33 @@ func (m *Model) agentsList() (string, string) {
 	if m.width < 78 {
 		keep = []int{0, 1, 2, 5, 6}
 	}
+	// Schedule and Last run appear when some agent has a schedule and there is room.
+	if m.anySchedule() {
+		if m.width >= 120 {
+			keep = []int{0, 1, 2, 7, 8, 4, 5, 6}
+		} else {
+			// A narrow list (the default 120 columns with the AI panel open):
+			// Modules and Roles give way to one compact Last run column.
+			keep = []int{0, 1, 2, 9}
+		}
+	}
 	var rows [][]string
 	for _, a := range agents {
 		mods := strings.Join(m.st.ModulesForAgent(a.ID), ",")
 		if mods == "" {
 			mods = "-"
 		}
-		full := []string{a.Name, a.Kind, statusText(a.Status), m.activityCell(a.ID), a.Runtime.Type, mods, fmt.Sprint(len(m.st.BindingsForAgent(a.ID)))}
+		full := []string{a.Name, a.Kind, statusText(a.Status), m.activityCell(a.ID), a.Runtime.Type, mods, fmt.Sprint(len(m.st.BindingsForAgent(a.ID))), "–", "–", "—"}
+		if a.Managed != nil && a.Managed.Schedule != nil {
+			full[7] = a.Managed.Schedule.Describe()
+		}
+		if lr, ok := m.lastRuns[a.ID]; ok {
+			full[8] = lastRunText(lr)
+			full[9] = lastRunCompact(lr)
+		}
+		if a.Managed != nil && a.Managed.Schedule != nil && a.Managed.Schedule.Paused {
+			full[9] = "paused"
+		}
 		var r []string
 		for _, k := range keep {
 			r = append(r, full[k])
@@ -290,6 +359,13 @@ func (m *Model) agentsList() (string, string) {
 				return base.Render(txt)
 			case 2:
 				return m.statusCell(agents[r].Status, txt, base)
+			case 8, 9:
+				if ag := agents[r]; keep[c] == 9 && ag.Managed != nil && ag.Managed.Schedule != nil && ag.Managed.Schedule.Paused {
+					return base.Foreground(warnCol).Render(txt)
+				}
+				if lr, ok := m.lastRuns[agents[r].ID]; ok {
+					return base.Foreground(levelStyle(levelWord(lr)).GetForeground()).Render(txt)
+				}
 			}
 			return base.Foreground(muted).Render(txt)
 		},

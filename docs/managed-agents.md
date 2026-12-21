@@ -204,6 +204,53 @@ Presets: `aws-read-all` (ReadOnlyAccess), `aws-view-only` (ViewOnlyAccess), `gcp
 
 One thing to know about emulators: `modules.aws.endpoint` (LocalStack, moto) is passed to the agent as `AWS_ENDPOINT_URL` unchanged, so a container cannot reach an emulator that listens on the host's `127.0.0.1`. Real AWS is not affected.
 
+## Schedules
+
+A managed agent can repeat its task on a timetable. The task (`--task`) is what each run does.
+
+```sh
+agentctl launch vm-monitor --kind claude-code --access read --task "Check every VM in prateek-devbox: state, status checks, recent failed operations." --every 5m
+agentctl agent schedule report --at 08:30 --days weekdays      # a local time, on some days
+agentctl agent schedule vm-monitor                              # show it, with the next run
+agentctl agent schedule vm-monitor --pause                      # also --resume, --off
+agentctl agent run-now vm-monitor                               # one run now, even while paused
+```
+
+- `--every` takes 1 minute to 7 days (`5m`, `1h`, `1d`). `--at HH:MM` is local time, optionally with `--days mon,fri` or `weekdays`. A time that does not exist on a daylight saving change runs just after the gap; one that exists twice runs once.
+- `--session fresh` (the default) starts a new conversation every run and never reads or writes the session used for chat. The prompt is the task, the previous run's result (cut to 2000 bytes and marked as data, not instructions) and a request to end with `LEVEL: ok`, `LEVEL: warning` or `LEVEL: alert`. `--session same` continues the chat session instead.
+- A run that fails is recorded as `failed`. A reply with no level line is `unknown`, never `ok`.
+- The supervisor runs the schedule, so it continues after the TUI closes and does not need `agentctl serve`. It runs once at start and then every interval. Turns never overlap: a tick that falls during a turn is recorded as `skipped` (once), and ticks missed while the agent was stopped or the machine slept are not replayed. The last start is kept in the agent's folder, so a restart does not cause an early or extra run.
+- Pause, resume, schedule changes and run now reach a running agent (local or Docker) within about a second, through small files in the agent's folder (`schedule.json`, `run-now`) that the supervisor validates when it reads them. The encrypted state is the source of truth: a start discards those files. Changes are written to the audit log.
+- A schedule replaces the one-time first task. The reply of a scheduled run is not posted to chat; it stays in the transcript.
+- **Cost.** Every run uses tokens (or API credit) of the agent's provider. Every 5 minutes is 288 runs a day; the CLI warns for intervals under 15 minutes.
+- **Run now and the next tick.** A manual run counts as a run: the next timer tick is one interval after it, not at the old time. A tick that was already queued when you paused the schedule or ran `--off` does not run (the schedule is checked again just before the run); run now still works while paused.
+- **Sleep and clock changes.** The next run is worked out again from the wall clock at least every 30 seconds, so a suspended machine or a clock that was set forward or back is noticed. A daily run that is up to 10 minutes late still starts; later than that it is missed and waits for its next day. A last start in the future is not believed: it counts as now, so the next run is at most one interval away. Runs missed while asleep are not replayed.
+- **Messages and stops.** The supervisor takes chat messages from `serve` only while no turn is running; during a turn they wait in `serve`. A batch already in flight when a turn starts is held in memory and handled next. If the agent is stopped while it holds a batch, the batch is not run: the supervisor tells you in chat "(N messages not handled: the agent was stopped; send them again)" (kept and sent later if `serve` is down). Nothing is written to disk for this, so a hard kill (power loss, `kill -9`) can still lose a held batch, as before. A message whose turn has started is handled at most once.
+- A schedule needs the agent to be started (`agentctl agent start`). Stopped agents do not run.
+- Schedules raise the state format to 4 for workspaces that use them (see [State format](#state-format)).
+
+## Transcripts
+
+Every turn an agent takes (the first task, a chat message, a scheduled run) is recorded as it happens in the agent's folder, `.agentctl/agents/<id>/transcripts/` for a local workspace: `<run id>.jsonl` (one event per line: prompt, text, tool call, tool result, denied call, reply, error) and `<run id>.meta.json` (the index entry: kind, start, end, status, level, tokens when the CLI reports them, a one-line summary).
+
+```sh
+agentctl agent runs vm-monitor [--json] [--limit N]
+agentctl agent transcript vm-monitor [RUN|last] [--json]
+agentctl agent runs vm-monitor --delete RUN      # or --delete all; asks first
+```
+
+In the TUI press `t` on an agent: the Runs screen (enter opens a transcript; `p` pause, `r` run now, `d` delete runs), and in the transcript `[` and `]` for the previous and next run, `/` to search.
+
+What you should know:
+
+- **Transcripts hold command output.** What a tool printed (cloud listings, file contents) is in the file. They are plain files readable by your OS user (mode 0600 on Linux and macOS; Windows has no mode bits, so there the agent folder's ACL is what protects them), and kept until you delete them: nothing is pruned automatically. Deleting an agent deletes its transcripts (the confirmation says how many).
+- **Redaction.** Before writing, the recorder removes the provider key, the control token, the values of credential-looking variables in the agent's environment (names with KEY, SECRET, TOKEN, PASSWORD, ...) and common formats: AWS access keys, GitHub tokens, Google `ya29.` tokens, Anthropic and OpenAI `sk-` keys, PEM private keys, long bearer tokens and credentials inside URLs (`scheme://user:password@host`, so `DATABASE_URL`-style values too). Strings inside JSON tool input are redacted after decoding, so a secret that JSON escapes is still found. It cannot remove a secret that has none of these forms, such as a password a command prints.
+- **They are not tamper-proof, and the folder is treated as hostile.** An agent that can write its own folder (a `full` agent, or any agent with a shell in its work folder, or any Docker agent) can change or delete its transcripts, and can also change `schedule.json`, for example to a valid `every: 1m` that burns tokens until you notice. It can forge the previous result a fresh run is shown (that text is cut to 2000 bytes and marked as data, not instructions, but it is still text an agent wrote). The host side never trusts the folder: it refuses a linked `transcripts` folder, opens files without following links or blocking on a FIFO, checks the open file is a regular one, reads at most 8 MB of a transcript (a longer one ends with a "cut" note) and looks at a bounded number of entries; every read, write and delete goes through one helper (`internal/safefs`).
+- **Disk use.** Every turn of a managed agent is recorded, scheduled or not, because the point is that another agent can read it later. Nothing is pruned: a run is a few KB, up to 64 KB per tool result, so an agent that runs every 5 minutes with chatty tools can write tens of MB a day. See the size with `du -sh .agentctl/agents/<id>/transcripts`, and delete with `agentctl agent runs NAME --delete RUN|all` (or in the TUI, `d` on the Runs screen).
+- A tool result is cut at 64 KB with a note. A run that was killed leaves a readable partial transcript; after a restart it shows as `interrupted`. A failure to write a transcript is logged and never fails the turn.
+- Printing escapes control characters, so a tool's output cannot move your cursor or set your terminal title. Run ids you give are validated, and links inside the transcripts folder are not followed.
+- Claude Code transcripts come from its `stream-json` output (text, tool calls and results, permission denials, tokens as input plus output plus cache creation). Codex transcripts come from `codex exec --json` events; those event names were written from the docs and are **unverified** against a real install, so unknown events are tolerated and noted once. BYOK transcripts come from the built-in tool loop; they carry no token count.
+
 ## Security notes
 
 - `full` access lets the agent do anything its OS user can, with any credentials the bound roles gave it. Prefer `read` or `edit` and a dedicated `--workdir`.
@@ -214,4 +261,4 @@ One thing to know about emulators: `modules.aws.endpoint` (LocalStack, moto) is 
 
 ## State format
 
-A workspace is written in state format 3 only while some agent has a managed spec; otherwise it stays at format 2, so older builds still open workspaces that do not use managed agents. A build that knows only format 2 refuses a format 3 state instead of dropping the spec.
+A workspace is written in state format 4 only while some agent has a schedule, in format 3 while some agent has a managed spec, and otherwise in format 2, so older builds still open workspaces that use neither. A build that does not know the format refuses the state instead of dropping the spec or the schedule.

@@ -185,10 +185,17 @@ A header with the status and id, kind, runtime and who created it, plus the last
 | `↑` `↓` | select a role |
 | `b` | give a role: pick one of the roles the agent doesn't have, see the plan, then `y` to apply or `n` to cancel |
 | `u` | remove the selected role from the agent: `d` also delete its cloud resources, `k` keep them as orphans, `c` cancel |
+| `t` | runs and transcripts of a managed agent (see below) |
 | `c` | chat with the agent: history, a text input (`enter` sends, `esc` closes), replies appear live; needs `agentctl serve`, see [chat](chat.md) |
 | `s` / `x` | start / stop |
 | `r` | reload permissions |
 | `esc` | back to agents |
+
+## Runs and transcripts
+
+On the agents list, when some agent has a schedule, a list with room (120 columns or more for the list itself) shows `Schedule` and `Last run`. A narrower list, which is the default 120-column terminal with the AI panel open, drops Modules and Roles and shows one compact `Last run` column instead: `2m ago · alert`, `—` for an agent with no run, `paused` when its schedule is paused. `t` on an agent (list or detail) opens its **Runs** screen: the schedule line (`every 5 min · fresh session + last result · next run 14:15`), then one row per run with time (UTC), level, duration, tokens and a one-line result. `enter` opens the transcript, `p` pauses or resumes the schedule, `r` asks for a run now, `d` deletes this run or all runs after a confirmation, `esc` goes back.
+
+The transcript viewer shows prompt, tool calls with their output (long results folded at 20 lines; `agentctl agent transcript` prints all), denied calls and the reply, with the LEVEL line coloured. `↑`/`↓`, `pgup`/`pgdn`, `g`/`G` scroll, `[` and `]` go to the previous and next run, `/` searches (`n`/`N` next and previous match, `esc` clears). Control characters are shown escaped. Only managed agents have runs. See [Transcripts](managed-agents.md#transcripts).
 
 ## Roles
 

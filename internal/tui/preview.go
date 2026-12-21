@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/transcript"
 )
 
 // Preview support for tools/tuishots: it renders screens from in-memory sample
@@ -119,6 +121,24 @@ func (m *Model) PreviewDetail(id string, perms []app.ModulePerms) {
 
 // PreviewScreen opens a screen by id.
 func (m *Model) PreviewScreen(id string) { m.open(screen(id)); m.track() }
+
+// PreviewRuns opens the Runs screen of agent id with the given runs, and
+// (when view is not nil) the transcript of its first run.
+func (m *Model) PreviewRuns(id string, runs []transcript.Meta, info *app.ScheduleInfo, view *app.RunView) {
+	ag := m.st.AgentByID(id)
+	m.openRuns(ag)
+	s := m.runsSt()
+	s.runs, s.info, s.count, s.loaded = runs, info, len(runs), true
+	if view != nil {
+		m.openTranscript(id, ag.Name, "last")
+		t := m.trSt()
+		t.view = view
+	}
+	m.track()
+}
+
+// PreviewLastRuns sets the newest run of each agent, for the agents list.
+func (m *Model) PreviewLastRuns(last map[string]transcript.Meta) { m.lastRuns = last }
 
 // PreviewSetCursor moves the agents cursor without an animation.
 func (m *Model) PreviewSetCursor(i int) { m.cursor = i }
@@ -326,4 +346,44 @@ func (m *Model) PreviewConnect(mod string) {
 	st, err := m.app.ConnectStep(mod)
 	m.Update(connectStepMsg{mod, st, err})
 	m.track()
+}
+
+// SampleSchedule is the demo data for the schedule screens of tools/tuishots:
+// the sample state plus a scheduled agent "vm-monitor", its runs, schedule
+// and the transcript of its newest run.
+func SampleSchedule(now time.Time) (*model.State, map[string]transcript.Meta, []transcript.Meta, *app.ScheduleInfo, *app.RunView) {
+	st := SampleState(now)
+	sched := &model.Schedule{Every: "5m", Session: model.SessionFresh}
+	st.Agents = append([]*model.Agent{{ID: "ag_4d8n1w", Name: "vm-monitor", Kind: "claude-code", Status: model.StatusRunning, Runtime: model.Runtime{Type: "local"}, CreatedAt: now.AddDate(0, 0, -1), CreatedBy: "prateek",
+		Managed: &model.ManagedSpec{Access: model.AccessRead, Task: "Check every VM in prateek-devbox: state, status checks, recent failed operations.", Schedule: sched}}}, st.Agents...)
+	t0 := time.Date(now.Year(), now.Month(), now.Day(), 14, 10, 0, 0, time.UTC)
+	mk := func(i int, level string, took time.Duration, tok int, sum string) transcript.Meta {
+		s := t0.Add(-time.Duration(i) * 5 * time.Minute)
+		return transcript.Meta{ID: fmt.Sprintf("20261216T%s-00000%d", s.Format("150405Z"), i), Kind: transcript.KindSchedule, Trigger: "timer", Start: s, End: s.Add(took),
+			Status: transcript.StatusCompleted, Level: level, Tokens: tok, Summary: sum, Session: "7f3c9a1e"}
+	}
+	runs := []transcript.Meta{
+		mk(0, "alert", 41*time.Second, 18200, "web-2 TERMINATED since 14:02"),
+		mk(1, "alert", 38*time.Second, 17900, "web-2 TERMINATED since 14:02"),
+		mk(2, "ok", 29*time.Second, 12100, "3 VMs running, checks passing"),
+		mk(3, "ok", 31*time.Second, 12400, "3 VMs running, checks passing"),
+		{ID: "20261216T135000Z-000004", Kind: transcript.KindSchedule, Start: t0.Add(-4 * 5 * time.Minute), End: t0.Add(-4 * 5 * time.Minute), Status: transcript.StatusSkipped, Summary: "previous run still going"},
+		mk(5, "warning", 52*time.Second, 21000, "db-1 status check failing (1 of 2)"),
+	}
+	ev := func(typ, name, text string, bad bool) transcript.Event {
+		return transcript.Event{T: t0, Type: typ, Name: name, Text: text, Error: bad}
+	}
+	view := &app.RunView{Meta: runs[0], Events: []transcript.Event{
+		ev("prompt", "", "Check every VM in prateek-devbox: state, status checks, recent failed operations.\nEnd your reply with one line, exactly one of: LEVEL: ok, LEVEL: warning, LEVEL: alert.", false),
+		ev("tool", "Bash", "gcloud compute instances list --project prateek-devbox --format=json", false),
+		ev("result", "", "NAME   ZONE            STATUS\nweb-1  europe-west1-b  RUNNING\nweb-2  europe-west1-b  TERMINATED\ndb-1   europe-west1-c  RUNNING", false),
+		ev("tool", "Bash", "gcloud compute operations list --filter=\"targetLink~web-2\" --limit 5", false),
+		ev("result", "", "compute.instances.stop  web-2  DONE  14:02  by ops@acme.iam", false),
+		ev("denied", "Bash", "not an allowed command: gcloud compute instances delete web-2", false),
+		ev("reply", "", "web-2 is TERMINATED since 14:02 UTC (stopped by ops@acme.iam). web-1 and db-1 are RUNNING\nand their checks pass.\nLEVEL: alert", false),
+	}}
+	info := &app.ScheduleInfo{Schedule: sched, Task: st.Agents[0].Managed.Task, Running: true, Next: time.Date(now.Year(), now.Month(), now.Day(), 14, 15, 0, 0, time.Local), Dir: ".agentctl/agents/ag_4d8n1w"}
+	last := map[string]transcript.Meta{"ag_4d8n1w": runs[0]}
+	last["ag_4d8n1w"] = func() transcript.Meta { r := runs[0]; r.End = time.Now().Add(-2 * time.Minute); return r }()
+	return st, last, runs, info, view
 }

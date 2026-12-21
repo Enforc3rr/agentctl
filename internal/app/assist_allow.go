@@ -49,7 +49,9 @@ func fl(vals ...string) map[string]assistFlag {
 	return m
 }
 
-// assistCmds is the allowlist. Not here, on purpose: agent-run, heartbeat,
+// assistCmds is the allowlist. Not here, on purpose: agent schedule, agent runs,
+// agent run-now and agent transcript (a schedule costs tokens and a transcript
+// holds command output), agent-run, heartbeat,
 // join, serve, tui, assist, run, creds, launch, init, keygen, team add and
 // remove, secret * and provider * (secrets are typed by the user, never by a
 // model), module trust, agent enroll, agent revoke, agent rotate-token,
