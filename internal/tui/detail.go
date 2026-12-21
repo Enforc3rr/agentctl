@@ -139,6 +139,8 @@ func (m *Model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "c":
 		return m, m.openChat(ag.Name, ag.ID)
+	case "t":
+		return m, m.openRuns(ag)
 	case "r":
 		m.detail.loading = true
 		return m, tea.Batch(loadCmd(m.app), effCmd(m.app, ag.ID), m.spin.Tick)
@@ -396,7 +398,7 @@ func (m *Model) detailView() (string, string) {
 	for _, l := range lines[m.detail.offset:end] {
 		b.WriteString(l + "\n")
 	}
-	return b.String(), hints("b", "give role", "u", "remove role", "s", "start", "x", "stop", "c", "chat", "esc", "back")
+	return b.String(), hints("b", "give role", "u", "remove role", "s", "start", "x", "stop", "c", "chat", "t", "runs", "esc", "back")
 }
 
 func init() {
@@ -407,6 +409,7 @@ func init() {
 		Rows: []HelpRow{
 			{"Agent", "tab ←/→", "switch module tab"},
 			{"Agent", "c", "chat with the agent (needs agentctl serve)"},
+			{"Agent", "t", "runs and transcripts of a managed agent"},
 			{"Agent", "b", "give the agent a role (shows what changes first)"},
 			{"Agent", "u", "remove the selected role from the agent"},
 			{"Agent", "s / x / e", "start / stop / enroll the agent"},

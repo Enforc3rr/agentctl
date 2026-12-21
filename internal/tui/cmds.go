@@ -9,14 +9,16 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
+	"github.com/Enforc3rr/agentctl/internal/transcript"
 )
 
 // Messages produced by background commands.
 type (
 	stateMsg struct {
-		st  *model.State
-		act map[string]control.Activity
-		err error
+		st   *model.State
+		act  map[string]control.Activity
+		last map[string]transcript.Meta
+		err  error
 	}
 	tickMsg time.Time
 	opMsg   struct {
@@ -61,11 +63,13 @@ func loadCmd(a *app.App) tea.Cmd {
 	return func() tea.Msg {
 		st, err := a.Load()
 		var act map[string]control.Activity
+		var last map[string]transcript.Meta
 		if err == nil {
 			a.RefreshStatus(st)
 			act = a.Activity(st)
+			last = a.LatestRuns(st)
 		}
-		return stateMsg{st, act, err}
+		return stateMsg{st, act, last, err}
 	}
 }
 

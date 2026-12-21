@@ -122,6 +122,8 @@ type ScheduleInfo struct {
 	Running  bool             `json:"running"`
 	Next     time.Time        `json:"next,omitzero"`
 	Last     *transcript.Meta `json:"last,omitempty"`
+	// Dir is the agent's folder (its transcripts are in Dir/transcripts).
+	Dir string `json:"dir"`
 }
 
 // ScheduleInfo returns the schedule of an agent.
@@ -134,7 +136,7 @@ func (a *App) ScheduleInfo(ref string) (*ScheduleInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	info := &ScheduleInfo{Schedule: ag.Managed.Schedule, Task: ag.Managed.Task, Running: ag.Status == model.StatusRunning}
+	info := &ScheduleInfo{Schedule: ag.Managed.Schedule, Task: ag.Managed.Task, Running: ag.Status == model.StatusRunning, Dir: dir}
 	if m, ok := transcript.Latest(dir); ok {
 		info.Last = &m
 	}
