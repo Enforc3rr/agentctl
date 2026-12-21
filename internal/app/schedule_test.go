@@ -61,7 +61,7 @@ func TestScheduleLifecycle(t *testing.T) {
 		t.Fatalf("%+v %v", info, err)
 	}
 	st, _ := a.Load()
-	if st.FormatVersion() != model.StateVersion {
+	if st.FormatVersion() != 4 {
 		t.Fatalf("version %d", st.FormatVersion())
 	}
 	var audited bool
@@ -74,7 +74,7 @@ func TestScheduleLifecycle(t *testing.T) {
 	if s, err = a.SetSchedule("mon", ScheduleChange{Off: true}); err != nil || s != nil {
 		t.Fatalf("%+v %v", s, err)
 	}
-	if st, _ = a.Load(); st.FormatVersion() != model.StateVersion-1 {
+	if st, _ = a.Load(); st.FormatVersion() != 3 {
 		t.Fatalf("version after off: %d", st.FormatVersion())
 	}
 }

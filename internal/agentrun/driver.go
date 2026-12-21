@@ -17,6 +17,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Enforc3rr/agentctl/internal/agentcmd"
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
 
@@ -56,6 +57,14 @@ type Config struct {
 	// Env is the environment of the child process, already filtered (no
 	// agentctl control token). It holds the provider key, if one is used.
 	Env []string
+	// Rules are the command rules resolved at start (nil: the agent has no
+	// run_command tool). Exe is the agentctl binary that serves the tool to
+	// claude and codex as `agentctl agent-tools`.
+	Rules *agentcmd.Rules
+	// RulesHash is the SHA-256 of commands.json the host started the supervisor
+	// with; the tool server checks the file against it.
+	RulesHash string
+	Exe       string
 }
 
 func (c Config) logf(format string, args ...any) {

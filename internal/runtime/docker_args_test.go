@@ -50,7 +50,7 @@ func TestDockerRunArgs(t *testing.T) {
 func TestDockerRunArgsManaged(t *testing.T) {
 	ag := &model.Agent{ID: "ag_9", Name: "m", Runtime: model.Runtime{Type: "docker", Image: "alpine:3", Workdir: "/work", Command: []string{ContainerBinary, "agent-run", "ag_9"}}}
 	s := Spec{Agent: ag, AgentDir: "/h/.agentctl/agents/ag_9", Env: map[string]string{"AGENTCTL_LLM_KEY_FILE": CredDirVar + "/llm-key"},
-		Managed: &ManagedMounts{Binary: "/usr/bin/agentctl", Workdir: "/home/me/code", User: "1000:1000", Secret: "/h/.agentctl/secrets/ag_9", ReadOnly: true}}
+		Managed: &ManagedMounts{Binary: "/usr/bin/agentctl", Workdir: "/home/me/code", User: "1000:1000", Secret: "/h/.agentctl/secrets/ag_9", ReadOnly: true, Rules: "/h/.agentctl/agents/ag_9/commands.json"}}
 	args, body, err := dockerRunArgs(s, "n", "/h/.agentctl/agents/ag_9/credentials", "/ef", "linux")
 	if err != nil {
 		t.Fatal(err)
@@ -62,6 +62,8 @@ func TestDockerRunArgsManaged(t *testing.T) {
 		" -v /h/.agentctl/agents/ag_9/credentials:/agentctl/agents/ag_9/credentials:ro ",
 		" -v /h/.agentctl/agents/ag_9/credentials:/run/agentctl:ro ",
 		" -v /usr/bin/agentctl:/opt/agentctl/agentctl:ro ",
+		// the command rules: read-only on top of the read-write agent folder
+		" -v /h/.agentctl/agents/ag_9/commands.json:/agentctl/agents/ag_9/commands.json:ro ",
 		" -v /home/me/code:/work:rw ", " -w /work ",
 		" -v /h/.agentctl/secrets/ag_9:/run/agentctl-secret:rw ", " --restart no ", " --cap-drop ALL ", " --pids-limit 512 ", " --read-only --tmpfs /tmp ",
 	} {
@@ -71,6 +73,9 @@ func TestDockerRunArgsManaged(t *testing.T) {
 	}
 	if !strings.HasSuffix(j, " -- alpine:3 /opt/agentctl/agentctl agent-run ag_9 ") || !strings.Contains(body, "AGENTCTL_LLM_KEY_FILE=/run/agentctl/llm-key\n") {
 		t.Errorf("args %v body %q", args, body)
+	}
+	if strings.Index(j, "ag_9:/agentctl/agents/ag_9:rw") > strings.Index(j, "commands.json:/agentctl/agents/ag_9/commands.json:ro") {
+		t.Error("the read-only rules mount comes before the read-write folder it sits in")
 	}
 	// without Managed nothing of this appears
 	s.Managed = nil

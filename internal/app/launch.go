@@ -145,6 +145,9 @@ func (a *App) Launch(o LaunchOpts) (*model.Agent, error) {
 	if err := model.ValidateManaged(o.Kind, o.Runtime, false, &probe); err != nil {
 		return nil, err
 	}
+	if err := a.CheckCommandRefs(probe.Commands); err != nil {
+		return nil, err
+	}
 	if o.Runtime != "docker" && o.Image != "" {
 		return nil, ErrLaunchImage
 	}

@@ -4,6 +4,7 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
 
 - [`agentctl`](agentctl.md) Manage AI agents, their sandboxes and their cloud permissions
   - [`agentctl agent`](agentctl_agent.md) Create, inspect, start, stop and delete agents
+    - [`agentctl agent commands`](agentctl_agent_commands.md) Show or change the module command sets a managed agent may run
     - [`agentctl agent create`](agentctl_agent_create.md) Register a new agent
     - [`agentctl agent delete`](agentctl_agent_delete.md) Delete an agent; asks what to do with the cloud resources made for it
     - [`agentctl agent enroll`](agentctl_agent_enroll.md) Issue a one-time join command for a remote agent
@@ -45,6 +46,7 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
   - [`agentctl keygen`](agentctl_keygen.md) Create your identity if missing and print your public key
   - [`agentctl launch`](agentctl_launch.md) Create, give permissions to and start a managed agent in one step
   - [`agentctl module`](agentctl_module.md) List modules and see their config and role spec
+    - [`agentctl module commands`](agentctl_module_commands.md) List the command sets a module lets a managed agent run, with the exact commands
     - [`agentctl module connect`](agentctl_module_connect.md) Connect an account, cluster or project to a module
     - [`agentctl module connections`](agentctl_module_connections.md) List a module's connections; the default on this machine is marked
     - [`agentctl module default`](agentctl_module_default.md) Show or set the connection used when nothing names another (this machine only)

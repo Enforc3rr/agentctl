@@ -130,8 +130,25 @@ func TestStateVersion(t *testing.T) {
 	if err := ws.Save(st); err != nil {
 		t.Fatal(err)
 	}
-	if st, err = ws.Load(); err != nil || st.Version != model.StateVersion || st.Agents[0].Managed.Schedule == nil || st.Agents[0].Managed.Schedule.Every != "5m" {
+	if st, err = ws.Load(); err != nil || st.Version != 4 || st.Agents[0].Managed.Schedule == nil || st.Agents[0].Managed.Schedule.Every != "5m" {
 		t.Fatalf("with schedule: %+v, %v", st, err)
+	}
+	// Command sets need format 5 and survive a round trip; removing them
+	// (and the schedule) goes back down.
+	st.Agents[0].Managed.Commands = []model.CommandRef{{Module: "gcp", Set: "read-vms"}}
+	if err := ws.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = ws.Load(); err != nil || st.Version != 5 || len(st.Agents[0].Managed.Commands) != 1 || st.Agents[0].Managed.Commands[0].String() != "gcp:read-vms" {
+		t.Fatalf("with commands: %+v, %v", st, err)
+	}
+	st.Agents[0].Managed.Commands = nil
+	if st.FormatVersion() != 4 {
+		t.Fatalf("without commands: %d", st.FormatVersion())
+	}
+	st.Agents[0].Managed.Schedule = nil
+	if st.FormatVersion() != 3 {
+		t.Fatalf("plain managed: %d", st.FormatVersion())
 	}
 	// A newer format is refused, so this build can't drop fields it doesn't know.
 	writeRawState(t, ws, "version: 99\n")

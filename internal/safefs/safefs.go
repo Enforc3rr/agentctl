@@ -221,3 +221,30 @@ func (d *Dir) Create(name string, mode os.FileMode) (*os.File, error) {
 
 // Remove deletes an entry (a link is removed, not followed).
 func (d *Dir) Remove(name string) error { return d.r.Remove(name) }
+
+// OpenAppend opens name for appending, creating it (with mode) if it does not
+// exist. A link or a FIFO is refused, and the open handle is checked to be a
+// regular file, like every other access here.
+func (d *Dir) OpenAppend(name string, mode os.FileMode) (*os.File, error) {
+	f, err := d.r.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_APPEND|appendFlags, mode)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = ErrNotRegular
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// Chmod sets the mode of an entry of the folder (".": the folder itself) by
+// the opened handle's root, never by a path that could have been swapped.
+func (d *Dir) Chmod(name string, mode os.FileMode) error { return d.r.Chmod(name, mode) }
+
+// RemoveAll deletes an entry and everything under it, without following links
+// out of the folder.
+func (d *Dir) RemoveAll(name string) error { return d.r.RemoveAll(name) }

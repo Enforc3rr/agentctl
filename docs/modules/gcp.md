@@ -90,7 +90,23 @@ agentctl calls `generateAccessToken` on the agent's service account and gives th
 | `GOOGLE_OAUTH_ACCESS_TOKEN` | the token (read by Terraform and some client libraries) |
 | `GOOGLE_CLOUD_PROJECT`, `CLOUDSDK_CORE_PROJECT` | the role's project |
 
-The token is also written to `gcp-access-token` (the default) and `gcp-access-token-<role>` in the credentials folder, so an agent with several GCP roles can pick one. Endpoint keys (`iam_endpoint`, `crm_endpoint`, `iamcredentials_endpoint`) must be https, except for localhost/loopback.
+The token is also written to `gcp-gcloud-token-<role>` (no trailing newline, for gcloud's access token file; see [Command sets](#command-sets)) and to `gcp-access-token` (the default) and `gcp-access-token-<role>` in the credentials folder, so an agent with several GCP roles can pick one. Endpoint keys (`iam_endpoint`, `crm_endpoint`, `iamcredentials_endpoint`) must be https, except for localhost/loopback.
+
+## Command sets
+
+A managed agent at `read` or `edit` access has no shell. The GCP module offers three command sets that agentctl runs for it as `gcloud`, with no shell, signed in as the agent's own service account (see [Module command sets](../managed-agents.md#module-command-sets)). List them with `agentctl module commands gcp`.
+
+| Set | Commands | Notes |
+|---|---|---|
+| `gcp:read-vms` (default) | `gcloud compute instances list`, `describe NAME`; `gcloud compute operations list` | |
+| `gcp:read-serial-logs` | `gcloud compute instances get-serial-port-output NAME` | warning: can show secrets |
+| `gcp:start-stop-vms` | `gcloud compute instances start`, `stop`, `reset` NAME... (up to 5) | warning: changes things |
+
+Allowed flags, by exact name only: `--zone`, `--zones`, `--filter`, `--format`, `--limit`, `--sort-by`, `--project` (only the role's own project), plus `--port` and `--start` for serial output and `--async` for start and stop. Everything else is refused, including `--impersonate-service-account`, `--account`, `--configuration`, `--access-token-file`, `--flags-file`, `--log-http` and every abbreviation. `--format` is a plain name (`json`, `yaml`, `text`, `csv`, `value`, `table`, `flattened`) with an optional list of keys (`value(name,zone.basename())`, `table(name,status:label=STATE)`): no quotes, slashes or `@`, so it names no file. `--filter` allows letters, digits and the usual operators, and no backslash, backtick, semicolon, pipe, ampersand, `@` or braces.
+
+The environment is `CLOUDSDK_AUTH_ACCESS_TOKEN_FILE` (this role's token file, refreshed by `agentctl refresh`), `CLOUDSDK_CORE_CHECK_GCE_METADATA=false` (on a Google VM gcloud must never ask the metadata server, which would be the VM's own identity), a private empty `CLOUDSDK_CONFIG` for each call, `CLOUDSDK_CORE_PROJECT` (the role's project), and prompts, usage reporting and update checks off. **Unverified against a real gcloud**: that gcloud reads the token file without a trailing newline (the file is written without one), and that these flags exist on the installed version; the tests use a fake `gcloud`.
+
+A set does not grant permissions. Give the role `roles/compute.viewer` to read VMs, and `roles/compute.instanceAdmin.v1` to start and stop them. A permission error from gcloud is followed by a reminder of this. Without credentials for the agent's own role, the command is refused: it never uses your gcloud login or application default credentials. gcloud must be on `PATH` (a `.cmd` install is refused on Windows) or in the Docker image.
 
 ## Permissions agentctl needs
 

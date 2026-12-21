@@ -251,6 +251,39 @@ What you should know:
 - Printing escapes control characters, so a tool's output cannot move your cursor or set your terminal title. Run ids you give are validated, and links inside the transcripts folder are not followed.
 - Claude Code transcripts come from its `stream-json` output (text, tool calls and results, permission denials, tokens as input plus output plus cache creation). Codex transcripts come from `codex exec --json` events; those event names were written from the docs and are **unverified** against a real install, so unknown events are tolerated and noted once. BYOK transcripts come from the built-in tool loop; they carry no token count.
 
+## Module command sets
+
+At `read` and `edit` access an agent has no shell, so it cannot run `gcloud`. A module can offer named **command sets** (for GCP: "Read VM status", "Read serial console logs", "Start and stop VMs"). You tick the sets an agent may run and anything else is refused.
+
+```sh
+agentctl module commands gcp                                   # the sets, with the exact commands
+agentctl launch vm-monitor --kind claude-code --access read --role vm-read \
+    --allow gcp:read-vms --task "check the VMs" --every 5m
+agentctl agent commands vm-monitor                             # what it may run
+agentctl agent commands vm-monitor --allow gcp:read-serial-logs
+agentctl agent commands vm-monitor --remove gcp:start-stop-vms
+```
+
+How it works:
+
+- agentctl gives the agent **one tool, `run_command`**, that takes an argument list: `{"argv": ["gcloud", "compute", "instances", "list"]}`. It is not a shell and it does not rely on claude's `Bash(...)` patterns. agentctl checks every call against the rules in Go and then runs the program itself.
+  - claude-code and codex get it as a small MCP server over stdio, the hidden command `agentctl agent-tools`, which speaks only `initialize`, `ping`, `tools/list` and `tools/call`. Claude is started with `--mcp-config`, `--strict-mcp-config` (no other MCP server) and `--allowedTools=mcp__agentctl__run_command` on top of the access flags. Codex gets the same server through `-c mcp_servers.agentctl.*` overrides; **that codex shape is unverified** (codex is not installed here), and codex's own sandboxed shell tool is not removed by it.
+  - byok gets the same function as a built-in tool (`run_command` with `argv`).
+  - At `full` access the agent has a shell already, so the sets are not used and the tool is not added.
+- **The rules are exact.** The program is a bare name (never a shell or interpreter). The subcommand is a fixed list of words and must come first. A flag is allowed only by its exact name (gcloud accepts abbreviations such as `--impersonate`, so every abbreviation is refused), once, and its value must pass its rule (a fixed value, a list, a pattern or the agent's own project). Positional arguments are counted and checked. A newline, NUL or other control character anywhere, a value or positional that starts with a dash, `--`, and `-x` style flags are refused. A flag value is passed on as one argument, `--flag=value`.
+- **No credentials, no run.** The module supplies the environment from the agent's own bound role. For GCP that is the agent's short-lived token in a file (`CLOUDSDK_AUTH_ACCESS_TOKEN_FILE`), a private empty `CLOUDSDK_CONFIG`, the role's project and no prompts. The program gets a clean environment (a filtered `PATH`, the locale, a private `HOME` and temp folder, nothing else), so your own gcloud login and application default credentials, the control token and the provider key are never reachable. If the agent has no usable credentials the call is refused and says so; agentctl never falls back to yours. An agent with several roles in the module is refused at start (it will not guess which login to use).
+- **Running.** The program is resolved to an absolute path when the agent starts and is refused inside the workspace, the agent's folder or its working folder. Each call has its own process group, a private empty folder as its working directory, no stdin, a 60 second limit and 64 KB of output (with a note when cut).
+- **Windows.** Programs must be `.exe` files. `gcloud` on Windows is `gcloud.cmd`, and arguments passed through `cmd.exe` cannot be made safe, so agentctl refuses and says so: use Linux, macOS or a Docker agent.
+- **Docker.** The image must contain the program (for GCP, `gcloud`). `agent start` checks with a throwaway container (`sh -c 'command -v gcloud'`, no network) and refuses to start if it cannot find or check it; the image needs `sh` for that check only.
+- **Expired credentials.** If a command fails because its credentials were rejected (a 401, an invalid or expired token), the error names the agent and says to run `agentctl refresh`. Credentials are **not renewed automatically yet**: until then run `agentctl refresh` (or keep `agentctl serve` running with its refresh loop) before the token's lifetime ends. Automatic renewal is planned as a separate change.
+- **One command at a time.** The tool answers `ping` and cancellation while a command runs. A second call while one runs is refused (the model waits and calls again). When the agent's CLI goes away or is stopped, the running command is killed. On Linux a SIGKILLed tool server also takes its command with it; on macOS and Windows it does not, and the command finishes on its own.
+- **Plugins are trusted code.** A module plugin that offers command sets runs with your rights and can describe anything. agentctl denies shells, interpreters and launchers (`env`, `xargs`, `ionice`, `flock`, `npx`, `uvx`, `pipx` and many more) as program names, but that list cannot be complete: only install plugins you trust.
+- **A set does not grant cloud permissions.** If the bound role lacks them the command fails; the error says so. For the GCP sets the role needs, for example, `roles/compute.viewer` to read VMs and `roles/compute.instanceAdmin.v1` to start and stop them.
+- **When it applies.** The ticked sets are in the encrypted state (state format 5, written only while some agent has sets). `agent start` resolves them into `commands.json` in the agent's folder and keeps the file's SHA-256 out of the agent's reach (in the supervisor's environment and in the arguments of the tool server). The supervisor and the tool server each read the file once, check it against that hash, refuse every command on a mismatch and keep the rules in memory; in Docker the file is also mounted read-only. an unknown set, a missing role or a missing program refuses the start. Changing the sets of a running agent applies at its next start, and the command says so. Every change is in the audit log (`agent.commands`).
+- **Transcripts.** Every call, allowed or refused, is in the run's transcript with its argv and result. A refusal reads `not an allowed command` and lists what is allowed.
+
+The commands are not on the AI panel's allowlist: adding commands to an agent is your decision.
+
 ## Security notes
 
 - `full` access lets the agent do anything its OS user can, with any credentials the bound roles gave it. Prefer `read` or `edit` and a dedicated `--workdir`.
@@ -261,4 +294,4 @@ What you should know:
 
 ## State format
 
-A workspace is written in state format 4 only while some agent has a schedule, in format 3 while some agent has a managed spec, and otherwise in format 2, so older builds still open workspaces that use neither. A build that does not know the format refuses the state instead of dropping the spec or the schedule.
+A workspace is written in state format 5 only while some agent has command sets, in format 4 while some agent has a schedule, in format 3 while some agent has a managed spec, and otherwise in format 2, so older builds still open workspaces that use neither. A build that does not know the format refuses the state instead of dropping the spec or the schedule.

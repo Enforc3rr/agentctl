@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -13,6 +14,7 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/runtime"
+	"github.com/Enforc3rr/agentctl/internal/safefs"
 	"github.com/Enforc3rr/agentctl/internal/workspace"
 )
 
@@ -82,6 +84,31 @@ func (a *App) ServeLock() (func(), error) {
 func (a *App) revokeControl(agentID string) {
 	if err := a.ControlTokens().Remove(agentID); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: could not revoke the control token of %s: %v\n", agentID, err)
+	}
+	a.clearHeartbeat(agentID)
+}
+
+// wipeCredentials removes an agent's credentials folder and revokes its
+// token as one step under the control lock that RotateToken, start and revoke
+// also take. Without the lock a rotation could write a new token file into the
+// folder while it is being removed and leave a (revoked) token file behind.
+// Failures are reported on stderr, like revokeControl.
+func (a *App) wipeCredentials(agentID string) {
+	err := a.ControlTokens().Do(func(x *control.Tx) error {
+		// through safefs: the agent folder is the agent's, a link in it must
+		// not lead the removal out of it
+		var err error
+		if d, derr := safefs.Open(a.WS.LocalPath("agents", agentID)); derr == nil {
+			err = d.RemoveAll("credentials")
+			d.Close()
+		} else if !errors.Is(derr, fs.ErrNotExist) {
+			err = derr
+		}
+		x.Remove(agentID)
+		return err
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not remove the credentials or revoke the control token of %s: %v\n", agentID, err)
 	}
 	a.clearHeartbeat(agentID)
 }

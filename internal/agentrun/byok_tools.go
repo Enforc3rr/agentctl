@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Enforc3rr/agentctl/internal/agentcmd"
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
 
@@ -36,6 +37,8 @@ type toolbox struct {
 	env    []string
 	access string
 	log    func(format string, args ...any)
+	// cmd runs the module command sets (read and edit access).
+	cmd *agentcmd.Runner
 }
 
 func newToolbox(workdir string, env []string, access string, log func(string, ...any)) (*toolbox, error) {
@@ -80,6 +83,9 @@ func (t *toolbox) defs() []toolDef {
 				obj(map[string]any{"path": str("file path"), "content": str("the whole new content")}, "path", "content")},
 			toolDef{"edit_file", "Replace one exact occurrence of old_string with new_string in a file. Fails if old_string is not found or is found more than once.",
 				obj(map[string]any{"path": str("file path"), "old_string": str("exact text to replace, unique in the file"), "new_string": str("replacement")}, "path", "old_string", "new_string")})
+	}
+	if t.cmd != nil && t.access != model.AccessFull {
+		ds = append(ds, toolDef{agentcmd.ToolName, t.cmd.Rules.Description(), agentcmd.InputSchema()})
 	}
 	if t.access == model.AccessFull {
 		ds = append(ds, toolDef{"run_command", fmt.Sprintf("Run a shell command in the working folder. It has this agent's cloud credentials in its environment. Default timeout %ds, at most %ds. Output is cut at 30 KB.", defaultCmdSecs, maxCmdSecs),
@@ -131,10 +137,28 @@ func (t *toolbox) call(ctx context.Context, name, args string) (out string, err 
 		t.log("tool edit_file path=%s", cutRunes(s("path"), 100))
 		return t.editFile(s("path"), s("old_string"), s("new_string"))
 	case "run_command":
+		if t.access != model.AccessFull {
+			return t.runArgv(ctx, a)
+		}
 		t.log("tool run_command command=%s", cutRunes(strings.ReplaceAll(s("command"), "\n", " "), 80))
 		return t.runCommand(ctx, s("command"), n("timeout_seconds"))
 	}
 	return "", fmt.Errorf("unknown tool %q", name)
+}
+
+// runArgv is run_command at read and edit access: argv through the command
+// rules, no shell. The call and the refusal are in the transcript like any tool.
+func (t *toolbox) runArgv(ctx context.Context, a map[string]json.RawMessage) (string, error) {
+	var argv []string
+	if len(a) != 1 || json.Unmarshal(a["argv"], &argv) != nil {
+		return "", errors.New("run_command takes only argv, a list of strings: {\"argv\": [\"program\", \"arg\"]}")
+	}
+	t.log("tool run_command argv=%s", cutRunes(strings.ReplaceAll(strings.Join(argv, " "), "\n", " "), 80))
+	r := t.cmd.Run(ctx, argv)
+	if r.IsError {
+		return "", errors.New(r.Text)
+	}
+	return capOutput(r.Text), nil
 }
 
 // confine resolves p (relative to the working folder, or absolute) and

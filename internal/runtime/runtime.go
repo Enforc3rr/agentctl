@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/Enforc3rr/agentctl/internal/safefs"
 	"io"
 	"os"
 	"os/exec"
@@ -60,6 +61,7 @@ type ManagedMounts struct {
 	Binary  string // host path of a Linux agentctl for the container's architecture
 	Workdir string // host working folder to mount at ContainerWorkdir; "" when it is inside AgentDir
 	User    string // "uid:gid" to run as; "" for the image's user
+	Rules   string // host path of commands.json, mounted read-only over the file in the agent folder; "" when none
 	Secret  string // host folder holding only the provider key file; mounted read-write
 	// ReadOnly makes the root filesystem read-only (tmpfs /tmp).
 	ReadOnly bool
@@ -136,9 +138,16 @@ func (l Local) Start(s Spec) (string, error) {
 	if st, _ := l.Status(a); st == model.StatusRunning {
 		return "", fmt.Errorf("agent %s is already running (pid %s)", a.Name, strings.SplitN(a.Runtime.Handle, ":", 2)[0])
 	}
-	logf, err := os.OpenFile(filepath.Join(s.AgentDir, "agent.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	// The agent's folder can be written by the agent (a Docker agent mounts
+	// it): never open agent.log by path, where a link could have been put.
+	ad, err := safefs.Open(s.AgentDir)
 	if err != nil {
 		return "", err
+	}
+	logf, err := ad.OpenAppend("agent.log", 0o600)
+	ad.Close()
+	if err != nil {
+		return "", fmt.Errorf("agent.log: %w", err)
 	}
 	defer logf.Close()
 	cmd := exec.Command(a.Runtime.Command[0], a.Runtime.Command[1:]...)
@@ -232,17 +241,30 @@ func (Local) Status(a *model.Agent) (string, error) {
 }
 
 func (Local) Logs(a *model.Agent, agentDir string, w io.Writer) error {
-	f, err := os.Open(filepath.Join(agentDir, "agent.log"))
+	d, err := safefs.Open(agentDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	defer f.Close()
-	_, err = io.Copy(w, f)
+	defer d.Close()
+	b, cut, err := d.ReadFile("agent.log", maxLogRead)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	_, err = w.Write(b)
+	if err == nil && cut {
+		_, err = fmt.Fprintf(w, "\n[... agent.log is longer than %d MiB: only the first part is shown]\n", maxLogRead>>20)
+	}
 	return err
 }
+
+// maxLogRead bounds what `agent logs` reads of agent.log.
+const maxLogRead = 32 << 20
 
 // ---------- docker ----------
 
@@ -348,6 +370,13 @@ func dockerRunArgs(s Spec, name, credDir, envFile, goos string) (args []string, 
 			}
 			args = append(args, a...)
 		}
+		if m.Rules != "" {
+			a, err := mountArg(m.Rules, cdir+"/commands.json", "ro")
+			if err != nil {
+				return nil, "", err
+			}
+			args = append(args, a...)
+		}
 		if m.Secret != "" {
 			a, err := mountArg(m.Secret, "/run/agentctl-secret", "rw")
 			if err != nil {
@@ -428,6 +457,21 @@ func (d Docker) ImageArch(image string) (string, error) {
 		return "", fmt.Errorf("cannot tell the container architecture: %v", err)
 	}
 	return out, nil
+}
+
+// HasProgram checks that a bare program name is on the PATH inside image (it
+// starts a throwaway container with no network, running `sh -c 'command -v'`).
+// The image needs a POSIX shell for this check; the agent itself never gets one
+// from it. The program name must already be a bare name (module.CheckProgram).
+func (d Docker) HasProgram(image, program string) error {
+	out, err := d.run("run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c", `command -v -- "$1"`, "sh", program)
+	if err != nil {
+		return fmt.Errorf("%s was not found in the image %s (or the image has no sh to check with): the image must contain it: %v", program, image, err)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(out), "/") {
+		return fmt.Errorf("%s in the image %s is not a program file on PATH (got %q)", program, image, out)
+	}
+	return nil
 }
 
 func (d Docker) Status(a *model.Agent) (string, error) {

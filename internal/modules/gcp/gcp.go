@@ -689,6 +689,8 @@ func (g *GCP) Credentials(env *module.Env, t module.Target) (*module.Credentials
 		Files: map[string]string{
 			"gcp-access-token":                out.AccessToken + "\n",
 			"gcp-access-token-" + t.Role.Name: out.AccessToken + "\n",
+			// For gcloud's access token file (command sets): no newline.
+			"gcp-gcloud-token-" + t.Role.Name: out.AccessToken,
 		},
 	}
 	if ts, err := time.Parse(time.RFC3339, out.ExpireTime); err == nil {

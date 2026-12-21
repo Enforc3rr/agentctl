@@ -176,5 +176,8 @@ func Capabilities(m Module) []string {
 	if _, ok := AsConnector(m); ok {
 		out = append(out, CapConnections)
 	}
+	if _, ok := AsCommander(m); ok {
+		out = append(out, CapCommands)
+	}
 	return out
 }

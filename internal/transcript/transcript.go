@@ -287,6 +287,14 @@ func cutText(s string, max int) (string, bool) {
 	return s[:n] + fmt.Sprintf("\n[... cut: %d bytes more]", len(s)-n), true
 }
 
+// Redact removes secrets from one string (a nil run returns it as it is).
+func (u *Run) Redact(s string) string {
+	if u == nil {
+		return s
+	}
+	return u.red.Redact(s)
+}
+
 // RedactJSON decodes raw JSON, redacts every string in it (so a secret that
 // needs JSON escaping is still found) and encodes it again. Text that is not
 // JSON is redacted as it is.

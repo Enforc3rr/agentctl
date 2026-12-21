@@ -729,6 +729,7 @@ Plugins installed on your PATH are always trusted.`,
 		},
 	})
 	c.AddCommand(connectionCmds()...)
+	c.AddCommand(moduleCommandsCmd())
 	return c
 }
 
@@ -741,6 +742,7 @@ func supportsLine(caps []string) string {
 		module.CapUsage:       "unused",
 		module.CapFlow:        "AI panel questions",
 		module.CapConnections: "connections and a default",
+		module.CapCommands:    "command sets for agents without a shell",
 	}
 	var out []string
 	for _, c := range caps {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Enforc3rr/agentctl/internal/agentcmd"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
 	"github.com/Enforc3rr/agentctl/internal/transcript"
@@ -80,6 +81,9 @@ func newBYOK(c Config) (Driver, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.Rules != nil && len(c.Rules.Sets) > 0 && c.Spec.Access != model.AccessFull {
+		tb.cmd = &agentcmd.Runner{Rules: c.Rules}
+	}
 	d := &byokDriver{cfg: c, prov: prov, tools: tb, key: c.APIKey}
 	d.system = d.systemPrompt()
 	return d, nil
@@ -95,14 +99,23 @@ func (d *byokDriver) systemPrompt() string {
 	fmt.Fprintf(&b, "Access level: %s. Tools available: %s.\n", d.cfg.Spec.Access, strings.Join(names, ", "))
 	switch d.cfg.Spec.Access {
 	case model.AccessRead:
-		b.WriteString("You can only read; you cannot change files or run commands.\n")
+		b.WriteString("You can only read; you cannot change files" + d.commandText() + ".\n")
 	case model.AccessEdit:
-		b.WriteString("You can read and change files in the working folder; you cannot run commands.\n")
+		b.WriteString("You can read and change files in the working folder" + d.commandText() + ".\n")
 	case model.AccessFull:
 		b.WriteString("run_command runs in the working folder with this agent's cloud credentials in its environment, so commands you run act with the permissions granted to this agent.\n")
 	}
 	b.WriteString("Answer concisely: your reply is shown in a chat.")
 	return b.String()
+}
+
+// commandText finishes "you cannot ..." in the system prompt: with command
+// sets, run_command runs only the allowed commands.
+func (d *byokDriver) commandText() string {
+	if d.tools.cmd != nil {
+		return "; run_command takes a program and its arguments as a list and runs only the allowed commands, with no shell"
+	}
+	return "; you cannot run commands"
 }
 
 func (d *byokDriver) redact(s string) string {
