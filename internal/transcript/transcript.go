@@ -124,10 +124,20 @@ var idRe = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$`)
 // given by a user must pass it before they reach a file path.
 func ValidID(id string) bool { return idRe.MatchString(id) }
 
-func newID(now time.Time) string {
-	var b [3]byte
+// nextID makes ids that sort in creation order: the time to the second, then
+// the millisecond, then random characters. Two ids of one recorder never share
+// a millisecond (the later is moved forward).
+func (r *Recorder) nextID(now time.Time) (string, time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now = now.UTC().Truncate(time.Millisecond)
+	if !now.After(r.lastID) {
+		now = r.lastID.Add(time.Millisecond)
+	}
+	r.lastID = now
+	var b [2]byte
 	_, _ = rand.Read(b[:])
-	return now.UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:])
+	return fmt.Sprintf("%s-%03x%s", now.Format("20060102T150405Z"), now.Nanosecond()/1e6, hex.EncodeToString(b[:])[:3]), now
 }
 
 // Recorder writes the runs of one agent.
@@ -139,6 +149,7 @@ type Recorder struct {
 
 	mu     sync.Mutex
 	warned bool
+	lastID time.Time
 }
 
 // NewRecorder returns a recorder for the agent folder. secrets returns the
@@ -178,8 +189,8 @@ func (r *Recorder) redactor() *Redactor {
 // Begin starts a run. It always returns a usable Run; when the files cannot be
 // created the run records nothing.
 func (r *Recorder) Begin(kind, trigger string) *Run {
-	now := r.now()
-	u := &Run{rec: r, red: r.redactor(), meta: Meta{ID: newID(now), Kind: kind, Trigger: trigger, Start: now.UTC(), Status: StatusRunning}}
+	id, now := r.nextID(r.now())
+	u := &Run{rec: r, red: r.redactor(), meta: Meta{ID: id, Kind: kind, Trigger: trigger, Start: now, Status: StatusRunning}}
 	if err := r.ensureDir(); err != nil {
 		r.warn(err)
 		return u
@@ -196,8 +207,8 @@ func (r *Recorder) Begin(kind, trigger string) *Run {
 
 // Skipped records a tick that did not run, with the reason (no transcript).
 func (r *Recorder) Skipped(summary string) {
-	now := r.now().UTC()
-	u := &Run{rec: r, meta: Meta{ID: newID(now), Kind: KindSchedule, Trigger: "timer", Start: now, End: now, Status: StatusSkipped, Summary: summary}}
+	id, now := r.nextID(r.now())
+	u := &Run{rec: r, meta: Meta{ID: id, Kind: KindSchedule, Trigger: "timer", Start: now, End: now, Status: StatusSkipped, Summary: summary}}
 	if err := r.ensureDir(); err != nil {
 		r.warn(err)
 		return

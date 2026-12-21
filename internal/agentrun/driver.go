@@ -28,6 +28,17 @@ type Driver interface {
 	Turn(ctx context.Context, prompt string) (reply string, err error)
 }
 
+type freshKey struct{}
+
+// WithFresh marks a turn as a fresh session: the driver must neither read nor
+// write the stored chat session (claude's session id, codex's thread, byok's
+// history).
+func WithFresh(ctx context.Context) context.Context {
+	return context.WithValue(ctx, freshKey{}, true)
+}
+
+func isFresh(ctx context.Context) bool { v, _ := ctx.Value(freshKey{}).(bool); return v }
+
 // Config is what a driver is built from.
 type Config struct {
 	Kind string

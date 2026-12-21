@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/transcript"
 )
 
 // codexDriver runs `codex exec` once per turn. Later turns resume the session
@@ -61,21 +62,29 @@ func codexArgs(spec model.ManagedSpec, sessionID, outFile string) []string {
 }
 
 func (d *codexDriver) Turn(ctx context.Context, prompt string) (string, error) {
+	if isFresh(ctx) {
+		// A fresh run never reads or writes the chat thread.
+		reply, _, err := d.run(ctx, prompt, "", false)
+		return reply, err
+	}
 	id := d.sess.get()
-	reply, diag, err := d.run(ctx, prompt, id)
+	reply, diag, err := d.run(ctx, prompt, id, true)
 	if err != nil && id != "" && ctx.Err() == nil && isUnknownSession(diag) {
 		d.cfg.logf("codex does not know session %s: starting a new session for this turn", id)
 		d.sess.clear()
-		reply, _, err = d.run(ctx, prompt, "")
+		reply, _, err = d.run(ctx, prompt, "", true)
 	}
 	return reply, err
 }
 
 // threadCatcher saves the thread id the moment its event line goes by.
 type threadCatcher struct {
-	buf  bytes.Buffer
-	line []byte
-	sess sessionStore
+	buf    bytes.Buffer
+	line   []byte
+	sess   sessionStore
+	noSave bool // a fresh run: the thread id is not kept
+	rec    *transcript.Run
+	seen   map[string]bool
 }
 
 func (t *threadCatcher) Write(p []byte) (int, error) {
@@ -87,14 +96,20 @@ func (t *threadCatcher) Write(p []byte) (int, error) {
 			break
 		}
 		if id, _ := parseCodexEvents(t.line[:i]); id != "" {
-			_ = t.sess.set(id)
+			t.rec.SetSession(id)
+			if !t.noSave {
+				_ = t.sess.set(id)
+			}
+		}
+		if t.rec != nil {
+			t.seen = recordCodexLine(t.rec, t.line[:i], t.seen)
 		}
 		t.line = t.line[i+1:]
 	}
 	return len(p), nil
 }
 
-func (d *codexDriver) run(ctx context.Context, prompt, id string) (reply, diag string, err error) {
+func (d *codexDriver) run(ctx context.Context, prompt, id string, persist bool) (reply, diag string, err error) {
 	outFile := filepath.Join(d.cfg.Dir, "codex-last-message.txt")
 	_ = os.Remove(outFile)
 	defer os.Remove(outFile)
@@ -104,7 +119,7 @@ func (d *codexDriver) run(ctx context.Context, prompt, id string) (reply, diag s
 	cmd.Stdin = strings.NewReader(prompt)
 	cmd.WaitDelay = 5 * time.Second
 	ownGroup(cmd)
-	tc := &threadCatcher{sess: d.sess}
+	tc := &threadCatcher{sess: d.sess, noSave: !persist, rec: transcript.FromContext(ctx)}
 	var errb bytes.Buffer
 	cmd.Stdout = tc
 	cmd.Stderr = &errb
@@ -143,4 +158,90 @@ func parseCodexEvents(b []byte) (threadID, lastMsg string) {
 		}
 	}
 	return
+}
+
+// recordCodexLine records one line of `codex exec --json` in rec: agent
+// messages, commands with their output, file changes, tool calls, token usage
+// and errors. UNVERIFIED against a real codex (see the note on codexDriver):
+// events and item types it does not know are tolerated, shown once as a note
+// (seen remembers which), never as an error.
+func recordCodexLine(rec *transcript.Run, line []byte, seen map[string]bool) map[string]bool {
+	var ev struct {
+		Type  string `json:"type"`
+		Usage struct {
+			In  int `json:"input_tokens"`
+			Out int `json:"output_tokens"`
+		} `json:"usage"`
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
+		Item    struct {
+			ID       string          `json:"id"`
+			Type     string          `json:"type"`
+			Text     string          `json:"text"`
+			Command  string          `json:"command"`
+			Output   string          `json:"aggregated_output"`
+			ExitCode *int            `json:"exit_code"`
+			Status   string          `json:"status"`
+			Query    string          `json:"query"`
+			Server   string          `json:"server"`
+			Tool     string          `json:"tool"`
+			Args     json.RawMessage `json:"arguments"`
+			Result   json.RawMessage `json:"result"`
+			Changes  []struct {
+				Path string `json:"path"`
+				Kind string `json:"kind"`
+			} `json:"changes"`
+		} `json:"item"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(line), &ev) != nil {
+		return seen
+	}
+	unknown := func(what string) {
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if !seen[what] {
+			seen[what] = true
+			rec.Note("codex event not recognised, not recorded: " + what)
+		}
+	}
+	switch ev.Type {
+	case "thread.started", "turn.started", "item.started", "item.updated":
+	case "turn.completed":
+		rec.AddTokens(ev.Usage.In + ev.Usage.Out)
+	case "turn.failed", "error":
+		msg := ev.Message
+		if msg == "" {
+			msg = string(ev.Error)
+		}
+		rec.Error(msg)
+	case "item.completed":
+		it := ev.Item
+		switch it.Type {
+		case "agent_message":
+			rec.Text(it.Text)
+		case "reasoning":
+		case "command_execution":
+			rec.Tool(it.ID, "command", it.Command)
+			rec.Result(it.ID, it.Output, (it.ExitCode != nil && *it.ExitCode != 0) || it.Status == "failed")
+		case "file_change":
+			var parts []string
+			for _, c := range it.Changes {
+				parts = append(parts, c.Kind+" "+c.Path)
+			}
+			rec.Tool(it.ID, "file_change", strings.Join(parts, "\n"))
+		case "mcp_tool_call":
+			rec.Tool(it.ID, it.Server+"/"+it.Tool, string(it.Args))
+			if len(it.Result) > 0 {
+				rec.Result(it.ID, string(it.Result), it.Status == "failed")
+			}
+		case "web_search":
+			rec.Tool(it.ID, "web_search", it.Query)
+		default:
+			unknown("item " + it.Type)
+		}
+	default:
+		unknown(ev.Type)
+	}
+	return seen
 }

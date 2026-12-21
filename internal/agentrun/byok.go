@@ -12,6 +12,7 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
+	"github.com/Enforc3rr/agentctl/internal/transcript"
 )
 
 const (
@@ -34,6 +35,8 @@ type byokDriver struct {
 	mu   sync.Mutex
 	hist []msg
 	load bool
+	// fresh is set during a fresh run: history is neither read nor saved.
+	fresh bool
 }
 
 func init() { factories[model.KindBYOK] = newBYOK }
@@ -120,6 +123,13 @@ func (d *byokDriver) Turn(ctx context.Context, prompt string) (string, error) {
 func (d *byokDriver) TurnStream(ctx context.Context, prompt string, st *Streamer) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if isFresh(ctx) {
+		// A fresh run starts from an empty conversation and leaves the chat
+		// history (in memory and in history.json) as it was.
+		saved, savedLoad := d.hist, d.load
+		d.hist, d.load, d.fresh = nil, true, true
+		defer func() { d.hist, d.load, d.fresh = saved, savedLoad, false }()
+	}
 	if !d.load {
 		d.hist, d.load = d.readHistory(), true
 	}
@@ -141,6 +151,7 @@ func (d *byokDriver) TurnStream(ctx context.Context, prompt string, st *Streamer
 
 func (d *byokDriver) loop(ctx context.Context, out *textOut) (string, error) {
 	tools := d.tools.defs()
+	rec := transcript.FromContext(ctx)
 	var last string
 	retriedContext := false
 	for step := 1; ; step++ {
@@ -161,6 +172,12 @@ func (d *byokDriver) loop(ctx context.Context, out *textOut) (string, error) {
 		d.uniqueIDs(&ans)
 		for i := range ans.Calls {
 			ans.Calls[i].Args = d.redact(ans.Calls[i].Args)
+		}
+		if strings.TrimSpace(ans.Text) != "" {
+			rec.Text(ans.Text)
+		}
+		for _, c := range ans.Calls {
+			rec.Tool(c.ID, c.Name, c.Args)
 		}
 		switch {
 		case ans.Refused != nil:
@@ -209,6 +226,7 @@ func (d *byokDriver) loop(ctx context.Context, out *textOut) (string, error) {
 				r.Content, r.IsError = d.redact(capTo(err.Error(), toolResultMax)), true
 			}
 			res.Results = append(res.Results, r)
+			rec.Result(c.ID, r.Content, r.IsError)
 		}
 		d.hist = append(d.hist, res)
 		if step >= maxSteps {
@@ -349,6 +367,9 @@ func trimHistory(h []msg, limit int) []msg {
 }
 
 func (d *byokDriver) saveHistory() {
+	if d.fresh {
+		return
+	}
 	d.hist = trimHistory(d.hist, maxHistory)
 	b, err := json.Marshal(d.hist)
 	if err == nil {

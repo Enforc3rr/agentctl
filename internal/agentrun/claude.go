@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/transcript"
 )
 
 // claudeDriver runs `claude -p` once per turn. The first turn gets a session
@@ -88,27 +89,39 @@ func (d *claudeDriver) Turn(ctx context.Context, prompt string) (string, error) 
 // TurnStream is Turn that reports the reply's text as claude writes it (st
 // nil: no streaming, claude gives one JSON result).
 func (d *claudeDriver) TurnStream(ctx context.Context, prompt string, st *Streamer) (string, error) {
+	if isFresh(ctx) {
+		// A fresh run never reads or writes the chat session.
+		reply, _, err := d.run(ctx, prompt, "", st, false)
+		return reply, err
+	}
 	id := d.sess.get()
-	reply, diag, err := d.run(ctx, prompt, id, st)
+	reply, diag, err := d.run(ctx, prompt, id, st, true)
 	if err != nil && id != "" && ctx.Err() == nil && isUnknownSession(diag) {
 		d.cfg.logf("claude does not know session %s: starting a new session for this turn", id)
 		d.sess.clear()
 		st.Reset()
-		reply, _, err = d.run(ctx, prompt, "", st)
+		reply, _, err = d.run(ctx, prompt, "", st, true)
 	}
 	return reply, err
 }
 
-// run does one claude call. id "" starts a new session. diag is the child's
-// output, for recognising a lost session.
-func (d *claudeDriver) run(ctx context.Context, prompt, id string, st *Streamer) (reply, diag string, err error) {
+// run does one claude call. id "" starts a new session (saved for the next
+// turn only if persist). diag is the child's output, for recognising a lost
+// session. With a transcript run in ctx, claude is asked for the event stream
+// even when nothing is streamed to the chat, and the events are recorded.
+func (d *claudeDriver) run(ctx context.Context, prompt, id string, st *Streamer, persist bool) (reply, diag string, err error) {
 	fresh := id == ""
 	if fresh {
 		id = newUUID()
-		_ = d.sess.set(id)
+		if persist {
+			_ = d.sess.set(id)
+		}
 	}
+	rec := transcript.FromContext(ctx)
+	rec.SetSession(id)
+	stream := st != nil || rec != nil
 	wd := absWorkdir(d.cfg.Workdir)
-	cmd := exec.CommandContext(ctx, d.bin, claudeArgsFor(d.cfg.Spec, wd, id, fresh, st != nil)...)
+	cmd := exec.CommandContext(ctx, d.bin, claudeArgsFor(d.cfg.Spec, wd, id, fresh, stream)...)
 	cmd.Dir = d.cfg.Workdir
 	cmd.Env = d.cfg.Env
 	cmd.Stdin = strings.NewReader(prompt)
@@ -119,14 +132,14 @@ func (d *claudeDriver) run(ctx context.Context, prompt, id string, st *Streamer)
 	var res claudeResult
 	var parseErr error
 	var runErr error
-	if st != nil {
+	if stream {
 		pr, pw := io.Pipe()
 		cmd.Stdout = pw
 		done := make(chan struct{})
 		var cs claudeStream
 		go func() {
 			defer close(done)
-			cs = parseClaudeStream(pr, st, &out)
+			cs = parseClaudeStreamRec(pr, st, &out, rec)
 			_, _ = io.Copy(io.Discard, pr) // never leave the child blocked on a full pipe
 		}()
 		runErr = cmd.Run()
@@ -138,7 +151,7 @@ func (d *claudeDriver) run(ctx context.Context, prompt, id string, st *Streamer)
 		runErr = cmd.Run()
 		parseErr = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &res)
 	}
-	if res.SessionID != "" && !res.IsError {
+	if res.SessionID != "" && !res.IsError && persist {
 		_ = d.sess.set(res.SessionID)
 	}
 	diag = out.String() + " " + errb.String()
@@ -184,6 +197,13 @@ const maxClaudeDiag = 64 << 10
 // after text was already shown (a tool ran in between), the streamed text
 // starts over, because the result is only the last message.
 func parseClaudeStream(r io.Reader, st *Streamer, diag *bytes.Buffer) (cs claudeStream) {
+	return parseClaudeStreamRec(r, st, diag, nil)
+}
+
+// parseClaudeStreamRec is parseClaudeStream that also records the assistant's
+// text, tool calls and results, permission denials and the token count in rec
+// (nil: nothing recorded).
+func parseClaudeStreamRec(r io.Reader, st *Streamer, diag *bytes.Buffer, rec *transcript.Run) (cs claudeStream) {
 	var initID string
 	gotResult, shown, newMsg := false, false, false
 	keep := func(line []byte) {
@@ -210,6 +230,9 @@ func parseClaudeStream(r io.Reader, st *Streamer, diag *bytes.Buffer) (cs claude
 		if json.Unmarshal(line, &ev) != nil {
 			keep(line) // not JSON: claude's own words
 			return
+		}
+		if rec != nil && (ev.Type == "assistant" || ev.Type == "user" || ev.Type == "result") {
+			recordClaudeLine(rec, ev.Type, line)
 		}
 		switch ev.Type {
 		case "stream_event":
@@ -257,4 +280,98 @@ func parseClaudeStream(r io.Reader, st *Streamer, diag *bytes.Buffer) (cs claude
 		cs.res.SessionID = initID
 	}
 	return cs
+}
+
+// recordClaudeLine writes the events of one assistant, user or result line of
+// claude's stream-json: text, tool_use, tool_result, permission denials and
+// usage. Unknown shapes are skipped.
+func recordClaudeLine(rec *transcript.Run, typ string, line []byte) {
+	var l struct {
+		Message struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+		Usage struct {
+			In     int `json:"input_tokens"`
+			Out    int `json:"output_tokens"`
+			Create int `json:"cache_creation_input_tokens"`
+		} `json:"usage"`
+		Denials []struct {
+			Tool  string          `json:"tool_name"`
+			ID    string          `json:"tool_use_id"`
+			Input json.RawMessage `json:"tool_input"`
+		} `json:"permission_denials"`
+	}
+	if json.Unmarshal(line, &l) != nil {
+		return
+	}
+	if typ == "result" {
+		rec.AddTokens(l.Usage.In + l.Usage.Out + l.Usage.Create)
+		for _, d := range l.Denials {
+			rec.Denied(d.ID, d.Tool, "permission denied: "+toolInputText(d.Input))
+		}
+		return
+	}
+	var items []struct {
+		Type    string          `json:"type"`
+		Text    string          `json:"text"`
+		ID      string          `json:"id"`
+		Name    string          `json:"name"`
+		Input   json.RawMessage `json:"input"`
+		UseID   string          `json:"tool_use_id"`
+		Content json.RawMessage `json:"content"`
+		IsError bool            `json:"is_error"`
+	}
+	if json.Unmarshal(l.Message.Content, &items) != nil {
+		var s string // a user message may be a plain string
+		if json.Unmarshal(l.Message.Content, &s) == nil && typ == "assistant" && s != "" {
+			rec.Text(s)
+		}
+		return
+	}
+	for _, it := range items {
+		switch {
+		case it.Type == "text" && typ == "assistant" && it.Text != "":
+			rec.Text(it.Text)
+		case it.Type == "tool_use":
+			rec.Tool(it.ID, it.Name, toolInputText(it.Input))
+		case it.Type == "tool_result":
+			rec.Result(it.UseID, toolResultText(it.Content), it.IsError)
+		}
+	}
+}
+
+// toolInputText shows a tool's input: the command of a shell call, else the
+// JSON.
+func toolInputText(raw json.RawMessage) string {
+	var o map[string]any
+	if json.Unmarshal(raw, &o) == nil {
+		if c, ok := o["command"].(string); ok {
+			return c
+		}
+	}
+	return string(bytes.TrimSpace(raw))
+}
+
+// toolResultText flattens a tool_result's content (a string, or text blocks).
+func toolResultText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) == nil {
+		var parts []string
+		for _, b := range blocks {
+			if b.Type == "text" {
+				parts = append(parts, b.Text)
+			} else if b.Type != "" {
+				parts = append(parts, "["+b.Type+"]")
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	return string(bytes.TrimSpace(raw))
 }

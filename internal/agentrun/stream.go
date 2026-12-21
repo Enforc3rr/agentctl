@@ -66,7 +66,7 @@ func (s *Streamer) ID() string {
 
 // Add appends text to the reply.
 func (s *Streamer) Add(text string) {
-	if text == "" {
+	if s == nil || text == "" {
 		return
 	}
 	s.mu.Lock()
