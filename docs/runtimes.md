@@ -94,6 +94,18 @@ Every agent also gets:
 
 Credentials are short-lived: one hour by default for AWS, GCP and GitHub App tokens, and `token_seconds` for Kubernetes. A long-running agent needs new ones before they expire.
 
+### Automatic renewal (managed agents)
+
+`agentctl agent start` of a **managed** local or Docker agent that has at least one role also starts a small background process on the host, `agentctl agent-creds` (hidden command, one per agent, visible in `ps`). It renews that one agent's credential files after two thirds of their life, so a scheduled agent keeps its cloud access for weeks with the TUI closed and without `agentctl serve`. Custom agents and remote agents keep the manual `refresh` below.
+
+- **It runs on the host, as you, never in the container.** The agent gets no new access: no login of yours is in its environment or folder. The process only re-issues the same credentials the start wrote (it reads the encrypted state, it never rewrites it) and never rotates the control token. Its arguments are the agent id and a run number, no secrets. Its log is `.agentctl/renewal/AGENT_ID.log`.
+- **Your own login must stay valid.** Renewal uses the same login as `refresh` (an AWS SSO session, `gcloud auth`, a GitHub App key). The process gets your environment when `agent start` runs: a login that exists **only in environment variables** is read once, at the start, and cannot be renewed after it expires (use a profile, a key file or a token command instead, or restart the agent after setting a new value).
+- **When renewal fails** (your SSO login ran out, the cloud is unreachable) it retries after 30 seconds, doubling up to 5 minutes. It says so in `agentctl agent show NAME` (a `Renewal` line with the fix), in `agentctl agent list` (`running (needs sign-in)`), in `agent list --json` and `agent show --json` (`renewal`: `state`, `error`, `fix`, `since`, `last_ok`, `next`), and for a local agent in `agent.log`. The audit log gets one `agent.renewal.failing` entry when it starts failing and one `agent.renewal.recovered` when it works again, none for working renewals. Sign in again and it recovers by itself.
+- **Bindings.** A role bound, unbound or expired while the agent runs is picked up at the next renewal (files of removed roles are deleted, as `refresh` does). A binding that ends gets a renewal just after its end time. When the last role is gone the process ends; bind again and restart the agent (or run `refresh`).
+- **It ends with the agent**: on `agent stop`, `agent delete`, when the agent exits, or when it is started again (the old process notices within seconds; the new one waits for it). A stop removes the credentials folder and the run marker in one step under the control lock, so a renewal that was in flight cannot write a file after the stop. It is never killed by name; it ends by itself. A computer that sleeps: wall time is looked at every 2 seconds, so a renewal that fell due while asleep runs on waking; a scheduled run that finds its credentials expired waits up to 30 seconds for that renewal.
+- **Agents started by an older agentctl** have no renewal until their next start; `agent show` says `NOT RUNNING` for them. Reboots end every agent and its renewal; start the agent again.
+- **Windows and macOS**: the process is started detached (a new session, or no console on Windows). Windows is only covered by the unit tests and CI, not by a live run.
+
 ```sh
 agentctl refresh                 # once, for every running agent
 agentctl refresh --every 15m     # keep going
@@ -101,7 +113,7 @@ agentctl refresh --every 15m     # keep going
 
 `refresh` rewrites the credential files of every running agent. Clients that read credentials from files pick up the new ones: AWS SDKs re-read the shared credentials file, and `kubectl` reads the kubeconfig on each call. Environment variables can't change inside a running process, so prefer the file forms (`AWS_SHARED_CREDENTIALS_FILE`, `KUBECONFIG`, `$AGENTCTL_CREDENTIALS_DIR/github-token`) in long-running agents.
 
-Run `agentctl refresh --every 15m` under systemd, launchd or a terminal multiplexer on the machine that runs the agents. Restarting an agent (`agent stop` then `agent start`) also gives it fresh credentials.
+`refresh` still works, for custom agents, agents started by an older version, and as a way to renew at once. Run `agentctl refresh --every 15m` under systemd, launchd or a terminal multiplexer on the machine that runs the agents. Restarting an agent (`agent stop` then `agent start`) also gives it fresh credentials.
 
 When credentials are rewritten, files in the credentials folder that no bound role produces any more (for example a token file after `unbind`) are removed. If two roles write the same file name, the later role wins and a warning is shown; `aws-credentials` is merged instead.
 

@@ -1,8 +1,8 @@
 # 0046: Keep a running agent's cloud access fresh
 
 - **PR:** #46 (branch `renewal`)
-- **Status:** in progress
-- **Area:** `internal/app`, `internal/cli`, `internal/agentrun`, `internal/tui`, `docs/runtimes.md`, `docs/managed-agents.md`
+- **Status:** ready for review
+- **Area:** `internal/app`, `internal/cli`, `internal/agentrun`, `internal/agentcmd`, `test/e2e.sh`, `docs/runtimes.md`, `docs/managed-agents.md`, `docs/modules/gcp.md`
 
 ## Goal
 
@@ -18,13 +18,32 @@ An agent's cloud credentials last about an hour and only `agentctl refresh` rene
 - **A failing renewal is visible**: in agent.log, `agent show` and the agents list, with the fix (for example, sign in again).
 - **Sleep**: wall time is re-checked at least every 30 s, and a scheduled run with expired credentials waits up to 30 s for a renewal.
 
+## Design details (as built)
+
+- **Process**: hidden `agentctl agent-creds AGENT_ID --run N --wait-lock 60s`, started by `StartAgent` (after the state says running) through the variable `app.SpawnRenewer` (tests replace it so the test binary is never run as agentctl). Detached with the existing `detach` (new session / no console), environment inherited plus `AGENTCTL_WORKSPACE`, log `.agentctl/renewal/ID.log`. Arguments: id and a random run number, no secrets. Only for managed local or Docker agents with at least one binding.
+- **Run marker instead of a pid kill**: `StartAgent` writes `.agentctl/renewal/ID.run` (random number) under the control lock, after the "already running" check. `wipeCredentials` (stop) and delete remove it in the same control-lock step that removes the credentials folder. The process writes credentials only inside `ControlTokens().Do` and only while the file still holds its number, so no file appears after a stop; a quick stop and start gives a new number, the old process ends on its next poll (2 s) and the new one waits for the per-agent lock (`renew-ID.lock`, held for the whole life). The process is never killed by agentctl. A watchdog in the command cancels the loop on a changed marker and exits the process after 20 s if a cloud call hangs.
+- **Timing**: first renewal from the expiry the start recorded; later ones at `control.RefreshAfter(ttl)` but never later than two thirds of the life (the 60 s minimum token needs this: RefreshAfter alone would renew at expiry); no expiry means 30 min; capped to just after the earliest binding end. Wall time is read with the monotonic reading stripped and looked at every 2 s, so a sleep makes a renewal fall due at once. Failure back-off 30 s doubling to 5 min, with jitter. Any error from `IssueCredentials` writes nothing (like `refresh`) and retries.
+- **Credentials folder**: `WriteCredentials` now also writes `credentials-expiry` (earliest expiry, RFC 3339, not for one-module issues) and prunes it like other control files. Scheduled runs (`runScheduled`) wait up to 30 s (`agentrun.CredWait`) when it is in the past, re-reading it every 0.5 s on the injected clock.
+- **Status as data**: `.agentctl/renewal/ID.json` (state `ok`, `failing`, `needs-signin`; error text, fix, since, last_ok, next, pid), read by `App.Renewal`, which adds `not-running` when no process holds the lock. Shown in `agent show` (text and `--json`), `agent list` (`running (needs sign-in)`; `--json` field `renewal`) and, for local agents, as lines in agent.log. The audit log gets `agent.renewal.failing` and `agent.renewal.recovered`, the only times renewal rewrites the encrypted state.
+- **Auth hint** in `internal/agentcmd` no longer says renewal is not automatic.
+
+## Deviations and choices where the brief left room
+
+- **No pid kill** at all (the brief allows only a recorded, verified one); the run marker ends the process by itself.
+- **The TUI is not changed.** Its list redraws constantly and `App.Renewal` takes a file lock per agent; a cached TUI indicator is left for #48 (see Follow-ups).
+- **All-or-nothing writes**: if one of several roles fails, nothing is written and the others keep their files until the retry (same as `refresh`).
+- **"Needs sign-in"** is decided from the error text (sso, login, expired, invalid_grant, 401, unauthenticated), not by module code, since the host never switches on a module name.
+- **When the last role is removed** the process ends; binding a role later needs a restart or `refresh`.
+- A failed spawn is a warning, not a failed start; `agent show` then says `NOT RUNNING`.
+- The brief's "share the control lock from #45" is the `ControlTokens().Do` lock that `wipeCredentials` already uses.
+
 ## Items
 
-- [ ] 1. Renewal for one agent, with timing and backoff
-- [ ] 2. The host process: start, lock, end, stop races
-- [ ] 3. Failure status as data, CLI and agents list
-- [ ] 4. Scheduled runs wait for fresh credentials
-- [ ] 5. Docs, tests and e2e
+- [x] 1. Renewal for one agent, with timing and backoff
+- [x] 2. The host process: start, lock, end, stop races
+- [x] 3. Failure status as data, CLI and agents list
+- [x] 4. Scheduled runs wait for fresh credentials
+- [x] 5. Docs, tests and e2e
 
 ## Out of scope
 
@@ -32,6 +51,19 @@ Alerts about failing renewal (#47). Custom and remote agents, which keep today's
 
 ## Review and fixes
 
+- Mutation check: with the run-number test in the write step disabled, `TestRenewalNeverWritesAfterStop` fails (the credentials folder is back after the stop), so it does test the race.
+- The first draft of the supervisor wait test hung when no timer was armed (no wait); the helper now checks for completion first.
+- Found while writing: `tryLockFile`'s doc comment says Windows always succeeds, but the Windows file does implement a real try-lock, so the per-agent lock works there too.
+
 ## Verification
 
+- Unit tests (fake module, injected clock, `SpawnRenewer` replaced): renews at two thirds of life and never rewrites state.age or audits working renewals; failing then recovering (one audit entry each, back-off bounded, agent.log lines, needs-sign-in status); a stop in the middle of a renewal leaves no folder; stop then start quickly (old process ends, new one takes over); two processes for one run (second gives up); unbound role's file removed at the next renewal; ends with no roles or a deleted agent; renewal at once after a simulated sleep; no-expiry and binding-end timing; spawn only for managed agents with roles and a refused second start does not touch the run; spawn argv has no secrets; status for display. Supervisor wait for renewed credentials (waits, gives up after 30 s, ignores bad files); CLI hidden command, `renewal` JSON field, text rendering.
+- `go test -race ./...` passed after the last code change; `gofmt -l .` empty; `go vet ./...` for linux, windows, darwin; `make lint`; `go run ./tools/codemap -check`; `go run ./docs/gen docs/reference` (no change: the command is hidden).
+- `make e2e` passed, new section 13 included: real binary, fakecloud GCP with a 60 s token, managed byok agent on the fake LLM, token file renewed by itself within 90 s, process args free of the key, stop ended the process and wiped the folder. Docker sections ran as far as this machine allows (the container could not reach the host: existing SKIP).
+- Not verified: Windows and macOS live runs (CI only compiles and unit-tests them); a real SSO expiry; a real gcloud; a Docker agent renewing (the Docker path reuses the same code but has no test of its own here); the TUI (unchanged).
+
 ## Follow-ups
+
+- Show the renewal state in the TUI agents list and detail (needs a cached read, not a file lock per redraw); #47 turns the status data into alerts.
+- A Docker agent's container log does not carry the renewal lines (agent.log is local only); `agent show` and `.agentctl/renewal/ID.log` do.
+- Binding a role to a running agent that had none needs a restart for renewal to start.

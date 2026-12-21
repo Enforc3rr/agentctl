@@ -267,7 +267,7 @@ func TestRunnerAuthFailureNamesTheAgentAndRefresh(t *testing.T) {
 		e := newRunEnv(t, "echo '"+msg+"' >&2; exit 1")
 		e.r.Rules.Agent = "vm-monitor"
 		res := e.r.Run(context.Background(), []string{"gcloud", "compute", "instances", "list"})
-		if !res.IsError || !strings.Contains(res.Text, `"vm-monitor"`) || !strings.Contains(res.Text, "agentctl refresh") || !strings.Contains(res.Text, "not renewed automatically") {
+		if !res.IsError || !strings.Contains(res.Text, `"vm-monitor"`) || !strings.Contains(res.Text, "agentctl refresh") || !strings.Contains(res.Text, "renewed automatically") {
 			t.Errorf("%q: %+v", msg, res)
 		}
 	}
