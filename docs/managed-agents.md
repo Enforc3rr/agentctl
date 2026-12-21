@@ -204,6 +204,49 @@ Presets: `aws-read-all` (ReadOnlyAccess), `aws-view-only` (ViewOnlyAccess), `gcp
 
 One thing to know about emulators: `modules.aws.endpoint` (LocalStack, moto) is passed to the agent as `AWS_ENDPOINT_URL` unchanged, so a container cannot reach an emulator that listens on the host's `127.0.0.1`. Real AWS is not affected.
 
+## Schedules
+
+A managed agent can repeat its task on a timetable. The task (`--task`) is what each run does.
+
+```sh
+agentctl launch vm-monitor --kind claude-code --access read --task "Check every VM in prateek-devbox: state, status checks, recent failed operations." --every 5m
+agentctl agent schedule report --at 08:30 --days weekdays      # a local time, on some days
+agentctl agent schedule vm-monitor                              # show it, with the next run
+agentctl agent schedule vm-monitor --pause                      # also --resume, --off
+agentctl agent run-now vm-monitor                               # one run now, even while paused
+```
+
+- `--every` takes 1 minute to 7 days (`5m`, `1h`, `1d`). `--at HH:MM` is local time, optionally with `--days mon,fri` or `weekdays`. A time that does not exist on a daylight saving change runs just after the gap; one that exists twice runs once.
+- `--session fresh` (the default) starts a new conversation every run and never reads or writes the session used for chat. The prompt is the task, the previous run's result (cut to 2000 bytes and marked as data, not instructions) and a request to end with `LEVEL: ok`, `LEVEL: warning` or `LEVEL: alert`. `--session same` continues the chat session instead.
+- A run that fails is recorded as `failed`. A reply with no level line is `unknown`, never `ok`.
+- The supervisor runs the schedule, so it continues after the TUI closes and does not need `agentctl serve`. It runs once at start and then every interval. Turns never overlap: a tick that falls during a turn is recorded as `skipped` (once), and ticks missed while the agent was stopped or the machine slept are not replayed. The last start is kept in the agent's folder, so a restart does not cause an early or extra run.
+- Pause, resume, schedule changes and run now reach a running agent (local or Docker) within about a second, through small files in the agent's folder (`schedule.json`, `run-now`) that the supervisor validates when it reads them. The encrypted state is the source of truth: a start discards those files. Changes are written to the audit log.
+- A schedule replaces the one-time first task. The reply of a scheduled run is not posted to chat; it stays in the transcript.
+- **Cost.** Every run uses tokens (or API credit) of the agent's provider. Every 5 minutes is 288 runs a day; the CLI warns for intervals under 15 minutes.
+- A schedule needs the agent to be started (`agentctl agent start`). Stopped agents do not run.
+- Schedules raise the state format to 4 for workspaces that use them (see [State format](#state-format)).
+
+## Transcripts
+
+Every turn an agent takes (the first task, a chat message, a scheduled run) is recorded as it happens in the agent's folder, `.agentctl/agents/<id>/transcripts/` for a local workspace: `<run id>.jsonl` (one event per line: prompt, text, tool call, tool result, denied call, reply, error) and `<run id>.meta.json` (the index entry: kind, start, end, status, level, tokens when the CLI reports them, a one-line summary).
+
+```sh
+agentctl agent runs vm-monitor [--json] [--limit N]
+agentctl agent transcript vm-monitor [RUN|last] [--json]
+agentctl agent runs vm-monitor --delete RUN      # or --delete all; asks first
+```
+
+In the TUI press `t` on an agent: the Runs screen (enter opens a transcript; `p` pause, `r` run now, `d` delete runs), and in the transcript `[` and `]` for the previous and next run, `/` to search.
+
+What you should know:
+
+- **Transcripts hold command output.** What a tool printed (cloud listings, file contents) is in the file. They are plain files readable by your OS user (mode 0600), and kept until you delete them: nothing is pruned automatically. Deleting an agent deletes its transcripts (the confirmation says how many).
+- **Redaction.** Before writing, the recorder removes the provider key, the control token, the values of credential-looking variables in the agent's environment (names with KEY, SECRET, TOKEN, PASSWORD, ...) and common formats: AWS access keys, GitHub tokens, Google `ya29.` tokens, Anthropic and OpenAI `sk-` keys, PEM private keys and long bearer tokens. It cannot remove a secret that has none of these forms, such as a password a command prints.
+- **They are not tamper-proof.** An agent that can write its own folder (a `full` agent, or any agent with a shell in its work folder) can change or delete its transcripts.
+- A tool result is cut at 64 KB with a note. A run that was killed leaves a readable partial transcript; after a restart it shows as `interrupted`. A failure to write a transcript is logged and never fails the turn.
+- Printing escapes control characters, so a tool's output cannot move your cursor or set your terminal title. Run ids you give are validated, and links inside the transcripts folder are not followed.
+- Claude Code transcripts come from its `stream-json` output (text, tool calls and results, permission denials, tokens as input plus output plus cache creation). Codex transcripts come from `codex exec --json` events; those event names were written from the docs and are **unverified** against a real install, so unknown events are tolerated and noted once. BYOK transcripts come from the built-in tool loop; they carry no token count.
+
 ## Security notes
 
 - `full` access lets the agent do anything its OS user can, with any credentials the bound roles gave it. Prefer `read` or `edit` and a dedicated `--workdir`.
@@ -214,4 +257,4 @@ One thing to know about emulators: `modules.aws.endpoint` (LocalStack, moto) is 
 
 ## State format
 
-A workspace is written in state format 3 only while some agent has a managed spec; otherwise it stays at format 2, so older builds still open workspaces that do not use managed agents. A build that knows only format 2 refuses a format 3 state instead of dropping the spec.
+A workspace is written in state format 4 only while some agent has a schedule, in format 3 while some agent has a managed spec, and otherwise in format 2, so older builds still open workspaces that use neither. A build that does not know the format refuses the state instead of dropping the spec or the schedule.

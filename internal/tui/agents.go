@@ -354,7 +354,7 @@ func init() {
 		Rows: []HelpRow{
 			{"Agents", "↑/↓ j/k", "move"}, {"Agents", "enter", "open agent"}, {"Agents", "s / x", "start / stop agent"}, {"Agents", "e", "enrol a remote agent (one-time join command)"},
 			{"Agents", "n", "new agent: pick Claude Code, Claude API, Codex, OpenAI or OpenRouter, where it runs and permissions (tab next, ctrl+s start, esc cancel; Custom program opens the full form)"},
-			{"Agents", "t", "runs of the selected managed agent: schedule, results, transcripts"}, {"Agents", "d", "delete agent (asks what to do with its cloud resources)"},
+			{"Agents", "d", "delete agent (asks what to do with its cloud resources)"},
 			{"Agents", "f", "filter"}, {"Agents", "tab or /", "focus the AI panel: type a request, answer its questions, review, ctrl+s creates (A too)"}, {"Agents", "ctrl+←/→", "resize the AI panel in 10% steps (30% to 80%, from 110 columns; remembered)"}, {"Agents", "ctrl+o", "AI panel full width and back (from 110 columns)"}, {"Agents", "v", "at an assistant step prompt in the AI panel (never while typing): view the newest command output in full"}, {"Agents", "esc / tab", "in the AI panel: back to the list (esc while waiting cancels)"}, {"Agents", "r", "refresh"}, {"Agents", "R", "roles"}, {"Agents", "c", "permission catalogue"}, {"Agents", "a", "audit log"},
 		},
 		OtherFn: func(m *Model, msg tea.Msg) tea.Cmd {

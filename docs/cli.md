@@ -34,6 +34,8 @@ Without a terminal, commands that would ask a question fail with a message namin
 | `agentctl agent show NAME` | details, activity (state, task, last seen), roles and effective permissions |
 | `agentctl agent start NAME` / `stop NAME` | run or stop in the sandbox |
 | `agentctl agent logs NAME` | output of the agent |
+| `agentctl agent schedule NAME` | show a managed agent's schedule; `--every`, `--at`, `--days`, `--session`, `--pause`, `--resume`, `--off` change it, see [schedules](managed-agents.md#schedules) |
+| `agentctl agent runs NAME` / `run-now NAME` / `transcript NAME [RUN\|last]` | recorded runs (`--json`, `--delete RUN\|all`), one scheduled run now, one transcript, see [transcripts](managed-agents.md#transcripts) |
 | `agentctl agent delete NAME` | asks what to do with cloud resources (`--delete-resources`, `--keep-resources`) |
 
 ## Roles and bindings

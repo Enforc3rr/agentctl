@@ -17,9 +17,13 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `agent logs` | `internal/cli/agents.go` (agentLogsCmd) |
 | `agent revoke` | `internal/cli/agents.go` (agentRevokeCmd) |
 | `agent rotate-token` | `internal/cli/agents.go` (agentRotateTokenCmd) |
+| `agent run-now` | `internal/cli/schedule.go` (agentRunNowCmd) |
+| `agent runs` | `internal/cli/schedule.go` (agentRunsCmd) |
+| `agent schedule` | `internal/cli/schedule.go` (agentScheduleCmd) |
 | `agent show` | `internal/cli/agents.go` (agentShowCmd) |
 | `agent start` | `internal/cli/agents.go` (agentStartCmd) |
 | `agent stop` | `internal/cli/agents.go` (agentStopCmd) |
+| `agent transcript` | `internal/cli/schedule.go` (agentTranscriptCmd) |
 | `agent-run` | `internal/cli/managed.go` (agentRunCmd) |
 | `assist` | `internal/cli/assist.go` (assistCmd) |
 | `audit` | `internal/cli/misc.go` (auditCmd) |
@@ -159,7 +163,7 @@ Package model holds the data agentctl keeps in its encrypted state file: State, 
   - type `AuditEntry` - AuditEntry is one line of the append-only audit log.
   - type `State` - State is the whole encrypted state file.
   - const `StateVersion` - StateVersion is the state format this build writes.
-  - method `(*State).FormatVersion` - FormatVersion is the format version to write: 3 only when some agent has a managed spec (an older b…
+  - method `(*State).FormatVersion` - FormatVersion is the format version to write: 4 only when some agent has a schedule, 3 when some ag…
   - func `New` - New returns an empty state.
   - func `NewID` - NewID returns a short random id with a prefix, e.g.
   - func `ValidName` - ValidName reports whether s is usable as an agent or role name: 1-40 chars of lowercase letters, di…
@@ -181,6 +185,18 @@ Package model holds the data agentctl keeps in its encrypted state file: State, 
   - func `ParseKV` - ParseKV parses "k=v" pairs.
   - func `ValidID` - ValidID reports whether id looks like one NewID makes ("ag_0123abcd").
   - method `(*State).Validate` - Validate checks ids and names, which are used in local file paths and cloud resource names.
+- `schedule.go`
+  - const `SessionFresh` - Session modes of a scheduled run: fresh runs never touch the session used for chat; same continues…
+  - const `SessionSame` - Session modes of a scheduled run: fresh runs never touch the session used for chat; same continues…
+  - const `MinEvery` - Bounds of an interval schedule.
+  - const `MaxEvery` - Bounds of an interval schedule.
+  - type `Schedule` - Schedule makes a managed agent repeat its Task.
+  - func `ParseEvery` - ParseEvery reads an interval: a Go duration or a whole number of days ("1d"), between MinEvery and…
+  - func `ParseDays` - ParseDays turns "mon,wed", "weekdays", "weekends" or "daily" into sorted three-letter names ("daily…
+  - method `(*Schedule).Normalize` - Normalize fills the default session and normalizes the day names.
+  - method `(*Schedule).Validate` - Validate checks the schedule.
+  - method `(*Schedule).Next` - Next is the time the next run is due.
+  - method `(*Schedule).Describe` - Describe is a short human form: "every 5 min", "daily at 08:00".
 
 ### `github.com/Enforc3rr/agentctl/internal/runtime`
 
@@ -540,11 +556,89 @@ Imports: `internal/model`
   - func `SetList` - SetList stores list under key as []any (the shape specs have after YAML decoding), or deletes the k…
   - func `Unregister` - Unregister removes a built-in module (for tests that register their own).
 
+### `github.com/Enforc3rr/agentctl/internal/transcript`
+
+Package transcript records what a managed agent does in each turn, as it happens, in plain files in the agent's folder: transcripts/<run id>.jsonl (one event per line) and transcripts/<run id>.meta.json (the index entry: kind, times, status, level, tokens, a one-line summary).
+
+- `redact.go`
+  - const `Mask` - Mask replaces a removed secret.
+  - type `Redactor` - Redactor removes secrets from text: the literal values it was given (an API key, a control token, t…
+  - func `NewRedactor` - NewRedactor returns a redactor for the literals (short ones are ignored).
+  - method `(*Redactor).Redact` - Redact returns s without the secrets.
+  - func `EnvSecrets` - EnvSecrets picks the values to redact from an environment (KEY=VALUE): those whose name looks like…
+- `transcript.go`
+  - const `KindSchedule` - Kinds of run.
+  - const `KindChat` - Kinds of run.
+  - const `KindTask` - Kinds of run.
+  - const `StatusRunning` - Statuses of a run.
+  - const `StatusCompleted` - Statuses of a run.
+  - const `StatusFailed` - Statuses of a run.
+  - const `StatusSkipped` - Statuses of a run.
+  - const `StatusInterrupted` - Statuses of a run.
+  - const `LevelOK` - Levels a scheduled run reports.
+  - const `LevelWarning` - Levels a scheduled run reports.
+  - const `LevelAlert` - Levels a scheduled run reports.
+  - const `LevelUnknown` - Levels a scheduled run reports.
+  - const `EvPrompt` - Event types.
+  - const `EvText` - Event types.
+  - const `EvTool` - Event types.
+  - const `EvResult` - Event types.
+  - const `EvDenied` - Event types.
+  - const `EvReply` - Event types.
+  - const `EvError` - Event types.
+  - const `EvNote` - Event types.
+  - const `MaxResult` - Caps.
+  - const `MaxText` - Caps.
+  - const `StaleAfter` - StaleAfter is how long a run may show no sign of life before a reader calls it interrupted although…
+  - type `Event` - Event is one line of a transcript.
+  - type `Meta` - Meta is the index entry of a run.
+  - method `(Meta).Took` - Took is how long the run lasted (0 while running or skipped).
+  - const `DirName` - DirName is the folder inside the agent's folder.
+  - func `Dir` - Dir is the transcripts folder of an agent folder.
+  - func `ValidID` - ValidID reports whether id looks like a run id this package made.
+  - type `Recorder` - Recorder writes the runs of one agent.
+  - func `NewRecorder` - NewRecorder returns a recorder for the agent folder.
+  - method `(*Recorder).SetClock` - SetClock replaces the clock (tests).
+  - method `(*Recorder).Begin` - Begin starts a run.
+  - method `(*Recorder).Skipped` - Skipped records a tick that did not run, with the reason (no transcript).
+  - method `(*Recorder).SweepInterrupted` - SweepInterrupted marks the runs a dead supervisor left as running.
+  - type `Run` - Run is one recorded turn.
+  - method `(*Run).ID` - ID is the run id.
+  - method `(*Run).Event` - Event writes one event at once (a crash keeps everything before it).
+  - method `(*Run).Prompt` - Prompt, Text, Tool, Result, Denied, Reply, Error and Note are shorthands.
+  - method `(*Run).Text`
+  - method `(*Run).Reply`
+  - method `(*Run).Error`
+  - method `(*Run).Note`
+  - method `(*Run).Tool` - Tool records a tool call: its name and input (a command, a JSON object).
+  - method `(*Run).Result` - Result records a tool's output.
+  - method `(*Run).Denied` - Denied records a tool call the agent was not allowed to make.
+  - method `(*Run).SetSession` - SetSession records the CLI's session id (shown shortened by readers).
+  - method `(*Run).AddTokens` - AddTokens adds to the token count the CLI reported.
+  - method `(*Run).End` - End finishes the run: status, level (schedule runs) and a one-line summary.
+  - func `WithRun` - WithRun returns a context carrying the run, for the drivers.
+  - func `FromContext` - FromContext returns the run in ctx, or nil (all Run methods accept nil).
+  - var `ErrNoRun` - ErrNoRun is returned when a run id does not exist.
+  - func `List` - List returns the newest runs first (all of them if limit <= 0).
+  - func `Count` - Count is the number of runs on disk.
+  - func `Latest` - Latest is the newest run (ok false if none).
+  - func `Resolve` - Resolve turns a user's run reference ("last" or an id) into a valid id of an existing run.
+  - func `Neighbour` - Neighbour is the id of the run before (dir < 0) or after (dir > 0) id, "" if none.
+  - func `Read` - Read returns the index entry and the events of a run.
+  - func `Delete` - Delete removes one run (its events and index entry).
+  - func `DeleteAll` - DeleteAll removes every run and returns how many.
+  - func `LastReply` - LastReply is the final reply of the newest completed run of kind schedule, for the next fresh run t…
+  - func `ParseLevel` - ParseLevel finds the last "LEVEL: ok|warning|alert" line of a reply.
+  - func `Summarize` - Summarize is the first line of a reply that is not the LEVEL line.
+  - func `SafeText` - SafeText makes text from a transcript safe to print on a terminal: control characters other than ne…
+  - method `(Meta).LevelOrStatus` - LevelOrStatus is what a list shows in its level column: the level of a completed run, else the stat…
+  - func `FormatTokens` - FormatTokens shortens a token count: 950, 18.2k, 1.2M ("-" for none).
+
 ### `github.com/Enforc3rr/agentctl/internal/agentrun`
 
 Package agentrun runs managed agents: the Supervisor that `agentctl agent-run` executes (clock in, receive chat messages, run one turn at a time) and the Drivers that run a turn: Claude Code, Codex and the built-in BYOK loop.
 
-Imports: `internal/control`, `internal/model`, `internal/module`
+Imports: `internal/control`, `internal/model`, `internal/module`, `internal/transcript`
 
 - `ask.go`
   - func `Ask` - Ask sends one prompt to a provider and returns the text of its answer.
@@ -554,6 +648,7 @@ Imports: `internal/control`, `internal/model`, `internal/module`
   - const `DefaultOpenRouterModel` - Provider endpoints and defaults.
 - `driver.go`
   - type `Driver` - Driver runs the agent's turns.
+  - func `WithFresh` - WithFresh marks a turn as a fresh session: the driver must neither read nor write the stored chat s…
   - type `Config` - Config is what a driver is built from.
   - type `Factory` - Factory builds a driver.
   - func `Register` - Register adds or replaces the driver for a kind (used by tests and PR B).
@@ -577,6 +672,14 @@ Imports: `internal/control`, `internal/model`, `internal/module`
 - `harden_other.go`
   - func `HardenProcess` - HardenProcess does nothing outside Linux (agents in docker run Linux).
   - func `Dumpable` - Dumpable is -1 outside Linux.
+- `sched.go`
+  - func `WriteScheduleFile` - WriteScheduleFile tells a running supervisor the schedule changed (nil: the schedule is off).
+  - func `RequestRunNow` - RequestRunNow asks a running supervisor for one scheduled run.
+  - func `ClearControl` - ClearControl removes the control files, so a start uses exactly what the state says.
+  - func `ReadScheduleFile` - ReadScheduleFile reads schedule.json.
+  - func `ReadLastStart` - ReadLastStart is when the supervisor last started (or skipped) a scheduled run; zero if never.
+  - type `Clock` - Clock lets tests drive time.
+  - type `Timer` - Timer is a Clock's timer.
 - `stream.go`
   - type `StreamDriver` - StreamDriver is a Driver that can report its reply while it is written.
   - const `StreamInterval` - StreamInterval is the least time between two deltas sent for one reply (about 4 a second).
@@ -665,7 +768,7 @@ Imports: `internal/model`
 
 Package app holds the operations shared by the CLI and the TUI.
 
-Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/runtime`, `internal/workspace`
+Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/runtime`, `internal/transcript`, `internal/workspace`
 
 - `agentlogs.go`
   - method `(*App).AgentLogs` - AgentLogs returns the tail (at most max bytes) of the agent's output.
@@ -937,6 +1040,18 @@ Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/m
   - const `CredsWindow`
   - method `(*App).RegisterCreds` - RegisterCreds makes srv answer "creds" requests.
   - method `(*App).IssueForControl` - IssueForControl answers a "creds" request.
+- `schedule.go`
+  - type `ScheduleChange` - ScheduleChange is a change to an agent's schedule; nil fields stay as they are.
+  - method `(*App).SetSchedule` - SetSchedule changes the schedule of a managed agent, records it in the audit log and tells a runnin…
+  - type `ScheduleInfo` - ScheduleInfo describes an agent's schedule and, if it is running, when the next run is due.
+  - method `(*App).ScheduleInfo` - ScheduleInfo returns the schedule of an agent.
+  - method `(*App).ListRuns` - ListRuns returns the newest runs of an agent first (all if limit <= 0).
+  - type `RunView` - RunView is one run to read: its entry, events and the neighbouring run ids.
+  - method `(*App).ReadRun` - ReadRun reads a run by id or "last".
+  - method `(*App).CountRuns` - CountRuns is how many runs are kept for the agent (0 for an agent that is not managed).
+  - method `(*App).DeleteRuns` - DeleteRuns deletes one run (id) or every run ("all") and says so in the audit log.
+  - method `(*App).RunNow` - RunNow asks the running supervisor for one scheduled run, now.
+  - method `(*App).LatestRuns` - LatestRuns maps agent ids to their newest run, for the agent list.
 - `secrets.go`
   - method `(*App).SecretNames` - SecretNames lists the stored secret names (never values).
   - method `(*App).SetSecret` - SetSecret stores or replaces a secret.
@@ -1008,7 +1123,7 @@ Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/m
 
 Package cli wires the agentctl commands with cobra.
 
-Imports: `internal/agentrun`, `internal/app`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/runtime`, `internal/workspace`
+Imports: `internal/agentrun`, `internal/app`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/runtime`, `internal/transcript`, `internal/workspace`
 
 - `exit.go`
   - type `ExitError` - ExitError makes the process exit with Code.
@@ -1019,6 +1134,8 @@ Imports: `internal/agentrun`, `internal/app`, `internal/control`, `internal/imag
   - var `TUISetupFunc` - TUISetupFunc starts the TUI's first-run wizard (no workspace, or no identity for it); set by main.
   - func `Execute` - Execute runs the CLI.
   - func `NewRoot` - NewRoot builds the command tree.
+- `schedule.go`
+  - func `FormatEvent` - FormatEvent renders one transcript event as text, control characters escaped.
 
 ### `github.com/Enforc3rr/agentctl/internal/modules/aws`
 
@@ -1178,7 +1295,7 @@ Imports: `internal/modules/aws`, `internal/modules/gcp`, `internal/modules/githu
 
 Package tui is the interactive terminal UI for agentctl, built on Bubble Tea.
 
-Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/workspace`
+Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/transcript`, `internal/workspace`
 
 - `anim.go`
   - method `(*Model).SetAnimations` - SetAnimations turns animations on or off (tests, options).
@@ -1195,6 +1312,8 @@ Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`
   - method `(*Model).PreviewDeleteConfirm` - PreviewDeleteConfirm opens the delete confirmation of an agent that holds no roles (as the d key do…
   - method `(*Model).PreviewDetail` - PreviewDetail opens the agent detail screen with the given permissions already loaded.
   - method `(*Model).PreviewScreen` - PreviewScreen opens a screen by id.
+  - method `(*Model).PreviewRuns` - PreviewRuns opens the Runs screen of agent id with the given runs, and (when view is not nil) the t…
+  - method `(*Model).PreviewLastRuns` - PreviewLastRuns sets the newest run of each agent, for the agents list.
   - method `(*Model).PreviewSetCursor` - PreviewSetCursor moves the agents cursor without an animation.
   - func `SampleState` - SampleState is the demo data of the screenshot tool: three agents (one running), four roles and an…
   - func `SamplePerms` - SamplePerms is a plausible permission listing for the sample agent.
@@ -1212,6 +1331,7 @@ Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`
   - method `(*Model).PreviewModules` - PreviewModules opens Settings › Modules with its rows loaded.
   - method `(*Model).PreviewModulePage` - PreviewModulePage opens the page of a module with its connections loaded.
   - method `(*Model).PreviewConnect` - PreviewConnect opens the connect screen of a module with its step loaded.
+  - func `SampleSchedule` - SampleSchedule is the demo data for the schedule screens of tools/tuishots: the sample state plus a…
 - `registry.go`
   - type `OpenKey` - OpenKey opens a screen from another one with a key.
   - type `HelpRow` - HelpRow is one row of the `?` view: a key and what it does.
