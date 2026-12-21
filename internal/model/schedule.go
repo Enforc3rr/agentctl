@@ -164,6 +164,16 @@ func (s *Schedule) Validate() error {
 // time, one that exists twice runs once). The zero time means no schedule or
 // an invalid one.
 func (s *Schedule) Next(now, last time.Time) time.Time {
+	return s.NextAfter(now, last, time.Time{})
+}
+
+// NextAfter is Next that also knows the last scheduled occurrence that ran
+// (occ, kept by the supervisor; zero if none). A time of day is not run twice
+// for the same local date, so a clock stepped back (or the repeated hour of a
+// DST change) does not run it again. An occurrence on a later date than now
+// is not believed (the clock was set back a long way, or the value is bogus)
+// and is ignored, so it cannot stall the schedule.
+func (s *Schedule) NextAfter(now, last, occ time.Time) time.Time {
 	if s == nil || s.Validate() != nil {
 		return time.Time{}
 	}
@@ -179,6 +189,14 @@ func (s *Schedule) Next(now, last time.Time) time.Time {
 	}
 	h, m, _ := parseAt(s.At)
 	y, mo, d := now.Date()
+	var ran time.Time // local date of the occurrence that already ran
+	if !occ.IsZero() {
+		oy, om, od := occ.In(now.Location()).Date()
+		ran = time.Date(oy, om, od, 0, 0, 0, 0, time.UTC)
+		if ran.After(time.Date(y, mo, d, 0, 0, 0, 0, time.UTC)) {
+			ran = time.Time{}
+		}
+	}
 	for i := 0; i < 9; i++ {
 		c := time.Date(y, mo, d+i, h, m, 0, 0, now.Location())
 		if c.Hour() != h || c.Minute() != m {
@@ -187,6 +205,9 @@ func (s *Schedule) Next(now, last time.Time) time.Time {
 			c = c.Add(time.Hour)
 		}
 		if !c.After(now) {
+			continue
+		}
+		if !ran.IsZero() && ran.Equal(time.Date(y, mo, d+i, 0, 0, 0, 0, time.UTC)) {
 			continue
 		}
 		if len(s.Days) > 0 && !s.hasDay(time.Date(y, mo, d+i, 12, 0, 0, 0, time.UTC).Weekday()) {

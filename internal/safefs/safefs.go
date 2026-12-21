@@ -18,7 +18,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sync/atomic"
+	"time"
 )
 
 // ErrNotRegular is returned for an entry that is not a plain file.
@@ -56,6 +58,10 @@ func open(path string, create bool, subs []string) (*Dir, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := sameAs(r, fi, path); err != nil {
+		r.Close()
+		return nil, err
+	}
 	for _, s := range subs {
 		fi, err := r.Lstat(s)
 		if errors.Is(err, os.ErrNotExist) && create {
@@ -75,9 +81,47 @@ func open(path string, create bool, subs []string) (*Dir, error) {
 		if err != nil {
 			return nil, err
 		}
+		// The folder we opened must be the one the Lstat described: a swap
+		// between the two (a link put in place of the folder) is refused.
+		if err := sameAs(next, fi, filepath.Join(path, s)); err != nil {
+			next.Close()
+			return nil, err
+		}
 		r = next
 	}
 	return &Dir{r}, nil
+}
+
+// sameAs checks the opened folder is the very one Lstat described.
+func sameAs(r *os.Root, lstat os.FileInfo, name string) error {
+	fi, err := r.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(lstat, fi) {
+		return fmt.Errorf("%s changed while it was being opened: refusing it", name)
+	}
+	return nil
+}
+
+var tmpRe = regexp.MustCompile(`^\.tmp-[0-9]+-[0-9]+$`)
+
+// RemoveStaleTemps deletes the temp files WriteFile leaves when a process dies
+// mid-write: only names of that exact pattern, and only when older than
+// minAge, so another process's write in flight is left alone.
+func (d *Dir) RemoveStaleTemps(minAge time.Duration) {
+	names, _, err := d.Names(10000)
+	if err != nil {
+		return
+	}
+	for _, n := range names {
+		if !tmpRe.MatchString(n) {
+			continue
+		}
+		if fi, err := d.r.Lstat(n); err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) >= minAge {
+			_ = d.r.Remove(n)
+		}
+	}
 }
 
 // Close releases the folder.

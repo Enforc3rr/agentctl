@@ -108,28 +108,40 @@ func ReadScheduleFile(dir string) (s *model.Schedule, present bool, err error) {
 	return d.Schedule, true, nil
 }
 
+// schedState is schedule-state.json: when the supervisor last started (or
+// skipped) a run, and the last scheduled occurrence of a time-of-day schedule
+// that ran (so a clock stepped back does not run it twice for one date).
+type schedState struct {
+	LastStart time.Time `json:"last_start"`
+	LastOcc   time.Time `json:"last_occurrence,omitzero"`
+}
+
+func readState(dir string) schedState {
+	var d schedState
+	if b, err := readControl(dir, schedStateFile); err == nil {
+		_ = json.Unmarshal(b, &d)
+	}
+	return d
+}
+
+func writeState(dir string, d schedState) error {
+	d.LastStart, d.LastOcc = d.LastStart.UTC(), d.LastOcc.UTC()
+	b, _ := json.Marshal(d)
+	return writeControl(dir, schedStateFile, b, 0o600)
+}
+
 // ReadLastStart is when the supervisor last started (or skipped) a scheduled
 // run; zero if never. A time in the future is not believed by callers (see
 // model.Schedule.Next): it counts as now.
-func ReadLastStart(dir string) time.Time {
-	b, err := readControl(dir, schedStateFile)
-	if err != nil {
-		return time.Time{}
-	}
-	var d struct {
-		LastStart time.Time `json:"last_start"`
-	}
-	if json.Unmarshal(b, &d) != nil {
-		return time.Time{}
-	}
-	return d.LastStart
-}
+func ReadLastStart(dir string) time.Time { return readState(dir).LastStart }
+
+// ReadLastOccurrence is the last scheduled time of day that ran; zero if none.
+func ReadLastOccurrence(dir string) time.Time { return readState(dir).LastOcc }
 
 func writeLastStart(dir string, t time.Time) error {
-	b, _ := json.Marshal(struct {
-		LastStart time.Time `json:"last_start"`
-	}{t.UTC()})
-	return writeControl(dir, schedStateFile, b, 0o600)
+	d := readState(dir)
+	d.LastStart = t
+	return writeState(dir, d)
 }
 
 // Clock lets tests drive time.
@@ -205,7 +217,8 @@ const (
 func (s *Supervisor) scheduler(ctx context.Context, runCh chan<- string) {
 	clock := s.o.Clock
 	cur := s.resolveSchedule()
-	last := ReadLastStart(s.o.Dir)
+	st := readState(s.o.Dir)
+	last, occ := st.LastStart, st.LastOcc
 	if now := clock.Now(); last.After(now) {
 		// A last start in the future (the clock was set back, or the file was
 		// written by someone else) is not believed: it counts as now, so the
@@ -235,7 +248,7 @@ func (s *Supervisor) scheduler(ctx context.Context, runCh chan<- string) {
 			return
 		}
 		now := clock.Now()
-		next := cur.Next(now, last)
+		next := cur.NextAfter(now, last, occ)
 		if next.IsZero() {
 			return
 		}
@@ -250,7 +263,10 @@ func (s *Supervisor) scheduler(ctx context.Context, runCh chan<- string) {
 	fire := func(trigger string) {
 		now := clock.Now()
 		last = now
-		if err := writeLastStart(s.o.Dir, now); err != nil {
+		if trigger == triggerTimer && cur != nil && cur.At != "" && !armedAt.IsZero() {
+			occ = armedAt // the scheduled time that just ran, not run-now
+		}
+		if err := writeState(s.o.Dir, schedState{LastStart: now, LastOcc: occ}); err != nil {
 			s.o.Log.Printf("schedule: cannot keep the last start (a restart may run early): %v", err)
 		}
 		if s.busy.Load() {
@@ -289,7 +305,7 @@ func (s *Supervisor) scheduler(ctx context.Context, runCh chan<- string) {
 			}
 			if now := clock.Now(); timer != nil && now.Sub(checked) >= s.o.Recheck {
 				checked = now
-				if next := cur.Next(now, last); next.IsZero() || next.Sub(armedAt).Abs() > time.Second || !armedAt.After(now) {
+				if next := cur.NextAfter(now, last, occ); next.IsZero() || next.Sub(armedAt).Abs() > time.Second || !armedAt.After(now) {
 					arm()
 				}
 			}

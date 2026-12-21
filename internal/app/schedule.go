@@ -142,7 +142,7 @@ func (a *App) ScheduleInfo(ref string) (*ScheduleInfo, error) {
 	}
 	if s := info.Schedule; s != nil && info.Running && !s.Paused {
 		now := a.now()
-		if info.Next = s.Next(now, agentrun.ReadLastStart(dir)); info.Next.Before(now) {
+		if info.Next = s.NextAfter(now, agentrun.ReadLastStart(dir), agentrun.ReadLastOccurrence(dir)); info.Next.Before(now) {
 			info.Next = now
 		}
 	}

@@ -3,6 +3,8 @@ package agentrun
 import (
 	"context"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -454,38 +456,72 @@ func TestFutureLastStartIsNotBelieved(t *testing.T) {
 	_ = stop()
 }
 
-// Review finding 4: a batch taken from serve while a turn runs is kept on
-// disk when the supervisor stops, and handled first after the restart.
-func TestTakenMessagesSurviveStop(t *testing.T) {
+// Re-review N2: a batch taken from serve that the turn loop never started is
+// not run on stop: the operator is told to send it again. Nothing is kept on
+// disk, and a leftover chat-pending.json is deleted without being read.
+func TestHeldBatchIsReportedOnStop(t *testing.T) {
 	e := newEnv(t)
-	clk := &fakeClock{now: time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)}
-	drv := &ctxDriver{started: make(chan struct{}, 1)}
-	stop, _, _ := startSup(t, schedOpts(e, drv, clk))
-	<-drv.started // the scheduled run is going and blocks
-	e.say(t, "do not lose me")
-	waitFor(t, func() bool { return len(newPending(e.dir)) == 1 })
-	_ = stop()
-	if got := newPending(e.dir); len(got) != 1 || got[0] != "do not lose me" {
-		t.Fatalf("pending after stop: %v", got)
-	}
-	time.Sleep(300 * time.Millisecond)
-	drv2 := &fakeDriver{fn: func(p string) (string, error) { return "re: " + p, nil }}
-	o := schedOpts(e, drv2, clk)
-	o.Schedule = nil // a plain chat agent
+	_ = os.WriteFile(filepath.Join(e.dir, "chat-pending.json"), []byte(`["old"]`), 0o600)
+	drv := &fakeDriver{fn: func(p string) (string, error) { return "re: " + p, nil }}
+	o := schedOpts(e, drv, &fakeClock{now: time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)})
+	o.Schedule = nil
 	o.Task = ""
-	stop2, _, _ := startSup(t, o)
-	if got := e.agentSays(t, 1); got != "re: do not lose me" {
+	s := NewSupervisor(o)
+	s.cleanStart()
+	if _, err := os.Stat(filepath.Join(e.dir, "chat-pending.json")); err == nil {
+		t.Fatal("leftover chat-pending.json kept")
+	}
+	// The turn loop is "busy": nobody reads from out.
+	ctx, cancel := context.WithCancel(context.Background())
+	out := make(chan []string)
+	done := make(chan struct{})
+	go func() { s.poll(ctx, out, func(error) {}); close(done) }()
+	e.say(t, "one")
+	e.say(t, "two")
+	time.Sleep(400 * time.Millisecond) // the poll takes them and holds them
+	cancel()
+	<-done
+	got := e.agentSays(t, 1)
+	if !strings.Contains(got, "not handled: the agent was stopped; send them again") {
 		t.Fatalf("%q", got)
 	}
-	if got := newPending(e.dir); len(got) != 0 {
-		t.Fatalf("not cleared: %v", got)
+	if len(drv.got()) != 0 {
+		t.Fatalf("a held batch ran: %v", drv.got())
 	}
-	_ = stop2()
+	if _, err := os.Stat(filepath.Join(e.dir, "chat-pending.json")); err == nil {
+		t.Fatal("a pending file was written")
+	}
 }
 
-func newPending(dir string) []string {
-	s := &Supervisor{o: Options{Dir: dir}}
-	return s.pendingLoad()
+// While a turn is active the poll takes nothing.
+func TestPollWaitsWhileBusy(t *testing.T) {
+	e := newEnv(t)
+	drv := &fakeDriver{fn: func(p string) (string, error) { return "re: " + p, nil }}
+	o := schedOpts(e, drv, &fakeClock{now: time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)})
+	s := NewSupervisor(o)
+	s.busy.Store(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	out := make(chan []string, 1)
+	done := make(chan struct{})
+	go func() { s.poll(ctx, out, func(error) {}); close(done) }()
+	e.say(t, "later")
+	time.Sleep(300 * time.Millisecond)
+	select {
+	case m := <-out:
+		t.Fatalf("taken while busy: %v", m)
+	default:
+	}
+	s.busy.Store(false)
+	select {
+	case m := <-out:
+		if len(m) != 1 || m[0] != "later" {
+			t.Fatalf("%v", m)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("not taken once idle")
+	}
+	cancel()
+	<-done
 }
 
 // Review finding 6: a tick queued before a pause or --off does not run.
@@ -561,7 +597,7 @@ func TestControlFilesInHostileFolder(t *testing.T) {
 	if err := WriteScheduleFile(dir, &model.Schedule{Every: "5m"}, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if fi, _ := os.Stat(victim); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(victim); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 { // Windows has no mode bits
 		t.Fatalf("victim chmodded: %v", fi.Mode())
 	}
 	if b, _ := os.ReadFile(victim); string(b) != "private" {
@@ -583,4 +619,28 @@ func TestControlFilesInHostileFolder(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("blocked on a FIFO")
 	}
+}
+
+// Re-review N1: a daily time that ran is not run again for the same date when
+// the clock steps back an hour; the run is kept in schedule-state.json.
+func TestAtScheduleNotRepeatedAfterClockStepBack(t *testing.T) {
+	e := newEnv(t)
+	clk := &fakeClock{now: time.Date(2026, 12, 21, 7, 59, 0, 0, time.UTC)}
+	drv := &fakeDriver{fn: func(string) (string, error) { return "ok\nLEVEL: ok", nil }}
+	o := schedOpts(e, drv, clk)
+	o.Schedule = &model.Schedule{At: "08:00", Session: model.SessionFresh}
+	o.Task = "check"
+	stop, _, _ := startSup(t, o)
+	clk.armed(t)
+	clk.Advance(time.Minute)
+	waitFor(t, func() bool { return completed(e) == 1 })
+	waitFor(t, func() bool { return !ReadLastOccurrence(e.dir).IsZero() })
+	clk.Jump(-90 * time.Minute) // 06:31: 08:00 is "ahead" again
+	time.Sleep(150 * time.Millisecond)
+	clk.Advance(2 * time.Hour) // past 08:00 once more
+	time.Sleep(150 * time.Millisecond)
+	if completed(e) != 1 {
+		t.Fatalf("ran again on the same date: %d", completed(e))
+	}
+	_ = stop()
 }

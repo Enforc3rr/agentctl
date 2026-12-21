@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -188,11 +189,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	defer cancel()
 
 	s.rec.SweepInterrupted()
-	if msgs := s.pendingLoad(); len(msgs) > 0 {
-		s.pendingClear()
-		s.o.Log.Printf("handling %d message(s) taken before the last stop", len(msgs))
-		s.turn(ctx, strings.Join(msgs, "\n\n"), transcript.KindChat, "", false, true)
-	}
+	s.cleanStart()
 	if s.resolveSchedule() != nil {
 		// The schedule replaces the one-time first task (and a later --off
 		// must not make it run).
@@ -251,6 +248,12 @@ func (s *Supervisor) poll(ctx context.Context, out chan<- []string, fatal func(e
 				continue
 			}
 		}
+		// Take messages only while no turn is active; they wait in serve.
+		for s.busy.Load() {
+			if !sleep(ctx, 50*time.Millisecond) {
+				return
+			}
+		}
 		msgs, err := s.recv(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -273,18 +276,48 @@ func (s *Supervisor) poll(ctx context.Context, out chan<- []string, fatal func(e
 		s.note(nil)
 		backoff = time.Second
 		if len(msgs) > 0 {
-			// The batch is out of serve's queue now. Keep it on disk until the turn
-			// loop has it, so stopping during a long turn does not lose it (a
-			// restart handles it first). Once the turn loop takes it, its turn is
-			// started: at most once, as documented.
-			s.pendingSave(msgs)
+			// The batch is out of serve's queue now and only in memory. If a turn
+			// started while the poll was in flight, it waits here for the turn
+			// loop. If the agent is stopped first, the batch is not run: the
+			// operator is told to send it again. A hard kill (no stop) still
+			// loses it, as it always did.
 			select {
 			case out <- msgs:
-				s.pendingClear()
 			case <-ctx.Done():
+				s.tellNotHandled(ctx, len(msgs))
 				return
 			}
 		}
+	}
+}
+
+// tellNotHandled answers, through the normal reply path (with its spool
+// fallback), for a batch taken from serve that was never started. It runs
+// inside the stop grace period: the poll goroutine is waited for.
+func (s *Supervisor) tellNotHandled(ctx context.Context, n int) {
+	word := "messages"
+	if n == 1 {
+		word = "message"
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	s.reply(rctx, fmt.Sprintf("(%d %s not handled: the agent was stopped; send them again)", n, word), "")
+}
+
+// cleanStart removes what an earlier run left behind: the old chat-pending.json
+// (no longer used; deleted without reading it) and temp files of a write that
+// was cut short.
+func (s *Supervisor) cleanStart() {
+	d, err := safefs.Open(s.o.Dir)
+	if err != nil {
+		return
+	}
+	defer d.Close()
+	_ = d.Remove("chat-pending.json")
+	d.RemoveStaleTemps(time.Minute)
+	if t, err := safefs.Open(s.o.Dir, transcript.DirName); err == nil {
+		t.RemoveStaleTemps(time.Minute)
+		t.Close()
 	}
 }
 
@@ -519,41 +552,4 @@ func (s *Supervisor) markTaskDone() {
 	if err := os.WriteFile(filepath.Join(s.o.Dir, taskMarker), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
 		s.o.Log.Printf("cannot record the first task as done: %v", err)
 	}
-}
-
-const pendingFile = "chat-pending.json"
-
-// maxPending bounds what is read back (a batch is at most a few messages of
-// 16 KiB each).
-const maxPending = 512 << 10
-
-func (s *Supervisor) pendingSave(msgs []string) {
-	b, _ := json.Marshal(msgs)
-	if err := writeControl(s.o.Dir, pendingFile, b, 0o600); err != nil {
-		s.o.Log.Printf("cannot keep the taken messages: %v", err)
-	}
-}
-
-func (s *Supervisor) pendingClear() {
-	if d, err := safefs.Open(s.o.Dir); err == nil {
-		_ = d.Remove(pendingFile)
-		d.Close()
-	}
-}
-
-func (s *Supervisor) pendingLoad() []string {
-	d, err := safefs.Open(s.o.Dir)
-	if err != nil {
-		return nil
-	}
-	defer d.Close()
-	b, cut, err := d.ReadFile(pendingFile, maxPending)
-	if err != nil || cut {
-		return nil
-	}
-	var msgs []string
-	if json.Unmarshal(b, &msgs) != nil {
-		return nil
-	}
-	return msgs
 }

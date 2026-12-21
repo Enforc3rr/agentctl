@@ -196,6 +196,7 @@ Package model holds the data agentctl keeps in its encrypted state file: State, 
   - method `(*Schedule).Normalize` - Normalize fills the default session and normalizes the day names.
   - method `(*Schedule).Validate` - Validate checks the schedule.
   - method `(*Schedule).Next` - Next is the time the next run is due.
+  - method `(*Schedule).NextAfter` - NextAfter is Next that also knows the last scheduled occurrence that ran (occ, kept by the supervis…
   - method `(*Schedule).Describe` - Describe is a short human form: "every 5 min", "daily at 08:00".
 
 ### `github.com/Enforc3rr/agentctl/internal/runtime`
@@ -565,6 +566,7 @@ Package safefs is how the host touches a folder an agent can write (an agent's o
   - type `Dir` - Dir is an opened, trusted-as-hostile folder.
   - func `Open` - Open opens path, then each sub folder in turn, refusing any that is a link.
   - func `OpenCreate` - OpenCreate is Open that makes missing sub folders (mode 0700).
+  - method `(*Dir).RemoveStaleTemps` - RemoveStaleTemps deletes the temp files WriteFile leaves when a process dies mid-write: only names…
   - method `(*Dir).Close` - Close releases the folder.
   - method `(*Dir).Lstat` - Lstat describes an entry without following a link.
   - method `(*Dir).ReadFile` - ReadFile reads at most max bytes of a regular file.
@@ -700,6 +702,7 @@ Imports: `internal/control`, `internal/model`, `internal/module`, `internal/safe
   - func `ClearControl` - ClearControl removes the control files, so a start uses exactly what the state says.
   - func `ReadScheduleFile` - ReadScheduleFile reads schedule.json.
   - func `ReadLastStart` - ReadLastStart is when the supervisor last started (or skipped) a scheduled run; zero if never.
+  - func `ReadLastOccurrence` - ReadLastOccurrence is the last scheduled time of day that ran; zero if none.
   - type `Clock` - Clock lets tests drive time.
   - type `Timer` - Timer is a Clock's timer.
 - `stream.go`

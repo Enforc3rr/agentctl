@@ -87,7 +87,7 @@ func TestWriteFileModeBeforeRename(t *testing.T) {
 	if err := d.WriteFile("schedule.json", []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if fi, _ := os.Stat(victim); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(victim); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 { // no mode bits on Windows
 		t.Fatalf("victim mode %v", fi.Mode())
 	}
 	if fi, _ := os.Lstat(filepath.Join(dir, "schedule.json")); !fi.Mode().IsRegular() || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o644) {
@@ -105,5 +105,52 @@ func TestNamesBounded(t *testing.T) {
 	n, more, err := d.Names(10)
 	if err != nil || !more || len(n) < 10 || len(n) > 1000 {
 		t.Fatalf("%d %v %v", len(n), more, err)
+	}
+}
+
+// Re-review N5: a folder swapped for a link between the Lstat and the open is
+// refused (the opened folder must be the one Lstat described).
+func TestOpenedFolderMustMatchLstat(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	_ = os.MkdirAll(real, 0o700)
+	d, err := Open(base, "real")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	// sameAs rejects a different directory than the one that was described.
+	other := filepath.Join(base, "other")
+	_ = os.MkdirAll(other, 0o700)
+	fiReal, _ := os.Lstat(real)
+	r, _ := os.OpenRoot(other)
+	defer r.Close()
+	if err := sameAs(r, fiReal, "x"); err == nil {
+		t.Fatal("a different folder was accepted")
+	}
+	r2, _ := os.OpenRoot(real)
+	defer r2.Close()
+	if err := sameAs(r2, fiReal, "x"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Re-review N6: stale temp files of our own pattern are removed, others are not.
+func TestRemoveStaleTemps(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-time.Hour)
+	for _, n := range []string{".tmp-123-4", ".tmp-9-10", ".tmp-abc", "keep.json", ".tmp-1-2-3", ".tmp-5-6.json"} {
+		_ = os.WriteFile(filepath.Join(dir, n), nil, 0o600)
+		_ = os.Chtimes(filepath.Join(dir, n), old, old)
+	}
+	_ = os.WriteFile(filepath.Join(dir, ".tmp-7-8"), nil, 0o600) // fresh: a write in flight
+	d, _ := Open(dir)
+	defer d.Close()
+	d.RemoveStaleTemps(time.Minute)
+	for n, want := range map[string]bool{".tmp-123-4": false, ".tmp-9-10": false, ".tmp-abc": true, "keep.json": true, ".tmp-1-2-3": true, ".tmp-5-6.json": true, ".tmp-7-8": true} {
+		_, err := os.Stat(filepath.Join(dir, n))
+		if (err == nil) != want {
+			t.Errorf("%s exists=%v want %v", n, err == nil, want)
+		}
 	}
 }

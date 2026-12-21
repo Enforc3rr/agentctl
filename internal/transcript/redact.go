@@ -79,15 +79,25 @@ func (r *Redactor) Redact(s string) string {
 // secret that JSON escapes is found), then encodes it again. Text that is not
 // JSON is redacted as it is.
 func (r *Redactor) RedactJSON(raw string) string {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber() // numbers keep their exact text (no float rounding)
 	var v any
-	if json.Unmarshal([]byte(raw), &v) != nil {
+	if dec.Decode(&v) != nil || dec.More() {
 		return r.Redact(raw)
+	}
+	changed := false
+	str := func(t string) string {
+		if o := r.Redact(t); o != t {
+			changed = true
+			return o
+		}
+		return t
 	}
 	var walk func(any) any
 	walk = func(x any) any {
 		switch t := x.(type) {
 		case string:
-			return r.Redact(t)
+			return str(t)
 		case []any:
 			for i := range t {
 				t[i] = walk(t[i])
@@ -95,16 +105,20 @@ func (r *Redactor) RedactJSON(raw string) string {
 		case map[string]any:
 			out := make(map[string]any, len(t))
 			for k, e := range t {
-				out[r.Redact(k)] = walk(e)
+				out[str(k)] = walk(e)
 			}
 			return out
 		}
 		return x
 	}
+	v = walk(v)
+	if !changed {
+		return raw // nothing to remove: the original bytes
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if enc.Encode(walk(v)) != nil {
+	if enc.Encode(v) != nil {
 		return r.Redact(raw)
 	}
 	return strings.TrimSpace(buf.String())

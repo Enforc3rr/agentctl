@@ -74,3 +74,16 @@ func TestRedactJSONAndURLs(t *testing.T) {
 		t.Errorf("%v", env)
 	}
 }
+
+// Re-review N3: numbers are kept exactly and an unchanged input is returned as is.
+func TestRedactJSONKeepsNumbersAndBytes(t *testing.T) {
+	r := NewRedactor("topsecret-value")
+	raw := `{ "id": 12345678901234567890, "f": 1.10, "e": 1E+3,  "s": "plain" }`
+	if got := r.RedactJSON(raw); got != raw {
+		t.Fatalf("unchanged input was rewritten: %s", got)
+	}
+	got := r.RedactJSON(`{"big": 12345678901234567890, "k": "topsecret-value", "f": 1.10}`)
+	if !strings.Contains(got, "12345678901234567890") || !strings.Contains(got, "1.10") || strings.Contains(got, "topsecret") {
+		t.Fatalf("%s", got)
+	}
+}

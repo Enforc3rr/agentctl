@@ -49,7 +49,7 @@ Review of 2026-12-21 (PR comment). Each fix has a regression test.
 1. **Linked `transcripts` folder followed by readers and delete.** New package `internal/safefs`: every host access to the agent folder goes through one `Dir`, which refuses a linked folder, works through an `os.Root` (no link can lead out), and is used by the transcript store and by the control files. Tests: `TestLinkedTranscriptsFolderIsRefused`, `TestRefusesLinkedFolders`.
 2. **Huge file or FIFO freezes the host.** Files are opened `O_NOFOLLOW|O_NONBLOCK` (Windows: handle check), the open handle is fstat'ed for a regular file, and reads are capped (meta 64 KB, control files 4 KB, a transcript 8 MB with a "cut" note event, at most 200000 directory entries). Same for `readMeta`, `ReadLastStart` and `readSmall`. Tests: `TestHostileTranscriptFiles`, `TestReadFileIsBoundedAndPlain`, `TestControlFilesInHostileFolder`.
 3. **Last start in the future stalls the schedule.** `Next` and the scheduler treat it as now (and the file is rewritten): the next run is at most one interval away. Tests: `TestNextEveryIgnoresFutureLast`, `TestFutureLastStartIsNotBelieved`.
-4. **Chat messages lost on stop.** The poll goroutine saves the batch it took to `chat-pending.json` before handing it over and clears it once the turn loop has it; a stop in between leaves it, and the next start handles it first. A message whose turn has started stays at most once. Test: `TestTakenMessagesSurviveStop`.
+4. **Chat messages lost on stop.** (Replaced in round 2, see N2.)
 5. **chmod by path after the rename.** `safefs.WriteFile` sets the mode on the temp file's open handle before the rename; nothing chmods by path. Tests: `TestWriteFileModeBeforeRename`, `TestControlFilesInHostileFolder`.
 6. **Queued tick after pause or `--off`.** `runScheduled` checks the schedule again: off drops any queued run, paused drops a timer run (run now still runs). Run now moves the next tick to one interval after it (documented). Test: `TestQueuedTickRechecksSchedule`.
 7. **Skipped manual run recorded as timer.** `Recorder.Skipped(trigger, summary)`. Tests: `TestSkippedKeepsTrigger`, `TestManualSkipRecordsTrigger`.
@@ -70,4 +70,16 @@ Run on the final tree of this branch:
 - Real-binary smoke test with a fake `claude` on PATH in a temp workspace: launch with `--every 1m`, `agent runs`, `agent transcript` (the AWS key in a command was redacted), `run-now`, `--pause` picked up by the running supervisor, `agent stop`.
 - Not verified: a real claude or codex run, Docker agents (control-file mode 0644 and a container-owned transcripts folder are reasoned, not run), Windows and macOS runs of the tests (only `go vet` for them), a DST change on a real machine.
 
-## Follow-ups
+## Re-review fixes (round 2)
+
+- **N1.** `schedule-state.json` also keeps `last_occurrence`, the scheduled time that last ran (timer runs of an `--at` schedule only, not run-now). `Schedule.NextAfter` skips a candidate on that local date, so a clock stepped back or the repeated autumn hour does not run it twice. An occurrence dated after today is ignored (finding 3). Tests: `TestAtNotRunTwiceSameDate` (step back, DST both ways, normal day, bogus future), `TestAtScheduleNotRepeatedAfterClockStepBack`.
+- **N2/N4.** `chat-pending.json` is gone. The poll takes messages only while no turn runs; a batch in flight when a turn starts is held in memory. On stop with a held batch it is not run: the operator gets "(N messages not handled: the agent was stopped; send them again)" through `reply` (spool fallback), inside the stop wait. A leftover `chat-pending.json` is deleted at start without reading it. A hard kill can still lose a held batch. Tests: `TestHeldBatchIsReportedOnStop`, `TestPollWaitsWhileBusy`.
+- **N3.** `RedactJSON` decodes with `UseNumber` and returns the original bytes when no string changed. Test: `TestRedactJSONKeepsNumbersAndBytes`.
+- **N5.** After opening each folder, safefs compares it (`os.SameFile`) with the Lstat result. Test: `TestOpenedFolderMustMatchLstat`.
+- **N6.** At start the supervisor removes stale `.tmp-<pid>-<seq>` files (older than 1 minute) in the agent folder and `transcripts/`, through safefs. Test: `TestRemoveStaleTemps`.
+- **Windows CI.** Mode-bit assertions are skipped on Windows (no mode bits; the folder's ACL protects files, now stated in the docs). The hostile-transcript test opened the file with O_APPEND and ignored the Truncate error; it now opens without it, checks every error and extends to twice the read cap. The reader was correct.
+
+## Follow-ups (for #45)
+
+- `WriteCredentials` chmods by path.
+- `agent.log` is opened by path.

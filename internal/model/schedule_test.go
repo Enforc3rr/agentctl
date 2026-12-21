@@ -141,3 +141,56 @@ func TestNextEveryIgnoresFutureLast(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+// Re-review N1: a time of day does not run twice for one local date.
+func TestAtNotRunTwiceSameDate(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip("no tzdata")
+	}
+	s := &Schedule{At: "08:00"}
+	ran := time.Date(2026, 12, 21, 8, 0, 0, 0, ny)
+
+	// The clock steps back one hour after the run: tomorrow, not 08:00 again.
+	back := time.Date(2026, 12, 21, 7, 30, 0, 0, ny)
+	if got, want := s.NextAfter(back, ran, ran), time.Date(2026, 12, 22, 8, 0, 0, 0, ny); !got.Equal(want) {
+		t.Fatalf("step back: %v want %v", got, want)
+	}
+	// Without the record it would run again (the bug).
+	if got := s.NextAfter(back, ran, time.Time{}); !got.Equal(ran) {
+		t.Fatalf("control: %v", got)
+	}
+	// A normal day: the next day's occurrence is due.
+	next := time.Date(2026, 12, 22, 7, 0, 0, 0, ny)
+	if got, want := s.NextAfter(next, ran, ran), time.Date(2026, 12, 22, 8, 0, 0, 0, ny); !got.Equal(want) {
+		t.Fatalf("next day: %v want %v", got, want)
+	}
+	// A bogus occurrence on a later date is ignored: today still runs.
+	bogus := time.Date(2027, 6, 1, 8, 0, 0, 0, ny)
+	if got, want := s.NextAfter(next, ran, bogus), time.Date(2026, 12, 22, 8, 0, 0, 0, ny); !got.Equal(want) {
+		t.Fatalf("future occurrence stalled it: %v want %v", got, want)
+	}
+
+	// DST fall back (2026-11-01 01:00-02:00 happens twice): 01:30 runs once.
+	f := &Schedule{At: "01:30"}
+	first := time.Date(2026, 11, 1, 1, 30, 0, 0, ny) // first 01:30 (EDT)
+	again := first.Add(30 * time.Minute)             // 01:00 EST, the repeated hour begins
+	if again.Hour() != 1 {
+		t.Fatalf("setup: %v", again)
+	}
+	if got, want := f.NextAfter(again, first, first), time.Date(2026, 11, 2, 1, 30, 0, 0, ny); !got.Equal(want) {
+		t.Fatalf("fall back ran twice: %v want %v", got, want)
+	}
+
+	// DST spring forward (2026-03-08 02:00 -> 03:00): 02:30 does not exist,
+	// runs once after the gap, and not again that date.
+	g := &Schedule{At: "02:30"}
+	before := time.Date(2026, 3, 8, 1, 0, 0, 0, ny)
+	run := g.NextAfter(before, time.Time{}, time.Time{})
+	if run.Day() != 8 || run.Hour() != 3 {
+		t.Fatalf("spring forward: %v", run)
+	}
+	if got := g.NextAfter(run.Add(-30*time.Minute), run, run); got.Day() != 9 {
+		t.Fatalf("spring forward ran twice: %v", got)
+	}
+}

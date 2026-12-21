@@ -2,8 +2,10 @@ package transcript
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -42,10 +44,11 @@ func TestRecordAndRead(t *testing.T) {
 	if strings.Contains(evs[2].Text, "hunter2") || !strings.Contains(evs[2].Text, Mask) {
 		t.Errorf("not redacted: %q", evs[2].Text)
 	}
-	if fi, _ := os.Stat(filepath.Join(Dir(dir), u.ID()+".jsonl")); fi.Mode().Perm() != 0o600 {
+	// Windows has no permission bits: there the folder's ACL protects the files.
+	if fi, _ := os.Stat(filepath.Join(Dir(dir), u.ID()+".jsonl")); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("mode %v", fi.Mode())
 	}
-	if fi, _ := os.Stat(Dir(dir)); fi.Mode().Perm() != 0o700 {
+	if fi, _ := os.Stat(Dir(dir)); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
 		t.Errorf("dir mode %v", fi.Mode())
 	}
 	// Events after the end are ignored.
@@ -276,9 +279,19 @@ func TestHostileTranscriptFiles(t *testing.T) {
 	u.End(StatusCompleted, "", "")
 	p := filepath.Join(Dir(dir), u.ID()+".jsonl")
 	// A sparse file far over the cap: read is bounded and says it was cut.
-	f, _ := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0)
-	_, _ = f.WriteString(`{"type":"text","text":"before"}` + "\n")
-	_ = f.Truncate(MaxReadSize * 400)
+	f, err := os.OpenFile(p, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"type":"text","text":"before"}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(MaxReadSize * 2); err != nil {
+		t.Fatal(err)
+	}
 	f.Close()
 	_, evs, err := Read(dir, u.ID())
 	if err != nil || len(evs) == 0 || !evs[len(evs)-1].Cut {
