@@ -132,3 +132,12 @@ func TestDescribe(t *testing.T) {
 		}
 	}
 }
+
+// A last start in the future (clock set back) is not believed.
+func TestNextEveryIgnoresFutureLast(t *testing.T) {
+	now := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
+	s := &Schedule{Every: "5m"}
+	if got := s.Next(now, now.Add(24*time.Hour)); !got.Equal(now.Add(5 * time.Minute)) {
+		t.Fatalf("got %v", got)
+	}
+}

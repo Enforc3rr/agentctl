@@ -16,6 +16,7 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/safefs"
 	"github.com/Enforc3rr/agentctl/internal/transcript"
 )
 
@@ -42,6 +43,9 @@ type Options struct {
 	Schedule *model.Schedule
 	// Clock is the time source of the schedule (default: the real one).
 	Clock Clock
+	// Recheck is how often the next run is worked out again from the wall
+	// clock, for suspend and clock changes (default 30s).
+	Recheck time.Duration
 	// ControlPoll is how often the control files are looked at (default 1s).
 	ControlPoll time.Duration
 	// Secrets returns the values to remove from transcripts (read per run).
@@ -66,6 +70,9 @@ func (o *Options) defaults() {
 	}
 	if o.Clock == nil {
 		o.Clock = realClock{}
+	}
+	if o.Recheck <= 0 {
+		o.Recheck = 30 * time.Second
 	}
 	if o.ControlPoll <= 0 {
 		o.ControlPoll = time.Second
@@ -181,6 +188,11 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	defer cancel()
 
 	s.rec.SweepInterrupted()
+	if msgs := s.pendingLoad(); len(msgs) > 0 {
+		s.pendingClear()
+		s.o.Log.Printf("handling %d message(s) taken before the last stop", len(msgs))
+		s.turn(ctx, strings.Join(msgs, "\n\n"), transcript.KindChat, "", false, true)
+	}
 	if s.resolveSchedule() != nil {
 		// The schedule replaces the one-time first task (and a later --off
 		// must not make it run).
@@ -261,8 +273,14 @@ func (s *Supervisor) poll(ctx context.Context, out chan<- []string, fatal func(e
 		s.note(nil)
 		backoff = time.Second
 		if len(msgs) > 0 {
+			// The batch is out of serve's queue now. Keep it on disk until the turn
+			// loop has it, so stopping during a long turn does not lose it (a
+			// restart handles it first). Once the turn loop takes it, its turn is
+			// started: at most once, as documented.
+			s.pendingSave(msgs)
 			select {
 			case out <- msgs:
+				s.pendingClear()
 			case <-ctx.Done():
 				return
 			}
@@ -501,4 +519,41 @@ func (s *Supervisor) markTaskDone() {
 	if err := os.WriteFile(filepath.Join(s.o.Dir, taskMarker), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
 		s.o.Log.Printf("cannot record the first task as done: %v", err)
 	}
+}
+
+const pendingFile = "chat-pending.json"
+
+// maxPending bounds what is read back (a batch is at most a few messages of
+// 16 KiB each).
+const maxPending = 512 << 10
+
+func (s *Supervisor) pendingSave(msgs []string) {
+	b, _ := json.Marshal(msgs)
+	if err := writeControl(s.o.Dir, pendingFile, b, 0o600); err != nil {
+		s.o.Log.Printf("cannot keep the taken messages: %v", err)
+	}
+}
+
+func (s *Supervisor) pendingClear() {
+	if d, err := safefs.Open(s.o.Dir); err == nil {
+		_ = d.Remove(pendingFile)
+		d.Close()
+	}
+}
+
+func (s *Supervisor) pendingLoad() []string {
+	d, err := safefs.Open(s.o.Dir)
+	if err != nil {
+		return nil
+	}
+	defer d.Close()
+	b, cut, err := d.ReadFile(pendingFile, maxPending)
+	if err != nil || cut {
+		return nil
+	}
+	var msgs []string
+	if json.Unmarshal(b, &msgs) != nil {
+		return nil
+	}
+	return msgs
 }

@@ -26,6 +26,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Enforc3rr/agentctl/internal/safefs"
 )
 
 // Kinds of run.
@@ -115,14 +117,46 @@ func (m Meta) Took() time.Duration {
 // DirName is the folder inside the agent's folder.
 const DirName = "transcripts"
 
-// Dir is the transcripts folder of an agent folder.
-func Dir(agentDir string) string { return filepath.Join(agentDir, DirName) }
-
 var idRe = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$`)
 
 // ValidID reports whether id looks like a run id this package made. Run ids
 // given by a user must pass it before they reach a file path.
 func ValidID(id string) bool { return idRe.MatchString(id) }
+
+// Dir is the transcripts folder of an agent folder (a path, for messages; all
+// access goes through internal/safefs).
+func Dir(agentDir string) string { return filepath.Join(agentDir, DirName) }
+
+// Recorder writes the runs of one agent.
+type Recorder struct {
+	agentDir string
+	secrets  func() []string
+	logf     func(format string, args ...any)
+	now      func() time.Time
+
+	mu     sync.Mutex
+	warned bool
+	lastID time.Time
+}
+
+// NewRecorder returns a recorder for the agent folder. secrets returns the
+// values to redact (read at each run: a token may rotate); log may be nil.
+func NewRecorder(agentDir string, secrets func() []string, log func(string, ...any)) *Recorder {
+	return &Recorder{agentDir: agentDir, secrets: secrets, logf: log, now: time.Now}
+}
+
+// SetClock replaces the clock (tests).
+func (r *Recorder) SetClock(now func() time.Time) { r.now = now }
+
+func (r *Recorder) warn(err error) {
+	r.mu.Lock()
+	first := !r.warned
+	r.warned = true
+	r.mu.Unlock()
+	if first && r.logf != nil {
+		r.logf("transcripts: cannot record (the turn continues): %v", err)
+	}
+}
 
 // nextID makes ids that sort in creation order: the time to the second, then
 // the millisecond, then random characters. Two ids of one recorder never share
@@ -140,44 +174,6 @@ func (r *Recorder) nextID(now time.Time) (string, time.Time) {
 	return fmt.Sprintf("%s-%03x%s", now.Format("20060102T150405Z"), now.Nanosecond()/1e6, hex.EncodeToString(b[:])[:3]), now
 }
 
-// Recorder writes the runs of one agent.
-type Recorder struct {
-	dir     string
-	secrets func() []string
-	logf    func(format string, args ...any)
-	now     func() time.Time
-
-	mu     sync.Mutex
-	warned bool
-	lastID time.Time
-}
-
-// NewRecorder returns a recorder for the agent folder. secrets returns the
-// values to redact (read at each run: a token may rotate); log may be nil.
-func NewRecorder(agentDir string, secrets func() []string, log func(string, ...any)) *Recorder {
-	return &Recorder{dir: Dir(agentDir), secrets: secrets, logf: log, now: time.Now}
-}
-
-// SetClock replaces the clock (tests).
-func (r *Recorder) SetClock(now func() time.Time) { r.now = now }
-
-func (r *Recorder) warn(err error) {
-	r.mu.Lock()
-	first := !r.warned
-	r.warned = true
-	r.mu.Unlock()
-	if first && r.logf != nil {
-		r.logf("transcripts: cannot record (the turn continues): %v", err)
-	}
-}
-
-func (r *Recorder) ensureDir() error {
-	if fi, err := os.Lstat(r.dir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return errors.New("the transcripts folder is a symlink")
-	}
-	return os.MkdirAll(r.dir, 0o700)
-}
-
 func (r *Recorder) redactor() *Redactor {
 	var s []string
 	if r.secrets != nil {
@@ -186,50 +182,68 @@ func (r *Recorder) redactor() *Redactor {
 	return NewRedactor(s...)
 }
 
+// openCreate opens the transcripts folder, making it (and the agent folder, if
+// it is missing) when needed.
+func (r *Recorder) openCreate() (*safefs.Dir, error) {
+	if _, err := os.Lstat(r.agentDir); errors.Is(err, os.ErrNotExist) {
+		_ = os.MkdirAll(r.agentDir, 0o700)
+	}
+	return safefs.OpenCreate(r.agentDir, DirName)
+}
+
 // Begin starts a run. It always returns a usable Run; when the files cannot be
 // created the run records nothing.
 func (r *Recorder) Begin(kind, trigger string) *Run {
 	id, now := r.nextID(r.now())
 	u := &Run{rec: r, red: r.redactor(), meta: Meta{ID: id, Kind: kind, Trigger: trigger, Start: now, Status: StatusRunning}}
-	if err := r.ensureDir(); err != nil {
+	d, err := r.openCreate()
+	if err != nil {
 		r.warn(err)
 		return u
 	}
-	f, err := os.OpenFile(filepath.Join(r.dir, u.meta.ID+".jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
+	defer d.Close()
+	f, err := d.Create(id+".jsonl", 0o600)
 	if err != nil {
 		r.warn(err)
 		return u
 	}
 	u.f = f
-	u.writeMeta()
+	u.writeMeta(d)
 	return u
 }
 
-// Skipped records a tick that did not run, with the reason (no transcript).
-func (r *Recorder) Skipped(summary string) {
+// Skipped records a tick that did not run, with the trigger that was skipped
+// (timer or manual) and the reason (no transcript).
+func (r *Recorder) Skipped(trigger, summary string) {
 	id, now := r.nextID(r.now())
-	u := &Run{rec: r, meta: Meta{ID: id, Kind: KindSchedule, Trigger: "timer", Start: now, End: now, Status: StatusSkipped, Summary: summary}}
-	if err := r.ensureDir(); err != nil {
+	u := &Run{rec: r, meta: Meta{ID: id, Kind: KindSchedule, Trigger: trigger, Start: now, End: now, Status: StatusSkipped, Summary: summary}}
+	d, err := r.openCreate()
+	if err != nil {
 		r.warn(err)
 		return
 	}
-	u.writeMeta()
+	defer d.Close()
+	u.writeMeta(d)
 }
 
 // SweepInterrupted marks the runs a dead supervisor left as running. Call it
 // once when a supervisor starts (there is one per agent).
 func (r *Recorder) SweepInterrupted() {
-	for _, m := range readAllMeta(r.dir) {
+	d, err := safefs.Open(r.agentDir, DirName)
+	if err != nil {
+		return
+	}
+	defer d.Close()
+	for _, m := range readAllMeta(d) {
 		if m.Status != StatusRunning {
 			continue
 		}
 		end := m.Start
-		if fi, err := os.Stat(filepath.Join(r.dir, m.ID+".jsonl")); err == nil && fi.ModTime().After(end) {
+		if fi, err := d.Lstat(m.ID + ".jsonl"); err == nil && fi.ModTime().After(end) {
 			end = fi.ModTime().UTC()
 		}
 		m.Status, m.End = StatusInterrupted, end
-		u := &Run{rec: r, meta: m}
-		u.writeMeta()
+		(&Run{rec: r, meta: m}).writeMeta(d)
 	}
 }
 
@@ -252,30 +266,14 @@ func (u *Run) ID() string {
 	return u.meta.ID
 }
 
-func (u *Run) writeMeta() {
+func (u *Run) writeMeta(d *safefs.Dir) {
 	b, err := json.Marshal(u.meta)
 	if err == nil {
-		err = writeAtomic(filepath.Join(u.rec.dir, u.meta.ID+".meta.json"), append(b, '\n'))
+		err = d.WriteFile(u.meta.ID+".meta.json", append(b, '\n'), 0o600)
 	}
 	if err != nil {
 		u.rec.warn(err)
 	}
-}
-
-func writeAtomic(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
 }
 
 func cutText(s string, max int) (string, bool) {
@@ -287,6 +285,16 @@ func cutText(s string, max int) (string, bool) {
 		n--
 	}
 	return s[:n] + fmt.Sprintf("\n[... cut: %d bytes more]", len(s)-n), true
+}
+
+// RedactJSON decodes raw JSON, redacts every string in it (so a secret that
+// needs JSON escaping is still found) and encodes it again. Text that is not
+// JSON is redacted as it is.
+func (u *Run) RedactJSON(raw string) string {
+	if u == nil {
+		return raw
+	}
+	return u.red.RedactJSON(raw)
 }
 
 // Event writes one event at once (a crash keeps everything before it).
@@ -309,6 +317,7 @@ func (u *Run) Event(e Event) {
 	}
 	e.Text = u.red.Redact(e.Text)
 	e.Name = u.red.Redact(e.Name)
+	e.ID = u.red.Redact(e.ID)
 	var cut bool
 	if e.Text, cut = cutText(e.Text, max); cut {
 		e.Cut = true
@@ -381,7 +390,13 @@ func (u *Run) End(status, level, summary string) {
 	u.meta.Status, u.meta.Level = status, level
 	s, _ := cutText(strings.Join(strings.Fields(u.red.Redact(summary)), " "), 160)
 	u.meta.Summary = s
-	u.writeMeta()
+	d, err := u.rec.openCreate()
+	if err != nil {
+		u.rec.warn(err)
+		return
+	}
+	defer d.Close()
+	u.writeMeta(d)
 }
 
 type ctxKey struct{}
@@ -402,25 +417,27 @@ func FromContext(ctx context.Context) *Run {
 // ErrNoRun is returned when a run id does not exist.
 var ErrNoRun = errors.New("no such run")
 
-// regularIn opens nothing; it reports whether name in dir is a regular file
-// (never a symlink: a transcripts folder an agent can write must not make a
-// reader open other files).
-func regular(path string) (os.FileInfo, bool) {
-	fi, err := os.Lstat(path)
-	if err != nil || !fi.Mode().IsRegular() {
-		return nil, false
+// Limits on what a reader takes from a folder an agent can write.
+const (
+	maxMeta     = 64 << 10
+	MaxReadSize = 8 << 20 // of one transcript; more is cut with a note
+	maxEntries  = 200000  // directory entries looked at
+)
+
+// openDir opens the transcripts folder of an agent for reading. A missing
+// folder is not an error to callers that list (nil, nil); a linked or
+// unreadable one is refused.
+func openDir(agentDir string) (*safefs.Dir, error) {
+	d, err := safefs.Open(agentDir, DirName)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	return fi, true
+	return d, err
 }
 
-func readMeta(dir, id string) (Meta, bool) {
-	p := filepath.Join(dir, id+".meta.json")
-	fi, ok := regular(p)
-	if !ok || fi.Size() > 64<<10 {
-		return Meta{}, false
-	}
-	b, err := os.ReadFile(p)
-	if err != nil {
+func readMeta(d *safefs.Dir, id string) (Meta, bool) {
+	b, cut, err := d.ReadFile(id+".meta.json", maxMeta)
+	if err != nil || cut {
 		return Meta{}, false
 	}
 	var m Meta
@@ -428,25 +445,27 @@ func readMeta(dir, id string) (Meta, bool) {
 		return Meta{}, false
 	}
 	if m.Status == StatusRunning {
-		last := fi.ModTime()
-		if j, ok := regular(filepath.Join(dir, id+".jsonl")); ok && j.ModTime().After(last) {
-			last = j.ModTime()
+		var last time.Time
+		for _, n := range []string{id + ".meta.json", id + ".jsonl"} {
+			if fi, err := d.Lstat(n); err == nil && fi.ModTime().After(last) {
+				last = fi.ModTime()
+			}
 		}
-		if time.Since(last) > StaleAfter {
+		if !last.IsZero() && time.Since(last) > StaleAfter {
 			m.Status, m.End = StatusInterrupted, last.UTC()
 		}
 	}
 	return m, true
 }
 
-func ids(dir string) []string {
-	ents, err := os.ReadDir(dir)
-	if err != nil {
+func ids(d *safefs.Dir) []string {
+	names, _, err := d.Names(maxEntries)
+	if err != nil && len(names) == 0 {
 		return nil
 	}
 	var out []string
-	for _, e := range ents {
-		if id, ok := strings.CutSuffix(e.Name(), ".meta.json"); ok && ValidID(id) {
+	for _, n := range names {
+		if id, ok := strings.CutSuffix(n, ".meta.json"); ok && ValidID(id) {
 			out = append(out, id)
 		}
 	}
@@ -454,23 +473,28 @@ func ids(dir string) []string {
 	return out
 }
 
-func readAllMeta(dir string) []Meta {
+func readAllMeta(d *safefs.Dir) []Meta {
 	var out []Meta
-	for _, id := range ids(dir) {
-		if m, ok := readMeta(dir, id); ok {
+	for _, id := range ids(d) {
+		if m, ok := readMeta(d, id); ok {
 			out = append(out, m)
 		}
 	}
 	return out
 }
 
-// List returns the newest runs first (all of them if limit <= 0).
+// List returns the newest runs first (all if limit <= 0). A missing or refused
+// folder lists nothing.
 func List(agentDir string, limit int) []Meta {
-	dir := Dir(agentDir)
-	all := ids(dir)
+	d, err := openDir(agentDir)
+	if d == nil || err != nil {
+		return nil
+	}
+	defer d.Close()
+	all := ids(d)
 	var out []Meta
 	for i := len(all) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
-		if m, ok := readMeta(dir, all[i]); ok {
+		if m, ok := readMeta(d, all[i]); ok {
 			out = append(out, m)
 		}
 	}
@@ -478,7 +502,14 @@ func List(agentDir string, limit int) []Meta {
 }
 
 // Count is the number of runs on disk.
-func Count(agentDir string) int { return len(ids(Dir(agentDir))) }
+func Count(agentDir string) int {
+	d, err := openDir(agentDir)
+	if d == nil || err != nil {
+		return 0
+	}
+	defer d.Close()
+	return len(ids(d))
+}
 
 // Latest is the newest run (ok false if none).
 func Latest(agentDir string) (Meta, bool) {
@@ -502,7 +533,15 @@ func Resolve(agentDir, ref string) (string, error) {
 	if !ValidID(ref) {
 		return "", fmt.Errorf("%q is not a run id (see `agentctl agent runs`)", ref)
 	}
-	if _, ok := readMeta(Dir(agentDir), ref); !ok {
+	d, err := openDir(agentDir)
+	if err != nil {
+		return "", err
+	}
+	if d == nil {
+		return "", fmt.Errorf("%w: %s", ErrNoRun, ref)
+	}
+	defer d.Close()
+	if _, ok := readMeta(d, ref); !ok {
 		return "", fmt.Errorf("%w: %s", ErrNoRun, ref)
 	}
 	return ref, nil
@@ -510,7 +549,12 @@ func Resolve(agentDir, ref string) (string, error) {
 
 // Neighbour is the id of the run before (dir < 0) or after (dir > 0) id, "" if none.
 func Neighbour(agentDir, id string, dir int) string {
-	all := ids(Dir(agentDir))
+	d, err := openDir(agentDir)
+	if d == nil || err != nil {
+		return ""
+	}
+	defer d.Close()
+	all := ids(d)
 	i := sort.SearchStrings(all, id)
 	if i >= len(all) || all[i] != id {
 		return ""
@@ -522,26 +566,37 @@ func Neighbour(agentDir, id string, dir int) string {
 }
 
 // Read returns the index entry and the events of a run. A partial last line
-// (the writer crashed) is ignored.
+// (the writer crashed) is ignored. At most MaxReadSize bytes are read; a longer
+// transcript ends with a "cut" note event.
 func Read(agentDir, id string) (Meta, []Event, error) {
 	if !ValidID(id) {
 		return Meta{}, nil, fmt.Errorf("%q is not a run id", id)
 	}
-	dir := Dir(agentDir)
-	m, ok := readMeta(dir, id)
+	d, err := openDir(agentDir)
+	if err != nil {
+		return Meta{}, nil, err
+	}
+	if d == nil {
+		return Meta{}, nil, fmt.Errorf("%w: %s", ErrNoRun, id)
+	}
+	defer d.Close()
+	m, ok := readMeta(d, id)
 	if !ok {
 		return Meta{}, nil, fmt.Errorf("%w: %s", ErrNoRun, id)
 	}
-	p := filepath.Join(dir, id+".jsonl")
-	if _, ok := regular(p); !ok {
-		return m, nil, nil // skipped runs have no events
-	}
-	b, err := os.ReadFile(p)
+	b, cut, err := d.ReadFile(id+".jsonl", MaxReadSize)
 	if err != nil {
-		return m, nil, err
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, safefs.ErrNotRegular) {
+			return m, nil, nil // skipped runs have no events; anything odd shows nothing
+		}
+		return m, nil, nil
+	}
+	lines := bytes.Split(b, []byte("\n"))
+	if cut && len(lines) > 0 {
+		lines = lines[:len(lines)-1] // the last line may be partial
 	}
 	var evs []Event
-	for _, line := range bytes.Split(b, []byte("\n")) {
+	for _, line := range lines {
 		if len(line) == 0 || len(line) > maxLine {
 			continue
 		}
@@ -549,6 +604,9 @@ func Read(agentDir, id string) (Meta, []Event, error) {
 		if json.Unmarshal(line, &e) == nil && e.Type != "" {
 			evs = append(evs, e)
 		}
+	}
+	if cut {
+		evs = append(evs, Event{Type: EvNote, Text: fmt.Sprintf("[... cut: this transcript is larger than %d MB; the rest is in the file]", MaxReadSize>>20), Cut: true})
 	}
 	return m, evs, nil
 }
@@ -558,19 +616,35 @@ func Delete(agentDir, id string) error {
 	if !ValidID(id) {
 		return fmt.Errorf("%q is not a run id", id)
 	}
-	dir := Dir(agentDir)
-	if _, ok := readMeta(dir, id); !ok {
+	d, err := openDir(agentDir)
+	if err != nil {
+		return err
+	}
+	if d == nil {
 		return fmt.Errorf("%w: %s", ErrNoRun, id)
 	}
-	_ = os.Remove(filepath.Join(dir, id+".jsonl"))
-	return os.Remove(filepath.Join(dir, id+".meta.json"))
+	defer d.Close()
+	return deleteIn(d, id)
+}
+
+func deleteIn(d *safefs.Dir, id string) error {
+	if _, ok := readMeta(d, id); !ok {
+		return fmt.Errorf("%w: %s", ErrNoRun, id)
+	}
+	_ = d.Remove(id + ".jsonl")
+	return d.Remove(id + ".meta.json")
 }
 
 // DeleteAll removes every run and returns how many.
 func DeleteAll(agentDir string) (int, error) {
+	d, err := openDir(agentDir)
+	if d == nil || err != nil {
+		return 0, err
+	}
+	defer d.Close()
 	n := 0
-	for _, id := range ids(Dir(agentDir)) {
-		if err := Delete(agentDir, id); err == nil {
+	for _, id := range ids(d) {
+		if err := deleteIn(d, id); err == nil {
 			n++
 		} else if !errors.Is(err, ErrNoRun) {
 			return n, err
@@ -580,17 +654,21 @@ func DeleteAll(agentDir string) (int, error) {
 }
 
 // LastReply is the final reply of the newest completed run of kind schedule,
-// for the next fresh run to see ("" if none).
+// for the next fresh run to see ("" if none). It comes from files the agent
+// can write, so it is data to be marked as such, never trusted.
 func LastReply(agentDir string) (text string, m Meta) {
-	dir := Dir(agentDir)
-	all := ids(dir)
+	d, err := openDir(agentDir)
+	if d == nil || err != nil {
+		return "", Meta{}
+	}
+	all := ids(d)
+	d.Close()
 	for i := len(all) - 1; i >= 0 && i >= len(all)-20; i-- {
-		mm, ok := readMeta(dir, all[i])
-		if !ok || mm.Kind != KindSchedule || mm.Status != StatusCompleted {
+		mm, evs, err := Read(agentDir, all[i])
+		if err != nil {
 			continue
 		}
-		_, evs, err := Read(agentDir, mm.ID)
-		if err != nil {
+		if mm.Kind != KindSchedule || mm.Status != StatusCompleted {
 			continue
 		}
 		for j := len(evs) - 1; j >= 0; j-- {

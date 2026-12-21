@@ -231,9 +231,9 @@ func recordCodexLine(rec *transcript.Run, line []byte, seen map[string]bool) map
 			}
 			rec.Tool(it.ID, "file_change", strings.Join(parts, "\n"))
 		case "mcp_tool_call":
-			rec.Tool(it.ID, it.Server+"/"+it.Tool, string(it.Args))
+			rec.Tool(it.ID, it.Server+"/"+it.Tool, rec.RedactJSON(string(it.Args)))
 			if len(it.Result) > 0 {
-				rec.Result(it.ID, string(it.Result), it.Status == "failed")
+				rec.Result(it.ID, rec.RedactJSON(string(it.Result)), it.Status == "failed")
 			}
 		case "web_search":
 			rec.Tool(it.ID, "web_search", it.Query)

@@ -46,6 +46,13 @@ func (c *fakeClock) NewTimer(d time.Duration) Timer {
 	return t
 }
 
+// Jump moves the wall clock without firing timers (a suspend, a clock step).
+func (c *fakeClock) Jump(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 // Advance moves time and fires the timers that are due.
 func (c *fakeClock) Advance(d time.Duration) {
 	c.mu.Lock()
@@ -87,7 +94,7 @@ func waitFor(t *testing.T, f func() bool) {
 
 func schedOpts(e *env, drv Driver, clk Clock) Options {
 	return Options{URL: e.url, Token: func() string { return e.tok }, Dir: e.dir, Driver: drv, Task: "check the VMs",
-		Schedule: &model.Schedule{Every: "5m", Session: model.SessionFresh}, Clock: clk, ControlPoll: 10 * time.Millisecond}
+		Schedule: &model.Schedule{Every: "5m", Session: model.SessionFresh}, Clock: clk, ControlPoll: 10 * time.Millisecond, Recheck: 20 * time.Millisecond}
 }
 
 func runs(e *env) []transcript.Meta { return transcript.List(e.dir, 0) }
@@ -404,5 +411,176 @@ printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens
 	}
 	if m.Tokens != 10 || m.Session != "thr-1" || strings.Join(types, ",") != "tool,result,note,text,note" || !evs[1].Error {
 		t.Fatalf("%+v %v", m, types)
+	}
+}
+
+type ctxDriver struct {
+	started chan struct{}
+	mu      sync.Mutex
+	prompts []string
+}
+
+func (c *ctxDriver) Turn(ctx context.Context, p string) (string, error) {
+	c.mu.Lock()
+	c.prompts = append(c.prompts, p)
+	c.mu.Unlock()
+	select {
+	case c.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+// Review finding 3: a last start in the future is treated as now.
+func TestFutureLastStartIsNotBelieved(t *testing.T) {
+	e := newEnv(t)
+	clk := &fakeClock{now: time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)}
+	if err := writeLastStart(e.dir, clk.Now().Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	drv := &fakeDriver{fn: func(string) (string, error) { return "ok\nLEVEL: ok", nil }}
+	stop, _, _ := startSup(t, schedOpts(e, drv, clk))
+	clk.armed(t)
+	if got := ReadLastStart(e.dir); got.After(clk.Now()) {
+		t.Fatalf("future last start kept: %v", got)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if len(runs(e)) != 0 {
+		t.Fatal("ran early")
+	}
+	clk.Advance(5 * time.Minute) // at most one interval away, not a day
+	waitFor(t, func() bool { return len(runs(e)) == 1 })
+	_ = stop()
+}
+
+// Review finding 4: a batch taken from serve while a turn runs is kept on
+// disk when the supervisor stops, and handled first after the restart.
+func TestTakenMessagesSurviveStop(t *testing.T) {
+	e := newEnv(t)
+	clk := &fakeClock{now: time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)}
+	drv := &ctxDriver{started: make(chan struct{}, 1)}
+	stop, _, _ := startSup(t, schedOpts(e, drv, clk))
+	<-drv.started // the scheduled run is going and blocks
+	e.say(t, "do not lose me")
+	waitFor(t, func() bool { return len(newPending(e.dir)) == 1 })
+	_ = stop()
+	if got := newPending(e.dir); len(got) != 1 || got[0] != "do not lose me" {
+		t.Fatalf("pending after stop: %v", got)
+	}
+	time.Sleep(300 * time.Millisecond)
+	drv2 := &fakeDriver{fn: func(p string) (string, error) { return "re: " + p, nil }}
+	o := schedOpts(e, drv2, clk)
+	o.Schedule = nil // a plain chat agent
+	o.Task = ""
+	stop2, _, _ := startSup(t, o)
+	if got := e.agentSays(t, 1); got != "re: do not lose me" {
+		t.Fatalf("%q", got)
+	}
+	if got := newPending(e.dir); len(got) != 0 {
+		t.Fatalf("not cleared: %v", got)
+	}
+	_ = stop2()
+}
+
+func newPending(dir string) []string {
+	s := &Supervisor{o: Options{Dir: dir}}
+	return s.pendingLoad()
+}
+
+// Review finding 6: a tick queued before a pause or --off does not run.
+func TestQueuedTickRechecksSchedule(t *testing.T) {
+	e := newEnv(t)
+	clk := &fakeClock{now: time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)}
+	drv := &fakeDriver{fn: func(string) (string, error) { return "ok\nLEVEL: ok", nil }}
+	s := NewSupervisor(schedOpts(e, drv, clk))
+	ctx := context.Background()
+	_ = WriteScheduleFile(e.dir, &model.Schedule{Every: "5m", Paused: true}, 0o600)
+	s.runScheduled(ctx, triggerTimer)
+	_ = WriteScheduleFile(e.dir, nil, 0o600)
+	s.runScheduled(ctx, triggerTimer)
+	s.runScheduled(ctx, triggerManual)
+	if len(drv.got()) != 0 {
+		t.Fatalf("ran: %v", drv.got())
+	}
+	// Run now still works while paused.
+	_ = WriteScheduleFile(e.dir, &model.Schedule{Every: "5m", Paused: true}, 0o600)
+	s.runScheduled(ctx, triggerManual)
+	if len(drv.got()) != 1 {
+		t.Fatal("run now while paused did not run")
+	}
+}
+
+// Review finding 8: a suspend or a clock step is noticed by the re-check.
+func TestWallClockJumpRearms(t *testing.T) {
+	e := newEnv(t)
+	clk := &fakeClock{now: time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)}
+	drv := &fakeDriver{fn: func(string) (string, error) { return "ok\nLEVEL: ok", nil }}
+	stop, _, _ := startSup(t, schedOpts(e, drv, clk))
+	waitFor(t, func() bool { return completed(e) == 1 })
+	clk.armed(t)
+	clk.Jump(2 * time.Hour) // asleep: the monotonic timer never fired
+	waitFor(t, func() bool { return completed(e) == 2 })
+	time.Sleep(100 * time.Millisecond)
+	if completed(e) != 2 {
+		t.Fatalf("burst after a jump: %d", completed(e))
+	}
+	_ = stop()
+}
+
+// Review finding 7: the skip record of a manual run says manual.
+func TestManualSkipRecordsTrigger(t *testing.T) {
+	e := newEnv(t)
+	clk := &fakeClock{now: time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)}
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	drv := &fakeDriver{fn: func(string) (string, error) { started <- struct{}{}; <-release; return "ok\nLEVEL: ok", nil }}
+	stop, _, _ := startSup(t, schedOpts(e, drv, clk))
+	<-started
+	_ = RequestRunNow(e.dir, 0o600)
+	waitFor(t, func() bool { return skipped(e) == 1 })
+	for _, r := range runs(e) {
+		if r.Status == transcript.StatusSkipped && r.Trigger != triggerManual {
+			t.Fatalf("trigger %q", r.Trigger)
+		}
+	}
+	close(release)
+	_ = stop()
+}
+
+// Review findings 2 and 5: control files in the hostile agent folder. A FIFO
+// does not block the supervisor, and a link swapped in for schedule.json is
+// replaced, never chmodded or written through.
+func TestControlFilesInHostileFolder(t *testing.T) {
+	dir := t.TempDir()
+	victim := t.TempDir() + "/id_ed25519"
+	_ = os.WriteFile(victim, []byte("private"), 0o600)
+	if os.Symlink(victim, dir+"/"+scheduleFile) != nil {
+		t.Skip("no symlinks")
+	}
+	if err := WriteScheduleFile(dir, &model.Schedule{Every: "5m"}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(victim); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("victim chmodded: %v", fi.Mode())
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "private" {
+		t.Fatal("wrote through a link")
+	}
+	// A FIFO as run-now and as the last-start file.
+	if err := syscallMkfifo(dir + "/" + runNowFile); err != nil {
+		t.Skip("no fifo")
+	}
+	_ = syscallMkfifo(dir + "/" + schedStateFile)
+	done := make(chan struct{})
+	go func() {
+		consumeRunNow(dir)
+		_ = ReadLastStart(dir)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocked on a FIFO")
 	}
 }

@@ -177,7 +177,7 @@ func (d *byokDriver) loop(ctx context.Context, out *textOut) (string, error) {
 			rec.Text(ans.Text)
 		}
 		for _, c := range ans.Calls {
-			rec.Tool(c.ID, c.Name, c.Args)
+			rec.Tool(c.ID, c.Name, rec.RedactJSON(c.Args))
 		}
 		switch {
 		case ans.Refused != nil:

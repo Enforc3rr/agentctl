@@ -556,15 +556,35 @@ Imports: `internal/model`
   - func `SetList` - SetList stores list under key as []any (the shape specs have after YAML decoding), or deletes the k…
   - func `Unregister` - Unregister removes a built-in module (for tests that register their own).
 
+### `github.com/Enforc3rr/agentctl/internal/safefs`
+
+Package safefs is how the host touches a folder an agent can write (an agent's own folder, and the transcripts folder inside it).
+
+- `safefs.go`
+  - var `ErrNotRegular` - ErrNotRegular is returned for an entry that is not a plain file.
+  - type `Dir` - Dir is an opened, trusted-as-hostile folder.
+  - func `Open` - Open opens path, then each sub folder in turn, refusing any that is a link.
+  - func `OpenCreate` - OpenCreate is Open that makes missing sub folders (mode 0700).
+  - method `(*Dir).Close` - Close releases the folder.
+  - method `(*Dir).Lstat` - Lstat describes an entry without following a link.
+  - method `(*Dir).ReadFile` - ReadFile reads at most max bytes of a regular file.
+  - method `(*Dir).Names` - Names lists up to max entry names (a hostile folder cannot make this grow without bound); more says…
+  - method `(*Dir).WriteFile` - WriteFile replaces name with data, atomically, with the given mode.
+  - method `(*Dir).Create` - Create makes a new file for appending (it must not exist).
+  - method `(*Dir).Remove` - Remove deletes an entry (a link is removed, not followed).
+
 ### `github.com/Enforc3rr/agentctl/internal/transcript`
 
 Package transcript records what a managed agent does in each turn, as it happens, in plain files in the agent's folder: transcripts/<run id>.jsonl (one event per line) and transcripts/<run id>.meta.json (the index entry: kind, times, status, level, tokens, a one-line summary).
+
+Imports: `internal/safefs`
 
 - `redact.go`
   - const `Mask` - Mask replaces a removed secret.
   - type `Redactor` - Redactor removes secrets from text: the literal values it was given (an API key, a control token, t…
   - func `NewRedactor` - NewRedactor returns a redactor for the literals (short ones are ignored).
   - method `(*Redactor).Redact` - Redact returns s without the secrets.
+  - method `(*Redactor).RedactJSON` - RedactJSON redacts every string inside the JSON text raw (decoded first, so a secret that JSON esca…
   - func `EnvSecrets` - EnvSecrets picks the values to redact from an environment (KEY=VALUE): those whose name looks like…
 - `transcript.go`
   - const `KindSchedule` - Kinds of run.
@@ -594,16 +614,17 @@ Package transcript records what a managed agent does in each turn, as it happens
   - type `Meta` - Meta is the index entry of a run.
   - method `(Meta).Took` - Took is how long the run lasted (0 while running or skipped).
   - const `DirName` - DirName is the folder inside the agent's folder.
-  - func `Dir` - Dir is the transcripts folder of an agent folder.
   - func `ValidID` - ValidID reports whether id looks like a run id this package made.
+  - func `Dir` - Dir is the transcripts folder of an agent folder (a path, for messages; all access goes through int…
   - type `Recorder` - Recorder writes the runs of one agent.
   - func `NewRecorder` - NewRecorder returns a recorder for the agent folder.
   - method `(*Recorder).SetClock` - SetClock replaces the clock (tests).
   - method `(*Recorder).Begin` - Begin starts a run.
-  - method `(*Recorder).Skipped` - Skipped records a tick that did not run, with the reason (no transcript).
+  - method `(*Recorder).Skipped` - Skipped records a tick that did not run, with the trigger that was skipped (timer or manual) and th…
   - method `(*Recorder).SweepInterrupted` - SweepInterrupted marks the runs a dead supervisor left as running.
   - type `Run` - Run is one recorded turn.
   - method `(*Run).ID` - ID is the run id.
+  - method `(*Run).RedactJSON` - RedactJSON decodes raw JSON, redacts every string in it (so a secret that needs JSON escaping is st…
   - method `(*Run).Event` - Event writes one event at once (a crash keeps everything before it).
   - method `(*Run).Prompt` - Prompt, Text, Tool, Result, Denied, Reply, Error and Note are shorthands.
   - method `(*Run).Text`
@@ -619,7 +640,8 @@ Package transcript records what a managed agent does in each turn, as it happens
   - func `WithRun` - WithRun returns a context carrying the run, for the drivers.
   - func `FromContext` - FromContext returns the run in ctx, or nil (all Run methods accept nil).
   - var `ErrNoRun` - ErrNoRun is returned when a run id does not exist.
-  - func `List` - List returns the newest runs first (all of them if limit <= 0).
+  - const `MaxReadSize` - Limits on what a reader takes from a folder an agent can write.
+  - func `List` - List returns the newest runs first (all if limit <= 0).
   - func `Count` - Count is the number of runs on disk.
   - func `Latest` - Latest is the newest run (ok false if none).
   - func `Resolve` - Resolve turns a user's run reference ("last" or an id) into a valid id of an existing run.
@@ -638,7 +660,7 @@ Package transcript records what a managed agent does in each turn, as it happens
 
 Package agentrun runs managed agents: the Supervisor that `agentctl agent-run` executes (clock in, receive chat messages, run one turn at a time) and the Drivers that run a turn: Claude Code, Codex and the built-in BYOK loop.
 
-Imports: `internal/control`, `internal/model`, `internal/module`, `internal/transcript`
+Imports: `internal/control`, `internal/model`, `internal/module`, `internal/safefs`, `internal/transcript`
 
 - `ask.go`
   - func `Ask` - Ask sends one prompt to a provider and returns the text of its answer.

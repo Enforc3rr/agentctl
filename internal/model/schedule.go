@@ -172,6 +172,9 @@ func (s *Schedule) Next(now, last time.Time) time.Time {
 		if last.IsZero() {
 			return now
 		}
+		if last.After(now) {
+			last = now // a last start in the future is not believed
+		}
 		return last.Add(d)
 	}
 	h, m, _ := parseAt(s.At)

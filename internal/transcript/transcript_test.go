@@ -105,7 +105,7 @@ func TestListResolveDelete(t *testing.T) {
 		u.End(StatusCompleted, LevelWarning, "done")
 		ids = append(ids, u.ID())
 	}
-	r.Skipped("previous run still going")
+	r.Skipped("timer", "previous run still going")
 	l := List(dir, 0)
 	if len(l) != 4 || l[0].Status != StatusSkipped || l[1].ID != ids[2] || Count(dir) != 4 {
 		t.Fatalf("list %+v", l)
@@ -195,7 +195,7 @@ func TestRecordingFailureIsQuiet(t *testing.T) {
 	u := r.Begin(KindChat, "")
 	u.Prompt("x")
 	u.End(StatusCompleted, "", "")
-	r.Skipped("x")
+	r.Skipped("timer", "x")
 }
 
 func TestLevelAndSummary(t *testing.T) {
@@ -226,5 +226,94 @@ func TestSafeText(t *testing.T) {
 	got := SafeText("ok\x1b[31mred\x1b]0;title\x07\r\n\tx‮")
 	if strings.ContainsAny(got, "\x1b\x07\r‮") || !strings.Contains(got, `\x1b[31m`) || !strings.Contains(got, "\n\tx") {
 		t.Errorf("%q", got)
+	}
+}
+
+// Review finding 1: a transcripts folder that is a symlink is refused by every
+// reader and by delete; nothing outside the agent folder is listed or removed.
+func TestLinkedTranscriptsFolderIsRefused(t *testing.T) {
+	r, _, _ := newRec(t)
+	// Real runs live in "other" (another agent's or any folder).
+	other := t.TempDir()
+	r2 := NewRecorder(other, nil, t.Logf)
+	u := r2.Begin(KindChat, "")
+	u.Reply("x")
+	u.End(StatusCompleted, "", "x")
+	agent := t.TempDir()
+	if err := os.Symlink(Dir(other), Dir(agent)); err != nil {
+		t.Skip("no symlinks")
+	}
+	if len(List(agent, 0)) != 0 || Count(agent) != 0 {
+		t.Fatal("listed through a linked folder")
+	}
+	if _, _, err := Read(agent, u.ID()); err == nil {
+		t.Fatal("read through a linked folder")
+	}
+	if err := Delete(agent, u.ID()); err == nil {
+		t.Fatal("deleted through a linked folder")
+	}
+	if n, _ := DeleteAll(agent); n != 0 {
+		t.Fatal("DeleteAll through a linked folder")
+	}
+	if Count(other) != 1 {
+		t.Fatal("a file outside the agent folder was deleted")
+	}
+	// The recorder does not write through it either.
+	rr := NewRecorder(agent, nil, t.Logf)
+	rr.Begin(KindChat, "").End(StatusCompleted, "", "")
+	if Count(other) != 1 {
+		t.Fatal("recorded through a linked folder")
+	}
+	_ = r
+}
+
+// Review finding 2: a huge file, or a FIFO swapped in for a transcript, cannot
+// freeze or exhaust the reader.
+func TestHostileTranscriptFiles(t *testing.T) {
+	r, dir, _ := newRec(t)
+	u := r.Begin(KindChat, "")
+	u.Prompt("hi")
+	u.End(StatusCompleted, "", "")
+	p := filepath.Join(Dir(dir), u.ID()+".jsonl")
+	// A sparse file far over the cap: read is bounded and says it was cut.
+	f, _ := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0)
+	_, _ = f.WriteString(`{"type":"text","text":"before"}` + "\n")
+	_ = f.Truncate(MaxReadSize * 400)
+	f.Close()
+	_, evs, err := Read(dir, u.ID())
+	if err != nil || len(evs) == 0 || !evs[len(evs)-1].Cut {
+		t.Fatalf("%v %d", err, len(evs))
+	}
+	// A FIFO in place of the transcript does not block.
+	_ = os.Remove(p)
+	if err := mkfifo(p); err != nil {
+		t.Skip("no fifo")
+	}
+	done := make(chan struct{})
+	go func() { _, _, _ = Read(dir, u.ID()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Read blocked on a FIFO")
+	}
+	// A FIFO or an oversized meta is just not listed.
+	mp := filepath.Join(Dir(dir), u.ID()+".meta.json")
+	_ = os.Remove(mp)
+	_ = mkfifo(mp)
+	done = make(chan struct{})
+	go func() { _ = List(dir, 0); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("List blocked on a FIFO")
+	}
+}
+
+// Review finding 7: a skipped manual run is recorded as manual.
+func TestSkippedKeepsTrigger(t *testing.T) {
+	r, dir, _ := newRec(t)
+	r.Skipped("manual", "run now ignored")
+	if l := List(dir, 1); len(l) != 1 || l[0].Trigger != "manual" {
+		t.Fatalf("%+v", l)
 	}
 }

@@ -307,7 +307,7 @@ func recordClaudeLine(rec *transcript.Run, typ string, line []byte) {
 	if typ == "result" {
 		rec.AddTokens(l.Usage.In + l.Usage.Out + l.Usage.Create)
 		for _, d := range l.Denials {
-			rec.Denied(d.ID, d.Tool, "permission denied: "+toolInputText(d.Input))
+			rec.Denied(d.ID, d.Tool, "permission denied: "+toolInputText(rec, d.Input))
 		}
 		return
 	}
@@ -333,7 +333,7 @@ func recordClaudeLine(rec *transcript.Run, typ string, line []byte) {
 		case it.Type == "text" && typ == "assistant" && it.Text != "":
 			rec.Text(it.Text)
 		case it.Type == "tool_use":
-			rec.Tool(it.ID, it.Name, toolInputText(it.Input))
+			rec.Tool(it.ID, it.Name, toolInputText(rec, it.Input))
 		case it.Type == "tool_result":
 			rec.Result(it.UseID, toolResultText(it.Content), it.IsError)
 		}
@@ -342,14 +342,14 @@ func recordClaudeLine(rec *transcript.Run, typ string, line []byte) {
 
 // toolInputText shows a tool's input: the command of a shell call, else the
 // JSON.
-func toolInputText(raw json.RawMessage) string {
+func toolInputText(rec *transcript.Run, raw json.RawMessage) string {
 	var o map[string]any
 	if json.Unmarshal(raw, &o) == nil {
 		if c, ok := o["command"].(string); ok {
 			return c
 		}
 	}
-	return string(bytes.TrimSpace(raw))
+	return rec.RedactJSON(string(bytes.TrimSpace(raw)))
 }
 
 // toolResultText flattens a tool_result's content (a string, or text blocks).

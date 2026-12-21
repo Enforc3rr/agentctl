@@ -44,3 +44,33 @@ func TestEnvSecrets(t *testing.T) {
 		t.Errorf("%v", got)
 	}
 }
+
+// Review finding 9: secrets that JSON escapes, and credentials inside URLs.
+func TestRedactJSONAndURLs(t *testing.T) {
+	secret := "pa\"ss\\word\nline-2-of-secret"
+	r := NewRedactor(secret)
+	raw := `{"cmd":"deploy","env":{"K":"pa\"ss\\word\nline-2-of-secret"},"list":["x"]}`
+	for _, got := range []string{r.RedactJSON(raw), r.Redact(raw)} {
+		if strings.Contains(got, "line-2-of-secret") || !strings.Contains(got, Mask) {
+			t.Errorf("not redacted: %s", got)
+		}
+	}
+	if got := r.RedactJSON(`{"a":"<b>"}`); got != `{"a":"<b>"}` {
+		t.Errorf("html escaped: %s", got)
+	}
+	if got := r.RedactJSON("plain text AKIAIOSFODNN7EXAMPLE"); strings.Contains(got, "AKIA") {
+		t.Errorf("%s", got)
+	}
+	for _, in := range []string{"conn postgres://admin:hunter2pw@db.internal:5432/app ok", "https://u:p%40ss@proxy:8080/x"} {
+		if got := NewRedactor().Redact(in); strings.Contains(got, "hunter2pw") || strings.Contains(got, "p%40ss") || !strings.Contains(got, Mask) {
+			t.Errorf("%q -> %q", in, got)
+		}
+	}
+	if got := NewRedactor().Redact("see https://example.com/a:b and user@host.com"); got != "see https://example.com/a:b and user@host.com" {
+		t.Errorf("over-redacted: %q", got)
+	}
+	env := EnvSecrets([]string{"DATABASE_URL=postgres://u:pw1234@db/x", "HOME_PAGE=https://example.com/", "PLAIN=hello"})
+	if len(env) != 1 || !strings.Contains(env[0], "pw1234") {
+		t.Errorf("%v", env)
+	}
+}

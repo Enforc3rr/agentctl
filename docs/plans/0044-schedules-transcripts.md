@@ -44,6 +44,22 @@ Module command sets (#45), alerts and webhooks (#46), transcript readers and the
 
 ## Review and fixes
 
+Review of 2026-12-21 (PR comment). Each fix has a regression test.
+
+1. **Linked `transcripts` folder followed by readers and delete.** New package `internal/safefs`: every host access to the agent folder goes through one `Dir`, which refuses a linked folder, works through an `os.Root` (no link can lead out), and is used by the transcript store and by the control files. Tests: `TestLinkedTranscriptsFolderIsRefused`, `TestRefusesLinkedFolders`.
+2. **Huge file or FIFO freezes the host.** Files are opened `O_NOFOLLOW|O_NONBLOCK` (Windows: handle check), the open handle is fstat'ed for a regular file, and reads are capped (meta 64 KB, control files 4 KB, a transcript 8 MB with a "cut" note event, at most 200000 directory entries). Same for `readMeta`, `ReadLastStart` and `readSmall`. Tests: `TestHostileTranscriptFiles`, `TestReadFileIsBoundedAndPlain`, `TestControlFilesInHostileFolder`.
+3. **Last start in the future stalls the schedule.** `Next` and the scheduler treat it as now (and the file is rewritten): the next run is at most one interval away. Tests: `TestNextEveryIgnoresFutureLast`, `TestFutureLastStartIsNotBelieved`.
+4. **Chat messages lost on stop.** The poll goroutine saves the batch it took to `chat-pending.json` before handing it over and clears it once the turn loop has it; a stop in between leaves it, and the next start handles it first. A message whose turn has started stays at most once. Test: `TestTakenMessagesSurviveStop`.
+5. **chmod by path after the rename.** `safefs.WriteFile` sets the mode on the temp file's open handle before the rename; nothing chmods by path. Tests: `TestWriteFileModeBeforeRename`, `TestControlFilesInHostileFolder`.
+6. **Queued tick after pause or `--off`.** `runScheduled` checks the schedule again: off drops any queued run, paused drops a timer run (run now still runs). Run now moves the next tick to one interval after it (documented). Test: `TestQueuedTickRechecksSchedule`.
+7. **Skipped manual run recorded as timer.** `Recorder.Skipped(trigger, summary)`. Tests: `TestSkippedKeepsTrigger`, `TestManualSkipRecordsTrigger`.
+8. **Wall clock.** The scheduler works out the next run again from the wall clock every 30 s (`Options.Recheck`) and re-arms when it differs or is overdue. Test: `TestWallClockJumpRearms`.
+9. **Redaction gaps.** Literals are also matched in their JSON-escaped form; JSON tool input (claude, codex, byok) is decoded, redacted and re-encoded; `scheme://user:password@host` is a pattern, and env values containing such URLs (DATABASE_URL and the like) are redacted whatever the variable is called; event ids are redacted too. Test: `TestRedactJSONAndURLs`.
+10. **Recording every session.** Kept as the owner wants (the aim is that another agent can read any session). Disk use and deletion are documented; no per-run cap.
+11, 12. **Docs:** the previous result and `schedule.json` can be forged by an agent that can write its folder, including the token cost of a forged `every: 1m` (Transcripts section, "not tamper-proof").
+
+Also from the owner: at 120 columns with the AI panel open the agents list used to hide Schedule and Last run. A narrow list with any scheduled agent now drops Modules and Roles (and Activity, Runtime) and shows one compact Last run column (`2m ago · alert`, `—`, `paused`); a list with room keeps Schedule and Last run in full. Test: `TestNarrowListShowsCompactLastRun`; tuishots frames regenerated.
+
 ## Verification
 
 Run on the final tree of this branch:
