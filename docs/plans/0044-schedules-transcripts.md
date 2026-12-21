@@ -63,6 +63,7 @@ Also from the owner: at 120 columns with the AI panel open the agents list used 
 ### Final check
 
 - **Changing `--at` after today's run skipped today's run at the new time.** With 08:00 already run and `--at` changed to 18:00 at 09:00, the next run was tomorrow, because any stored occurrence on today's date suppressed the day. A stored occurrence now counts only when it is at the schedule's current time of day, which also covers a time zone change (`TestNextAfterChangedTime`).
+- **A daily run could be lost.** Found by CI (`TestAtScheduleNotRepeatedAfterClockStepBack` failed on Linux). When the 30 s wall-clock check ran just as a time of day came due, before its timer was handled, it worked out the next time as tomorrow and dropped the due one. The check now runs what is due, up to 10 minutes late (`TestDueDailyRunNotLostToRecheck`, which fails without the fix).
 - `TestRotateVsStop` failed once in CI. #44 does not change that path: `StopAgent` removes the credentials folder without the token lock, so a rotation at the same moment can leave a token file behind (already revoked). To be fixed in #45.
 
 ## Verification

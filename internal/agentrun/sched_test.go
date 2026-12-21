@@ -644,3 +644,34 @@ func TestAtScheduleNotRepeatedAfterClockStepBack(t *testing.T) {
 	}
 	_ = stop()
 }
+
+// The wall-clock check can see a due time before its timer is handled. It must
+// run it, not work out the next one (tomorrow) and lose today's run. Jump moves
+// the clock without firing the timer, so only the check can notice.
+func TestDueDailyRunNotLostToRecheck(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		jump time.Duration
+		want int
+	}{{"just due", time.Minute, 1}, {"slept a little", 6 * time.Minute, 1}, {"slept past it", 3 * time.Hour, 0}} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			clk := &fakeClock{now: time.Date(2026, 12, 21, 7, 59, 0, 0, time.UTC)}
+			drv := &fakeDriver{fn: func(string) (string, error) { return "ok\nLEVEL: ok", nil }}
+			o := schedOpts(e, drv, clk)
+			o.Schedule = &model.Schedule{At: "08:00", Session: model.SessionFresh}
+			o.Task = "check"
+			stop, _, _ := startSup(t, o)
+			clk.armed(t)
+			clk.Jump(c.jump)
+			if c.want > 0 {
+				waitFor(t, func() bool { return completed(e) == c.want })
+			}
+			time.Sleep(150 * time.Millisecond) // and not twice
+			if n := completed(e); n != c.want {
+				t.Fatalf("%d runs, want %d", n, c.want)
+			}
+			_ = stop()
+		})
+	}
+}

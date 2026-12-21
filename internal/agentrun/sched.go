@@ -205,6 +205,10 @@ const (
 	triggerManual = "manual"
 )
 
+// lateGrace is how late a time-of-day run may still start (after a short sleep,
+// say). Later than that it counts as missed and waits for its next day.
+const lateGrace = 10 * time.Minute
+
 // scheduler decides when a scheduled run is due. It runs in its own goroutine,
 // so the chat's long poll and a running turn never delay a tick: when a turn is
 // active at a tick, the tick is recorded as skipped (once) and the schedule
@@ -305,7 +309,13 @@ func (s *Supervisor) scheduler(ctx context.Context, runCh chan<- string) {
 			}
 			if now := clock.Now(); timer != nil && now.Sub(checked) >= s.o.Recheck {
 				checked = now
-				if next := cur.NextAfter(now, last, occ); next.IsZero() || next.Sub(armedAt).Abs() > time.Second || !armedAt.After(now) {
+				if late := now.Sub(armedAt); late >= 0 && (cur.Every != "" || late <= lateGrace) {
+					// Due, but its timer has not been handled (this check won the
+					// race, or the machine slept). Working out the next time now
+					// would move a time of day to tomorrow and lose this run.
+					fire(triggerTimer)
+					arm()
+				} else if next := cur.NextAfter(now, last, occ); next.IsZero() || next.Sub(armedAt).Abs() > time.Second || !armedAt.After(now) {
 					arm()
 				}
 			}
