@@ -646,3 +646,25 @@ func SafeText(s string) string {
 	}
 	return b.String()
 }
+
+// LevelOrStatus is what a list shows in its level column: the level of a
+// completed run, else the status (failed, skipped, interrupted, running).
+func (m Meta) LevelOrStatus() string {
+	if m.Level != "" && m.Status == StatusCompleted {
+		return m.Level
+	}
+	return m.Status
+}
+
+// FormatTokens shortens a token count: 950, 18.2k, 1.2M ("-" for none).
+func FormatTokens(n int) string {
+	switch {
+	case n <= 0:
+		return "-"
+	case n < 1000:
+		return fmt.Sprint(n)
+	case n < 1_000_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1000)
+	}
+	return fmt.Sprintf("%.1fM", float64(n)/1e6)
+}

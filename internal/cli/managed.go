@@ -20,6 +20,7 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
+	"github.com/Enforc3rr/agentctl/internal/transcript"
 )
 
 // managedFlags are the flags that describe a managed agent, shared by
@@ -27,6 +28,8 @@ import (
 type managedFlags struct {
 	provider, model, task, access, baseURL string
 	args                                   []string
+	every, at, days, session               string
+	err                                    error // from the last spec call (bad --days)
 }
 
 func (f *managedFlags) bind(c *cobra.Command) {
@@ -35,6 +38,10 @@ func (f *managedFlags) bind(c *cobra.Command) {
 	c.Flags().StringVar(&f.baseURL, "base-url", "", "API address for byok agents (compatible endpoints; https, or http to localhost)")
 	c.Flags().StringVar(&f.task, "task", "", "first instruction, run once when the agent first starts")
 	c.Flags().StringVar(&f.access, "access", "", "the agent's own tool access: read, edit (default) or full")
+	c.Flags().StringVar(&f.every, "every", "", "repeat the task at this interval, 1m to 7d (5m, 1h, 1d); needs --task")
+	c.Flags().StringVar(&f.at, "at", "", "repeat the task at this local time, HH:MM; needs --task")
+	c.Flags().StringVar(&f.days, "days", "", "with --at: weekdays, e.g. mon,tue or weekdays (default every day)")
+	c.Flags().StringVar(&f.session, "session", "", "scheduled runs: fresh (default, a new session each time) or same (continue the chat session)")
 	c.Flags().StringArrayVar(&f.args, "arg", nil, "extra argument for the claude/codex command line (repeatable)")
 }
 
@@ -43,7 +50,7 @@ func (f *managedFlags) bind(c *cobra.Command) {
 // A plain --kind claude-code stays an ordinary agent with its own command.
 func (f *managedFlags) spec(cmd *cobra.Command, kind string, always, hasCmd bool) *model.ManagedSpec {
 	given := false
-	for _, n := range []string{"provider", "model", "task", "access", "arg", "base-url"} {
+	for _, n := range []string{"provider", "model", "task", "access", "arg", "base-url", "every", "at", "days", "session"} {
 		given = given || cmd.Flags().Changed(n)
 	}
 	// Without a managed flag, codex and byok given a command are plain
@@ -51,7 +58,13 @@ func (f *managedFlags) spec(cmd *cobra.Command, kind string, always, hasCmd bool
 	if !given && !always && (hasCmd || (kind != model.KindCodex && kind != model.KindBYOK)) {
 		return nil
 	}
-	return &model.ManagedSpec{Provider: f.provider, Model: f.model, BaseURL: f.baseURL, Task: f.task, Access: f.access, ExtraArgs: f.args}
+	m := &model.ManagedSpec{Provider: f.provider, Model: f.model, BaseURL: f.baseURL, Task: f.task, Access: f.access, ExtraArgs: f.args}
+	if f.every != "" || f.at != "" || f.days != "" || f.session != "" {
+		d, err := model.ParseDays(f.days)
+		m.Schedule = &model.Schedule{Every: f.every, At: f.at, Days: d, Session: f.session}
+		f.err = err
+	}
+	return m
 }
 
 // describeManaged is the one-line summary used by `agent show`.
@@ -65,6 +78,9 @@ func describeManaged(m *model.ManagedSpec) string {
 	}
 	if m.BaseURL != "" {
 		parts = append(parts, "base URL "+m.BaseURL)
+	}
+	if m.Schedule != nil {
+		parts = append(parts, "schedule "+m.Schedule.Describe()+", session "+m.Schedule.Session)
 	}
 	if len(m.ExtraArgs) > 0 {
 		parts = append(parts, fmt.Sprintf("args %q", strings.Join(m.ExtraArgs, " ")))
@@ -126,6 +142,12 @@ func agentRunCmd() *cobra.Command {
 			hb, _ := time.ParseDuration(os.Getenv("AGENTCTL_HEARTBEAT_INTERVAL"))
 			sup := agentrun.NewSupervisor(agentrun.Options{
 				URL: url, Token: agentTokenOrEmpty, Dir: dir, Driver: drv, Task: l.Spec.Task, Log: lg, Heartbeat: hb,
+				Schedule: l.Spec.Schedule,
+				// Removed from transcripts: the provider key, the control token and the
+				// credential values in the agent's environment.
+				Secrets: func() []string {
+					return append(transcript.EnvSecrets(env), apiKey, agentTokenOrEmpty())
+				},
 			})
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
@@ -319,6 +341,9 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 				}
 			}
 			spec := mf.spec(cmd, kind, true, false)
+			if mf.err != nil {
+				return mf.err
+			}
 			pp := map[string]string{}
 			for _, kv := range presetParams {
 				k, v, ok := strings.Cut(kv, "=")
@@ -329,6 +354,7 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 			}
 			w, ew := cmd.OutOrStdout(), cmd.ErrOrStderr()
 			warnArgs(ew, spec.ExtraArgs)
+			warnSchedule(ew, spec.Schedule)
 			started, err := a.Launch(app.LaunchOpts{
 				Name: name, Kind: kind, Runtime: rt, Image: image, Workdir: workdir, Roles: roles, Presets: presets, PresetParams: pp, Spec: *spec, NoStart: noStart,
 				Progress: func(s string) { fmt.Fprintln(ew, s) },
