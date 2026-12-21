@@ -1,0 +1,230 @@
+package transcript
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func newRec(t *testing.T, secrets ...string) (*Recorder, string, *time.Time) {
+	t.Helper()
+	dir := t.TempDir()
+	clock := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
+	r := NewRecorder(dir, func() []string { return secrets }, t.Logf)
+	r.SetClock(func() time.Time { clock = clock.Add(time.Second); return clock })
+	return r, dir, &clock
+}
+
+func TestRecordAndRead(t *testing.T) {
+	r, dir, _ := newRec(t, "hunter2hunter2")
+	u := r.Begin(KindSchedule, "timer")
+	u.Prompt("check the VMs")
+	u.Tool("t1", "Bash", "gcloud compute instances list")
+	u.Result("t1", "web-1 RUNNING token hunter2hunter2", false)
+	u.Denied("t2", "Bash", "not an allowed command")
+	u.SetSession("sess-7f3c")
+	u.AddTokens(100)
+	u.AddTokens(50)
+	// Before the end the partial run is readable.
+	m, evs, err := Read(dir, u.ID())
+	if err != nil || m.Status != StatusRunning || len(evs) != 4 {
+		t.Fatalf("partial: %+v %d %v", m, len(evs), err)
+	}
+	u.Reply("web-1 is up\nLEVEL: ok")
+	u.End(StatusCompleted, LevelOK, "web-1 is up")
+	m, evs, err = Read(dir, u.ID())
+	if err != nil || m.Status != StatusCompleted || m.Level != "ok" || m.Tokens != 150 || m.Session != "sess-7f3c" || m.Took() <= 0 || len(evs) != 5 {
+		t.Fatalf("done: %+v %d %v", m, len(evs), err)
+	}
+	if strings.Contains(evs[2].Text, "hunter2") || !strings.Contains(evs[2].Text, Mask) {
+		t.Errorf("not redacted: %q", evs[2].Text)
+	}
+	if fi, _ := os.Stat(filepath.Join(Dir(dir), u.ID()+".jsonl")); fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", fi.Mode())
+	}
+	if fi, _ := os.Stat(Dir(dir)); fi.Mode().Perm() != 0o700 {
+		t.Errorf("dir mode %v", fi.Mode())
+	}
+	// Events after the end are ignored.
+	u.Text("late")
+	if _, evs, _ := Read(dir, u.ID()); len(evs) != 5 {
+		t.Errorf("late event kept")
+	}
+}
+
+func TestResultCapAndNilRun(t *testing.T) {
+	r, dir, _ := newRec(t)
+	u := r.Begin(KindChat, "")
+	u.Result("a", strings.Repeat("x", MaxResult+500), false)
+	u.End(StatusCompleted, "", "")
+	_, evs, _ := Read(dir, u.ID())
+	if len(evs) != 1 || !evs[0].Cut || len(evs[0].Text) > MaxResult+64 || !strings.Contains(evs[0].Text, "cut") {
+		t.Fatalf("cap: %d cut=%v len=%d", len(evs), evs[0].Cut, len(evs[0].Text))
+	}
+	var nu *Run
+	nu.Prompt("x")
+	nu.End(StatusFailed, "", "")
+	if nu.ID() != "" || FromContext(context.Background()) != nil {
+		t.Fatal("nil run")
+	}
+	if FromContext(WithRun(context.Background(), u)) != u {
+		t.Fatal("context")
+	}
+}
+
+func TestSweepAndStale(t *testing.T) {
+	r, dir, _ := newRec(t)
+	u := r.Begin(KindChat, "")
+	u.Prompt("hi")
+	// A crash: no End. A new supervisor sweeps.
+	r.SweepInterrupted()
+	m, _, err := Read(dir, u.ID())
+	if err != nil || m.Status != StatusInterrupted || m.End.IsZero() {
+		t.Fatalf("%+v %v", m, err)
+	}
+	// A reader marks a very old running run as interrupted by itself.
+	v := r.Begin(KindChat, "")
+	old := time.Now().Add(-3 * time.Hour)
+	for _, ext := range []string{".jsonl", ".meta.json"} {
+		_ = os.Chtimes(filepath.Join(Dir(dir), v.ID()+ext), old, old)
+	}
+	if m, _, _ := Read(dir, v.ID()); m.Status != StatusInterrupted {
+		t.Fatalf("stale: %+v", m)
+	}
+}
+
+func TestListResolveDelete(t *testing.T) {
+	r, dir, _ := newRec(t)
+	var ids []string
+	for i := 0; i < 3; i++ {
+		u := r.Begin(KindSchedule, "timer")
+		u.Reply("done\nLEVEL: warning")
+		u.End(StatusCompleted, LevelWarning, "done")
+		ids = append(ids, u.ID())
+	}
+	r.Skipped("previous run still going")
+	l := List(dir, 0)
+	if len(l) != 4 || l[0].Status != StatusSkipped || l[1].ID != ids[2] || Count(dir) != 4 {
+		t.Fatalf("list %+v", l)
+	}
+	if got := List(dir, 2); len(got) != 2 {
+		t.Fatalf("limit: %d", len(got))
+	}
+	if id, err := Resolve(dir, "last"); err != nil || id != l[0].ID {
+		t.Fatalf("last %v %v", id, err)
+	}
+	if Neighbour(dir, ids[1], -1) != ids[0] || Neighbour(dir, ids[1], 1) != ids[2] || Neighbour(dir, ids[0], -1) != "" {
+		t.Fatal("neighbour")
+	}
+	if txt, m := LastReply(dir); !strings.Contains(txt, "done") || m.ID != ids[2] {
+		t.Fatalf("last reply %q %+v", txt, m)
+	}
+	// Skipped run: readable, no events.
+	if m, evs, err := Read(dir, l[0].ID); err != nil || m.Status != StatusSkipped || len(evs) != 0 {
+		t.Fatalf("skipped %v", err)
+	}
+	if err := Delete(dir, ids[0]); err != nil || Count(dir) != 3 {
+		t.Fatalf("delete %v", err)
+	}
+	if err := Delete(dir, ids[0]); err == nil {
+		t.Fatal("second delete")
+	}
+	if n, err := DeleteAll(dir); err != nil || n != 3 || Count(dir) != 0 {
+		t.Fatalf("delete all %d %v", n, err)
+	}
+	if _, err := Resolve(dir, "last"); err == nil {
+		t.Fatal("no runs")
+	}
+}
+
+func TestIDValidationAndSymlinks(t *testing.T) {
+	r, dir, _ := newRec(t)
+	for _, bad := range []string{"../x", "..", "a/b", "20261221T140000Z-zzzzzz", "last/../../etc/passwd", "", "20261221T140000Z-abcdef.jsonl"} {
+		if ValidID(bad) {
+			t.Errorf("%q valid", bad)
+		}
+		if _, _, err := Read(dir, bad); err == nil {
+			t.Errorf("read %q", bad)
+		}
+		if err := Delete(dir, bad); err == nil {
+			t.Errorf("delete %q", bad)
+		}
+	}
+	// A transcript that is a symlink to another file is not followed.
+	secret := filepath.Join(t.TempDir(), "secret")
+	_ = os.WriteFile(secret, []byte(`{"type":"text","text":"TOP SECRET"}`+"\n"), 0o600)
+	u := r.Begin(KindChat, "")
+	u.End(StatusCompleted, "", "")
+	p := filepath.Join(Dir(dir), u.ID()+".jsonl")
+	_ = os.Remove(p)
+	if err := os.Symlink(secret, p); err != nil {
+		t.Skip("no symlinks")
+	}
+	if _, evs, _ := Read(dir, u.ID()); len(evs) != 0 {
+		t.Fatalf("followed a symlink: %+v", evs)
+	}
+	// A meta that is a symlink is not listed.
+	mp := filepath.Join(Dir(dir), u.ID()+".meta.json")
+	_ = os.Remove(mp)
+	_ = os.Symlink(secret, mp)
+	if len(List(dir, 0)) != 0 {
+		t.Fatal("listed a symlinked meta")
+	}
+}
+
+func TestPartialLine(t *testing.T) {
+	r, dir, _ := newRec(t)
+	u := r.Begin(KindChat, "")
+	u.Prompt("a")
+	f, _ := os.OpenFile(filepath.Join(Dir(dir), u.ID()+".jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	_, _ = f.WriteString(`{"type":"text","te`)
+	f.Close()
+	if _, evs, _ := Read(dir, u.ID()); len(evs) != 1 {
+		t.Fatalf("%d", len(evs))
+	}
+}
+
+func TestRecordingFailureIsQuiet(t *testing.T) {
+	dir := t.TempDir()
+	// The transcripts "folder" is a file: nothing can be recorded, nothing panics.
+	_ = os.WriteFile(Dir(dir), []byte("x"), 0o600)
+	r := NewRecorder(dir, nil, func(string, ...any) {})
+	u := r.Begin(KindChat, "")
+	u.Prompt("x")
+	u.End(StatusCompleted, "", "")
+	r.Skipped("x")
+}
+
+func TestLevelAndSummary(t *testing.T) {
+	for in, want := range map[string]string{
+		"all good\nLEVEL: ok":                "ok",
+		"x\nLEVEL: warning\n":                "warning",
+		"x\n**LEVEL: alert**":                "alert",
+		"LEVEL: ok\nlater\nLEVEL: alert":     "alert",
+		"no level here":                      "unknown",
+		"I will end with LEVEL: ok or alert": "unknown",
+		"LEVEL: fine":                        "unknown",
+		"":                                   "unknown",
+		"summary\n`LEVEL: Warning`":          "warning",
+	} {
+		if got := ParseLevel(in); got != want {
+			t.Errorf("%q: got %s want %s", in, got, want)
+		}
+	}
+	if got := Summarize("\n  web-2 is down\nmore\nLEVEL: alert"); got != "web-2 is down" {
+		t.Errorf("summary %q", got)
+	}
+	if got := Summarize("LEVEL: ok"); got != "" {
+		t.Errorf("summary %q", got)
+	}
+}
+
+func TestSafeText(t *testing.T) {
+	got := SafeText("ok\x1b[31mred\x1b]0;title\x07\r\n\tx‮")
+	if strings.ContainsAny(got, "\x1b\x07\r‮") || !strings.Contains(got, `\x1b[31m`) || !strings.Contains(got, "\n\tx") {
+		t.Errorf("%q", got)
+	}
+}

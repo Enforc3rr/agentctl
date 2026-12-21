@@ -121,8 +121,17 @@ func TestStateVersion(t *testing.T) {
 	if err := ws.Save(st); err != nil {
 		t.Fatal(err)
 	}
-	if st, err = ws.Load(); err != nil || st.Version != model.StateVersion || st.Agents[0].Managed == nil {
+	if st, err = ws.Load(); err != nil || st.Version != 3 || st.Agents[0].Managed == nil {
 		t.Fatalf("with managed agent: %+v, %v", st, err)
+	}
+	// A schedule needs format 4.
+	st.Agents[0].Managed.Task = "check"
+	st.Agents[0].Managed.Schedule = &model.Schedule{Every: "5m", Session: model.SessionFresh}
+	if err := ws.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = ws.Load(); err != nil || st.Version != model.StateVersion || st.Agents[0].Managed.Schedule == nil || st.Agents[0].Managed.Schedule.Every != "5m" {
+		t.Fatalf("with schedule: %+v, %v", st, err)
 	}
 	// A newer format is refused, so this build can't drop fields it doesn't know.
 	writeRawState(t, ws, "version: 99\n")
