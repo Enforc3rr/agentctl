@@ -14,6 +14,7 @@ Aliases: modules
 
 ## Subcommands
 
+- [`agentctl module commands`](agentctl_module_commands.md) List the command sets a module lets a managed agent run, with the exact commands
 - [`agentctl module connect`](agentctl_module_connect.md) Connect an account, cluster or project to a module
 - [`agentctl module connections`](agentctl_module_connections.md) List a module's connections; the default on this machine is marked
 - [`agentctl module default`](agentctl_module_default.md) Show or set the connection used when nothing names another (this machine only)

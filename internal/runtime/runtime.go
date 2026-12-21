@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/Enforc3rr/agentctl/internal/safefs"
 	"io"
 	"os"
 	"os/exec"
@@ -136,9 +137,16 @@ func (l Local) Start(s Spec) (string, error) {
 	if st, _ := l.Status(a); st == model.StatusRunning {
 		return "", fmt.Errorf("agent %s is already running (pid %s)", a.Name, strings.SplitN(a.Runtime.Handle, ":", 2)[0])
 	}
-	logf, err := os.OpenFile(filepath.Join(s.AgentDir, "agent.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	// The agent's folder can be written by the agent (a Docker agent mounts
+	// it): never open agent.log by path, where a link could have been put.
+	ad, err := safefs.Open(s.AgentDir)
 	if err != nil {
 		return "", err
+	}
+	logf, err := ad.OpenAppend("agent.log", 0o600)
+	ad.Close()
+	if err != nil {
+		return "", fmt.Errorf("agent.log: %w", err)
 	}
 	defer logf.Close()
 	cmd := exec.Command(a.Runtime.Command[0], a.Runtime.Command[1:]...)
@@ -232,17 +240,30 @@ func (Local) Status(a *model.Agent) (string, error) {
 }
 
 func (Local) Logs(a *model.Agent, agentDir string, w io.Writer) error {
-	f, err := os.Open(filepath.Join(agentDir, "agent.log"))
+	d, err := safefs.Open(agentDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	defer f.Close()
-	_, err = io.Copy(w, f)
+	defer d.Close()
+	b, cut, err := d.ReadFile("agent.log", maxLogRead)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	_, err = w.Write(b)
+	if err == nil && cut {
+		_, err = fmt.Fprintf(w, "\n[... agent.log is longer than %d MiB: only the first part is shown]\n", maxLogRead>>20)
+	}
 	return err
 }
+
+// maxLogRead bounds what `agent logs` reads of agent.log.
+const maxLogRead = 32 << 20
 
 // ---------- docker ----------
 

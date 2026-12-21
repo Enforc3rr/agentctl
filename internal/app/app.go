@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Enforc3rr/agentctl/internal/safefs"
 	"io"
 	"os"
 	"path/filepath"
@@ -1171,35 +1172,46 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 	if ag.Runtime.Type == "docker" {
 		dirMode, fileMode = 0o755, 0o644
 	}
-	if err := os.MkdirAll(credDir, dirMode); err != nil {
+	// The agent can write its own folder (a Docker agent mounts it), so every
+	// access goes through safefs: no link in place of the credentials folder
+	// can make a chmod or a write land somewhere else.
+	ad, err := safefs.Open(agentDir)
+	if err != nil {
 		return "", err
 	}
-	if err := os.Chmod(agentDir, 0o700); err != nil {
+	if err := ad.Chmod(".", 0o700); err != nil {
+		ad.Close()
 		return "", err
 	}
-	if err := os.Chmod(credDir, dirMode); err != nil {
+	ad.Close()
+	cd, err := safefs.OpenCreate(agentDir, "credentials")
+	if err != nil {
+		return "", err
+	}
+	defer cd.Close()
+	if err := cd.Chmod(".", dirMode); err != nil {
 		return "", err
 	}
 	for name, content := range is.Files {
 		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." || name == "credentials.env" || name == control.TokenFile || name == control.CAFile || name == agentrun.KeyFile {
 			return "", fmt.Errorf("module returned unsafe file name %q", name)
 		}
-		if err := writeAtomic(filepath.Join(credDir, name), []byte(content), fileMode); err != nil {
+		if err := cd.WriteFile(name, []byte(content), fileMode); err != nil {
 			return "", err
 		}
 	}
 	// Drop files from roles that were unbound, so a running agent does not
 	// keep old credentials (a PAT, a kubeconfig) on disk.
 	if !is.Partial {
-		ents, err := os.ReadDir(credDir)
+		names, _, err := cd.Names(100000)
 		if err != nil {
 			return "", err
 		}
-		for _, e := range ents {
-			if _, keep := is.Files[e.Name()]; keep || e.Name() == "credentials.env" || e.Name() == control.TokenFile || e.Name() == control.CAFile || e.Name() == agentrun.KeyFile {
+		for _, n := range names {
+			if _, keep := is.Files[n]; keep || n == "credentials.env" || n == control.TokenFile || n == control.CAFile || n == agentrun.KeyFile {
 				continue
 			}
-			if err := os.RemoveAll(filepath.Join(credDir, e.Name())); err != nil {
+			if err := cd.RemoveAll(n); err != nil {
 				return "", err
 			}
 		}
@@ -1213,7 +1225,7 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 	for _, k := range runtime.SortedKeys(env) {
 		b.WriteString(runtime.DotenvLine(k, env[k]) + "\n")
 	}
-	if err := writeAtomic(filepath.Join(credDir, "credentials.env"), []byte(b.String()), fileMode); err != nil {
+	if err := cd.WriteFile("credentials.env", []byte(b.String()), fileMode); err != nil {
 		return "", err
 	}
 	return credDir, nil
@@ -1430,9 +1442,8 @@ func (a *App) StopAgent(ref string) error {
 			ag.Status = model.StatusStopped
 			st.Log(a.Actor(), "agent.stop", ag.Name, "")
 		}
-		_ = os.RemoveAll(a.WS.LocalPath("agents", ag.ID, "credentials"))
 		a.removeSecret(ag.ID)
-		a.revokeControl(ag.ID) // the token file is gone with the credentials folder
+		a.wipeCredentials(ag.ID) // the credentials folder and the token, under the control lock
 		return nil
 	})
 	if err != nil {

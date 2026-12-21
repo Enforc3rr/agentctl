@@ -481,3 +481,46 @@ func TestSilenceSaveFailureBacksOff(t *testing.T) {
 		t.Fatalf("logged without a saved episode: %d", n)
 	}
 }
+
+// A stop must not touch the credentials folder while the control lock is held
+// (a rotation writes the token file under it): it waits, then removes the
+// folder with whatever the rotation left. This is the deterministic form of
+// TestRotateVsStop, which relied on the scheduler to interleave them.
+func TestStopWaitsForControlLock(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("uses sleep")
+	}
+	a := shortApp(t)
+	if _, err := a.CreateAgent(CreateAgentOpts{Name: "bot", Kind: "custom", Runtime: model.Runtime{Type: "local", Command: []string{"sleep", "30"}}}); err != nil {
+		t.Fatal(err)
+	}
+	ag, err := a.StartAgent("bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	credDir := a.WS.LocalPath("agents", ag.ID, "credentials")
+	stopped := make(chan error, 1)
+	err = a.ControlTokens().Do(func(x *control.Tx) error {
+		go func() { stopped <- a.StopAgent("bot") }()
+		select {
+		case err := <-stopped:
+			t.Errorf("stop finished while the control lock was held (%v)", err)
+			stopped <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+		if _, err := os.Stat(credDir); err != nil {
+			t.Errorf("the credentials folder was removed while the lock was held: %v", err)
+		}
+		// What a rotation does under the lock: write the token file.
+		return os.WriteFile(filepath.Join(credDir, "late-token"), []byte("x"), 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(credDir); err == nil {
+		t.Fatal("the credentials folder survived the stop")
+	}
+}

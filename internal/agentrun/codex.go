@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Enforc3rr/agentctl/internal/agentcmd"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/transcript"
 )
@@ -42,7 +43,22 @@ func newCodex(c Config) (Driver, error) {
 // outFile is where codex writes its last message. sessionID "" starts a new
 // session.
 func codexArgs(spec model.ManagedSpec, sessionID, outFile string) []string {
+	return codexArgsTool(spec, sessionID, outFile, "", "")
+}
+
+// codexArgsTool is codexArgs that also registers agentctl's run_command tool
+// as an MCP server through -c overrides (read and edit access only). UNVERIFIED:
+// the key names (mcp_servers.NAME.command and .args) follow the Codex docs from
+// memory and codex is not installed here. Values are TOML; a JSON string is a
+// valid TOML basic string for the paths used.
+func codexArgsTool(spec model.ManagedSpec, sessionID, outFile, exe, agentDir string) []string {
 	args := []string{"exec", "--skip-git-repo-check", "--json", "--output-last-message", outFile}
+	if exe != "" && spec.Access != model.AccessFull {
+		q := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+		args = append(args,
+			"-c", "mcp_servers."+agentcmd.ServerName+".command="+q(exe),
+			"-c", "mcp_servers."+agentcmd.ServerName+".args="+"["+q("agent-tools")+","+q("--agent-dir")+","+q(agentDir)+"]")
+	}
 	switch spec.Access {
 	case model.AccessRead:
 		args = append(args, "--sandbox", "read-only")
@@ -59,6 +75,13 @@ func codexArgs(spec model.ManagedSpec, sessionID, outFile string) []string {
 		args = append(args, "resume", sessionID)
 	}
 	return append(args, "-")
+}
+
+func (d *codexDriver) toolExe() string {
+	if d.cfg.Rules == nil || len(d.cfg.Rules.Sets) == 0 {
+		return ""
+	}
+	return d.cfg.Exe
 }
 
 func (d *codexDriver) Turn(ctx context.Context, prompt string) (string, error) {
@@ -113,7 +136,7 @@ func (d *codexDriver) run(ctx context.Context, prompt, id string, persist bool) 
 	outFile := filepath.Join(d.cfg.Dir, "codex-last-message.txt")
 	_ = os.Remove(outFile)
 	defer os.Remove(outFile)
-	cmd := exec.CommandContext(ctx, d.bin, codexArgs(d.cfg.Spec, id, outFile)...)
+	cmd := exec.CommandContext(ctx, d.bin, codexArgsTool(d.cfg.Spec, id, outFile, d.toolExe(), d.cfg.Dir)...)
 	cmd.Dir = d.cfg.Workdir
 	cmd.Env = d.cfg.Env
 	cmd.Stdin = strings.NewReader(prompt)

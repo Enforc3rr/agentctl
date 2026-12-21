@@ -7,4 +7,5 @@ package safefs
 const (
 	readFlags   = 0
 	createFlags = 0
+	appendFlags = 0
 )

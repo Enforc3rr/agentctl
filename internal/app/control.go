@@ -86,6 +86,23 @@ func (a *App) revokeControl(agentID string) {
 	a.clearHeartbeat(agentID)
 }
 
+// wipeCredentials removes an agent's credentials folder and revokes its
+// token as one step under the control lock that RotateToken, start and revoke
+// also take. Without the lock a rotation could write a new token file into the
+// folder while it is being removed and leave a (revoked) token file behind.
+// Failures are reported on stderr, like revokeControl.
+func (a *App) wipeCredentials(agentID string) {
+	err := a.ControlTokens().Do(func(x *control.Tx) error {
+		err := os.RemoveAll(a.WS.LocalPath("agents", agentID, "credentials"))
+		x.Remove(agentID)
+		return err
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not remove the credentials or revoke the control token of %s: %v\n", agentID, err)
+	}
+	a.clearHeartbeat(agentID)
+}
+
 func (a *App) clearHeartbeat(agentID string) {
 	if err := a.HeartbeatStore().Remove(agentID); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: could not clear the heartbeat of %s: %v\n", agentID, err)

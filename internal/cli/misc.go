@@ -729,6 +729,7 @@ Plugins installed on your PATH are always trusted.`,
 		},
 	})
 	c.AddCommand(connectionCmds()...)
+	c.AddCommand(moduleCommandsCmd())
 	return c
 }
 

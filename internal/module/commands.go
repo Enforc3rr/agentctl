@@ -216,13 +216,13 @@ func (x extCommander) CommandEnv(env *Env, t Target) (*CommandEnv, error) {
 // ---------- validation ----------
 
 var (
-	setIDRe    = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
-	programRe  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]{0,39}$`)
-	wordRe     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
-	flagNameRe = regexp.MustCompile(`^--[a-z][a-z0-9-]{0,39}$`)
-	envNameRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,99}$`)
-	varNameRe  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,29}$`)
-	fileNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+	setIDRe       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
+	programRe     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]{0,39}$`)
+	wordRe        = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
+	flagNameRe    = regexp.MustCompile(`^--[a-z][a-z0-9-]{0,39}$`)
+	envNameRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,99}$`)
+	varNameRe     = regexp.MustCompile(`^[a-z][a-z0-9_]{0,29}$`)
+	fileNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 	placeholderRe = regexp.MustCompile(`\$\{[^}]*\}`)
 )
 

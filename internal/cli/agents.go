@@ -23,7 +23,7 @@ func agentsAlias() *cobra.Command {
 
 func agentCmd() *cobra.Command {
 	c := &cobra.Command{Use: "agent", Short: "Create, inspect, start, stop and delete agents"}
-	c.AddCommand(agentScheduleCmd(), agentRunsCmd(), agentRunNowCmd(), agentTranscriptCmd(), agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentEnrollCmd(), agentRevokeCmd(), agentRotateTokenCmd(), agentLogsCmd())
+	c.AddCommand(agentScheduleCmd(), agentCommandsCmd(), agentRunsCmd(), agentRunNowCmd(), agentTranscriptCmd(), agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentEnrollCmd(), agentRevokeCmd(), agentRotateTokenCmd(), agentLogsCmd())
 	return c
 }
 
@@ -131,6 +131,7 @@ func agentCreateCmd() *cobra.Command {
 			if mf.err != nil {
 				return mf.err
 			}
+			warnCommands(cmd.ErrOrStderr(), managed)
 			ag, err := a.CreateAgent(app.CreateAgentOpts{
 				Name: args[0], Kind: kind, Description: desc, Labels: lab,
 				Runtime: model.Runtime{Type: rt, Image: image, Command: command, Workdir: workdir, Env: env},

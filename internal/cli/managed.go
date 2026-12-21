@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Enforc3rr/agentctl/internal/agentcmd"
 	"io"
 	"log"
 	"os"
@@ -29,6 +30,7 @@ type managedFlags struct {
 	provider, model, task, access, baseURL string
 	args                                   []string
 	every, at, days, session               string
+	allow                                  []string
 	err                                    error // from the last spec call (bad --days)
 }
 
@@ -42,6 +44,7 @@ func (f *managedFlags) bind(c *cobra.Command) {
 	c.Flags().StringVar(&f.at, "at", "", "repeat the task at this local time, HH:MM; needs --task")
 	c.Flags().StringVar(&f.days, "days", "", "with --at: weekdays, e.g. mon,tue or weekdays (default every day)")
 	c.Flags().StringVar(&f.session, "session", "", "scheduled runs: fresh (default, a new session each time) or same (continue the chat session)")
+	c.Flags().StringArrayVar(&f.allow, "allow", nil, "a module command set the agent may run, MODULE:SET (repeatable; see `agentctl module commands MODULE`); read and edit access only")
 	c.Flags().StringArrayVar(&f.args, "arg", nil, "extra argument for the claude/codex command line (repeatable)")
 }
 
@@ -50,7 +53,7 @@ func (f *managedFlags) bind(c *cobra.Command) {
 // A plain --kind claude-code stays an ordinary agent with its own command.
 func (f *managedFlags) spec(cmd *cobra.Command, kind string, always, hasCmd bool) *model.ManagedSpec {
 	given := false
-	for _, n := range []string{"provider", "model", "task", "access", "arg", "base-url", "every", "at", "days", "session"} {
+	for _, n := range []string{"provider", "model", "task", "access", "arg", "base-url", "every", "at", "days", "session", "allow"} {
 		given = given || cmd.Flags().Changed(n)
 	}
 	// Without a managed flag, codex and byok given a command are plain
@@ -63,6 +66,11 @@ func (f *managedFlags) spec(cmd *cobra.Command, kind string, always, hasCmd bool
 		d, err := model.ParseDays(f.days)
 		m.Schedule = &model.Schedule{Every: f.every, At: f.at, Days: d, Session: f.session}
 		f.err = err
+	}
+	if refs, err := app.ParseCommandRefs(f.allow); err != nil {
+		f.err = err
+	} else {
+		m.Commands = refs
 	}
 	return m
 }
@@ -81,6 +89,13 @@ func describeManaged(m *model.ManagedSpec) string {
 	}
 	if m.Schedule != nil {
 		parts = append(parts, "schedule "+m.Schedule.Describe()+", session "+m.Schedule.Session)
+	}
+	if len(m.Commands) > 0 {
+		var ids []string
+		for _, c := range m.Commands {
+			ids = append(ids, c.String())
+		}
+		parts = append(parts, "commands "+strings.Join(ids, ", "))
 	}
 	if len(m.ExtraArgs) > 0 {
 		parts = append(parts, fmt.Sprintf("args %q", strings.Join(m.ExtraArgs, " ")))
@@ -135,7 +150,15 @@ func agentRunCmd() *cobra.Command {
 				}
 			}
 			lg := log.New(cmd.ErrOrStderr(), "", log.LstdFlags)
-			drv, err := agentrun.New(agentrun.Config{Kind: l.Kind, Spec: l.Spec, Name: l.Name, APIKey: apiKey, Dir: dir, Workdir: wd, Env: env, Log: lg.Printf})
+			rules, err := agentrun.ReadRules(dir)
+			if err != nil {
+				return fmt.Errorf("the command rules cannot be read (refusing to start without them): %w", err)
+			}
+			exe, _ := os.Executable()
+			if rules != nil && exe == "" {
+				return errors.New("cannot find the agentctl binary to serve the run_command tool")
+			}
+			drv, err := agentrun.New(agentrun.Config{Kind: l.Kind, Spec: l.Spec, Name: l.Name, APIKey: apiKey, Dir: dir, Workdir: wd, Env: env, Log: lg.Printf, Rules: rules, Exe: exe})
 			if err != nil {
 				return err
 			}
@@ -157,6 +180,38 @@ func agentRunCmd() *cobra.Command {
 			return err
 		},
 	}
+}
+
+// agentToolsCmd is the MCP server claude and codex start for the run_command
+// tool (see internal/agentcmd). It reads commands.json from the agent folder
+// and serves JSON-RPC on stdin and stdout.
+func agentToolsCmd() *cobra.Command {
+	var dir string
+	c := &cobra.Command{
+		Use:    "agent-tools",
+		Short:  "Serve a managed agent's run_command tool over MCP (started by claude or codex)",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if dir == "" {
+				return errors.New("agent-tools needs --agent-dir")
+			}
+			rules, err := agentrun.ReadRules(dir)
+			if err != nil {
+				return err
+			}
+			if rules == nil {
+				return errors.New("this agent has no command rules (commands.json): nothing to serve")
+			}
+			lg := log.New(cmd.ErrOrStderr(), "agent-tools: ", log.LstdFlags)
+			srv := &agentcmd.Server{Runner: &agentcmd.Runner{Rules: rules}, Log: lg.Printf}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return srv.Serve(ctx, cmd.InOrStdin(), cmd.OutOrStdout())
+		},
+	}
+	c.Flags().StringVar(&dir, "agent-dir", "", "the agent's folder")
+	return c
 }
 
 // ---------- provider keys ----------
@@ -344,6 +399,7 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 			if mf.err != nil {
 				return mf.err
 			}
+			warnCommands(cmd.ErrOrStderr(), spec)
 			pp := map[string]string{}
 			for _, kv := range presetParams {
 				k, v, ok := strings.Cut(kv, "=")

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Enforc3rr/agentctl/internal/agentcmd"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/transcript"
 )
@@ -56,6 +57,21 @@ func claudeArgs(spec model.ManagedSpec, workdir, sessionID string, fresh bool) [
 // --include-partial-messages ("Include partial message chunks as they
 // arrive") only works with --print and --output-format=stream-json.
 func claudeArgsFor(spec model.ManagedSpec, workdir, sessionID string, fresh, stream bool) []string {
+	return claudeArgsTool(spec, workdir, sessionID, fresh, stream, "", "")
+}
+
+// claudeToolName is how claude names agentctl's one tool: mcp__SERVER__TOOL.
+const claudeToolName = "mcp__" + agentcmd.ServerName + "__" + agentcmd.ToolName
+
+// claudeArgsTool is claudeArgsFor that also gives claude the run_command tool
+// when exe is set (read and edit access only): an MCP server that is the
+// agentctl binary itself, and no other MCP server (--strict-mcp-config). The
+// tool is allowed by name on top of the access flags. `claude --help`
+// (2.1.x): --mcp-config takes JSON strings, --strict-mcp-config ignores all
+// other MCP configuration, --allowedTools takes tool names. The variadic
+// options are written with = so they cannot swallow the next flag.
+func claudeArgsTool(spec model.ManagedSpec, workdir, sessionID string, fresh, stream bool, exe, agentDir string) []string {
+	withTool := exe != "" && spec.Access != model.AccessFull
 	args := []string{"-p", "--output-format", "json", "--setting-sources", "user"}
 	if stream {
 		args = []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--setting-sources", "user"}
@@ -63,11 +79,20 @@ func claudeArgsFor(spec model.ManagedSpec, workdir, sessionID string, fresh, str
 	switch spec.Access {
 	case model.AccessRead:
 		args = append(args, "--restricted", "--tools=Read,Grep,Glob", "--permission-mode", "dontAsk",
-			"--allowedTools=Read(/"+workdir+"/**),Grep,Glob")
+			"--allowedTools=Read(/"+workdir+"/**),Grep,Glob"+map[bool]string{true: "," + claudeToolName}[withTool])
 	case model.AccessFull:
 		args = append(args, "--dangerously-skip-permissions")
 	default:
 		args = append(args, "--restricted", "--permission-mode", "acceptEdits")
+		if withTool {
+			args = append(args, "--allowedTools="+claudeToolName)
+		}
+	}
+	if withTool {
+		cfg, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{agentcmd.ServerName: map[string]any{
+			"command": exe, "args": []string{"agent-tools", "--agent-dir", agentDir},
+		}}})
+		args = append(args, "--mcp-config="+string(cfg), "--strict-mcp-config")
 	}
 	if spec.Model != "" {
 		args = append(args, "--model", spec.Model)
@@ -80,6 +105,15 @@ func claudeArgsFor(spec model.ManagedSpec, workdir, sessionID string, fresh, str
 		args = append(args, "--resume", sessionID)
 	}
 	return append(args, spec.ExtraArgs...)
+}
+
+// toolExe is the agentctl binary to serve run_command, or "" when the agent
+// has no command rules.
+func (d *claudeDriver) toolExe() string {
+	if d.cfg.Rules == nil || len(d.cfg.Rules.Sets) == 0 {
+		return ""
+	}
+	return d.cfg.Exe
 }
 
 func (d *claudeDriver) Turn(ctx context.Context, prompt string) (string, error) {
@@ -121,7 +155,7 @@ func (d *claudeDriver) run(ctx context.Context, prompt, id string, st *Streamer,
 	rec.SetSession(id)
 	stream := st != nil || rec != nil
 	wd := absWorkdir(d.cfg.Workdir)
-	cmd := exec.CommandContext(ctx, d.bin, claudeArgsFor(d.cfg.Spec, wd, id, fresh, stream)...)
+	cmd := exec.CommandContext(ctx, d.bin, claudeArgsTool(d.cfg.Spec, wd, id, fresh, stream, d.toolExe(), d.cfg.Dir)...)
 	cmd.Dir = d.cfg.Workdir
 	cmd.Env = d.cfg.Env
 	cmd.Stdin = strings.NewReader(prompt)
@@ -348,6 +382,11 @@ func toolInputText(rec *transcript.Run, raw json.RawMessage) string {
 		if c, ok := o["command"].(string); ok {
 			return c
 		}
+		if l, ok := o["argv"].([]any); ok && len(o) == 1 {
+			if line, ok := argvLine(l); ok {
+				return rec.RedactJSON(line)
+			}
+		}
 	}
 	return rec.RedactJSON(string(bytes.TrimSpace(raw)))
 }
@@ -374,4 +413,22 @@ func toolResultText(raw json.RawMessage) string {
 		return strings.Join(parts, "\n")
 	}
 	return string(bytes.TrimSpace(raw))
+}
+
+// argvLine shows a run_command call as one line with each argument quoted
+// only when it needs it, so what ran is exact and readable.
+func argvLine(l []any) (string, bool) {
+	var parts []string
+	for _, x := range l {
+		a, ok := x.(string)
+		if !ok {
+			return "", false
+		}
+		if a == "" || strings.ContainsAny(a, " \t\"'\\$`;&|<>()*?[]{}!#~") {
+			b, _ := json.Marshal(a)
+			a = string(b)
+		}
+		parts = append(parts, a)
+	}
+	return strings.Join(parts, " "), true
 }
