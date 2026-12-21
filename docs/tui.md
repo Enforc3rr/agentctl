@@ -87,6 +87,8 @@ Set the default with `agentctl config set tui.serve auto|off|background`:
 
 Every screen registers itself; `internal/tui/tui.go` only dispatches. A screen implements `Screen` (title, init, update, view, open keys, help rows) in its own file and calls `register()` from `init()`. Keys that open it from the agents screen, its `?` rows and its message handlers come from the same value. The first-run screens (`welcome`, `next steps`, `not a member`) are registered this way too, and the checklist is a registry of its own (`registerChecklist`): an item turns on when the screen it points at is registered. See [for-agents.md](for-agents.md#add-a-tui-screen).
 
+Agent detail also lists the module command sets of a managed agent (the sets and the exact commands it may run through `run_command`); change them with `agentctl agent commands`, at its next start.
+
 ## Keys that mean the same everywhere
 
 `n` new, `enter` open, `d` delete (always asks, and the button says what will happen), `e` edit (on agent detail `e` enrolls a remote agent), `s` set or start, `/` filter (on the agents screen `/` asks the AI and `f` filters), `r` refresh, `esc` back, `?` all keys. On a list screen the footer shows the common keys first; rarer ones are under `?`. Role words are plain: you give a role to an agent (`b`) and remove it (`u`); the CLI calls these `bind` and `unbind`.

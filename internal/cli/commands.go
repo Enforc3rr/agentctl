@@ -146,4 +146,3 @@ func warnCommands(w interface{ Write([]byte) (int, error) }, m *model.ManagedSpe
 	}
 	fmt.Fprintf(w, "Allowed commands: %s. Credentials come from the agent's own bound role; a set does not grant cloud permissions. See `agentctl agent commands NAME`.\n", strings.Join(ids, ", "))
 }
-

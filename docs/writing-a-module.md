@@ -128,7 +128,7 @@ Describe the module. Called by `module list`, `module info`, and before any opti
 
 The name agentctl uses always comes from the file name, whatever `info.name` says.
 
-`capabilities` is optional. It lists the extra methods the plugin implements: `check`, `permissions`, `edit` (both `add_permissions` and `remove_permissions`), `usage` and `flow` (`flow`, `match_roles` and `build_role`), each described under [Optional methods](#optional-methods). agentctl calls an optional method only if the plugin declares it, and ignores values it doesn't know, so a plugin without the field keeps working as before. `agentctl module info NAME` ends with a `Supports:` line naming what the module's capabilities turn on, for built-in modules and plugins alike. In `module info --json`, `capabilities` is what agentctl will actually use: the declared values it knows, or for built-in modules the interfaces they implement.
+`capabilities` is optional. It lists the extra methods the plugin implements: `check`, `permissions`, `edit` (both `add_permissions` and `remove_permissions`), `usage`, `flow` (`flow`, `match_roles` and `build_role`) and `commands` (`commands` and `command_env`), each described under [Optional methods](#optional-methods). agentctl calls an optional method only if the plugin declares it, and ignores values it doesn't know, so a plugin without the field keeps working as before. `agentctl module info NAME` ends with a `Supports:` line naming what the module's capabilities turn on, for built-in modules and plugins alike. In `module info --json`, `capabilities` is what agentctl will actually use: the declared values it knows, or for built-in modules the interfaces they implement.
 
 ```json
 {"info": {"name": "echo", "capabilities": ["check", "permissions", "edit", "usage"]}}
@@ -258,6 +258,40 @@ Capability `flow`. These three describe how the AI panel and `agentctl assist` s
 {"draft": {"name": "echo-reader", "description": "read echoes", "spec": {"scopes": ["echo:read"]}, "summary": "Echo · read"}}
 ```
 
+### commands and command_env
+
+Capability `commands`. A module can offer named sets of commands for managed agents that have no shell (see [Module command sets](managed-agents.md#module-command-sets)); agentctl checks every call against your rules and runs the program itself. Both methods must be pure: they must not contact the provider, `config` is sent and secrets are not (30 seconds, 1 MB of output).
+
+`commands` returns `command_sets`:
+
+```json
+{"command_sets": [{"id": "read-things", "title": "Read things", "warning": "", "default": true,
+  "commands": [{"program": "echoctl", "path": ["things", "list"],
+                "flags": [{"name": "--limit", "value": {"kind": "pattern", "pattern": "[0-9]{1,4}"}},
+                          {"name": "--project", "value": {"kind": "var", "var": "project"}},
+                          {"name": "--async", "switch": true}],
+                "args": {"min": 0, "max": 1, "value": {"kind": "pattern", "pattern": "[a-z0-9-]{1,40}"}}}]}]}
+```
+
+- `program` is a bare name (letters, digits, `_`, `+`, `-`). Shells, interpreters and programs that run other programs (`sh`, `bash`, `cmd`, `powershell`, `python*`, `perl`, `env`, `xargs`, `ssh`, `curl`, `git`, ...) are refused, as is anything with a path or an extension.
+- `path` is the exact subcommand, lowercase words. The call must start with them.
+- A flag is a long flag, `--name`, allowed by its exact name only (programs may accept abbreviations, so abbreviations are refused). It may be given once unless `"repeat": true`. `switch: true` takes no value. A value rule `kind` is `fixed` (`value`), `enum` (`enum`), `pattern` (`pattern`, RE2, agentctl anchors it to the whole value), `var` (must equal a value you return in `command_env.vars`, for example the role's project) or `free` (any text up to `max` bytes: use it only when nothing narrower fits). Whatever the kind, a value is never empty, never has a control character and never starts with a dash.
+- `args` counts and checks the positional arguments.
+- Limits: 16 sets, 40 commands per set, 40 flags per command. agentctl validates the answer of a plugin exactly as it does a built-in's, and refuses the whole answer on the first problem.
+
+`command_env` (request: `target`, the agent and the bound role) returns the environment for the commands, from that agent's own role:
+
+```json
+{"command_env": {"env": {"ECHO_TOKEN_FILE": "${AGENTCTL_CREDENTIALS_DIR}/echo-token-reader", "ECHO_CONFIG": "${AGENTCTL_SCRATCH_DIR}/echo"},
+                 "files": ["echo-token-reader"], "vars": {"project": "acme"},
+                 "hint": "A command set does not grant permissions: the role needs echo:read."}}
+```
+
+- `env` is the whole environment of the program, besides a filtered `PATH`, the locale and a private `HOME` and temp folder. `${AGENTCTL_CREDENTIALS_DIR}` is the agent's credentials folder (write the file from `credentials`), `${AGENTCTL_SCRATCH_DIR}` a private empty folder made for each call. `PATH`, `HOME`, temp variables, `LD_*`, `DYLD_*`, `PYTHON*`, `PERL*`, `RUBY*`, `NODE_*`, `BASH_ENV` and `AGENTCTL_*` cannot be set.
+- `files` are credential files that must exist and not be empty, or the call is refused. **Never fall back to the operator's own login**: if the agent has no credentials, return the file name anyway and let the call be refused.
+- `hint` is added to the error when the program fails with a permission error.
+- With several roles of your module bound to one agent the start is refused; agentctl will not choose.
+
 ### connections, discover, connect and disconnect
 
 Capability `connections`. A module with connections (accounts, clusters, projects, organisations) opts in by declaring it; whether a module has any, and how one is added, is the module's own choice and agentctl never switches on a module name. See [Connections](#connections). All four methods get `config` but no secrets, 30 seconds and 1 MB of output, like the flow methods.
@@ -303,10 +337,11 @@ Modules can implement the optional `module.Checker` interface (`Check(env *Env) 
 
 ## Optional built-in interfaces
 
-Besides `module.Checker`, built-in modules (Go, in `internal/module/module.go`) can implement these. Plugins take part in each through a capability and a protocol method (see [Optional methods](#optional-methods)); host code reaches them through `module.AsChecker`, `AsPermissionRefs`, `AsPermissionEditor`, `AsUsageReporter`, `AsFlower` and `AsConnector`, which only return plugins that declared the capability.
+Besides `module.Checker`, built-in modules (Go, in `internal/module/module.go`) can implement these. Plugins take part in each through a capability and a protocol method (see [Optional methods](#optional-methods)); host code reaches them through `module.AsChecker`, `AsPermissionRefs`, `AsPermissionEditor`, `AsUsageReporter`, `AsFlower`, `AsConnector` and `AsCommander`, which only return plugins that declared the capability.
 
 - `PermissionRefs` (capability `permissions`): `RolePermissions(spec) []string` lists the permission ids in a spec, so `role create`, `update` and `add` can check them against the catalogue and suggest the closest name.
 - `PermissionEditor` (capability `edit`): `AddPermissions(spec, ids)` and `RemovePermissions(spec, ids)` return a new spec (never change the input) for `agentctl role add` / `remove` and the TUI's "add to role". Use the same ids `RolePermissions` reports. Adding an id that is already there is a no-op; removing one that is absent must be an error naming it. Roles of modules without it get `module X does not support role add/remove: use role update`.
+- `Commander` (capability `commands`): `CommandSets(env)` and `CommandEnv(env, target)`, see [commands and command_env](#commands-and-command_env). Call it through `module.Commands` and `module.CommandEnvFor`, which validate the answer. The GCP module is the example (`internal/modules/gcp/commands.go`).
 - `UsageReporter` (capability `usage`): `Usage(env, target) (*Usage, error)` returns `UsageItem`s (permission, last used time, used flag) plus a `Note` about tracking limits, for `agentctl unused`. Only report what the provider really records. Modules without it print `not supported for <module>`. The AWS module does it with IAM service last accessed data; GCP's IAM Recommender could do the same later.
 
 ## Module flows

@@ -176,7 +176,7 @@ Agents must re-read the token file on each request; `AGENTCTL_AGENT_TOKEN` alone
 ## 3. State format versions and their rules
 
 - `agentctl.yaml` has `version: 1` (`Config.Version`).
-- `state.age` decrypts to YAML of `model.State`. `State.Version` is the format; `model.StateVersion` (now 3) is what this build writes at most. `Revision` is bumped on every `Workspace.Save`.
+- `state.age` decrypts to YAML of `model.State`. `State.Version` is the format; `model.StateVersion` (now 5) is what this build writes at most. `Revision` is bumped on every `Workspace.Save`.
   - **v1**: the Phase 1 format. **v2** added `Binding.ExpiresAt`. **v3** added `Agent.Managed`.
   - **Write the lowest version that keeps the data**: `State.FormatVersion` returns 3 only if some agent has a `Managed` spec, else 2, so workspaces not using managed agents still open in older builds.
   - **Refuse newer**: `Workspace.Load` fails if `st.Version > model.StateVersion` ("written by a newer agentctl"). A build must never load a state it does not fully understand, because its next save would silently drop the new fields.

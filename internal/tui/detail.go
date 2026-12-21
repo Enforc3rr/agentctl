@@ -26,6 +26,10 @@ type detailState struct {
 	cursor  int // selected role within the tab
 	offset  int
 	picker  *picker
+	// cmdKey and cmdLines cache the command sets block (a plugin is asked
+	// once, not on every redraw).
+	cmdKey   string
+	cmdLines []string
 }
 
 // picker chooses a role to bind.
@@ -314,6 +318,7 @@ func (m *Model) detailView() (string, string) {
 		mods := m.st.ModulesForAgent(ag.ID)
 		b.WriteString(dimStyle.Render("Access: ") + lipgloss.NewStyle().Render(plural(len(all), "role", "roles")) + dimStyle.Render(" in "+strings.Join(mods, ", ")) + "\n")
 	}
+	b.WriteString(m.commandsBlock(ag))
 	b.WriteString("\n")
 	var tabs []string
 	for i, t := range m.tabs() {
@@ -420,4 +425,46 @@ func init() {
 		TypeFn: func(m *Model) bool { return m.chat.open },
 		MsgFn:  func(m *Model, msg tea.Msg) (tea.Cmd, bool) { return m.chatMsg(msg) },
 	})
+}
+
+// commandsBlock lists the module command sets a managed agent may run, with
+// the exact commands (none for an agent without sets).
+func (m *Model) commandsBlock(ag *model.Agent) string {
+	if ag.Managed == nil || len(ag.Managed.Commands) == 0 {
+		return ""
+	}
+	key := ag.ID + "|" + ag.Managed.Access
+	for _, c := range ag.Managed.Commands {
+		key += "|" + c.String()
+	}
+	if m.detail.cmdKey != key {
+		var lines []string
+		if info, err := m.app.AgentCommands(ag.ID); err != nil {
+			lines = append(lines, "error: "+err.Error())
+		} else {
+			if info.Note != "" {
+				lines = append(lines, info.Note)
+			}
+			for _, s := range info.Sets {
+				head := s.Module + ":" + s.ID + "  " + s.Title
+				if s.Warning != "" {
+					head += "   ! " + s.Warning
+				}
+				lines = append(lines, head)
+				if s.Problem != "" {
+					lines = append(lines, "    problem: "+s.Problem)
+				}
+				for _, c := range s.Commands {
+					lines = append(lines, "    "+c)
+				}
+			}
+		}
+		m.detail.cmdKey, m.detail.cmdLines = key, lines
+	}
+	var b strings.Builder
+	b.WriteString("\n" + dimStyle.Render("Commands it may run (run_command, no shell; changes apply at the next start):") + "\n")
+	for _, l := range m.detail.cmdLines {
+		b.WriteString(dimStyle.Render(trunc(l, m.width-gutter)) + "\n")
+	}
+	return b.String()
 }

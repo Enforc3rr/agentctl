@@ -10,6 +10,7 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | command | file (function) |
 |---|---|
 | `agent` | `internal/cli/agents.go` (agentCmd) |
+| `agent commands` | `internal/cli/commands.go` (agentCommandsCmd) |
 | `agent create` | `internal/cli/agents.go` (agentCreateCmd) |
 | `agent delete` | `internal/cli/agents.go` (agentDeleteCmd) |
 | `agent enroll` | `internal/cli/agents.go` (agentEnrollCmd) |
@@ -25,6 +26,7 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `agent stop` | `internal/cli/agents.go` (agentStopCmd) |
 | `agent transcript` | `internal/cli/schedule.go` (agentTranscriptCmd) |
 | `agent-run` | `internal/cli/managed.go` (agentRunCmd) |
+| `agent-tools` | `internal/cli/managed.go` (agentToolsCmd) |
 | `assist` | `internal/cli/assist.go` (assistCmd) |
 | `audit` | `internal/cli/misc.go` (auditCmd) |
 | `bind` | `internal/cli/roles.go` (bindCmd) |
@@ -45,6 +47,7 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `keygen` | `internal/cli/misc.go` (keygenCmd) |
 | `launch` | `internal/cli/managed.go` (launchCmd) |
 | `module` | `internal/cli/misc.go` (moduleCmd) |
+| `module commands` | `internal/cli/commands.go` (moduleCommandsCmd) |
 | `module connect` | `internal/cli/connect.go` (connectionCmds) |
 | `module connections` | `internal/cli/connect.go` (connectionCmds) |
 | `module default` | `internal/cli/connect.go` (connectionCmds) |
@@ -126,306 +129,9 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 
 Package model holds the data agentctl keeps in its encrypted state file: State, Agent, Role, Binding, Orphan, AuditEntry and the managed-agent spec (managed.go).
 
-- `managed.go`
-  - const `AccessRead` - Access levels of a managed agent's own tools (not its cloud permissions, which come from the roles…
-  - const `AccessEdit` - Access levels of a managed agent's own tools (not its cloud permissions, which come from the roles…
-  - const `AccessFull` - Access levels of a managed agent's own tools (not its cloud permissions, which come from the roles…
-  - const `ProviderAnthropic` - LLM providers whose API keys agentctl can store.
-  - const `ProviderOpenAI` - LLM providers whose API keys agentctl can store.
-  - const `ProviderOpenRouter` - LLM providers whose API keys agentctl can store.
-  - var `Providers` - Providers lists the supported provider names.
-  - func `ProviderSecret` - ProviderSecret is the State.Secrets name of a provider's API key.
-  - func `ValidProvider` - ValidProvider reports whether p is a supported provider name.
-  - const `MaxTask` - MaxTask is the longest first instruction, in bytes (same as a chat message).
-  - type `ManagedSpec` - ManagedSpec describes an agent that agentctl launches and supervises as a subprocess (`agentctl lau…
-  - func `IsManagedKind` - IsManagedKind reports whether kind is one agentctl can launch itself.
-  - func `ProviderForKind` - ProviderForKind is the provider whose key a kind uses by default.
-  - method `(*ManagedSpec).Normalize` - Normalize fills the defaults (access edit).
-  - func `ValidateManaged` - ValidateManaged checks a spec against the agent's kind and runtime type.
-- `model.go`
-  - const `KindClaudeCode` - Agent kinds.
-  - const `KindCodex` - Agent kinds.
-  - const `KindBYOK` - Agent kinds.
-  - const `KindCustom` - Agent kinds.
-  - const `KindProcess` - Agent kinds.
-  - const `StatusCreated` - Agent statuses.
-  - const `StatusRunning` - Agent statuses.
-  - const `StatusStopped` - Agent statuses.
-  - const `StatusExited` - Agent statuses.
-  - const `StatusUnknown` - Agent statuses.
-  - type `Agent` - Agent is one AI agent or program that holds permissions.
-  - type `Runtime` - Runtime says where and how an agent runs.
-  - type `Role` - Role is a reusable, named bundle of permissions for one module.
-  - type `Binding` - Binding joins an agent to a role.
-  - method `(*Binding).Expired` - Expired reports whether the binding has an expiry that has passed.
-  - method `(*Binding).ExpiryText` - ExpiryText describes the expiry for people: "", "expires in 3h12m" or "EXPIRED".
-  - type `Orphan` - Orphan is a cloud resource kept after its agent was deleted or unbound.
-  - type `AuditEntry` - AuditEntry is one line of the append-only audit log.
-  - type `State` - State is the whole encrypted state file.
-  - const `StateVersion` - StateVersion is the state format this build writes.
-  - method `(*State).FormatVersion` - FormatVersion is the format version to write: 4 only when some agent has a schedule, 3 when some ag…
-  - func `New` - New returns an empty state.
-  - func `NewID` - NewID returns a short random id with a prefix, e.g.
-  - func `ValidName` - ValidName reports whether s is usable as an agent or role name: 1-40 chars of lowercase letters, di…
-  - method `(*State).Agent` - Agent finds an agent by name or id.
-  - method `(*State).AgentByID` - AgentByID returns the agent with this id, or nil.
-  - method `(*State).Role` - Role finds a role by name or id.
-  - method `(*State).RoleByID` - RoleByID returns the role with this id, or nil.
-  - method `(*State).BindingsForAgent` - BindingsForAgent returns the agent's bindings.
-  - method `(*State).BindingsForRole` - BindingsForRole returns the role's bindings.
-  - method `(*State).Binding` - Binding returns the binding of agent to role, or nil.
-  - method `(*State).RemoveBinding` - RemoveBinding deletes a binding by id.
-  - method `(*State).RemoveAgent` - RemoveAgent deletes an agent by id.
-  - method `(*State).RemoveRole` - RemoveRole deletes a role by id.
-  - method `(*State).Orphan` - Orphan finds an orphan by id.
-  - method `(*State).RemoveOrphan` - RemoveOrphan deletes an orphan by id.
-  - method `(*State).Log` - Log appends an audit entry.
-  - method `(*State).SecretNames` - SecretNames returns the stored secret names, sorted.
-  - method `(*State).ModulesForAgent` - ModulesForAgent returns the sorted module names an agent has bindings in.
-  - func `ParseKV` - ParseKV parses "k=v" pairs.
-  - func `ValidID` - ValidID reports whether id looks like one NewID makes ("ag_0123abcd").
-  - method `(*State).Validate` - Validate checks ids and names, which are used in local file paths and cloud resource names.
-- `schedule.go`
-  - const `SessionFresh` - Session modes of a scheduled run: fresh runs never touch the session used for chat; same continues…
-  - const `SessionSame` - Session modes of a scheduled run: fresh runs never touch the session used for chat; same continues…
-  - const `MinEvery` - Bounds of an interval schedule.
-  - const `MaxEvery` - Bounds of an interval schedule.
-  - type `Schedule` - Schedule makes a managed agent repeat its Task.
-  - func `ParseEvery` - ParseEvery reads an interval: a Go duration or a whole number of days ("1d"), between MinEvery and…
-  - func `ParseDays` - ParseDays turns "mon,wed", "weekdays", "weekends" or "daily" into sorted three-letter names ("daily…
-  - method `(*Schedule).Normalize` - Normalize fills the default session and normalizes the day names.
-  - method `(*Schedule).Validate` - Validate checks the schedule.
-  - method `(*Schedule).Next` - Next is the time the next run is due.
-  - method `(*Schedule).NextAfter` - NextAfter is Next that also knows the last scheduled occurrence that ran (occ, kept by the supervis…
-  - method `(*Schedule).Describe` - Describe is a short human form: "every 5 min", "daily at 08:00".
-
-### `github.com/Enforc3rr/agentctl/internal/runtime`
-
-Package runtime starts and stops agents in their sandbox: a Docker container, a local process, or nothing at all ("none").
-
-Imports: `internal/model`
-
-- `agentbin.go`
-  - const `SourceOverride` - Where the agentctl binary for a container came from.
-  - const `SourceExecutable` - Where the agentctl binary for a container came from.
-  - const `SourceDownload` - Where the agentctl binary for a container came from.
-  - type `Fetcher` - Fetcher gets a Linux agentctl release binary for a version and CPU architecture and returns the pat…
-  - type `BinarySelector` - BinarySelector picks the Linux agentctl binary a managed agent's container runs as its supervisor.
-  - method `(BinarySelector).Select` - Select returns the binary path and its source for a container of arch (amd64 or arm64).
-  - func `CheckLinuxBinary` - CheckLinuxBinary refuses a file that is not a Linux ELF executable for arch.
-  - const `ReleaseBase` - ReleaseBase is where GitHubFetcher reads releases from.
-  - type `GitHubFetcher` - GitHubFetcher downloads a release archive, checks it against the release's checksums.txt (as instal…
-  - method `(GitHubFetcher).Fetch` - Fetch implements Fetcher.
-- `envfmt.go`
-  - func `ValidEnvKey` - ValidEnvKey reports whether k is a portable environment variable name.
-  - func `SortedKeys` - SortedKeys returns the map's keys in order.
-  - func `DotenvLine` - DotenvLine renders KEY=VALUE for a .env file.
-- `runtime.go`
-  - const `ContainerCredDir` - ContainerCredDir is where the credentials folder is mounted in containers.
-  - const `CredDirVar` - CredDirVar is the placeholder modules use in env values for file paths.
-  - type `Spec` - Spec is what Start needs.
-  - const `ContainerBinary` - Container paths for managed agents in docker.
-  - const `ContainerWorkdir` - Container paths for managed agents in docker.
-  - const `StopTimeout` - StopTimeout is how long `docker stop` waits for the supervisor to finish (its SIGTERM handling) bef…
-  - func `ContainerAgentDir` - ContainerAgentDir is where a managed agent's folder is mounted.
-  - type `ManagedMounts` - ManagedMounts describes what a managed agent's container may see: its own folder (read-write), the…
-  - type `Runtime` - Runtime is a sandbox backend.
-  - func `Get` - Get returns the runtime by name.
-  - func `DockerBin` - DockerBin is the docker CLI ($AGENTCTL_DOCKER or "docker").
-  - func `ExpandEnv` - ExpandEnv replaces CredDirVar with dir in every value.
-  - func `EnvList` - EnvList turns a map into sorted KEY=VALUE pairs.
-  - type `Local` - Local runs the agent as a detached local process.
-  - method `(Local).Name`
-  - method `(Local).Available`
-  - method `(Local).CredDir`
-  - method `(Local).Start`
-  - method `(Local).Stop`
-  - method `(Local).Status`
-  - method `(Local).Logs`
-  - type `Docker` - Docker runs the agent in a container, using the docker CLI.
-  - method `(Docker).Name`
-  - method `(Docker).CredDir`
-  - method `(Docker).Available`
-  - method `(Docker).Start`
-  - method `(Docker).Stop`
-  - method `(Docker).ImageArch` - ImageArch is the CPU architecture (amd64, arm64) of an image, falling back to the daemon's when the…
-  - method `(Docker).Status`
-  - method `(Docker).Logs`
-  - type `None` - None is for agents agentctl does not run (they run elsewhere and only fetch credentials with `agent…
-  - method `(None).Name`
-  - method `(None).Available`
-  - method `(None).CredDir`
-  - method `(None).Start`
-  - method `(None).Stop`
-  - method `(None).Status`
-  - method `(None).Logs`
-  - type `Remote` - Remote is an agent on another machine that enrols with `agentctl agent enroll` and clocks in over t…
-  - method `(Remote).Name`
-  - method `(Remote).Available`
-  - method `(Remote).CredDir`
-  - method `(Remote).Start`
-  - method `(Remote).Stop`
-  - method `(Remote).Status`
-  - method `(Remote).Logs`
-  - func `AgentBaseEnv` - AgentBaseEnv filters the operator's environment (KEY=VALUE pairs) down to an allowlist, so agents n…
-
-### `github.com/Enforc3rr/agentctl/internal/control`
-
-Package control is the clock-in channel between agents and `agentctl serve`: per-agent tokens (Tokens), the heartbeat Store, silence detection, the chat store (Chat), and a Unix-socket Server with its client (Do, Send).
-
-Imports: `internal/runtime`
-
-- `chat.go`
-  - const `MaxText` - MaxText is the longest chat message, in bytes.
-  - const `MaxWait` - MaxWait is the longest a long-poll request may be held.
-  - const `FromOperator` - Message senders.
-  - const `FromAgent` - Message senders.
-  - const `OperatorTokenFile` - OperatorTokenFile is the per-machine file (in .agentctl) that holds the operator token while `agent…
-  - var `ErrTooLong` - ErrTooLong and ErrEmpty are returned for messages outside the limits.
-  - var `ErrEmpty` - ErrTooLong and ErrEmpty are returned for messages outside the limits.
-  - type `Message` - Message is one chat message.
-  - func `CleanText` - CleanText removes control characters except newline and tab (and invalid UTF-8) and trims surroundi…
-  - type `Chat` - Chat stores conversations, one append-only JSON-lines file per agent, and wakes waiting readers whe…
-  - method `(*Chat).Append` - Append stores a message and wakes anyone waiting on the conversation.
-  - method `(*Chat).AppendStream` - AppendStream is Append for the final message of a stream: it ends the agent's in-progress reply (an…
-  - method `(*Chat).Poll` - Poll reads messages with an id greater than after, optionally only from one sender (from == "" mean…
-  - type `LiveCursor` - LiveCursor is what a streaming reader has already seen of the agent's in-progress reply (the zero v…
-  - method `(*Chat).PollLive` - PollLive is Poll for a reader that also wants the reply in progress: with live set it returns as so…
-  - method `(*Chat).After` - After is Poll without waiting, for readers that only want the messages.
-  - method `(*Chat).Remove` - Remove deletes an agent's conversation files.
-  - func `NewOperatorToken` - NewOperatorToken makes a random token and writes it to path (mode 0600).
-  - method `(*Server).EnableChat` - EnableChat adds the chat requests to the server.
-- `client.go`
-  - var `ErrRejected` - ErrRejected marks an answer from the server that says no (bad token, bad request), as opposed to no…
-  - var `ErrUnauthorized` - ErrUnauthorized is the server's answer to an unknown or revoked token.
-  - func `Send` - Send sends one request to the control URL (unix:// or tls://) and returns the response.
-  - func `Do` - Do sends req (which carries its own token) and returns the answer.
-  - func `DoPinned` - DoPinned is Do with the trust for a tls:// URL given by pin instead of the environment (`agentctl j…
-- `creds.go`
-  - type `CredRole` - CredRole names one role a payload holds credentials for.
-  - type `Creds` - Creds is the answer to a "creds" request.
-  - const `ManifestFile` - ManifestFile lists what WriteCreds wrote, so removal touches nothing else.
-  - const `EnvFile` - EnvFile is the dotenv file next to the credential files.
-  - const `CredDirName` - CredDirName is the folder (next to the token file) the files go to.
-  - var `ErrRateLimited` - ErrRateLimited is the server's answer when an agent asks too often.
-  - func `ValidateCreds` - ValidateCreds checks a payload before anything is written (T5 of plan 0029).
-  - func `SafeFileName` - SafeFileName reports whether name is a file this package may write into the credentials folder.
-  - func `FetchCreds` - FetchCreds asks the server named by AGENTCTL_CONTROL_URL for this agent's credentials (module "" me…
-  - func `PrepareDir` - PrepareDir makes sure dir is a private folder of ours.
-  - func `WriteCreds` - WriteCreds writes the payload into dir (created 0700; files 0600, replaced atomically) and returns…
-  - func `RemoveCreds` - RemoveCreds deletes what WriteCreds wrote into dir (the files in its manifest, credentials.env and…
-  - type `SyncOpts` - SyncOpts drives SyncCreds.
-  - var `ErrRevoked` - ErrRevoked is returned by SyncCreds when the server says the token is dead.
-  - const `MinRefreshWait` - MinRefreshWait is the least time between two full fetches of --watch, whatever the clocks say.
-  - func `RefreshAfter` - RefreshAfter is how long to wait before fetching again for credentials that live ttl more: two thir…
-  - func `SyncCreds` - SyncCreds is the remote supervisor loop: fetch, write, sleep, repeat.
-  - func `AWSCredentialProcess` - AWSCredentialProcess renders the aws-credentials file of c as the JSON an AWS SDK expects from a `c…
-- `server.go`
-  - const `MaxLine` - MaxLine is the longest request line the server accepts.
-  - type `Request` - Request is one request line.
-  - type `Response` - Response is one response line.
-  - type `Handler` - Handler serves one authenticated request for agentID.
-  - type `OpHandler` - OpHandler serves one request from the operator (authenticated by the operator token, not an agent t…
-  - type `Server` - Server is the control server.
-  - func `NewServer` - NewServer returns a server with the heartbeat handler.
-  - method `(*Server).Listen` - Listen takes the socket: it refuses if another server holds the lock or answers on it, removes a st…
-  - method `(*Server).Serve` - Serve accepts connections until ctx ends, then closes the listener (and Remote) and every open conn…
-- `silence.go`
-  - const `PendingSilent` - Pending values of an Episode: the audit entry is about to be (or may have been) written, but is not…
-  - const `PendingBack` - Pending values of an Episode: the audit entry is about to be (or may have been) written, but is not…
-  - type `Episode` - Episode is one agent's open silence episode.
-  - type `SilenceStore` - SilenceStore keeps the agents currently in a silence episode, so a serve restart does not log the s…
-  - method `(*SilenceStore).Load` - Load reads the episodes (an absent or unreadable file means none).
-  - method `(*SilenceStore).Save` - Save writes the episodes.
-  - type `SilenceEvent` - SilenceEvent is one change to report: an agent went silent, or came back after Silent (the time bet…
-  - func `DetectSilence` - DetectSilence compares running agents' heartbeats with the open episodes.
-- `store.go`
-  - const `StateIdle` - Heartbeat states.
-  - const `StateWorking` - Heartbeat states.
-  - const `StateBlocked` - Heartbeat states.
-  - func `ValidState` - ValidState reports whether s is an accepted heartbeat state.
-  - func `CleanTask` - CleanTask strips control characters and truncates to 200 characters.
-  - type `Heartbeat` - Heartbeat is the last thing an agent reported.
-  - type `Store` - Store holds the last heartbeat per agent id in one per-machine file.
-  - method `(*Store).All` - All reads every agent's last heartbeat (an absent file means none).
-  - method `(*Store).Record` - Record stores a heartbeat.
-  - method `(*Store).MarkAudited` - MarkAudited records that the agent's first clock-in is in the audit log.
-  - method `(*Store).Remove` - Remove forgets an agent's heartbeat, so a new run shows nothing until it clocks in.
-  - type `Activity` - Activity is a heartbeat as shown to the operator.
-  - func `Describe` - Describe computes an agent's activity.
-  - method `(Activity).Short` - Short renders a table cell: "working 2m ago", "silent 15m".
-  - func `Age` - Age renders a duration compactly: 20s, 5m, 3h, 2d.
-- `stream.go`
-  - var `StreamTTL` - StreamTTL is how long an in-progress reply may go without an update before the server drops it.
-  - var `WakeEvery` - WakeEvery is the least time between two wake-ups of the pollers of one agent caused by deltas: a fl…
-  - type `StreamInfo` - StreamInfo is the reply an agent is writing right now: the text so far.
-  - var `ErrBadStream` - ErrBadStream is returned for a missing or malformed stream id.
-  - method `(*Chat).Delta` - Delta adds text to the agent's in-progress reply (reset first discards what was there).
-  - method `(*Chat).Stream` - Stream returns the agent's in-progress reply, or nil.
-- `tls.go`
-  - const `RenewBefore` - Certificate lifetimes.
-  - const `CAWarnBefore` - Certificate lifetimes.
-  - const `CAFile` - Certificate lifetimes.
-  - var `DefaultTLSHosts` - DefaultTLSHosts are always in the server certificate.
-  - type `CertStore` - CertStore manages the private CA and the server certificate in Dir (the workspace's .agentctl/tls).
-  - method `(*CertStore).CAPath` - CAPath is the CA certificate file.
-  - method `(*CertStore).SANs` - SANs returns the sorted, de-duplicated names the server certificate must hold.
-  - method `(*CertStore).EnsureCA` - EnsureCA creates the CA if it does not exist and returns its certificate.
-  - type `CertInfo` - CertInfo describes the server certificate on disk (for doctor).
-  - method `(*CertStore).Info` - Info reads the CA and server certificate without creating or changing anything.
-  - method `(*CertStore).Certificate` - Certificate returns the server certificate, creating the CA and the certificate if needed and renew…
-  - func `ServerConfig` - ServerConfig is the listener's TLS 1.3 config.
-  - func `StaticCertificate` - StaticCertificate loads a bring-your-own certificate pair and the CA that signed it.
-  - func `Fingerprint` - Fingerprint is the SHA-256 of a certificate, as lower-case hex with colons.
-  - method `(*CertStore).ReadCAPEM` - ReadCAPEM returns the CA certificate PEM.
-- `tlsclient.go`
-  - const `CAEnv` - Environment variables that pin the CA for tls:// control URLs.
-  - const `CAPinEnv` - Environment variables that pin the CA for tls:// control URLs.
-  - var `ErrNoPin` - ErrNoPin is returned for a tls:// URL when no CA is pinned.
-  - type `Endpoint` - Endpoint is a parsed control URL.
-  - func `ParseURL` - ParseURL parses unix:///path or tls://host[:port].
-  - type `Pin` - Pin is the client's trust for a tls:// URL: the certificates from a PEM file (normally the CA) and/…
-  - func `PinFromEnv` - PinFromEnv reads AGENTCTL_CONTROL_CA and AGENTCTL_CONTROL_CA_SHA256.
-  - func `NewPin` - NewPin builds a pin from a PEM file path and/or a fingerprint (either may be empty, not both).
-  - method `(Pin).TLSConfig` - TLSConfig is the client config for host: TLS 1.3 only, no system roots, the server's chain verified…
-  - func `CheckListenAddr` - CheckListenAddr validates a --listen / control.listen value (host:port or :port; port 0 is allowed…
-  - func `ListenPort` - ListenPort returns the port of a listen address, or 0 when it is unusable for agents (empty or port…
-  - func `LoopbackOnly` - LoopbackOnly reports whether addr binds only the loopback interface.
-  - func `ParseCerts` - ParseCerts parses the certificates in PEM data.
-  - func `Unspecified` - Unspecified reports whether addr binds every interface (":7443", 0.0.0.0, ::).
-- `token.go`
-  - const `TokenFile` - TokenFile is the credentials-folder file that holds an agent's control token.
-  - const `TokenFileEnv` - TokenFileEnv names the env var that holds the path of the token file.
-  - func `NewToken` - NewToken returns a random 32-byte token, hex encoded.
-  - func `HashToken` - HashToken is the SHA-256 (hex) of a token; only this is ever stored.
-  - const `DefaultGrace` - DefaultGrace is how long a rotated-out token keeps working.
-  - var `ErrNewerTokens` - ErrNewerTokens means control-tokens.json was written by a newer agentctl.
-  - var `ErrNoToken` - ErrNoToken means the agent has no token entry (stopped, or never started).
-  - type `Tokens` - Tokens is the per-machine map of agent id to token hashes.
-  - type `Tx` - Tx is a locked view of the token map, valid inside Tokens.Do.
-  - method `(*Tx).Has` - Has reports whether the agent has a token entry.
-  - method `(*Tx).Set` - Set records tok as the only valid token of agentID.
-  - method `(*Tx).Remove` - Remove revokes the agent's token, old hashes and join token included.
-  - method `(*Tx).SetJoin` - SetJoin records tok as the only unused join token of agentID, valid until expires.
-  - method `(*Tx).HasJoin` - HasJoin reports whether the agent has an unused, unexpired join token.
-  - method `(*Tx).MarkRotate` - MarkRotate starts a rotation of a remote agent's token: it mints the new token T2 once, keeps its p…
-  - method `(*Tx).Rotate` - Rotate makes tok the current token of an agent that already has one.
-  - var `ErrBadJoin` - ErrBadJoin is the one answer to an expired, used, unknown or misdirected join token, so the answer…
-  - method `(*Tokens).Do` - Do runs fn with the token map under the in-process and cross-process locks and saves the result if…
-  - method `(*Tokens).Join` - Join exchanges a join token for a new control token in one step: under the lock it finds the unused…
-  - method `(*Tokens).JoinUndo` - JoinUndo is Join that also returns undo, which puts the agent's previous token state back (or remov…
-  - method `(*Tokens).Prune` - Prune rewrites the file without expired old hashes (serve calls it at start; Verify already ignores…
-  - method `(*Tokens).Has` - Has reports whether the agent has a control token (no lock: a read).
-  - method `(*Tokens).Set` - Set records tok as the only valid token of agentID.
-  - method `(*Tokens).Remove` - Remove revokes the agent's token, old hashes included.
-  - method `(*Tokens).Verify` - Verify returns the agent a token belongs to.
-  - method `(*Tokens).Promote` - Promote makes the new token of a rotation the current one, if tok is it and its rotation is still o…
-  - method `(*Tokens).PendingFor` - PendingFor returns the new token of an open rotation to the holder of the agent's current token, th…
-  - func `AgentToken` - AgentToken returns the calling agent's token.
-  - func `WriteFileAtomic` - WriteFileAtomic writes data to a temp file in the same folder, syncs it, renames it over path and s…
-  - func `CheckSocketPath` - CheckSocketPath returns a clear error if path is too long for a Unix socket.
-  - func `URL` - URL renders a socket path as AGENTCTL_CONTROL_URL.
-  - func `SocketFromURL` - SocketFromURL parses AGENTCTL_CONTROL_URL back into a socket path.
+- `managed.go`: AccessRead, AccessEdit, AccessFull, ProviderAnthropic, ProviderOpenAI, ProviderOpenRouter, Providers, ProviderSecret, ValidProvider, MaxTask, ManagedSpec, CommandRef, (CommandRef).String, ParseCommandRef, MaxCommandRefs, AddCommands, IsManagedKind, ProviderForKind, (*ManagedSpec).Normalize, ValidateManaged
+- `model.go`: KindClaudeCode, KindCodex, KindBYOK, KindCustom, KindProcess, StatusCreated, StatusRunning, StatusStopped, StatusExited, StatusUnknown, Agent, Runtime, Role, Binding, (*Binding).Expired, (*Binding).ExpiryText, Orphan, AuditEntry, State, StateVersion, (*State).FormatVersion, New, NewID, ValidName, (*State).Agent, (*State).AgentByID, (*State).Role, (*State).RoleByID, (*State).BindingsForAgent, (*State).BindingsForRole, (*State).Binding, (*State).RemoveBinding, (*State).RemoveAgent, (*State).RemoveRole, (*State).Orphan, (*State).RemoveOrphan, (*State).Log, (*State).SecretNames, (*State).ModulesForAgent, ParseKV, ValidID, (*State).Validate
+- `schedule.go`: SessionFresh, SessionSame, MinEvery, MaxEvery, Schedule, ParseEvery, ParseDays, (*Schedule).Normalize, (*Schedule).Validate, (*Schedule).Next, (*Schedule).NextAfter, (*Schedule).Describe
 
 ### `github.com/Enforc3rr/agentctl/internal/module`
 
@@ -433,147 +139,59 @@ Package module defines the provider interface every permission module implements
 
 Imports: `internal/model`
 
-- `capabilities.go`
-  - const `CapCheck` - Capabilities a plugin can declare in its info response.
-  - const `CapPermissions` - Capabilities a plugin can declare in its info response.
-  - const `CapEdit` - Capabilities a plugin can declare in its info response.
-  - const `CapUsage` - Capabilities a plugin can declare in its info response.
-  - const `CapFlow` - Capabilities a plugin can declare in its info response.
-  - method `(*External).HasCapability` - HasCapability reports whether the plugin declares c in its info (runs `info` once; the answer is ca…
-  - func `AsChecker` - AsChecker returns m's Checker, or false.
-  - func `AsPermissionRefs` - AsPermissionRefs returns m's PermissionRefs, or false.
-  - func `PermissionIDs` - PermissionIDs lists the permission ids in a role spec like PermissionRefs.RolePermissions, but repo…
-  - func `AsPermissionEditor` - AsPermissionEditor returns m's PermissionEditor, or false.
-  - func `AsUsageReporter` - AsUsageReporter returns m's UsageReporter, or false.
-  - func `Capabilities` - Capabilities lists the optional features m supports, built-in or plugin, in Cap* order.
-- `connect.go`
-  - type `Connection` - Connection is one connection a module has in its config.
-  - type `ConnectCandidate` - ConnectCandidate is one thing a module found that could be connected, such as a profile in ~/.aws/c…
-  - type `ConnectStep` - ConnectStep is the module's own connect screen, described as data: what it found on this machine, p…
-  - type `ConfigPatch` - ConfigPatch changes one list key of the module's config, modules.<name>.<Key> in agentctl.yaml.
-  - type `Connector` - Connector is the optional interface of a module that has connections.
-  - const `CapConnections` - CapConnections is the plugin capability for Connector: methods connections, discover, connect and d…
-- `connect_ext.go`
-  - func `AsConnector` - AsConnector returns m's Connector, or false.
-  - type `ConsentError` - ConsentError is returned by Connect when a candidate needs the user's consent to run a program or a…
-  - method `(*ConsentError).Error`
-  - func `ConsentIDs` - ConsentIDs returns the sorted ids of the candidates in step that need consent, for callers that mus…
-  - type `FriendlyError` - FriendlyError is a failure with a short, safe line for the user (the reason and the fix) and the fu…
-  - method `(*FriendlyError).Error`
-  - method `(*FriendlyError).Unwrap`
-  - method `(*FriendlyError).Detail` - Detail is the full error text, or the short line when there is no cause.
-- `external.go`
-  - const `ExternalPrefix` - ExternalPrefix is the executable name prefix for plugin modules.
-  - const `ProtocolVersion` - ProtocolVersion is the plugin protocol version sent in every request.
-  - type `Request` - Request is sent to an external module as JSON on stdin.
-  - type `Response` - Response is read from an external module's stdout as JSON.
-  - type `External` - External runs a plugin executable.
-  - func `Discover` - Discover finds agentctl-module-* executables in dirs and on PATH.
-  - func `NewExternal` - NewExternal wraps a plugin executable.
-  - method `(*External).Info` - Info asks the plugin to describe itself.
-  - method `(*External).InfoErr` - InfoErr returns the error of the last failed `info` call, or nil.
-  - method `(*External).ValidateRole`
-  - method `(*External).Catalog`
-  - method `(*External).Bind`
-  - method `(*External).Unbind`
-  - method `(*External).Credentials`
-  - method `(*External).Effective`
-  - method `(*External).Name` - Name is the plugin's module name (from its file name; runs nothing).
-  - method `(*External).Path` - Path is the plugin executable's path.
-- `fieldoptions.go`
-  - type `FieldOption` - FieldOption is one choice a module offers for a role spec field: Value is what goes into the spec…
-  - type `ConfigEntry` - ConfigEntry is an element to append to the list modules.<module>.<Key>.
-  - type `FieldResolver` - FieldResolver is an optional interface of a FieldOptioner: it tries again to fill in an Unresolved…
-  - type `FieldOptioner` - FieldOptioner is an optional interface: a module that implements it can suggest values for some of…
-  - func `AsFieldOptioner` - AsFieldOptioner returns m's FieldOptioner, or false.
-  - type `ConfigEntryChecker` - ConfigEntryChecker is an optional interface: it validates an entry before a front end appends it to…
-- `fingerprint.go`
-  - type `Fingerprint` - Fingerprint maps a field name to its value.
-  - func `HashBytes` - HashBytes is the hex sha256 of b, for fingerprinting file contents.
-  - func `RecordFingerprint` - RecordFingerprint stores the fingerprint of a connection (atomic, 0600).
-  - func `DeleteFingerprint` - DeleteFingerprint forgets a connection (Disconnect).
-  - func `HasFingerprint` - HasFingerprint reports whether the connection was connected on this machine.
-  - const `NotConnectedHere` - NotConnectedHere is appended to the Detail of a connection that has no fingerprint on this machine.
-  - func `CheckFingerprint` - CheckFingerprint compares fp with what Connect recorded.
-  - func `WorkspaceDir` - WorkspaceDir is the directory of the workspace agentctl.yaml: $AGENTCTL_WORKSPACE, else the nearest…
-  - func `InsideWorkspace` - InsideWorkspace reports whether path lies in the workspace directory, judged on the literal path an…
-  - func `ResolveCommand` - ResolveCommand returns the absolute path of a command to run.
-  - func `IsLoopbackURL` - IsLoopbackURL reports whether the URL's host is localhost or a loopback IP.
-  - type `FingerprintSnapshot` - FingerprintSnapshot is a copy of every recorded fingerprint of a module, so the host can undo what…
-  - func `SnapshotFingerprints` - SnapshotFingerprints copies the recorded fingerprints.
-  - func `RestoreFingerprints` - RestoreFingerprints puts a snapshot back.
-  - method `(FingerprintSnapshot).Of` - FingerprintOf returns the recorded fingerprint of a connection.
-  - func `FingerprintDiff` - FingerprintDiff lists the fields (sorted) that differ between two fingerprints.
-- `flow.go`
-  - const `QuestionChoice` - Question kinds of a FlowQuestion.
-  - const `QuestionMulti` - Question kinds of a FlowQuestion.
-  - const `QuestionText` - Question kinds of a FlowQuestion.
-  - type `FlowOption` - FlowOption is one static choice of a question.
-  - type `FlowQuestion` - FlowQuestion is one thing a module needs to know.
-  - type `Flow` - Flow is a module's list of questions plus the presets (ids from agentctl role presets) that make se…
-  - type `RoleMatch` - RoleMatch says an existing role satisfies the answers.
-  - type `RoleDraft` - RoleDraft is a new role proposed from the answers.
-  - type `Flower` - Flower is an optional interface: a module that implements it describes its flow.
-  - func `AsFlower` - AsFlower returns m's Flower, or false.
-  - func `AnswerSet` - AnswerSet is a helper for flows: the values of a comma-separated answer.
-  - func `Slug` - Slug lowercases s into letters, digits and single dashes, for role names.
-  - func `SameSet` - SameSet reports whether a and b hold the same strings, ignoring order, repeats and case.
-  - func `RoleName` - RoleName joins parts into a valid role name (letters, digits, dashes, at most 40 characters), skipp…
-- `guard.go`
-  - func `CheckEndpoint` - CheckEndpoint rejects a config URL that would send credentials over plain http to a non-loopback ho…
-  - func `CheckEnvName` - CheckEnvName requires an env var name read from shared config to start with AGENTCTL_ or be in the…
-- `module.go`
-  - type `Env` - Env is what a module gets on every call.
-  - type `Field` - Field documents one key of a role spec or module config.
-  - type `Info` - Info describes a module.
-  - type `Permission` - Permission is one grantable item in a module's catalogue.
-  - type `Change` - Change is one step of a plan.
-  - type `Credentials` - Credentials are short-lived credentials for one binding.
-  - type `Target` - Target is the agent+role a call is about.
-  - type `Module` - Module is a permission provider.
-  - type `PermissionRefs` - PermissionRefs is an optional interface: a module that implements it lists the permission ids in a…
-  - type `PermissionEditor` - PermissionEditor is an optional interface: a module that implements it can add or remove single per…
-  - type `UsageItem` - UsageItem is one granted permission and when it was last used.
-  - type `Usage` - Usage is a module's report of which granted permissions were used.
-  - type `UsageReporter` - UsageReporter is an optional interface for `agentctl unused`: Usage reports when the permissions of…
-  - type `Checker` - Checker is an optional interface for `agentctl doctor`: Check makes the cheapest authenticated read…
-  - func `Register` - Register adds a built-in module.
-  - func `Builtins` - Builtins returns the built-in modules sorted by name.
-  - func `Builtin` - Builtin returns a built-in module by name.
-  - func `Filter` - Filter returns permissions whose id, title or description contains every word of query (case-insens…
-  - func `Str` - Str reads a string key.
-  - func `StrList` - StrList reads a []string key; a single string or comma-separated string also works.
-  - func `StrMap` - StrMap reads a map[string]string key.
-  - func `Int` - Int reads an int key with a default.
-  - func `Bool` - Bool reads a bool key.
-  - func `Maps` - Maps reads a list of maps (e.g.
-  - func `ShortName` - ShortName builds a deterministic cloud resource name from parts, cut to max length with a hash suff…
-  - func `CopySpec` - CopySpec returns a shallow copy of a spec.
-  - func `AddToList` - AddToList appends the ids that are not in list yet, keeping the order and dropping duplicates.
-  - func `AddToListBy` - AddToListBy is AddToList where two ids are the same when key gives the same result (e.g.
-  - func `RemoveFromList` - RemoveFromList drops the ids from list.
-  - func `RemoveFromListBy` - RemoveFromListBy is RemoveFromList comparing by key (nil: exactly).
-  - func `NotInRole` - NotInRole is the error for removing ids the role does not have.
-  - func `SetList` - SetList stores list under key as []any (the shape specs have after YAML decoding), or deletes the k…
-  - func `Unregister` - Unregister removes a built-in module (for tests that register their own).
+- `capabilities.go`: CapCheck, CapPermissions, CapEdit, CapUsage, CapFlow, (*External).HasCapability, AsChecker, AsPermissionRefs, PermissionIDs, AsPermissionEditor, AsUsageReporter, Capabilities
+- `commands.go`: CapCommands, ValueFixed, ValueEnum, ValuePattern, ValueVar, ValueFree, MaxCommandSets, MaxSetCommands, MaxCommandFlags, MaxCommandPath, MaxValueLen, DefaultFreeLen, CredDirPlaceholder, ScratchPlaceholder, ValueRule, Flag, Positionals, Command, CommandSet, CommandEnv, Commander, AsCommander, Commands, CommandEnvFor, CheckProgram, ValidateRule, ValidateCommandSets, ValidateCommand, ValidateCommandEnv, (Command).Line, (CommandSet).Summary, SetIDs, CheckValue
+- `connect.go`: Connection, ConnectCandidate, ConnectStep, ConfigPatch, Connector, CapConnections
+- `connect_ext.go`: AsConnector, ConsentError, (*ConsentError).Error, ConsentIDs, FriendlyError, (*FriendlyError).Error, (*FriendlyError).Unwrap, (*FriendlyError).Detail
+- `external.go`: ExternalPrefix, ProtocolVersion, Request, Response, External, Discover, NewExternal, (*External).Info, (*External).InfoErr, (*External).ValidateRole, (*External).Catalog, (*External).Bind, (*External).Unbind, (*External).Credentials, (*External).Effective, (*External).Name, (*External).Path
+- `fieldoptions.go`: FieldOption, ConfigEntry, FieldResolver, FieldOptioner, AsFieldOptioner, ConfigEntryChecker
+- `fingerprint.go`: Fingerprint, HashBytes, RecordFingerprint, DeleteFingerprint, HasFingerprint, NotConnectedHere, CheckFingerprint, WorkspaceDir, InsideWorkspace, ResolveCommand, IsLoopbackURL, FingerprintSnapshot, SnapshotFingerprints, RestoreFingerprints, (FingerprintSnapshot).Of, FingerprintDiff
+- `flow.go`: QuestionChoice, QuestionMulti, QuestionText, FlowOption, FlowQuestion, Flow, RoleMatch, RoleDraft, Flower, AsFlower, AnswerSet, Slug, SameSet, RoleName
+- `guard.go`: CheckEndpoint, CheckEnvName
+- `module.go`: Env, Field, Info, Permission, Change, Credentials, Target, Module, PermissionRefs, PermissionEditor, UsageItem, Usage, UsageReporter, Checker, Register, Builtins, Builtin, Filter, Str, StrList, StrMap, Int, Bool, Maps, ShortName, CopySpec, AddToList, AddToListBy, RemoveFromList, RemoveFromListBy, NotInRole, SetList, Unregister
 
 ### `github.com/Enforc3rr/agentctl/internal/safefs`
 
 Package safefs is how the host touches a folder an agent can write (an agent's own folder, and the transcripts folder inside it).
 
-- `safefs.go`
-  - var `ErrNotRegular` - ErrNotRegular is returned for an entry that is not a plain file.
-  - type `Dir` - Dir is an opened, trusted-as-hostile folder.
-  - func `Open` - Open opens path, then each sub folder in turn, refusing any that is a link.
-  - func `OpenCreate` - OpenCreate is Open that makes missing sub folders (mode 0700).
-  - method `(*Dir).RemoveStaleTemps` - RemoveStaleTemps deletes the temp files WriteFile leaves when a process dies mid-write: only names…
-  - method `(*Dir).Close` - Close releases the folder.
-  - method `(*Dir).Lstat` - Lstat describes an entry without following a link.
-  - method `(*Dir).ReadFile` - ReadFile reads at most max bytes of a regular file.
-  - method `(*Dir).Names` - Names lists up to max entry names (a hostile folder cannot make this grow without bound); more says…
-  - method `(*Dir).WriteFile` - WriteFile replaces name with data, atomically, with the given mode.
-  - method `(*Dir).Create` - Create makes a new file for appending (it must not exist).
-  - method `(*Dir).Remove` - Remove deletes an entry (a link is removed, not followed).
+- `safefs.go`: ErrNotRegular, Dir, Open, OpenCreate, (*Dir).RemoveStaleTemps, (*Dir).Close, (*Dir).Lstat, (*Dir).ReadFile, (*Dir).Names, (*Dir).WriteFile, (*Dir).Create, (*Dir).Remove, (*Dir).OpenAppend, (*Dir).Chmod, (*Dir).RemoveAll
+
+### `github.com/Enforc3rr/agentctl/internal/agentcmd`
+
+Package agentcmd runs the commands a module lets a managed agent run, with no shell: Rules (what the host resolved at agent start), Check (one call against the rules), Runner (run it safely) and the MCP server that gives claude-code and codex the one tool, run_command.
+
+Imports: `internal/module`, `internal/safefs`
+
+- `mcp.go`: ToolName, ServerName, MaxRequest, (*Rules).Description, InputSchema, Server, (*Server).Serve
+- `rules.go`: RulesVersion, MaxArgs, MaxArgLen, ModuleEnv, Set, Rules, (*Rules).Validate, Match, Refusal, (*Refusal).Error, (*Rules).AllowedLines, (*Rules).Check
+- `run.go`: DefaultTimeout, MaxOutput, Runner, Result, (*Runner).Run, (*Rules).Resolve
+
+### `github.com/Enforc3rr/agentctl/internal/runtime`
+
+Package runtime starts and stops agents in their sandbox: a Docker container, a local process, or nothing at all ("none").
+
+Imports: `internal/model`, `internal/safefs`
+
+- `agentbin.go`: SourceOverride, SourceExecutable, SourceDownload, Fetcher, BinarySelector, (BinarySelector).Select, CheckLinuxBinary, ReleaseBase, GitHubFetcher, (GitHubFetcher).Fetch
+- `envfmt.go`: ValidEnvKey, SortedKeys, DotenvLine
+- `runtime.go`: ContainerCredDir, CredDirVar, Spec, ContainerBinary, ContainerWorkdir, StopTimeout, ContainerAgentDir, ManagedMounts, Runtime, Get, DockerBin, ExpandEnv, EnvList, Local, (Local).Name, (Local).Available, (Local).CredDir, (Local).Start, (Local).Stop, (Local).Status, (Local).Logs, Docker, (Docker).Name, (Docker).CredDir, (Docker).Available, (Docker).Start, (Docker).Stop, (Docker).ImageArch, (Docker).HasProgram, (Docker).Status, (Docker).Logs, None, (None).Name, (None).Available, (None).CredDir, (None).Start, (None).Stop, (None).Status, (None).Logs, Remote, (Remote).Name, (Remote).Available, (Remote).CredDir, (Remote).Start, (Remote).Stop, (Remote).Status, (Remote).Logs, AgentBaseEnv
+
+### `github.com/Enforc3rr/agentctl/internal/control`
+
+Package control is the clock-in channel between agents and `agentctl serve`: per-agent tokens (Tokens), the heartbeat Store, silence detection, the chat store (Chat), and a Unix-socket Server with its client (Do, Send).
+
+Imports: `internal/runtime`
+
+- `chat.go`: MaxText, MaxWait, FromOperator, FromAgent, OperatorTokenFile, ErrTooLong, ErrEmpty, Message, CleanText, Chat, (*Chat).Append, (*Chat).AppendStream, (*Chat).Poll, LiveCursor, (*Chat).PollLive, (*Chat).After, (*Chat).Remove, NewOperatorToken, (*Server).EnableChat
+- `client.go`: ErrRejected, ErrUnauthorized, Send, Do, DoPinned
+- `creds.go`: CredRole, Creds, ManifestFile, EnvFile, CredDirName, ErrRateLimited, ValidateCreds, SafeFileName, FetchCreds, PrepareDir, WriteCreds, RemoveCreds, SyncOpts, ErrRevoked, MinRefreshWait, RefreshAfter, SyncCreds, AWSCredentialProcess
+- `server.go`: MaxLine, Request, Response, Handler, OpHandler, Server, NewServer, (*Server).Listen, (*Server).Serve
+- `silence.go`: PendingSilent, PendingBack, Episode, SilenceStore, (*SilenceStore).Load, (*SilenceStore).Save, SilenceEvent, DetectSilence
+- `store.go`: StateIdle, StateWorking, StateBlocked, ValidState, CleanTask, Heartbeat, Store, (*Store).All, (*Store).Record, (*Store).MarkAudited, (*Store).Remove, Activity, Describe, (Activity).Short, Age
+- `stream.go`: StreamTTL, WakeEvery, StreamInfo, ErrBadStream, (*Chat).Delta, (*Chat).Stream
+- `tls.go`: RenewBefore, CAWarnBefore, CAFile, DefaultTLSHosts, CertStore, (*CertStore).CAPath, (*CertStore).SANs, (*CertStore).EnsureCA, CertInfo, (*CertStore).Info, (*CertStore).Certificate, ServerConfig, StaticCertificate, Fingerprint, (*CertStore).ReadCAPEM
+- `tlsclient.go`: CAEnv, CAPinEnv, ErrNoPin, Endpoint, ParseURL, Pin, PinFromEnv, NewPin, (Pin).TLSConfig, CheckListenAddr, ListenPort, LoopbackOnly, ParseCerts, Unspecified
+- `token.go`: TokenFile, TokenFileEnv, NewToken, HashToken, DefaultGrace, ErrNewerTokens, ErrNoToken, Tokens, Tx, (*Tx).Has, (*Tx).Set, (*Tx).Remove, (*Tx).SetJoin, (*Tx).HasJoin, (*Tx).MarkRotate, (*Tx).Rotate, ErrBadJoin, (*Tokens).Do, (*Tokens).Join, (*Tokens).JoinUndo, (*Tokens).Prune, (*Tokens).Has, (*Tokens).Set, (*Tokens).Remove, (*Tokens).Verify, (*Tokens).Promote, (*Tokens).PendingFor, AgentToken, WriteFileAtomic, CheckSocketPath, URL, SocketFromURL
 
 ### `github.com/Enforc3rr/agentctl/internal/transcript`
 
@@ -581,154 +199,30 @@ Package transcript records what a managed agent does in each turn, as it happens
 
 Imports: `internal/safefs`
 
-- `redact.go`
-  - const `Mask` - Mask replaces a removed secret.
-  - type `Redactor` - Redactor removes secrets from text: the literal values it was given (an API key, a control token, t…
-  - func `NewRedactor` - NewRedactor returns a redactor for the literals (short ones are ignored).
-  - method `(*Redactor).Redact` - Redact returns s without the secrets.
-  - method `(*Redactor).RedactJSON` - RedactJSON redacts every string inside the JSON text raw (decoded first, so a secret that JSON esca…
-  - func `EnvSecrets` - EnvSecrets picks the values to redact from an environment (KEY=VALUE): those whose name looks like…
-- `transcript.go`
-  - const `KindSchedule` - Kinds of run.
-  - const `KindChat` - Kinds of run.
-  - const `KindTask` - Kinds of run.
-  - const `StatusRunning` - Statuses of a run.
-  - const `StatusCompleted` - Statuses of a run.
-  - const `StatusFailed` - Statuses of a run.
-  - const `StatusSkipped` - Statuses of a run.
-  - const `StatusInterrupted` - Statuses of a run.
-  - const `LevelOK` - Levels a scheduled run reports.
-  - const `LevelWarning` - Levels a scheduled run reports.
-  - const `LevelAlert` - Levels a scheduled run reports.
-  - const `LevelUnknown` - Levels a scheduled run reports.
-  - const `EvPrompt` - Event types.
-  - const `EvText` - Event types.
-  - const `EvTool` - Event types.
-  - const `EvResult` - Event types.
-  - const `EvDenied` - Event types.
-  - const `EvReply` - Event types.
-  - const `EvError` - Event types.
-  - const `EvNote` - Event types.
-  - const `MaxResult` - Caps.
-  - const `MaxText` - Caps.
-  - const `StaleAfter` - StaleAfter is how long a run may show no sign of life before a reader calls it interrupted although…
-  - type `Event` - Event is one line of a transcript.
-  - type `Meta` - Meta is the index entry of a run.
-  - method `(Meta).Took` - Took is how long the run lasted (0 while running or skipped).
-  - const `DirName` - DirName is the folder inside the agent's folder.
-  - func `ValidID` - ValidID reports whether id looks like a run id this package made.
-  - func `Dir` - Dir is the transcripts folder of an agent folder (a path, for messages; all access goes through int…
-  - type `Recorder` - Recorder writes the runs of one agent.
-  - func `NewRecorder` - NewRecorder returns a recorder for the agent folder.
-  - method `(*Recorder).SetClock` - SetClock replaces the clock (tests).
-  - method `(*Recorder).Begin` - Begin starts a run.
-  - method `(*Recorder).Skipped` - Skipped records a tick that did not run, with the trigger that was skipped (timer or manual) and th…
-  - method `(*Recorder).SweepInterrupted` - SweepInterrupted marks the runs a dead supervisor left as running.
-  - type `Run` - Run is one recorded turn.
-  - method `(*Run).ID` - ID is the run id.
-  - method `(*Run).RedactJSON` - RedactJSON decodes raw JSON, redacts every string in it (so a secret that needs JSON escaping is st…
-  - method `(*Run).Event` - Event writes one event at once (a crash keeps everything before it).
-  - method `(*Run).Prompt` - Prompt, Text, Tool, Result, Denied, Reply, Error and Note are shorthands.
-  - method `(*Run).Text`
-  - method `(*Run).Reply`
-  - method `(*Run).Error`
-  - method `(*Run).Note`
-  - method `(*Run).Tool` - Tool records a tool call: its name and input (a command, a JSON object).
-  - method `(*Run).Result` - Result records a tool's output.
-  - method `(*Run).Denied` - Denied records a tool call the agent was not allowed to make.
-  - method `(*Run).SetSession` - SetSession records the CLI's session id (shown shortened by readers).
-  - method `(*Run).AddTokens` - AddTokens adds to the token count the CLI reported.
-  - method `(*Run).End` - End finishes the run: status, level (schedule runs) and a one-line summary.
-  - func `WithRun` - WithRun returns a context carrying the run, for the drivers.
-  - func `FromContext` - FromContext returns the run in ctx, or nil (all Run methods accept nil).
-  - var `ErrNoRun` - ErrNoRun is returned when a run id does not exist.
-  - const `MaxReadSize` - Limits on what a reader takes from a folder an agent can write.
-  - func `List` - List returns the newest runs first (all if limit <= 0).
-  - func `Count` - Count is the number of runs on disk.
-  - func `Latest` - Latest is the newest run (ok false if none).
-  - func `Resolve` - Resolve turns a user's run reference ("last" or an id) into a valid id of an existing run.
-  - func `Neighbour` - Neighbour is the id of the run before (dir < 0) or after (dir > 0) id, "" if none.
-  - func `Read` - Read returns the index entry and the events of a run.
-  - func `Delete` - Delete removes one run (its events and index entry).
-  - func `DeleteAll` - DeleteAll removes every run and returns how many.
-  - func `LastReply` - LastReply is the final reply of the newest completed run of kind schedule, for the next fresh run t…
-  - func `ParseLevel` - ParseLevel finds the last "LEVEL: ok|warning|alert" line of a reply.
-  - func `Summarize` - Summarize is the first line of a reply that is not the LEVEL line.
-  - func `SafeText` - SafeText makes text from a transcript safe to print on a terminal: control characters other than ne…
-  - method `(Meta).LevelOrStatus` - LevelOrStatus is what a list shows in its level column: the level of a completed run, else the stat…
-  - func `FormatTokens` - FormatTokens shortens a token count: 950, 18.2k, 1.2M ("-" for none).
+- `redact.go`: Mask, Redactor, NewRedactor, (*Redactor).Redact, (*Redactor).RedactJSON, EnvSecrets
+- `transcript.go`: KindSchedule, KindChat, KindTask, StatusRunning, StatusCompleted, StatusFailed, StatusSkipped, StatusInterrupted, LevelOK, LevelWarning, LevelAlert, LevelUnknown, EvPrompt, EvText, EvTool, EvResult, EvDenied, EvReply, EvError, EvNote, MaxResult, MaxText, StaleAfter, Event, Meta, (Meta).Took, DirName, ValidID, Dir, Recorder, NewRecorder, (*Recorder).SetClock, (*Recorder).Begin, (*Recorder).Skipped, (*Recorder).SweepInterrupted, Run, (*Run).ID, (*Run).RedactJSON, (*Run).Event, (*Run).Prompt, (*Run).Text, (*Run).Reply, (*Run).Error, (*Run).Note, (*Run).Tool, (*Run).Result, (*Run).Denied, (*Run).SetSession, (*Run).AddTokens, (*Run).End, WithRun, FromContext, ErrNoRun, MaxReadSize, List, Count, Latest, Resolve, Neighbour, Read, Delete, DeleteAll, LastReply, ParseLevel, Summarize, SafeText, (Meta).LevelOrStatus, FormatTokens
 
 ### `github.com/Enforc3rr/agentctl/internal/agentrun`
 
 Package agentrun runs managed agents: the Supervisor that `agentctl agent-run` executes (clock in, receive chat messages, run one turn at a time) and the Drivers that run a turn: Claude Code, Codex and the built-in BYOK loop.
 
-Imports: `internal/control`, `internal/model`, `internal/module`, `internal/safefs`, `internal/transcript`
+Imports: `internal/agentcmd`, `internal/control`, `internal/model`, `internal/module`, `internal/safefs`, `internal/transcript`
 
-- `ask.go`
-  - func `Ask` - Ask sends one prompt to a provider and returns the text of its answer.
-- `byok_provider.go`
-  - const `DefaultAnthropicModel` - DefaultAnthropicModel is used when an anthropic byok agent has no --model.
-  - const `DefaultOpenAIModel` - DefaultOpenAIModel and DefaultOpenRouterModel are the suggestions the launch form pre-fills (see ap…
-  - const `DefaultOpenRouterModel` - Provider endpoints and defaults.
-- `driver.go`
-  - type `Driver` - Driver runs the agent's turns.
-  - func `WithFresh` - WithFresh marks a turn as a fresh session: the driver must neither read nor write the stored chat s…
-  - type `Config` - Config is what a driver is built from.
-  - type `Factory` - Factory builds a driver.
-  - func `Register` - Register adds or replaces the driver for a kind (used by tests and PR B).
-  - func `New` - New builds the driver for c.Kind.
-  - func `Preflight` - Preflight fails early, at `agent start`, when the agent could not run: the driver does not exist, o…
-  - type `Launch` - Launch is the non-secret description of a managed agent that `agent start` leaves in the agent's fo…
-  - func `WriteLaunch` - WriteLaunch stores l in dir.
-  - func `ReadLaunch` - ReadLaunch loads what WriteLaunch stored.
-  - func `ChildEnv` - ChildEnv turns the supervisor's environment into the child's: everything except agentctl's own vari…
-  - const `Limit` - Limit is the longest reply sent to the chat, in bytes (the chat itself takes 16 KiB).
-  - func `Truncate` - Truncate cuts s at limit bytes (on a character boundary) and says so.
-  - const `KeyFile` - KeyFile is the provider key's file name in a docker agent's credentials folder, and KeyFileEnv the…
-  - const `KeyFileEnv` - KeyFile is the provider key's file name in a docker agent's credentials folder, and KeyFileEnv the…
-  - func `DockerKey` - DockerKey returns the provider key a managed agent needs in a container, or an error saying what is…
-  - func `KeyEnv` - KeyEnv is the environment a CLI driver's child gets for a key read from the key file (the same vari…
-  - const `SecretMount` - SecretMount is where the per-start secret folder (nothing but the key file) is mounted in the conta…
-  - func `ReadKeyFile` - ReadKeyFile reads the key from the file named by AGENTCTL_LLM_KEY_FILE and deletes the file at once…
-- `harden_linux.go`
-  - func `HardenProcess` - HardenProcess makes the process non-dumpable (prctl PR_SET_DUMPABLE 0), so tools running as the sam…
-  - func `Dumpable` - Dumpable reports the PR_GET_DUMPABLE flag (1 dumpable, 0 not, -1 unknown).
-- `harden_other.go`
-  - func `HardenProcess` - HardenProcess does nothing outside Linux (agents in docker run Linux).
-  - func `Dumpable` - Dumpable is -1 outside Linux.
-- `sched.go`
-  - func `WriteScheduleFile` - WriteScheduleFile tells a running supervisor the schedule changed (nil: the schedule is off).
-  - func `RequestRunNow` - RequestRunNow asks a running supervisor for one scheduled run.
-  - func `ClearControl` - ClearControl removes the control files, so a start uses exactly what the state says.
-  - func `ReadScheduleFile` - ReadScheduleFile reads schedule.json.
-  - func `ReadLastStart` - ReadLastStart is when the supervisor last started (or skipped) a scheduled run; zero if never.
-  - func `ReadLastOccurrence` - ReadLastOccurrence is the last scheduled time of day that ran; zero if none.
-  - type `Clock` - Clock lets tests drive time.
-  - type `Timer` - Timer is a Clock's timer.
-- `stream.go`
-  - type `StreamDriver` - StreamDriver is a Driver that can report its reply while it is written.
-  - const `StreamInterval` - StreamInterval is the least time between two deltas sent for one reply (about 4 a second).
-  - type `Streamer` - Streamer sends a reply in progress to the chat as chat.delta requests, throttled to one per StreamI…
-  - func `NewStreamer` - NewStreamer returns a streamer for one reply.
-  - method `(*Streamer).ID` - ID is the stream id, to send with the final message ("" if nothing was streamed, so the final messa…
-  - method `(*Streamer).Add` - Add appends text to the reply.
-  - method `(*Streamer).Reset` - Reset discards what the reply showed so far (the model is starting its text over, as after a tool c…
-  - method `(*Streamer).Close` - Close stops streaming and waits for a delta in flight, so the final message sent next cannot be ove…
-- `supervisor.go`
-  - type `Options` - Options configure a supervisor.
-  - type `Supervisor` - Supervisor is the loop of one managed agent.
-  - func `NewSupervisor` - NewSupervisor returns a supervisor.
-  - method `(*Supervisor).Run` - Run serves the agent until ctx ends (nil) or the token is rejected.
-  - func `FormatReply` - FormatReply makes a driver's reply fit the chat: cleaned, never empty, cut at Limit bytes.
+- `ask.go`: Ask
+- `byok_provider.go`: DefaultAnthropicModel, DefaultOpenAIModel, DefaultOpenRouterModel
+- `commands.go`: RulesFile, WriteRules, ClearRules, ReadRules
+- `driver.go`: Driver, WithFresh, Config, Factory, Register, New, Preflight, Launch, WriteLaunch, ReadLaunch, ChildEnv, Limit, Truncate, KeyFile, KeyFileEnv, DockerKey, KeyEnv, SecretMount, ReadKeyFile
+- `harden_linux.go`: HardenProcess, Dumpable
+- `harden_other.go`: HardenProcess, Dumpable
+- `sched.go`: WriteScheduleFile, RequestRunNow, ClearControl, ReadScheduleFile, ReadLastStart, ReadLastOccurrence, Clock, Timer
+- `stream.go`: StreamDriver, StreamInterval, Streamer, NewStreamer, (*Streamer).ID, (*Streamer).Add, (*Streamer).Reset, (*Streamer).Close
+- `supervisor.go`: Options, Supervisor, NewSupervisor, (*Supervisor).Run, FormatReply
 
 ### `github.com/Enforc3rr/agentctl/internal/images`
 
 Package images holds the Dockerfiles of the agent images agentctl can build (`agentctl image build`).
 
-- `images.go`
-  - func `Kinds` - Kinds are the agent kinds that have an image.
-  - func `Tag` - Tag is the local image tag for a kind, or "" when the kind has no image.
-  - func `Dockerfile` - Dockerfile returns the Dockerfile text for a kind.
+- `images.go`: Kinds, Tag, Dockerfile
 
 ### `github.com/Enforc3rr/agentctl/internal/workspace`
 
@@ -736,431 +230,67 @@ Package workspace finds, loads and saves an agentctl workspace: a folder with ag
 
 Imports: `internal/model`
 
-- `workspace.go`
-  - const `ConfigFile`
-  - const `StateFile`
-  - const `LocalDir`
-  - type `Recipient` - Recipient is a team member who can decrypt the state.
-  - type `RuntimeConfig` - RuntimeConfig holds runtime defaults.
-  - type `ClockInConfig` - ClockInConfig holds clock-in (heartbeat) settings.
-  - method `(ClockInConfig).IntervalDuration` - IntervalDuration is the expected heartbeat interval (default 30s).
-  - const `DefaultTokenGrace` - DefaultTokenGrace is used when clock_in.token_grace is not set.
-  - method `(ClockInConfig).GraceDuration` - GraceDuration is how long a rotated-out control token keeps working.
-  - method `(*Workspace).LiveClockIn` - LiveClockIn re-reads only the clock-in settings from agentctl.yaml, for long-running processes; on…
-  - type `TUIConfig` - TUIConfig holds settings of the terminal UI.
-  - method `(TUIConfig).AnimationsOn` - AnimationsOn is tui.animations with the default (on) applied.
-  - const `ServeAuto` - TUI serve policies.
-  - const `ServeOff` - TUI serve policies.
-  - const `ServeBackground` - TUI serve policies.
-  - method `(TUIConfig).ServePolicy` - ServePolicy is tui.serve with the default (auto) applied.
-  - type `ControlConfig` - ControlConfig holds the opt-in network listener of `agentctl serve`.
-  - const `ControlFile` - ControlFile is the per-machine listener setting.
-  - method `(*Workspace).LiveControl` - LiveControl reads the per-machine control settings (an unreadable or missing file means no listener…
-  - method `(*Workspace).UpdateControl` - UpdateControl changes the per-machine control settings under a lock.
-  - method `(*Workspace).IgnoredControl` - IgnoredControl reports a `control` section in the committed agentctl.yaml, which is not honoured.
-  - const `DefaultHeartbeatInterval` - DefaultHeartbeatInterval is used when clock_in.interval is not set.
-  - type `Config` - Config is agentctl.yaml.
-  - type `Workspace` - Workspace is a loaded workspace.
-  - method `(*Workspace).Warn` - Warn delivers msg to OnWarn, once per distinct message.
-  - func `IdentityPath` - IdentityPath returns where this user's age identity lives.
-  - var `ErrNoIdentity` - ErrNoIdentity is wrapped by LoadIdentity when this machine has no identity file.
-  - func `LoadIdentity` - LoadIdentity reads the user's identity from AGENTCTL_IDENTITY or the identity file.
-  - func `EnsureIdentity` - EnsureIdentity loads the identity, creating one if none exists.
-  - var `ErrNoWorkspace` - ErrNoWorkspace is what Find returns when no agentctl.yaml is found.
-  - func `Find` - Find walks up from start looking for agentctl.yaml.
-  - func `CheckInit` - CheckInit reports why a workspace cannot be created in dir, without changing anything (so a caller…
-  - func `Init` - Init creates a workspace in dir with the current user as the only recipient.
-  - func `Open` - Open loads the workspace at dir (found with Find) and the user's identity.
-  - method `(*Workspace).UpdateConfig` - UpdateConfig edits agentctl.yaml under the workspace lock: it re-reads the file (so a concurrent ed…
-  - method `(*Workspace).UpdateConfigState` - UpdateConfigState edits the config and the state together under the lock.
-  - method `(*Workspace).PublicKey` - PublicKey is the current user's age public key.
-  - method `(*Workspace).Actor` - Actor is the name used in the audit log: the recipient name matching this identity.
-  - func `DefaultUser` - DefaultUser guesses a display name for the current user.
-  - method `(*Workspace).SaveConfig` - SaveConfig writes agentctl.yaml.
-  - method `(*Workspace).ModuleConfig` - ModuleConfig returns modules.<name> from the config (never nil).
-  - method `(*Workspace).LocalPath` - LocalPath returns a path under the per-machine .agentctl folder.
-  - method `(*Workspace).HeartbeatInterval` - HeartbeatInterval is the expected time between an agent's heartbeats.
-  - method `(*Workspace).LocalLock` - LocalLock takes an exclusive cross-process lock on a file under .agentctl, for per-machine files wr…
-  - method `(*Workspace).TryLocalLock` - TryLocalLock is LocalLock without waiting: ok is false if another process holds the lock (not suppo…
-  - method `(*Workspace).AgentDir` - AgentDir returns (and creates) the per-machine folder for an agent.
-  - method `(*Workspace).Load` - Load decrypts the state.
-  - method `(*Workspace).Save` - Save encrypts the state to every recipient in the config.
-  - method `(*Workspace).Update` - Update locks the workspace, loads the state, runs fn, and saves if fn succeeds.
-  - var `ErrBusy` - ErrBusy is returned by UpdateWithin when the workspace lock stays taken.
-  - method `(*Workspace).UpdateWithin` - UpdateWithin is Update that gives up with ErrBusy if the workspace lock is not free within wait, so…
+- `workspace.go`: ConfigFile, StateFile, LocalDir, Recipient, RuntimeConfig, ClockInConfig, (ClockInConfig).IntervalDuration, DefaultTokenGrace, (ClockInConfig).GraceDuration, (*Workspace).LiveClockIn, TUIConfig, (TUIConfig).AnimationsOn, ServeAuto, ServeOff, ServeBackground, (TUIConfig).ServePolicy, ControlConfig, ControlFile, (*Workspace).LiveControl, (*Workspace).UpdateControl, (*Workspace).IgnoredControl, DefaultHeartbeatInterval, Config, Workspace, (*Workspace).Warn, IdentityPath, ErrNoIdentity, LoadIdentity, EnsureIdentity, ErrNoWorkspace, Find, CheckInit, Init, Open, (*Workspace).UpdateConfig, (*Workspace).UpdateConfigState, (*Workspace).PublicKey, (*Workspace).Actor, DefaultUser, (*Workspace).SaveConfig, (*Workspace).ModuleConfig, (*Workspace).LocalPath, (*Workspace).HeartbeatInterval, (*Workspace).LocalLock, (*Workspace).TryLocalLock, (*Workspace).AgentDir, (*Workspace).Load, (*Workspace).Save, (*Workspace).Update, ErrBusy, (*Workspace).UpdateWithin
 
 ### `github.com/Enforc3rr/agentctl/internal/app`
 
 Package app holds the operations shared by the CLI and the TUI.
 
-Imports: `internal/agentrun`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/runtime`, `internal/transcript`, `internal/workspace`
+Imports: `internal/agentcmd`, `internal/agentrun`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/runtime`, `internal/safefs`, `internal/transcript`, `internal/workspace`
 
-- `agentlogs.go`
-  - method `(*App).AgentLogs` - AgentLogs returns the tail (at most max bytes) of the agent's output.
-- `agentops.go`
-  - method `(*App).WriteAgentCredentials` - WriteAgentCredentials issues fresh credentials for every binding of the agent and writes them to it…
-- `app.go`
-  - type `App` - App is an opened workspace.
-  - func `Open` - Open finds and opens the workspace from the current folder.
-  - method `(*App).Actor` - Actor is who is acting, for the audit log.
-  - method `(*App).Load` - Load reads the state without locking (read-only use).
-  - method `(*App).Modules` - Modules returns built-in plus external modules.
-  - method `(*App).Module` - Module returns a module by name.
-  - method `(*App).Env` - Env builds the module env.
-  - method `(*App).Catalog` - Catalog returns a module's permission catalogue filtered by query.
-  - type `CreateAgentOpts` - CreateAgentOpts are the inputs to CreateAgent.
-  - method `(*App).CreateAgent` - CreateAgent adds an agent.
-  - method `(*App).RefreshStatus` - RefreshStatus asks each agent's runtime for its live status (does not save).
-  - type `DeleteMode` - DeleteMode says what happens to cloud resources made for an agent.
-  - const `ModeDelete`
-  - const `ModeKeep`
-  - method `(*App).PlanDeleteAgent` - PlanDeleteAgent returns, per binding, what deleting the resources would do.
-  - method `(*App).DeleteAgent` - DeleteAgent stops the agent, deletes or keeps its cloud resources, removes its local credentials an…
-  - method `(*App).DeleteAgentWarn` - DeleteAgentWarn is DeleteAgent that also returns non-fatal warnings (e.g.
-  - method `(*App).CreateRole` - CreateRole validates and stores a role.
-  - method `(*App).UpdateRole` - UpdateRole replaces a role's spec.
-  - var `ErrNoChange` - ErrNoChange is returned by EditRolePermissions when the role already has what was asked; nothing is…
-  - method `(*App).EditRolePermissions`
-  - method `(*App).DeleteRole` - DeleteRole removes a role that has no bindings.
-  - method `(*App).PlanBind` - PlanBind returns what binding agent to role would change.
-  - method `(*App).Bind` - Bind applies the binding (idempotent: re-binding syncs it).
-  - method `(*App).BindExpiring` - BindExpiring is Bind that also sets when the binding expires.
-  - method `(*App).PlanUnbind` - PlanUnbind returns what deleting the binding's resources would change.
-  - method `(*App).Unbind` - Unbind removes one binding, deleting or keeping its resources.
-  - type `ExpiredBinding` - ExpiredBinding is a binding whose expiry has passed.
-  - method `(*App).ListExpired` - ListExpired returns every binding that has expired, oldest expiry first.
-  - method `(*App).Expire` - Expire removes the given expired bindings and deletes their cloud resources.
-  - method `(*App).PurgeOrphan` - PurgeOrphan deletes an orphan's cloud resources.
-  - type `ModulePerms` - ModulePerms is one binding's effective permissions.
-  - method `(*App).Effective` - Effective returns what the agent can do, per binding.
-  - type `Issued` - Issued is the merged credentials for an agent.
-  - type `IssuedRole` - IssuedRole is one issued binding.
-  - method `(*App).IssueCredentials` - IssueCredentials mints fresh credentials for every binding of the agent.
-  - method `(*App).WriteCredentials` - WriteCredentials writes credential files and credentials.env into the agent's local folder, returni…
-  - method `(*App).StartAgent` - StartAgent issues credentials, writes them, and starts the agent's sandbox.
-  - var `Executable` - Executable is how the supervisor command finds this binary (a variable for tests).
-  - method `(*App).StopAgent` - StopAgent stops the agent's sandbox and wipes its credential files and its secret folder, also when…
-  - method `(*App).RefreshRunning` - RefreshRunning re-issues credentials for every running agent and, if rotate is set, rotates the con…
-- `assist.go`
-  - var `AssistRunner` - AssistRunner runs an agentctl command line in-process (never through a shell) and returns its outpu…
-  - const `AssistMaxSteps` - Limits of one assistant session.
-  - type `AssistSession` - AssistSession is one conversation with an assistant backend.
-  - method `(*App).NewAssistSession` - NewAssistSession starts a session for a request.
-  - method `(*AssistSession).Preview` - Preview returns what the first request contains, exactly: the system prompt and the user message (c…
-  - type `AssistProposal` - AssistProposal is one proposed step of a turn.
-  - type `AssistSecret` - AssistSecret is a "needs secret" step: the user types the value, it never goes to the model.
-  - type `AssistTurn` - AssistTurn is one answer of the model.
-  - method `(*AssistSession).Next` - Next asks the model for the next turn.
-  - method `(*AssistSession).Note` - Note records what happened to a step so the model sees it next turn.
-  - method `(*AssistSession).Approved` - Approved is the number of steps run so far.
-  - method `(*AssistSession).Execute` - Execute runs an approved step in-process and feeds the output back.
-  - method `(*AssistSession).SetSecret` - SetSecret stores a secret the user typed.
-  - method `(*AssistSession).Explain` - Explain describes what a step would do to this workspace, for the second confirmation: for a bind…
-  - method `(*AssistSession).SecretStored` - SecretStored is called after the front end stored a secret itself (the TUI's provider-key form): th…
-- `assist_allow.go`
-  - type `AssistStep` - AssistStep is a proposed step that passed the allowlist.
-  - method `(AssistStep).Line` - Line is the step as a command line for display (never run through a shell).
-  - var `AssistCobraParse` - AssistCobraParse, when set (cli does), parses an argv with the real command's flag set and returns…
-  - func `CheckAssistStep` - CheckAssistStep validates a proposed command line against the allowlist.
-  - func `AssistReference` - AssistReference is the command reference sent to the model, built from the allowlist so that what t…
-  - func `AllowedAssistFlags` - AllowedAssistFlags lists the allowed command paths and flags (for tests that check the table agains…
-  - func `Printable` - Printable makes untrusted text safe to print: control, format and separator characters (and bad UTF…
-- `assist_backend.go`
-  - type `AssistBackend` - AssistBackend answers one prompt with text.
-  - const `BackendAuto` - Assist backend names.
-  - const `BackendClaude` - Assist backend names.
-  - const `BackendCodex` - Assist backend names.
-  - type `AssistBackendOpts` - AssistBackendOpts selects a backend.
-  - const `AssistCodexWarning` - AssistCodexWarning is shown before codex is used, and needs an explicit yes every session (user dec…
-  - func `NewAssistBackend` - NewAssistBackend picks a backend.
-- `assist_context.go`
-  - var `AssistDoctor` - AssistDoctor returns the text of `agentctl doctor`; cli sets it (app cannot import cli).
-  - func `RedactOutput` - RedactOutput redacts command output by key as well as by value: a line "token: abc" or "\"private_k…
-  - func `Redact` - Redact removes secrets from s: the known values and anything that looks like a key, a token or a pr…
-  - method `(*App).AssistContext` - AssistContext builds the context text sent to the model: what exists, never what is secret.
-- `auditfilter.go`
-  - type `AuditFilter` - AuditFilter selects audit entries; zero fields match everything.
-  - func `FilterAudit` - FilterAudit applies f to entries (oldest first, as stored) and keeps order.
-- `chat.go`
-  - method `(*App).ChatStore` - ChatStore is the per-machine store of conversations.
-  - method `(*App).OperatorTokenPath` - OperatorTokenPath is where `agentctl serve` writes the operator token.
-  - method `(*App).ResolveAgentID` - ResolveAgentID turns an agent name or id into the id.
-  - var `ErrServeDown` - ErrServeDown is returned by ChatCall when serve is not running.
-  - method `(*App).ChatCall` - ChatCall sends an operator request to `agentctl serve`, adding the operator token.
-- `configset.go`
-  - method `(*App).ConfigSet` - ConfigSet sets one configuration key from text (what `agentctl config set` and the TUI settings for…
-  - method `(*App).ConfigUnset` - ConfigUnset removes a module config key (`config unset`): modules.<module> or modules.<module>.<key…
-  - func `SetPath` - SetPath sets a nested key in a config or role-spec map (dotted path as a slice).
-- `connections.go`
-  - const `ConnectTimeout` - ConnectTimeout bounds one Connect or re-check (a cloud call per pick).
-  - type `ConnectionInfo` - ConnectionInfo is one connection of a module, with the default marked.
-  - method `(*App).HasConnections` - HasConnections reports whether the module opts in to connections.
-  - method `(*App).ConnectionField` - ConnectionField is the role spec field that pins a connection ("" for a module without connections).
-  - method `(*App).Connections` - Connections lists the connections a module has in agentctl.yaml, with this machine's default marked.
-  - method `(*App).DefaultConnection` - DefaultConnection returns this machine's default connection of a module, or "" when none is set or…
-  - method `(*App).SetDefaultConnection` - SetDefaultConnection makes conn the default of the module on this machine.
-  - method `(*App).ClearDefaultConnection` - ClearDefaultConnection forgets this machine's default of the module.
-  - method `(*App).ResolveConnection` - ResolveConnection applies the resolution order: the explicit name (when given), this command's --co…
-  - method `(*App).ConnectStep` - ConnectStep returns the module's own connect screen.
-  - type `ConnectResult` - ConnectResult is what Connect added.
-  - method `(*App).Connect` - Connect connects the picked candidates (candidate id to connection name), or the manual entry when…
-  - method `(*App).CheckConnection` - CheckConnection re-runs the module's connect check for one existing connection without changing any…
-  - method `(*App).ApplyConnectionPatch` - ApplyConnectionPatch applies the patch of a Connect: it may only add.
-  - method `(*App).Disconnect` - Disconnect removes a connection.
-  - method `(*App).RolesPinning` - RolesPinning lists the roles of the module whose connection field resolves to conn: it names the co…
-- `control.go`
-  - method `(*App).ControlSocket` - ControlSocket is where `agentctl serve` listens (per machine, not shared).
-  - method `(*App).ControlTokens` - ControlTokens is the per-machine store of token hashes.
-  - method `(*App).HeartbeatStore` - HeartbeatStore is the per-machine store of last heartbeats.
-  - method `(*App).ServeLock` - ServeLock is held by `agentctl serve` for its whole life; it fails at once if another serve holds i…
-  - method `(*App).CertStore` - CertStore is the TLS certificate store of the network listener, in .agentctl/tls.
-  - method `(*App).ControlCAPEM` - ControlCAPEM is the CA certificate clients pin: override if given, else the CA of the configured br…
-  - method `(*App).Activity` - Activity returns the clock-in activity of running agents that have sent a heartbeat, keyed by agent…
-  - method `(*App).RecordFirstClockIn` - RecordFirstClockIn writes the audit entry for an agent's first heartbeat.
-  - method `(*App).RotateToken` - RotateToken issues a new control token to a running local agent.
-  - method `(*App).RotateAgentToken` - RotateAgentToken rotates one agent's token by name and audits it.
-  - method `(*App).CheckSilence` - CheckSilence logs agent.silent and agent.back for running agents that stopped or resumed clocking i…
-- `defaults.go`
-  - func `DefaultsPath` - DefaultsPath is where this machine's defaults are stored: $AGENTCTL_CONFIG_DIR/defaults.json, else…
-- `designer.go`
-  - type `DesignRequest` - DesignRequest is what the user asked for.
-  - func `DetectReadOnly` - DetectReadOnly guesses a read-only intent from the words of a request.
-  - var `ErrNeedsAccept` - ErrNeedsAccept is returned by Create when a role has warnings the user has not accepted.
-  - type `DesignPerm` - DesignPerm is one permission of a proposed role.
-  - type `DesignDrop` - DesignDrop is a permission removed from a proposal, and why.
-  - type `DesignRole` - DesignRole is one proposed role after checking.
-  - method `(*DesignRole).Creatable` - Creatable says whether the role passed every check (warnings may remain: Create needs them accepted…
-  - type `Design` - Design is the checked answer.
-  - func `DesignBackend` - DesignBackend picks the backend by the designer's order: claude, then a stored anthropic, openroute…
-  - method `(*App).PrepareDesign` - PrepareDesign builds the context of a request once: what Preview shows is exactly what Ask sends, a…
-  - method `(*Design).Preview` - Preview is exactly what Ask sends: the system rules and the user message.
-  - method `(*Design).SetReadOnly` - SetReadOnly sets the read-only intent explicitly (a flag or a toggle).
-  - method `(*App).DesignPreview` - DesignPreview returns what a request sends (for callers that only preview).
-  - method `(*App).DesignRoles` - DesignRoles prepares and asks in one call.
-  - method `(*Design).Ask` - Ask sends the prepared request and checks the answer.
-  - method `(*Design).SetSpec` - SetSpec replaces a role's name, description and spec (after the user edited them) and runs every ch…
-  - method `(*Design).With` - With runs fn with the roles locked: front ends read Roles inside it while Create or SetSpec may run…
-  - method `(*Design).Create` - Create stores role i after checking it once more, exactly as it will be stored.
-  - method `(*DesignRole).SpecYAML` - SpecYAML renders a role's editable document (name, description, spec).
-  - func `ParseSpecYAML` - ParseSpecYAML reads what SpecYAML wrote after an edit.
-- `dockerlistener.go`
-  - const `DefaultDockerPort` - DefaultDockerPort is the port the launch form proposes for the listener.
-  - type `DockerListenerPlan` - DockerListenerPlan is what "enable the listener for Docker" would set.
-  - method `(*App).PlanDockerListener` - PlanDockerListener picks control.listen for Docker agents: the docker bridge gateway on port 7443 (…
-  - method `(*App).EnableDockerListener` - EnableDockerListener applies PlanDockerListener when control.listen is empty and returns the plan.
-- `doctor.go`
-  - const `DocOK` - Doctor statuses.
-  - const `DocWarn` - Doctor statuses.
-  - const `DocFail` - Doctor statuses.
-  - const `DocInfo` - Doctor statuses.
-  - const `DocSkip` - Doctor statuses.
-  - type `CheckResult` - CheckResult is one line of `agentctl doctor`.
-  - func `RunDoctor` - RunDoctor runs every check (identity, workspace, modules, runtimes, listener) and returns one resul…
-  - func `CheckListener` - CheckListener reports the opt-in TLS listener: its address, the server certificate's names and expi…
-- `enroll.go`
-  - const `DefaultJoinTTL` - Join-token lifetime limits.
-  - const `MaxJoinTTL` - Join-token lifetime limits.
-  - type `Enrolment` - Enrolment is what `agentctl agent enroll` prints.
-  - func `ShellQuote` - ShellQuote quotes s for a POSIX shell only if it needs it.
-  - method `(*App).Enroll` - Enroll issues a one-time join token for a remote agent.
-  - method `(*App).RevokeAgent` - RevokeAgent removes an agent's control token, old tokens and join token, whatever its runtime, and…
-  - method `(*App).JoinCheck` - JoinCheck is the check inside the join transaction: the agent must still exist and be remote.
-  - method `(*App).RecordJoin` - RecordJoin writes the agent.join audit entry: where the join came from and whether it replaced an e…
-- `fieldoptions.go`
-  - type `FieldOption` - FieldOption is one suggested value for a role spec field (see module.FieldOptioner).
-  - method `(*App).FieldOptionFields` - FieldOptionFields lists the role spec fields of a module that have suggestions (none for modules th…
-  - method `(*App).FieldOptions` - FieldOptions lists suggested values for one role spec field of a module, for a front end to offer a…
-  - method `(*App).ResolveFieldOption` - ResolveFieldOption tries again to fill in a choice that FieldOptions marked Unresolved (for AWS, a…
-  - method `(*App).AddConfigEntry` - AddConfigEntry appends e to the list modules.<module>.<e.Key> in agentctl.yaml (the same write as `…
-- `images.go`
-  - var `ErrImageNotBuilt` - ErrImageNotBuilt is wrapped by the errors for a default agent image that is missing or was not buil…
-  - const `LabelBuiltBy` - Labels on images `agentctl image build` makes.
-  - const `LabelDockerfile` - Labels on images `agentctl image build` makes.
-  - type `ImageNotBuilt` - ImageNotBuilt is the typed form of that error.
-  - method `(*ImageNotBuilt).Error`
-  - method `(*ImageNotBuilt).Unwrap`
-  - method `(*App).CheckImage` - CheckImage returns nil when the local image for kind (images.Tag) exists and carries agentctl's lab…
-  - method `(*App).BuildImage` - BuildImage builds the embedded Dockerfile for kind (claude-code or codex) as images.Tag(kind), call…
-- `interrupt.go`
-  - func `SetInterruptHold` - SetInterruptHold turns the hold on or off.
-  - func `Interrupted` - Interrupted reports whether an interrupt arrived during a guarded operation.
-- `launch.go`
-  - var `ErrLaunchKind` - Errors Launch returns for bad options; the CLI words them with flag names.
-  - var `ErrLaunchRuntime` - Errors Launch returns for bad options; the CLI words them with flag names.
-  - var `ErrLaunchImage` - Errors Launch returns for bad options; the CLI words them with flag names.
-  - type `LaunchOpts` - LaunchOpts describe `agentctl launch` (and the TUI launch screen): create a managed agent, bind rol…
-  - method `(LaunchOpts).PresetParam` - PresetParam is the parameter value given for preset p.
-  - func `ExpandWorkdir` - ExpandWorkdir expands a leading ~, makes the path absolute and checks that it is an existing folder.
-  - method `(*App).Launch` - Launch validates everything that can be checked, then creates the agent, binds each role and starts…
-  - func `LaunchBindNext` - LaunchBindNext is the hint after a failed bind: the commands to finish by hand.
-  - func `PresetParamNames` - PresetParamNames lists every parameter name a preset takes.
-  - type `LaunchAgent` - LaunchAgent is one entry of the simple "which agent" list shared by the TUI launch form: a plain la…
-  - method `(LaunchAgent).API` - API reports whether the agent runs agentctl's own loop against an LLM API with a stored key (so it…
-  - func `LaunchAgents` - LaunchAgents lists the five agents a user can pick, in display order.
-  - func `DefaultModel` - DefaultModel is the model the launch form pre-fills for an API provider.
-  - func `SuggestAgentName` - SuggestAgentName returns base-N for the first N (from 1) that no agent in st uses.
-  - method `(*App).DockerBYOKImage` - DockerBYOKImage is the container image API-key agents use in docker: the workspace's runtime.docker…
-- `launch_modules.go`
-  - type `ModuleChoice` - ModuleChoice is one module the new-agent wizard offers.
-  - func `ModuleLabel` - ModuleLabel is the plain name of a module ("AWS", "GitHub", a plugin's own name).
-  - method `(*App).LaunchModules` - LaunchModules lists the modules a new agent can get roles from: the built-ins first (AWS, GCP, GitH…
-  - type `RoleOption` - RoleOption is one line of the permissions step: a role that exists, or a built-in preset that creat…
-  - func `RoleOptions` - RoleOptions lists, for one module, the roles to offer a new agent: the existing roles (those bound…
-  - func `RoleSummary` - RoleSummary is one line about what a role grants: its description, else its spec as key: value pair…
-- `managed_docker.go`
-  - method `(*App).ManagedImage` - ManagedImage is the image a managed agent of kind uses in docker: the one given, else the workspace…
-  - method `(*App).PreflightManaged` - PreflightManaged checks, before anything is created or issued, that a managed agent could start: fo…
-  - method `(*App).BinaryInfo` - BinaryInfo describes where a docker managed agent's agentctl would come from, for `doctor`, without…
-  - method `(*App).StaleSecrets` - StaleSecrets lists agents whose secret folder is left over: the agent is not running (a crash or re…
-- `modcheck.go`
-  - const `ProbeTimeout` - ProbeTimeout bounds every module credential check.
-  - const `CheckOK` - Module check statuses.
-  - const `CheckWarn` - Module check statuses.
-  - const `CheckFail` - Module check statuses.
-  - type `ModuleCheck` - ModuleCheck is the result of checking one module's configuration and credentials (one line of `agen…
-  - method `(*App).CheckModule` - CheckModule makes the module's cheap authenticated read (see doctor), at most ProbeTimeout.
-  - type `ModuleSetting` - ModuleSetting is one config key of a module with its current value, for a settings form.
-  - method `(*App).ModuleSettings` - ModuleSettings returns the config keys of a module with their current values.
-  - method `(*App).SetModuleSetting` - SetModuleSetting writes (or, for an empty value, removes) modules.<name>.<key>.
-- `network.go`
-  - type `NetworkInfo` - NetworkInfo is the per-machine network listener setting and the CA fingerprint remote clients pin.
-  - method `(*App).Network` - Network reads the listener settings (control.json) and the CA fingerprint.
-  - method `(*App).RestartBuiltinServe` - RestartBuiltinServe stops the in-process serve (if any) and starts it again, so a changed listener…
-- `permcheck.go`
-  - type `UnknownPermission` - UnknownPermission is a permission id in a role spec that is not in the module's catalogue, with the…
-  - method `(*App).CheckPermissions` - CheckPermissions compares the permission ids in a role spec with the module's catalogue.
-  - method `(*App).CheckNewPermissions` - CheckNewPermissions is CheckPermissions for an updated spec: ids already in old are not checked aga…
-  - method `(UnknownPermission).Describe` - Describe formats an unknown permission for an error message.
-  - method `(*App).CheckAddedPermissions` - CheckAddedPermissions checks the ids that adding them to a role would add against the module's cata…
-- `planner.go`
-  - method `(*App).NewPlanner` - NewPlanner starts a planner conversation on backend be.
-  - func `HaveDockerForTest` - HaveDockerForTest makes the planner skip (false) or ask (true) the runtime question whatever is ins…
-- `planner_api.go`
-  - type `Planner` - Planner is one conversation in the AI panel.
-  - type `PlanTurn` - PlanTurn is what the panel shows after each Ask or Answer.
-  - type `PlanQuestion` - PlanQuestion is one thing the planner needs from the user.
-  - type `PlanOption` - PlanOption is one choice of a question.
-  - type `Plan` - Plan is the reviewed result.
-  - type `PlanAgent` - PlanAgent is the agent part of a plan.
-  - type `PlanRole` - PlanRole is a role the plan creates.
-  - type `PlanResult` - PlanResult says what Execute did.
-- `presets.go`
-  - type `Preset` - Preset is a named role spec for one module, shipped in code, so "AWS: read everything" is one choic…
-  - func `Presets` - Presets lists the shipped presets in a stable order.
-  - func `PresetByID` - PresetByID finds a preset.
-  - method `(Preset).RoleName` - RoleName is the name of the role the preset creates for param.
-  - method `(Preset).Resolve` - Resolve applies the default and checks the parameter.
-  - method `(*App).PresetReady` - PresetReady says whether the preset's module has any configuration.
-  - method `(*App).EnsurePreset` - EnsurePreset creates the role for a preset, or reuses an existing role with the same name, module a…
-  - method `(Preset).Spec` - Spec is the role spec the preset creates for param (after Resolve).
-- `providers.go`
-  - type `ProviderKeyStatus` - ProviderKeyStatus says whether a provider's API key is stored.
-  - method `(*App).ProviderKeys` - ProviderKeys lists every provider with whether its key is set and when it was last set or rotated (…
-  - func `ProviderKeysIn` - ProviderKeysIn is ProviderKeys for a state that is already loaded.
-  - func `ValidateKey` - ValidateKey trims an API key and rejects an empty one or one with spaces or control characters.
-  - method `(*App).SetProviderKey` - SetProviderKey stores (or rotates) a provider's API key in the encrypted state.
-  - method `(*App).RemoveProviderKey` - RemoveProviderKey deletes a provider's API key.
-- `remotecreds.go`
-  - const `CredsLimit` - CredsLimit is how many issuances one agent may ask for per CredsWindow.
-  - const `CredsWindow`
-  - method `(*App).RegisterCreds` - RegisterCreds makes srv answer "creds" requests.
-  - method `(*App).IssueForControl` - IssueForControl answers a "creds" request.
-- `schedule.go`
-  - type `ScheduleChange` - ScheduleChange is a change to an agent's schedule; nil fields stay as they are.
-  - method `(*App).SetSchedule` - SetSchedule changes the schedule of a managed agent, records it in the audit log and tells a runnin…
-  - type `ScheduleInfo` - ScheduleInfo describes an agent's schedule and, if it is running, when the next run is due.
-  - method `(*App).ScheduleInfo` - ScheduleInfo returns the schedule of an agent.
-  - method `(*App).ListRuns` - ListRuns returns the newest runs of an agent first (all if limit <= 0).
-  - type `RunView` - RunView is one run to read: its entry, events and the neighbouring run ids.
-  - method `(*App).ReadRun` - ReadRun reads a run by id or "last".
-  - method `(*App).CountRuns` - CountRuns is how many runs are kept for the agent (0 for an agent that is not managed).
-  - method `(*App).DeleteRuns` - DeleteRuns deletes one run (id) or every run ("all") and says so in the audit log.
-  - method `(*App).RunNow` - RunNow asks the running supervisor for one scheduled run, now.
-  - method `(*App).LatestRuns` - LatestRuns maps agent ids to their newest run, for the agent list.
-- `secrets.go`
-  - method `(*App).SecretNames` - SecretNames lists the stored secret names (never values).
-  - method `(*App).SetSecret` - SetSecret stores or replaces a secret.
-  - method `(*App).RemoveSecret` - RemoveSecret deletes a secret.
-- `serve.go`
-  - type `BuiltinServe` - BuiltinServe is the control server running inside this process (the TUI starts one when no `agentct…
-  - method `(*App).StartBuiltinServe` - StartBuiltinServe starts the control server in this process.
-  - method `(*App).HasBuiltinServe` - HasBuiltinServe reports whether this process runs the control server.
-  - method `(*BuiltinServe).Stop` - Stop shuts the server down and waits until the socket and the lock are released.
-  - type `ServeStatus` - ServeStatus is what ServeState reports.
-  - method `(*App).ServeState` - ServeState says whether a control server runs for this workspace.
-  - type `HeldServeLock` - HeldServeLock is the serve lock, taken before the server binds anything.
-  - method `(*App).HoldServeLock` - HoldServeLock takes the serve lock, waiting up to wait (0: fail at once).
-  - method `(*HeldServeLock).ForServer` - ForServer returns the function for control.Server.Lock: it hands the held lock to the server (which…
-  - method `(*HeldServeLock).Release` - Release gives the lock back unless the server took it over.
-  - method `(*App).ServeLockWait` - ServeLockWait is ServeLock that retries for up to wait before giving up, for a serve that takes ove…
-  - method `(*App).HandOver` - HandOver keeps serving after this process is done with its built-in server.
-  - func `NetworkListener` - NetworkListener opens the TLS listener on addr and returns a one-line description.
-  - method `(*App).StopBuiltinServe` - StopBuiltinServe stops the in-process server, if any.
-- `setup.go`
-  - type `SetupInfo` - SetupInfo says why the TUI cannot open a workspace and starts its first-run wizard instead.
-  - func `DetectSetup` - DetectSetup decides whether openErr (the error of Open in folder wd) is one the wizard can fix: no…
-  - type `NewWorkspaceOpts` - NewWorkspaceOpts are the answers of the first-run wizard.
-  - type `NewWorkspaceResult` - NewWorkspaceResult describes what CreateWorkspace did.
-  - func `CreateWorkspace` - CreateWorkspace is `agentctl init` for the wizard: it creates the identity if missing, then the wor…
-  - func `OpenAt` - OpenAt opens the workspace in dir (not found by walking up from the current folder), for the wizard…
-- `spec.go`
-  - func `ParseSpecValue` - ParseSpecValue parses one --set style value as YAML, so lists and numbers work: "[s3:GetObject]" be…
-  - func `NormalizeSpec` - NormalizeSpec converts yaml's map[any]any and friends into JSON-safe types.
-- `sync.go`
-  - const `DriftInSync` - Drift statuses reported by `sync --check` and the TUI sync screen.
-  - const `DriftDrift` - Drift statuses reported by `sync --check` and the TUI sync screen.
-  - const `DriftExpired` - Drift statuses reported by `sync --check` and the TUI sync screen.
-  - const `DriftIncomplete` - Drift statuses reported by `sync --check` and the TUI sync screen.
-  - const `DriftError` - Drift statuses reported by `sync --check` and the TUI sync screen.
-  - type `DriftRow` - DriftRow is the result for one binding.
-  - func `HasRealChanges` - HasRealChanges reports whether a plan does anything (not only noop/keep).
-  - method `(*App).CheckBinding` - CheckBinding plans one binding without applying or saving anything.
-  - method `(*App).SyncCheck` - SyncCheck reports drift for every binding matching the (optional) role and agent names.
-  - type `PlanChangedError` - PlanChangedError is returned by SyncApply when the plan differs from the one the user approved; Cha…
-  - method `(*PlanChangedError).Error`
-  - method `(*App).SyncApply` - SyncApply re-applies one binding so the cloud matches the role's spec, but only if the plan is stil…
-- `team.go`
-  - method `(*App).TeamList` - TeamList returns the members who can decrypt the workspace.
-  - method `(*App).TeamAdd` - TeamAdd adds a member and re-encrypts the state to them.
-  - method `(*App).IsSelf` - IsSelf reports whether the member is you (your public key).
-  - method `(*App).TeamRemove` - TeamRemove removes a member and re-encrypts without them.
-- `trust.go`
-  - method `(*App).TrustModule` - TrustModule marks a workspace plugin as safe to run on this machine.
-  - method `(*App).TrustModuleHash` - TrustModuleHash is TrustModule that refuses if the file no longer has the hash the user was shown (…
-  - method `(*App).Plugins` - Plugins lists discovered plugins without running them: untrusted workspace plugins are wrapped (see…
-  - func `IsUntrusted` - IsUntrusted reports whether m is a workspace plugin this machine has not trusted.
-  - type `PluginInfo` - PluginInfo describes a plugin found in the workspace modules folder.
-  - method `(*App).PluginInfos` - PluginInfos lists discovered plugins with the hash that trusting would pin.
-- `tuiprefs.go`
-  - func `AIPanelPct` - AIPanelPct returns the saved AI panel width in percent, or 0 when there is none or it is not a vali…
-  - func `SaveAIPanelPct` - SaveAIPanelPct remembers the AI panel width.
-  - method `(*App).LogDetail` - LogDetail appends a full error to tui.log in the workspace's local folder.
-- `unused.go`
-  - type `UsageRow` - UsageRow is one permission in an unused-permissions report.
-  - type `UsageReport` - UsageReport is the usage of one binding.
-  - method `(*App).UnusedPermissions` - UnusedPermissions reports, per binding of the agent, which granted permissions were not used within…
-- `who.go`
-  - type `HolderAgent` - HolderAgent is an agent bound to a role that grants a permission.
-  - type `PermHolder` - PermHolder is a role that grants a permission and the agents bound to it.
-  - method `(*App).WhoHas` - WhoHas finds the roles that grant a permission and the agents bound to them, from the saved roles (…
+- `agentlogs.go`: (*App).AgentLogs
+- `agentops.go`: (*App).WriteAgentCredentials
+- `app.go`: App, Open, (*App).Actor, (*App).Load, (*App).Modules, (*App).Module, (*App).Env, (*App).Catalog, CreateAgentOpts, (*App).CreateAgent, (*App).RefreshStatus, DeleteMode, ModeDelete, ModeKeep, (*App).PlanDeleteAgent, (*App).DeleteAgent, (*App).DeleteAgentWarn, (*App).CreateRole, (*App).UpdateRole, ErrNoChange, (*App).EditRolePermissions, (*App).DeleteRole, (*App).PlanBind, (*App).Bind, (*App).BindExpiring, (*App).PlanUnbind, (*App).Unbind, ExpiredBinding, (*App).ListExpired, (*App).Expire, (*App).PurgeOrphan, ModulePerms, (*App).Effective, Issued, IssuedRole, (*App).IssueCredentials, (*App).WriteCredentials, (*App).StartAgent, Executable, (*App).StopAgent, (*App).RefreshRunning
+- `assist.go`: AssistRunner, AssistMaxSteps, AssistSession, (*App).NewAssistSession, (*AssistSession).Preview, AssistProposal, AssistSecret, AssistTurn, (*AssistSession).Next, (*AssistSession).Note, (*AssistSession).Approved, (*AssistSession).Execute, (*AssistSession).SetSecret, (*AssistSession).Explain, (*AssistSession).SecretStored
+- `assist_allow.go`: AssistStep, (AssistStep).Line, AssistCobraParse, CheckAssistStep, AssistReference, AllowedAssistFlags, Printable
+- `assist_backend.go`: AssistBackend, BackendAuto, BackendClaude, BackendCodex, AssistBackendOpts, AssistCodexWarning, NewAssistBackend
+- `assist_context.go`: AssistDoctor, RedactOutput, Redact, (*App).AssistContext
+- `auditfilter.go`: AuditFilter, FilterAudit
+- `chat.go`: (*App).ChatStore, (*App).OperatorTokenPath, (*App).ResolveAgentID, ErrServeDown, (*App).ChatCall
+- `commands.go`: (*App).ModuleCommandSets, (*App).CommandModules, (*App).CheckCommandRefs, ParseCommandRefs, AgentCommandSet, AgentCommands, (*App).AgentCommands, (*App).SetAgentCommands
+- `configset.go`: (*App).ConfigSet, (*App).ConfigUnset, SetPath
+- `connections.go`: ConnectTimeout, ConnectionInfo, (*App).HasConnections, (*App).ConnectionField, (*App).Connections, (*App).DefaultConnection, (*App).SetDefaultConnection, (*App).ClearDefaultConnection, (*App).ResolveConnection, (*App).ConnectStep, ConnectResult, (*App).Connect, (*App).CheckConnection, (*App).ApplyConnectionPatch, (*App).Disconnect, (*App).RolesPinning
+- `control.go`: (*App).ControlSocket, (*App).ControlTokens, (*App).HeartbeatStore, (*App).ServeLock, (*App).CertStore, (*App).ControlCAPEM, (*App).Activity, (*App).RecordFirstClockIn, (*App).RotateToken, (*App).RotateAgentToken, (*App).CheckSilence
+- `defaults.go`: DefaultsPath
+- `designer.go`: DesignRequest, DetectReadOnly, ErrNeedsAccept, DesignPerm, DesignDrop, DesignRole, (*DesignRole).Creatable, Design, DesignBackend, (*App).PrepareDesign, (*Design).Preview, (*Design).SetReadOnly, (*App).DesignPreview, (*App).DesignRoles, (*Design).Ask, (*Design).SetSpec, (*Design).With, (*Design).Create, (*DesignRole).SpecYAML, ParseSpecYAML
+- `dockerlistener.go`: DefaultDockerPort, DockerListenerPlan, (*App).PlanDockerListener, (*App).EnableDockerListener
+- `doctor.go`: DocOK, DocWarn, DocFail, DocInfo, DocSkip, CheckResult, RunDoctor, CheckListener
+- `enroll.go`: DefaultJoinTTL, MaxJoinTTL, Enrolment, ShellQuote, (*App).Enroll, (*App).RevokeAgent, (*App).JoinCheck, (*App).RecordJoin
+- `fieldoptions.go`: FieldOption, (*App).FieldOptionFields, (*App).FieldOptions, (*App).ResolveFieldOption, (*App).AddConfigEntry
+- `images.go`: ErrImageNotBuilt, LabelBuiltBy, LabelDockerfile, ImageNotBuilt, (*ImageNotBuilt).Error, (*ImageNotBuilt).Unwrap, (*App).CheckImage, (*App).BuildImage
+- `interrupt.go`: SetInterruptHold, Interrupted
+- `launch.go`: ErrLaunchKind, ErrLaunchRuntime, ErrLaunchImage, LaunchOpts, (LaunchOpts).PresetParam, ExpandWorkdir, (*App).Launch, LaunchBindNext, PresetParamNames, LaunchAgent, (LaunchAgent).API, LaunchAgents, DefaultModel, SuggestAgentName, (*App).DockerBYOKImage
+- `launch_modules.go`: ModuleChoice, ModuleLabel, (*App).LaunchModules, RoleOption, RoleOptions, RoleSummary
+- `managed_docker.go`: (*App).ManagedImage, (*App).PreflightManaged, (*App).BinaryInfo, (*App).StaleSecrets
+- `modcheck.go`: ProbeTimeout, CheckOK, CheckWarn, CheckFail, ModuleCheck, (*App).CheckModule, ModuleSetting, (*App).ModuleSettings, (*App).SetModuleSetting
+- `network.go`: NetworkInfo, (*App).Network, (*App).RestartBuiltinServe
+- `permcheck.go`: UnknownPermission, (*App).CheckPermissions, (*App).CheckNewPermissions, (UnknownPermission).Describe, (*App).CheckAddedPermissions
+- `planner.go`: (*App).NewPlanner, HaveDockerForTest
+- `planner_api.go`: Planner, PlanTurn, PlanQuestion, PlanOption, Plan, PlanAgent, PlanRole, PlanResult
+- `presets.go`: Preset, Presets, PresetByID, (Preset).RoleName, (Preset).Resolve, (*App).PresetReady, (*App).EnsurePreset, (Preset).Spec
+- `providers.go`: ProviderKeyStatus, (*App).ProviderKeys, ProviderKeysIn, ValidateKey, (*App).SetProviderKey, (*App).RemoveProviderKey
+- `remotecreds.go`: CredsLimit, CredsWindow, (*App).RegisterCreds, (*App).IssueForControl
+- `schedule.go`: ScheduleChange, (*App).SetSchedule, ScheduleInfo, (*App).ScheduleInfo, (*App).ListRuns, RunView, (*App).ReadRun, (*App).CountRuns, (*App).DeleteRuns, (*App).RunNow, (*App).LatestRuns
+- `secrets.go`: (*App).SecretNames, (*App).SetSecret, (*App).RemoveSecret
+- `serve.go`: BuiltinServe, (*App).StartBuiltinServe, (*App).HasBuiltinServe, (*BuiltinServe).Stop, ServeStatus, (*App).ServeState, HeldServeLock, (*App).HoldServeLock, (*HeldServeLock).ForServer, (*HeldServeLock).Release, (*App).ServeLockWait, (*App).HandOver, NetworkListener, (*App).StopBuiltinServe
+- `setup.go`: SetupInfo, DetectSetup, NewWorkspaceOpts, NewWorkspaceResult, CreateWorkspace, OpenAt
+- `spec.go`: ParseSpecValue, NormalizeSpec
+- `sync.go`: DriftInSync, DriftDrift, DriftExpired, DriftIncomplete, DriftError, DriftRow, HasRealChanges, (*App).CheckBinding, (*App).SyncCheck, PlanChangedError, (*PlanChangedError).Error, (*App).SyncApply
+- `team.go`: (*App).TeamList, (*App).TeamAdd, (*App).IsSelf, (*App).TeamRemove
+- `trust.go`: (*App).TrustModule, (*App).TrustModuleHash, (*App).Plugins, IsUntrusted, PluginInfo, (*App).PluginInfos
+- `tuiprefs.go`: AIPanelPct, SaveAIPanelPct, (*App).LogDetail
+- `unused.go`: UsageRow, UsageReport, (*App).UnusedPermissions
+- `who.go`: HolderAgent, PermHolder, (*App).WhoHas
 
 ### `github.com/Enforc3rr/agentctl/internal/cli`
 
 Package cli wires the agentctl commands with cobra.
 
-Imports: `internal/agentrun`, `internal/app`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/runtime`, `internal/transcript`, `internal/workspace`
+Imports: `internal/agentcmd`, `internal/agentrun`, `internal/app`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/runtime`, `internal/transcript`, `internal/workspace`
 
-- `exit.go`
-  - type `ExitError` - ExitError makes the process exit with Code.
-  - method `(*ExitError).Error`
-- `root.go`
-  - var `Version` - Version is set at build time with -ldflags "-X .../cli.Version=v1.2.3".
-  - var `TUIFunc` - TUIFunc starts the TUI; set by main to avoid an import cycle.
-  - var `TUISetupFunc` - TUISetupFunc starts the TUI's first-run wizard (no workspace, or no identity for it); set by main.
-  - func `Execute` - Execute runs the CLI.
-  - func `NewRoot` - NewRoot builds the command tree.
-- `schedule.go`
-  - func `FormatEvent` - FormatEvent renders one transcript event as text, control characters escaped.
+- `exit.go`: ExitError, (*ExitError).Error
+- `root.go`: Version, TUIFunc, TUISetupFunc, Execute, NewRoot
+- `schedule.go`: FormatEvent
 
 ### `github.com/Enforc3rr/agentctl/internal/modules/aws`
 
@@ -1168,47 +298,14 @@ Package aws is the built-in AWS module: one IAM role per agent per role, in any 
 
 Imports: `internal/model`, `internal/module`
 
-- `aws.go`
-  - type `Module` - Module implements module.Module for AWS IAM.
-  - method `(*Module).Info`
-  - method `(*Module).ValidateRole`
-  - method `(*Module).Bind`
-  - method `(*Module).Unbind`
-  - method `(*Module).Credentials`
-  - method `(*Module).Effective`
-  - method `(*Module).RolePermissions` - RolePermissions lists the actions and AWS-managed policy ARNs in a spec.
-  - method `(*Module).Check` - Check calls STS GetCallerIdentity with the operator's credentials (module.Checker).
-- `catalog.go`
-  - var `PolicyJSURL` - PolicyJSURL is AWS's policy generator data: every service and IAM action.
-  - method `(*Module).Catalog`
-- `connect.go`
-  - method `(*Module).ConnectionField` - ConnectionField is the role spec field that pins an account.
-  - method `(*Module).Connections` - Connections lists modules.aws.accounts, or the one implicit account of a legacy config.
-  - method `(*Module).Discover` - Discover reads the shared AWS config files and lists the profiles that could be connected.
-  - method `(*Module).Connect` - Connect checks the picked profiles (or the manual entry) with STS and returns the entries to add.
-  - method `(*Module).Disconnect` - Disconnect removes an account from modules.aws.accounts.
-- `edit.go`
-  - method `(*Module).AddPermissions` - AddPermissions appends actions and managed policy ARNs to the spec (module.PermissionEditor).
-  - method `(*Module).RemovePermissions` - RemovePermissions drops actions and managed policy ARNs from the spec (module.PermissionEditor).
-- `flow.go`
-  - method `(*Module).Flow` - Flow is the AWS part of the AI panel (module.Flower): the account (the same picker as the role buil…
-  - method `(*Module).BuildRole` - BuildRole proposes the role for the answers.
-  - method `(*Module).MatchRoles` - MatchRoles finds existing AWS roles that grant what the answers say, no more and no less.
-- `options.go`
-  - method `(*Module).OptionFields` - OptionFields lists the spec fields that have suggestions (module.FieldOptioner).
-  - method `(*Module).FieldOptions` - FieldOptions suggests values for the account field from two sources: the accounts in modules.aws.ac…
-  - method `(*Module).ResolveOption` - ResolveOption asks STS for the account of an Unresolved profile choice.
-  - method `(*Module).CheckConfigEntry` - CheckConfigEntry validates a new modules.aws.accounts entry before it is written (module.ConfigEntr…
-- `policy.go`
-  - const `InlinePolicyName` - InlinePolicyName is the inline policy agentctl manages on each agent role.
-  - func `RoleName` - RoleName builds the IAM role name for an agent+role (max 64 chars).
-  - func `TrustPolicy` - TrustPolicy lets principal assume the role.
-  - func `InlinePolicy` - InlinePolicy builds the inline policy from actions, resources and raw statements.
-  - func `SamePolicy` - SamePolicy compares two policy documents (either may be URL-encoded, as IAM returns them).
-  - func `DescribePolicy` - DescribePolicy turns a policy document into readable lines like "allow s3:GetObject on arn:aws:s3…
-  - func `ParsePolicyJS` - ParsePolicyJS parses the AWS policy generator's policies.js into action permissions.
-- `usage.go`
-  - method `(*Module).Usage` - Usage reports, per service the role may call and per tracked action, when the binding's IAM role la…
+- `aws.go`: Module, (*Module).Info, (*Module).ValidateRole, (*Module).Bind, (*Module).Unbind, (*Module).Credentials, (*Module).Effective, (*Module).RolePermissions, (*Module).Check
+- `catalog.go`: PolicyJSURL, (*Module).Catalog
+- `connect.go`: (*Module).ConnectionField, (*Module).Connections, (*Module).Discover, (*Module).Connect, (*Module).Disconnect
+- `edit.go`: (*Module).AddPermissions, (*Module).RemovePermissions
+- `flow.go`: (*Module).Flow, (*Module).BuildRole, (*Module).MatchRoles
+- `options.go`: (*Module).OptionFields, (*Module).FieldOptions, (*Module).ResolveOption, (*Module).CheckConfigEntry
+- `policy.go`: InlinePolicyName, RoleName, TrustPolicy, InlinePolicy, SamePolicy, DescribePolicy, ParsePolicyJS
+- `usage.go`: (*Module).Usage
 
 ### `github.com/Enforc3rr/agentctl/internal/modules/gcp`
 
@@ -1216,33 +313,12 @@ Package gcp gives each agent its own GCP service account and grants it project I
 
 Imports: `internal/model`, `internal/module`
 
-- `connect.go`
-  - method `(*GCP).ConnectionField`
-  - method `(*GCP).Connections`
-  - method `(*GCP).Disconnect`
-  - method `(*GCP).Discover`
-  - method `(*GCP).Connect`
-- `edit.go`
-  - method `(*GCP).AddPermissions` - AddPermissions appends roles to the spec (module.PermissionEditor).
-  - method `(*GCP).RemovePermissions` - RemovePermissions drops roles from the spec (module.PermissionEditor).
-- `flow.go`
-  - method `(*GCP).Flow` - Flow is the GCP part of the AI panel (module.Flower).
-  - method `(*GCP).BuildRole` - BuildRole proposes the role for the answers.
-  - method `(*GCP).MatchRoles` - MatchRoles finds existing GCP roles with exactly the IAM roles of the level.
-- `gcp.go`
-  - type `GCP` - GCP is the built-in gcp module.
-  - method `(*GCP).Info`
-  - method `(*GCP).ValidateRole`
-  - method `(*GCP).Bind`
-  - method `(*GCP).Unbind`
-  - method `(*GCP).Credentials`
-  - method `(*GCP).Effective`
-  - method `(*GCP).Catalog`
-  - method `(*GCP).RolePermissions` - RolePermissions lists the predefined roles in a spec.
-  - method `(*GCP).Check` - Check reads the configured project's IAM policy (module.Checker).
-- `options.go`
-  - method `(*GCP).OptionFields` - OptionFields lists the spec fields that have suggestions (module.FieldOptioner).
-  - method `(*GCP).FieldOptions` - FieldOptions suggests the configured default project.
+- `commands.go`: (*GCP).CommandSets, (*GCP).CommandEnv
+- `connect.go`: (*GCP).ConnectionField, (*GCP).Connections, (*GCP).Disconnect, (*GCP).Discover, (*GCP).Connect
+- `edit.go`: (*GCP).AddPermissions, (*GCP).RemovePermissions
+- `flow.go`: (*GCP).Flow, (*GCP).BuildRole, (*GCP).MatchRoles
+- `gcp.go`: GCP, (*GCP).Info, (*GCP).ValidateRole, (*GCP).Bind, (*GCP).Unbind, (*GCP).Credentials, (*GCP).Effective, (*GCP).Catalog, (*GCP).RolePermissions, (*GCP).Check
+- `options.go`: (*GCP).OptionFields, (*GCP).FieldOptions
 
 ### `github.com/Enforc3rr/agentctl/internal/modules/github`
 
@@ -1250,32 +326,10 @@ Package github gives agents GitHub access, either as short-lived GitHub App inst
 
 Imports: `internal/model`, `internal/module`
 
-- `connect.go`
-  - method `(*GitHub).ConnectionField`
-  - method `(*GitHub).Connections`
-  - method `(*GitHub).Disconnect`
-  - method `(*GitHub).Discover`
-  - method `(*GitHub).Connect`
-- `edit.go`
-  - method `(*GitHub).AddPermissions` - AddPermissions sets App permissions from name:level ids.
-  - method `(*GitHub).RemovePermissions` - RemovePermissions drops App permissions by name, or by name:level when the level must match (module…
-- `flow.go`
-  - method `(*GitHub).Flow` - Flow is the GitHub part of the AI panel (module.Flower).
-  - method `(*GitHub).BuildRole` - BuildRole proposes the role for the answers.
-  - method `(*GitHub).MatchRoles` - MatchRoles finds existing roles for the same repositories and permissions.
-- `github.go`
-  - type `GitHub` - GitHub is the built-in github module.
-  - method `(*GitHub).Info`
-  - method `(*GitHub).ValidateRole`
-  - func `ParsePrivateKey` - ParsePrivateKey reads a PKCS#1 or PKCS#8 RSA PEM key.
-  - func `AppJWT` - AppJWT builds the RS256 JWT a GitHub App uses to call /app endpoints.
-  - method `(*GitHub).Bind`
-  - method `(*GitHub).Unbind`
-  - method `(*GitHub).Credentials`
-  - method `(*GitHub).Effective`
-  - method `(*GitHub).Catalog`
-  - method `(*GitHub).RolePermissions` - RolePermissions lists the App permissions in a spec as name:level ids.
-  - method `(*GitHub).Check` - Check proves, when an App is configured, that its id and private key are accepted (GET /app).
+- `connect.go`: (*GitHub).ConnectionField, (*GitHub).Connections, (*GitHub).Disconnect, (*GitHub).Discover, (*GitHub).Connect
+- `edit.go`: (*GitHub).AddPermissions, (*GitHub).RemovePermissions
+- `flow.go`: (*GitHub).Flow, (*GitHub).BuildRole, (*GitHub).MatchRoles
+- `github.go`: GitHub, (*GitHub).Info, (*GitHub).ValidateRole, ParsePrivateKey, AppJWT, (*GitHub).Bind, (*GitHub).Unbind, (*GitHub).Credentials, (*GitHub).Effective, (*GitHub).Catalog, (*GitHub).RolePermissions, (*GitHub).Check
 
 ### `github.com/Enforc3rr/agentctl/internal/modules/kubernetes`
 
@@ -1283,31 +337,10 @@ Package kubernetes gives each agent a ServiceAccount with a namespaced Role or C
 
 Imports: `internal/model`, `internal/module`
 
-- `connect.go`
-  - method `(*Kube).ConnectionField`
-  - method `(*Kube).Connections`
-  - method `(*Kube).Disconnect`
-  - method `(*Kube).Discover`
-  - method `(*Kube).Connect`
-- `edit.go`
-  - method `(*Kube).AddPermissions` - AddPermissions sets the spec's cluster_role (module.PermissionEditor).
-  - method `(*Kube).RemovePermissions` - RemovePermissions clears the spec's cluster_role (module.PermissionEditor).
-- `flow.go`
-  - method `(*Kube).Flow` - Flow is the Kubernetes part of the AI panel (module.Flower).
-  - method `(*Kube).BuildRole` - BuildRole proposes the role for the answers.
-  - method `(*Kube).MatchRoles` - MatchRoles finds existing roles for the namespace and ClusterRole.
-- `kube.go`
-  - type `Kube` - Kube is the built-in kubernetes module.
-  - method `(*Kube).Info`
-  - type `Rule` - Rule is an RBAC PolicyRule.
-  - method `(*Kube).ValidateRole`
-  - method `(*Kube).Bind`
-  - method `(*Kube).Unbind`
-  - method `(*Kube).Credentials`
-  - method `(*Kube).Effective`
-  - method `(*Kube).Catalog`
-  - method `(*Kube).RolePermissions` - RolePermissions lists the ClusterRole a spec binds.
-  - method `(*Kube).Check` - Check reads /version with the configured credentials (module.Checker).
+- `connect.go`: (*Kube).ConnectionField, (*Kube).Connections, (*Kube).Disconnect, (*Kube).Discover, (*Kube).Connect
+- `edit.go`: (*Kube).AddPermissions, (*Kube).RemovePermissions
+- `flow.go`: (*Kube).Flow, (*Kube).BuildRole, (*Kube).MatchRoles
+- `kube.go`: Kube, (*Kube).Info, Rule, (*Kube).ValidateRole, (*Kube).Bind, (*Kube).Unbind, (*Kube).Credentials, (*Kube).Effective, (*Kube).Catalog, (*Kube).RolePermissions, (*Kube).Check
 
 ### `github.com/Enforc3rr/agentctl/internal/modules/all`
 
@@ -1322,80 +355,15 @@ Package tui is the interactive terminal UI for agentctl, built on Bubble Tea.
 
 Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/transcript`, `internal/workspace`
 
-- `anim.go`
-  - method `(*Model).SetAnimations` - SetAnimations turns animations on or off (tests, options).
-- `palette.go`
-  - type `Action` - Action is one entry of the palette.
-- `preview.go`
-  - func `NewPreview` - NewPreview builds a model for a (a throwaway workspace) showing st, at the given size, with the ser…
-  - func `NewSetupPreview` - NewSetupPreview is the first-run wizard's model, settled.
-  - method `(*Model).PreviewKey` - PreviewKey sends a key by name: "down", "enter", "esc", "tab", or a single character such as "n" or…
-  - method `(*Model).PreviewAdvance` - PreviewAdvance moves the virtual clock forward by d.
-  - method `(*Model).PreviewSettle` - PreviewSettle runs the clock until every fade and slide has finished (the running dot keeps breathi…
-  - method `(*Model).PreviewMoving` - PreviewMoving reports whether something other than the idle breathing moves.
-  - method `(*Model).PreviewFlash` - PreviewFlash shows a status line message.
-  - method `(*Model).PreviewDeleteConfirm` - PreviewDeleteConfirm opens the delete confirmation of an agent that holds no roles (as the d key do…
-  - method `(*Model).PreviewDetail` - PreviewDetail opens the agent detail screen with the given permissions already loaded.
-  - method `(*Model).PreviewScreen` - PreviewScreen opens a screen by id.
-  - method `(*Model).PreviewRuns` - PreviewRuns opens the Runs screen of agent id with the given runs, and (when view is not nil) the t…
-  - method `(*Model).PreviewLastRuns` - PreviewLastRuns sets the newest run of each agent, for the agents list.
-  - method `(*Model).PreviewSetCursor` - PreviewSetCursor moves the agents cursor without an animation.
-  - func `SampleState` - SampleState is the demo data of the screenshot tool: three agents (one running), four roles and an…
-  - func `SamplePerms` - SamplePerms is a plausible permission listing for the sample agent.
-  - method `(*Model).PreviewText` - PreviewText is View with the escape sequences removed (for tests and tools).
-  - method `(*Model).PreviewStartup` - PreviewStartup restarts the startup fade-in (screen rows and top bar) from the current clock.
-  - method `(*Model).PreviewSettleKeepToast` - PreviewSettleKeepToast settles fades and slides without letting a success toast run out.
-  - method `(*Model).PreviewToastShown` - PreviewToastShown reports whether the status line message is still up.
-  - method `(*Model).PreviewEmpty` - PreviewEmpty drops every agent from the sample state.
-  - method `(*Model).PreviewAI` - PreviewAI installs a planner (a fake, in the screenshot tool) and focuses the AI panel.
-  - method `(*Model).PreviewKeyRun` - PreviewKeyRun is PreviewKey, then it runs the commands the key started (a planner call) and feeds t…
-  - method `(*Model).PreviewAIExecuting` - PreviewAIExecuting shows the review card while Execute runs, done steps in.
-  - method `(*Model).PreviewAIResult` - PreviewAIResult finishes the running review card with res.
-  - method `(*Model).PreviewAIOutput` - PreviewAIOutput shows an assistant step that ran and printed text, with the next step open for appr…
-  - method `(*Model).PreviewAIView` - PreviewAIView opens the output view (the v key).
-  - method `(*Model).PreviewModules` - PreviewModules opens Settings › Modules with its rows loaded.
-  - method `(*Model).PreviewModulePage` - PreviewModulePage opens the page of a module with its connections loaded.
-  - method `(*Model).PreviewConnect` - PreviewConnect opens the connect screen of a module with its step loaded.
-  - func `SampleSchedule` - SampleSchedule is the demo data for the schedule screens of tools/tuishots: the sample state plus a…
-- `registry.go`
-  - type `OpenKey` - OpenKey opens a screen from another one with a key.
-  - type `HelpRow` - HelpRow is one row of the `?` view: a key and what it does.
-  - type `Screen` - Screen is one screen of the TUI.
-  - type `Typer` - Typer is implemented by screens that can have a text input focused: while it returns true, letter k…
-  - type `MsgHandler` - MsgHandler is implemented by screens that own message types (results of their own commands).
-  - type `Fallback` - Fallback receives messages nobody handled (cursor blink, ...) while the screen is current, typicall…
-  - type `Rooted` - Rooted is implemented by screens that have no "back": q quits from them, as it does from the agents…
-  - type `ScreenFuncs` - ScreenFuncs builds a Screen from functions; nil fields do nothing.
-  - method `(ScreenFuncs).Summary` - Summary implements Summarizer.
-  - method `(ScreenFuncs).Headed` - Headed implements Headed.
-  - method `(ScreenFuncs).ID`
-  - method `(ScreenFuncs).Title`
-  - method `(ScreenFuncs).Keys`
-  - method `(ScreenFuncs).Help`
-  - method `(ScreenFuncs).Init`
-  - method `(ScreenFuncs).Update`
-  - method `(ScreenFuncs).View`
-  - method `(ScreenFuncs).Typing`
-  - method `(ScreenFuncs).Msg`
-  - method `(ScreenFuncs).Other`
-- `rolebuilder_view.go`
-  - method `(*Model).PreviewNewRole` - PreviewNewRole opens the guided role form for tools/tuishots.
-- `serve.go`
-  - func `Run` - Run starts the TUI on the terminal.
-  - func `RunSetup` - RunSetup starts the TUI in first-run mode: there is no workspace to open (or no identity for it), s…
-- `topbar.go`
-  - type `Summarizer` - Summarizer is implemented by screens that show a muted summary after the title ("3 · 1 running").
-  - type `Headed` - Headed is implemented by screens that draw their own header (agent detail, the wizard, chat): View…
-- `tui.go`
-  - type `Model` - Model is the TUI state.
-  - func `New` - New builds the model.
-  - method `(*Model).Init` - Init loads the state and starts the refresh timer.
-  - method `(*Model).Update` - Update handles messages, then starts the animation clock if needed.
-  - type `Carded` - Carded is implemented by screens drawn as a card over another screen (the command palette): View re…
-  - method `(*Model).View` - View renders the screen: top bar, hairline, body, status line, footer.
-- `wizard.go`
-  - type `ChecklistItem` - ChecklistItem is one row of the "Next" checklist.
-  - func `NewSetup` - NewSetup builds the model of the first-run wizard.
+- `anim.go`: (*Model).SetAnimations
+- `palette.go`: Action
+- `preview.go`: NewPreview, NewSetupPreview, (*Model).PreviewKey, (*Model).PreviewAdvance, (*Model).PreviewSettle, (*Model).PreviewMoving, (*Model).PreviewFlash, (*Model).PreviewDeleteConfirm, (*Model).PreviewDetail, (*Model).PreviewScreen, (*Model).PreviewRuns, (*Model).PreviewLastRuns, (*Model).PreviewSetCursor, SampleState, SamplePerms, (*Model).PreviewText, (*Model).PreviewStartup, (*Model).PreviewSettleKeepToast, (*Model).PreviewToastShown, (*Model).PreviewEmpty, (*Model).PreviewAI, (*Model).PreviewKeyRun, (*Model).PreviewAIExecuting, (*Model).PreviewAIResult, (*Model).PreviewAIOutput, (*Model).PreviewAIView, (*Model).PreviewModules, (*Model).PreviewModulePage, (*Model).PreviewConnect, SampleSchedule
+- `registry.go`: OpenKey, HelpRow, Screen, Typer, MsgHandler, Fallback, Rooted, ScreenFuncs, (ScreenFuncs).Summary, (ScreenFuncs).Headed, (ScreenFuncs).ID, (ScreenFuncs).Title, (ScreenFuncs).Keys, (ScreenFuncs).Help, (ScreenFuncs).Init, (ScreenFuncs).Update, (ScreenFuncs).View, (ScreenFuncs).Typing, (ScreenFuncs).Msg, (ScreenFuncs).Other
+- `rolebuilder_view.go`: (*Model).PreviewNewRole
+- `serve.go`: Run, RunSetup
+- `topbar.go`: Summarizer, Headed
+- `tui.go`: Model, New, (*Model).Init, (*Model).Update, Carded, (*Model).View
+- `wizard.go`: ChecklistItem, NewSetup
 
 ### `github.com/Enforc3rr/agentctl/cmd/agentctl`
 
@@ -1408,36 +376,10 @@ Imports: `internal/cli`, `internal/modules/all`, `internal/tui`
 
 Package fakes holds in-memory fakes of the GCP, GitHub and Kubernetes APIs that agentctl's modules call.
 
-- `gcp.go`
-  - type `GCP` - GCP fakes the IAM, Cloud Resource Manager and IAM Credentials APIs on one server (point iam_endpoin…
-  - type `GCPRole` - GCPRole is a predefined role in the fake catalogue.
-  - func `NewGCP` - NewGCP returns a fake with a small predefined-role catalogue.
-  - method `(*GCP).Members` - Members returns the roles that member holds in project (for tests).
-  - method `(*GCP).AddSA` - AddSA creates a service account with the given description (tests).
-  - method `(*GCP).HasSA` - HasSA reports whether the service account exists.
-  - method `(*GCP).ServeHTTP`
-- `github.go`
-  - type `GitHub` - GitHub fakes the parts of the GitHub REST API used by the github module: App installations, install…
-  - type `GitHubInstallation` - GitHubInstallation is one App installation.
-  - type `IssuedToken` - IssuedToken records a minted installation token.
-  - func `NewGitHub` - NewGitHub returns a fake App (id 12345) installed on "acme" (installation 1) with repos api, web an…
-  - method `(*GitHub).KeyPEM` - KeyPEM returns the App private key as PKCS#1 PEM.
-  - method `(*GitHub).ServeHTTP`
-- `kube.go`
-  - type `Kube` - Kube fakes a Kubernetes API server: ServiceAccounts, Roles, RoleBindings, ClusterRoles, TokenReques…
-  - func `NewKube` - NewKube returns a fake cluster with namespace default and ClusterRoles view, edit, admin.
-  - method `(*Kube).Get` - Get returns a stored object (for tests), or nil.
-  - method `(*Kube).Names` - Names lists object names in a collection, sorted (for tests).
-  - method `(*Kube).WriteKubeconfig` - WriteKubeconfig writes a kubeconfig pointing at server with the admin token.
-  - method `(*Kube).ServeHTTP`
-  - method `(*Kube).Put` - Put stores an object directly (tests seed pre-existing resources).
-- `sts.go`
-  - type `STS` - STS fakes the AWS STS calls agentctl makes for credentials (AssumeRole and GetCallerIdentity, the l…
-  - type `OrgAccount`
-  - func `NewSTS` - NewSTS returns a fake for account 123456789012 that accepts adminKey as the operator's access key.
-  - method `(*STS).AddRole` - AddRole makes arn assumable.
-  - method `(*STS).RemoveRole` - RemoveRole makes arn unassumable (the role was deleted).
-  - method `(*STS).ServeHTTP` - ServeHTTP implements http.Handler.
+- `gcp.go`: GCP, GCPRole, NewGCP, (*GCP).Members, (*GCP).AddSA, (*GCP).HasSA, (*GCP).ServeHTTP
+- `github.go`: GitHub, GitHubInstallation, IssuedToken, NewGitHub, (*GitHub).KeyPEM, (*GitHub).ServeHTTP
+- `kube.go`: Kube, NewKube, (*Kube).Get, (*Kube).Names, (*Kube).WriteKubeconfig, (*Kube).ServeHTTP, (*Kube).Put
+- `sts.go`: STS, OrgAccount, NewSTS, (*STS).AddRole, (*STS).RemoveRole, (*STS).ServeHTTP
 
 ### `github.com/Enforc3rr/agentctl/cmd/fakecloud`
 
@@ -1450,16 +392,13 @@ Imports: `internal/fakes`
 
 Command codemap generates docs/codemap.md, a one-file map of every package under cmd/, internal/ and tools/ (exported names by file, internal imports, and a "where is X" index), using only go/parser, go/ast and go/doc.
 
-- `codemap.go`
-  - func `Generate` - Generate returns the contents of docs/codemap.md for the module at root.
+- `codemap.go`: Generate
 
 ### `github.com/Enforc3rr/agentctl/tools/newmodule`
 
 Command newmodule scaffolds a new agentctl module.
 
-- `newmodule.go`
-  - func `ValidateName` - ValidateName reports why name cannot be a module name.
-  - func `Scaffold` - Scaffold writes the files for a new module under root and returns their paths relative to root.
+- `newmodule.go`: ValidateName, Scaffold
 
 ### `github.com/Enforc3rr/agentctl/tools/tuishots`
 

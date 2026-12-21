@@ -154,3 +154,57 @@ func TestRemoveStaleTemps(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenAppendChmodAndRemoveAll(t *testing.T) {
+	dir := t.TempDir()
+	d, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	f, err := d.OpenAppend("agent.log", 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("a\n")
+	f.Close()
+	f, _ = d.OpenAppend("agent.log", 0o600)
+	_, _ = f.WriteString("b\n")
+	f.Close()
+	if b, _ := os.ReadFile(filepath.Join(dir, "agent.log")); string(b) != "a\nb\n" {
+		t.Fatalf("%q", b)
+	}
+	if runtime.GOOS != "windows" {
+		if err := d.Chmod(".", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o700 {
+			t.Fatalf("%v", fi.Mode())
+		}
+		// a link in place of the log is refused and its target untouched
+		target := filepath.Join(t.TempDir(), "victim")
+		_ = os.WriteFile(target, []byte("keep"), 0o600)
+		_ = os.Remove(filepath.Join(dir, "agent.log"))
+		if err := os.Symlink(target, filepath.Join(dir, "agent.log")); err != nil {
+			t.Skip("no symlinks")
+		}
+		if f, err := d.OpenAppend("agent.log", 0o600); err == nil {
+			f.Close()
+			t.Fatal("followed a link")
+		}
+		if b, _ := os.ReadFile(target); string(b) != "keep" {
+			t.Fatalf("%q", b)
+		}
+		// a link to a folder is removed, not followed
+		_ = os.MkdirAll(filepath.Join(dir, "sub", "deep"), 0o700)
+		outside := t.TempDir()
+		_ = os.WriteFile(filepath.Join(outside, "x"), []byte("x"), 0o600)
+		_ = os.Symlink(outside, filepath.Join(dir, "sub", "link"))
+		if err := d.RemoveAll("sub"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(outside, "x")); err != nil {
+			t.Fatal("RemoveAll followed a link out of the folder")
+		}
+	}
+}

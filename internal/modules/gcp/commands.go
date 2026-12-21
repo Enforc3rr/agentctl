@@ -42,7 +42,7 @@ var (
 	fLimit   = fl("--limit", `[0-9]{1,6}`)
 	fSort    = fl("--sort-by", sortRe)
 	fZone    = fl("--zone", zoneRe)
-	fZones   = fl("--zones", zoneRe+`(,`+zoneRe+`){0,19}`)
+	fZones   = fl("--zones", `[a-z][-a-z0-9]{0,40}(,[a-z][-a-z0-9]{0,40}){0,9}`)
 )
 
 func oneName() module.Positionals {
