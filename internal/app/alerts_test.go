@@ -356,7 +356,7 @@ func TestAlertFloodLimitThenOneMutedNotice(t *testing.T) {
 	if len(f.chat(t)) != want+1 || !strings.Contains(f.chat(t)[want].Text, "late") {
 		t.Fatalf("still muted after the window: %d", len(f.chat(t)))
 	}
-	st := f.a.AlertStatusOf(f.ag)
+	st := f.a.AlertStatusOf(loadState(t, f.a), f.ag)
 	if st == nil || st.Last == nil {
 		t.Fatalf("status %+v", st)
 	}
@@ -528,7 +528,7 @@ func TestAlertWebhookFailureIsShownWithoutTheURL(t *testing.T) {
 	f.cycle(t, alertBase)
 	f.run(t, alertBase.Add(time.Minute), "completed", "alert", "down")
 	f.cycle(t, alertBase.Add(2*time.Minute))
-	st := f.a.AlertStatusOf(f.ag)
+	st := f.a.AlertStatusOf(loadState(t, f.a), f.ag)
 	w, ok := st.Webhooks["slack-ops"]
 	if st == nil || !ok || w.OK || !strings.Contains(w.Error, "404") {
 		t.Fatalf("status %+v", st)
@@ -563,7 +563,7 @@ func TestWebhookURLNeverAppearsAnywhere(t *testing.T) {
 	list, _ := f.a.Webhooks()
 	b, _ := json.Marshal(list)
 	add("webhooks json", b)
-	b, _ = json.Marshal(f.a.AlertStatusOf(f.ag))
+	b, _ = json.Marshal(f.a.AlertStatusOf(loadState(t, f.a), f.ag))
 	add("alert status", b)
 	st := loadState(t, f.a)
 	b, _ = json.Marshal(st) // Secrets is json:"-"

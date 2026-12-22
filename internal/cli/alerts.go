@@ -369,7 +369,7 @@ seen, which clears the mark in the agents list.`,
 				return fmt.Errorf("agent %s is not a managed agent: alerts belong to scheduled, launched agents", ag.Name)
 			}
 			v := app.RulesFor(st, ag)
-			status := a.AlertStatusOf(ag)
+			status := a.AlertStatusOf(st, ag)
 			if g.json {
 				return printJSON(cmd.OutOrStdout(), map[string]any{"rules": v, "status": status})
 			}

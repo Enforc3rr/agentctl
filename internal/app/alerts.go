@@ -497,20 +497,29 @@ func (m AlertMark) None() bool { return m.Count == 0 && m.Hooks == 0 && m.Renewa
 
 func (a *App) ackPath(id string) string { return filepath.Join(a.alertsDir(), id+".ack") }
 
-// readAck is the set of run ids the operator has seen (a set, not a high-water
-// mark: an id from a wrong clock or a forged one cannot hide later runs).
-func (a *App) readAck(id string) map[string]bool {
+// ack is what the operator has seen: the totals of the host's counters (the
+// mark is the difference to them, so a long absence cannot push an alert out of
+// a window) and a set of run ids (for an agent whose host process never ran).
+type ack struct {
+	Warns, Alerts int
+	IDs           map[string]bool
+}
+
+func (a *App) readAck(id string) ack {
+	out := ack{IDs: map[string]bool{}}
 	b, err := os.ReadFile(a.ackPath(id))
 	if err != nil || len(b) > 64<<10 {
-		return nil
+		return out
 	}
-	set := map[string]bool{}
-	for _, l := range strings.Fields(string(b)) {
-		if transcript.ValidID(l) {
-			set[l] = true
+	for _, l := range strings.Split(string(b), "\n") {
+		l = strings.TrimSpace(l)
+		if rest, ok := strings.CutPrefix(l, "totals "); ok {
+			fmt.Sscanf(rest, "%d %d", &out.Warns, &out.Alerts)
+		} else if transcript.ValidID(l) {
+			out.IDs[l] = true
 		}
 	}
-	return set
+	return out
 }
 
 // AckAlerts marks every run of the agent so far as seen: the mark in the agents
@@ -524,17 +533,20 @@ func (a *App) AckAlerts(ref string) error {
 	if err != nil {
 		return err
 	}
-	var ids []string
-	for _, m := range transcript.Recent(dir, markWindow) {
-		ids = append(ids, m.ID)
+	var b strings.Builder
+	if f := a.readAlertFile(ag.ID); f != nil {
+		fmt.Fprintf(&b, "totals %d %d\n", f.Warns, f.Alerts)
 	}
-	if len(ids) == 0 {
+	for _, m := range transcript.Recent(dir, markWindow) {
+		b.WriteString(m.ID + "\n")
+	}
+	if b.Len() == 0 {
 		return nil
 	}
 	if err := os.MkdirAll(a.alertsDir(), 0o700); err != nil {
 		return err
 	}
-	return control.WriteFileAtomic(a.ackPath(ag.ID), []byte(strings.Join(ids, "\n")+"\n"), 0o600)
+	return control.WriteFileAtomic(a.ackPath(ag.ID), []byte(b.String()), 0o600)
 }
 
 // markWindow is how many of the newest runs the mark looks at.
@@ -604,28 +616,45 @@ func (a *App) AlertMarks(st *model.State) map[string]AlertMark {
 		}
 		var m AlertMark
 		seen := a.readAck(ag.ID)
-		for _, r := range transcript.Recent(a.agentDir(ag.ID), markWindow) {
-			if seen[r.ID] {
-				continue
+		f := a.readAlertFile(ag.ID)
+		if f != nil && f.Seeded {
+			// the host's counters: no window, so an alert does not drop out of
+			// the list after a weekend away
+			dw, da := f.Warns-seen.Warns, f.Alerts-seen.Alerts
+			if seen.Warns > f.Warns || seen.Alerts > f.Alerts { // the host file was started over
+				dw, da = f.Warns, f.Alerts
 			}
-			lv := runLevel(r)
-			if lv == "" {
-				continue
-			}
-			class := model.AlertClass(lv)
-			if class == model.LevelOK {
-				continue
-			}
-			m.Count++
-			if class == model.LevelAlert {
+			m.Count = max(dw, 0) + max(da, 0)
+			switch {
+			case da > 0:
 				m.Class = model.LevelAlert
-			} else if m.Class == "" {
+			case dw > 0:
 				m.Class = model.LevelWarning
 			}
+		} else {
+			for _, r := range transcript.Recent(a.agentDir(ag.ID), markWindow) {
+				if seen.IDs[r.ID] {
+					continue
+				}
+				lv := runLevel(r)
+				if lv == "" {
+					continue
+				}
+				class := model.AlertClass(lv)
+				if class == model.LevelOK {
+					continue
+				}
+				m.Count++
+				if class == model.LevelAlert {
+					m.Class = model.LevelAlert
+				} else if m.Class == "" {
+					m.Class = model.LevelWarning
+				}
+			}
 		}
-		if f := a.readAlertFile(ag.ID); f != nil {
-			for _, w := range f.Webhooks {
-				if !w.OK {
+		if f != nil {
+			for n, w := range f.Webhooks {
+				if !w.OK && st.Alerts.Webhook(n) != nil { // a removed webhook is not shown as failing
 					m.Hooks++
 				}
 			}

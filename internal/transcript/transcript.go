@@ -774,16 +774,20 @@ func IDTime(id string) (time.Time, bool) {
 // change) are read once. A run that is still running is read again each time.
 
 type cacheEnt struct {
-	mod   time.Time
-	ids   []string
-	metas map[string]Meta
+	mod      time.Time // the folder's modification time when it was listed
+	listedAt time.Time
+	ids      []string
+	metas    map[string]Meta
 }
 
 var (
-	cacheMu   sync.Mutex
-	cacheMap  = map[string]*cacheEnt{}
-	cacheList atomic.Int64 // folder listings made (tests count them)
-	cacheRead atomic.Int64 // meta files read
+	cacheMu     sync.Mutex
+	cacheMap    = map[string]*cacheEnt{}
+	cacheNow    = time.Now         // a variable for tests
+	cacheMaxAge = 30 * time.Second // a listing is never trusted longer than this, whatever the mtime says
+	cacheQuiet  = 2 * time.Second  // a listing taken this soon after the folder changed is not trusted at all
+	cacheList   atomic.Int64       // folder listings made (tests count them)
+	cacheRead   atomic.Int64       // meta files read
 )
 
 // maxCached bounds the metas one folder keeps in memory.
@@ -799,10 +803,14 @@ func cachedIDs(agentDir string) ([]string, *cacheEnt, *safefs.Dir) {
 	fi, err := d.Lstat(".")
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
+	now := cacheNow()
 	e := cacheMap[agentDir]
-	// A change in the same clock tick as the last listing could be missed:
-	// trust a folder only once it has been quiet for 2 seconds.
-	if err == nil && e != nil && e.mod.Equal(fi.ModTime()) && time.Since(fi.ModTime()) > 2*time.Second {
+	// The folder's mtime is not proof that nothing changed: a process can set it
+	// back, and a coarse or lazy file system reports old values. So a listing is
+	// reused only when the mtime is the same, the listing was taken well after
+	// that mtime (a change in the same clock tick would not show), and it is
+	// not older than cacheMaxAge.
+	if err == nil && e != nil && e.mod.Equal(fi.ModTime()) && e.listedAt.Sub(e.mod) >= cacheQuiet && now.Sub(e.listedAt) < cacheMaxAge && !now.Before(e.listedAt) {
 		return e.ids, e, d
 	}
 	cacheList.Add(1)
@@ -814,6 +822,7 @@ func cachedIDs(agentDir string) ([]string, *cacheEnt, *safefs.Dir) {
 		cacheMap[agentDir] = e
 	}
 	e.ids = ids(d)
+	e.listedAt = now
 	if err == nil {
 		e.mod = fi.ModTime()
 	}
@@ -824,7 +833,7 @@ func (e *cacheEnt) meta(d *safefs.Dir, id string) (Meta, bool) {
 	cacheMu.Lock()
 	m, ok := e.metas[id]
 	cacheMu.Unlock()
-	if ok && m.Status != StatusRunning {
+	if ok && m.Status != StatusRunning && m.Status != StatusInterrupted { // those can still change (a slow run that finishes)
 		return m, true
 	}
 	cacheRead.Add(1)
@@ -857,6 +866,17 @@ func Recent(agentDir string, limit int) []Meta {
 		}
 	}
 	return out
+}
+
+// IDsFresh is IDs read from the folder, never from the cache (the alert pass
+// uses it: it must not be blinded by a folder time).
+func IDsFresh(agentDir string) []string {
+	d, err := openDir(agentDir)
+	if d == nil || err != nil {
+		return nil
+	}
+	defer d.Close()
+	return ids(d)
 }
 
 // IDs are the ids of the runs on disk, oldest first (through the cache).

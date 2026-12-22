@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,10 +51,14 @@ const (
 	alertBatch    = 25               // runs handled in one pass; the rest wait for the next
 	maxChatQueue  = 20
 	maxHandled    = 2000 // ids remembered; older ones fall under Floor
+	maxFuture     = 64   // ids dated ahead of the clock that are looked at; more raise one alert
+	futureSlack   = 10 * time.Minute
+	floorMargin   = 10 * time.Minute // the Floor stays this far below the host time, so a run made just now is never under it
 	maxHookWait   = 24 * time.Hour
 	wakeGap       = 3 * time.Minute // a pass this long after the last one: the machine slept
 	watchdogFloor = 30 * time.Minute
 	atGrace       = time.Hour
+	turnLimit     = time.Hour + 15*time.Minute // a turn is cut at 1 hour (agentrun TurnTimeout); a margin on top
 )
 
 // alertSrc is one source of alerts (the runs, cloud access renewal, the
@@ -81,7 +87,14 @@ type alertFile struct {
 	Renewal  alertSrc                 `json:"renewal"`
 	Dog      alertSrc                 `json:"watchdog"`
 	Handled  []string                 `json:"handled,omitempty"` // ids of the runs already looked at (sorted)
-	Floor    string                   `json:"floor,omitempty"`   // ids up to this one are handled and no longer listed
+	Future   []string                 `json:"future,omitempty"`  // the same for ids dated ahead of the clock (a small set of their own)
+	Clock    alertSrc                 `json:"clock"`
+	Warns    int                      `json:"warns,omitempty"`  // runs handled that were a warning, ever (the mark is the difference to what was seen)
+	Alerts   int                      `json:"alerts,omitempty"` // the same for alerts and failures
+	SchedSig string                   `json:"sched,omitempty"`  // the schedule as last seen; a change counts the watchdog from then
+	SchedAt  time.Time                `json:"sched_at,omitzero"`
+	HookSig  map[string]string        `json:"hook_sig,omitempty"` // a fingerprint of each webhook's URL, to notice a replaced one
+	Floor    string                   `json:"floor,omitempty"`    // ids up to this one are handled and no longer listed
 	Seeded   bool                     `json:"seeded,omitempty"`
 	Started  time.Time                `json:"started,omitzero"`
 	Pass     time.Time                `json:"pass,omitzero"` // the last pass, to notice a sleep
@@ -104,7 +117,14 @@ type SentNote struct {
 func (a *App) alertFilePath(id string) string { return filepath.Join(a.alertsDir(), id+".json") }
 
 func (a *App) readAlertFile(id string) *alertFile {
-	b, err := os.ReadFile(a.alertFilePath(id))
+	if f := readAlertJSON(a.alertFilePath(id)); f != nil {
+		return f
+	}
+	return readAlertJSON(a.alertFilePath(id) + ".bak") // the file is missing or damaged: the copy before the last save
+}
+
+func readAlertJSON(path string) *alertFile {
+	b, err := os.ReadFile(path)
 	if err != nil || len(b) > 1<<20 {
 		return nil
 	}
@@ -115,12 +135,19 @@ func (a *App) readAlertFile(id string) *alertFile {
 	return &f
 }
 
+// writeAlertFile saves the file and keeps the previous good one as a copy, so a
+// file that is damaged later (a full disk, a crash, an edit) does not make the
+// host forget what it has and has not told.
 func (a *App) writeAlertFile(id string, f *alertFile) {
 	if err := os.MkdirAll(a.alertsDir(), 0o700); err != nil {
 		return
 	}
+	path := a.alertFilePath(id)
+	if readAlertJSON(path) != nil { // only a file that reads is worth keeping
+		_ = os.Rename(path, path+".bak")
+	}
 	b, _ := json.Marshal(f)
-	_ = control.WriteFileAtomic(a.alertFilePath(id), b, 0o600)
+	_ = control.WriteFileAtomic(path, b, 0o600)
 }
 
 // AlertStatus is what `agent show` and the agent page say about alerts.
@@ -134,14 +161,14 @@ type AlertStatus struct {
 }
 
 // AlertStatusOf reads what the host process remembers (nil when it never ran).
-func (a *App) AlertStatusOf(ag *model.Agent) *AlertStatus {
+func (a *App) AlertStatusOf(st *model.State, ag *model.Agent) *AlertStatus {
 	f := a.readAlertFile(ag.ID)
 	if f == nil {
 		return nil
 	}
 	s := &AlertStatus{Last: f.Last, Pending: len(f.Chat), Queued: len(f.Queue)}
 	for n, w := range f.Webhooks {
-		if !w.OK {
+		if !w.OK && st.Alerts.Webhook(n) != nil { // a webhook that was removed is not shown
 			if s.Webhooks == nil {
 				s.Webhooks = map[string]WebhookStatus{}
 			}
@@ -205,12 +232,14 @@ func (a *App) alertCycle(ctx context.Context, in alertInput, now time.Time) {
 	if !f.Pass.IsZero() && now.Sub(f.Pass) > wakeGap {
 		f.Wake, h.dirty = now, true // the machine slept: nothing was due while it did
 	}
+	h.syncHooks()
 	h.flushChat()
 	h.flushHooks()
 	h.scan()
 	h.watchdog()
 	h.advance(&f.Run, "", h.remind())
 	h.advance(&f.Dog, "scheduled runs", h.remind())
+	h.advance(&f.Clock, "run records", h.remind())
 	h.advance(&f.Renewal, "cloud access renewal", 0)
 	h.renewal() // after advance: it only observes; the next pass decides
 	if h.dirty || now.Sub(f.Pass) >= time.Minute {
@@ -241,31 +270,64 @@ func (h *alertPass) save() { h.f.Pass = h.now; h.a.writeAlertFile(h.in.ID, h.f);
 
 func (h *alertPass) remind() time.Duration { return model.RemindEvery(h.in.Rules, h.in.Settings) }
 
-func (f *alertFile) isHandled(set map[string]bool, id string) bool {
-	return set[id] || (f.Floor != "" && id <= f.Floor)
-}
+// idCeil is the largest id a run started at t can have.
+func idCeil(t time.Time) string { return t.UTC().Format("20060102T150405Z") + "-ffffff" }
 
-// scan looks at the runs that are not in the handled set, oldest first, at most
-// alertBatch of them; the rest wait for the next pass. A run is new because its
-// record exists and its id is not in the set, whatever its id or time says.
+// scan looks at the runs that are not handled, oldest first, at most alertBatch
+// of them; the rest wait for the next pass. A run is new because its record
+// exists and its id is not in the handled set, whatever its id or time says.
+//
+// Ids dated more than futureSlack ahead of the host's clock (a clock that was
+// wrong, or records that were altered) never move the Floor and are kept in a
+// small set of their own. Few of them are looked at like any run; more than
+// maxFuture are not looked at one by one: they raise one alert of their own.
+// The Floor itself can never be later than the host's time now.
 func (h *alertPass) scan() {
-	all := transcript.IDs(h.in.Dir)
+	all := transcript.IDsFresh(h.in.Dir)
 	set := make(map[string]bool, len(h.f.Handled))
 	for _, id := range h.f.Handled {
 		set[id] = true
 	}
+	fset := make(map[string]bool, len(h.f.Future))
+	for _, id := range h.f.Future {
+		fset[id] = true
+	}
 	changed := false
+	// The Floor is never later than the host's time (less a margin for runs that
+	// are about to be looked at): when the clock moved back it follows. The ids
+	// still in the set keep recent runs from being looked at twice.
+	nowCeil := idCeil(h.now.Add(-floorMargin))
+	if h.f.Floor > nowCeil {
+		h.f.Floor, changed = nowCeil, true
+	}
+	futureFrom := idCeil(h.now.Add(futureSlack))
+	nfuture := 0 // dated ahead and not looked at yet
+	for _, id := range all {
+		if id > futureFrom && !set[id] && !fset[id] {
+			nfuture++
+		}
+	}
+	flood := nfuture > maxFuture
 	if !h.f.Seeded {
 		// First use (or an upgrade): what is already there is history, except
 		// the latest finished run, which says how the agent is doing now.
 		keep := ""
 		for i := len(all) - 1; i >= 0 && i >= len(all)-50 && keep == ""; i-- {
+			if all[i] > futureFrom {
+				continue
+			}
 			if m, ok := transcript.ReadMeta(h.in.Dir, all[i]); ok && runLevel(m) != "" {
 				keep = all[i]
 			}
 		}
 		for _, id := range all {
-			if id != keep {
+			switch {
+			case id == keep:
+			case id > futureFrom:
+				if !flood {
+					fset[id] = true
+				}
+			default:
 				set[id] = true
 			}
 		}
@@ -275,14 +337,15 @@ func (h *alertPass) scan() {
 	for _, id := range all {
 		exists[id] = true
 	}
-	for _, id := range h.f.Handled {
-		if !exists[id] {
-			changed = true // a run was deleted: forget its id
-			break
+	for _, l := range [][]string{h.f.Handled, h.f.Future} {
+		for _, id := range l {
+			if !exists[id] {
+				changed = true // a run was deleted: forget its id
+			}
 		}
 	}
-	// commit writes the handled set (without the ids whose records are gone,
-	// and bounded) into the file's memory, so the save before a send has it.
+	// commit writes the handled sets (without the ids whose records are gone,
+	// and bounded) into the file's memory, so the save before a send has them.
 	commit := func() {
 		var keep []string
 		for id := range set {
@@ -295,25 +358,49 @@ func (h *alertPass) scan() {
 			h.f.Floor = max(h.f.Floor, keep[len(keep)-maxHandled-1])
 			keep = keep[len(keep)-maxHandled:]
 		}
+		h.f.Floor = min(h.f.Floor, nowCeil)
 		h.f.Handled = keep
+		var fk []string
+		for id := range fset {
+			if exists[id] {
+				fk = append(fk, id)
+			}
+		}
+		sort.Strings(fk)
+		if len(fk) > maxFuture {
+			fk = fk[len(fk)-maxFuture:]
+		}
+		h.f.Future = fk
 	}
 	handled := 0
 	for _, id := range all {
-		if h.f.isHandled(set, id) {
+		fut := id > futureFrom
+		if set[id] || fset[id] || (!fut && h.f.Floor != "" && id <= h.f.Floor) {
 			continue
+		}
+		if fut && flood {
+			continue // too many to look at one by one: see the alert below
 		}
 		if h.ctx.Err() != nil || handled >= alertBatch {
 			break
 		}
 		m, ok := transcript.ReadMeta(h.in.Dir, id)
+		mark := func() {
+			if fut {
+				fset[id] = true
+			} else {
+				set[id] = true
+			}
+			changed = true
+		}
 		if !ok {
-			set[id], changed = true, true // not a readable record: nothing to say about it
+			mark() // not a readable record: nothing to say about it
 			continue
 		}
 		if m.Status == transcript.StatusRunning {
 			continue // still running: look again later (a stale one reads as interrupted)
 		}
-		set[id], changed = true, true
+		mark()
 		handled++
 		lv := runLevel(m)
 		if lv == "" {
@@ -325,6 +412,12 @@ func (h *alertPass) scan() {
 		}
 		h.f.Run.Seen.Class, h.f.Run.Level = class, lv
 		h.f.Run.Body = alerts.Clean(h.red.Redact(m.Summary), alerts.MaxBody)
+		switch class {
+		case model.LevelAlert:
+			h.f.Alerts++
+		case model.LevelWarning:
+			h.f.Warns++
+		}
 		// every run is decided in its order, so a failure followed by many ok
 		// runs is still announced, and its recovery too
 		commit()
@@ -334,6 +427,18 @@ func (h *alertPass) scan() {
 		commit()
 		h.save()
 	}
+	// the records dated in the future that are too many to look at: one alert
+	clock := &h.f.Clock
+	class := model.LevelOK
+	if flood {
+		class = model.LevelAlert
+	}
+	if class != clock.Seen.Class {
+		clock.Seen.Since = h.now
+		h.dirty = true
+	}
+	clock.Seen.Class, clock.Level = class, class
+	clock.Body = "run records dated in the future: the clock changed or the records were altered"
 }
 
 // watchdog turns "the schedule has stopped producing runs" into an alert: no
@@ -349,29 +454,56 @@ func (h *alertPass) watchdog() {
 		src.Seen.Class, src.Level, src.Body = class, class, body
 	}
 	sc := h.in.Schedule
+	if sc != nil {
+		// The schedule as last seen: a change of it, or a resume from a pause,
+		// counts the watchdog from now, as a wake or a start does.
+		if sig := fmt.Sprintf("%s|%s|%v|%s|%v", sc.Every, sc.At, sc.Days, sc.Session, sc.Paused); sig != h.f.SchedSig {
+			h.f.SchedSig, h.f.SchedAt, h.dirty = sig, h.now, true
+		}
+	}
 	if sc == nil || sc.Paused || sc.Validate() != nil {
 		set(model.LevelOK, "")
 		return
 	}
-	var last time.Time
-	for _, m := range transcript.Recent(h.in.Dir, 30) {
-		if m.Kind == transcript.KindSchedule && (m.Status == transcript.StatusCompleted || m.Status == transcript.StatusFailed) {
-			last = m.End
-			if last.IsZero() {
-				last = m.Start
+	var last, oldestRunning time.Time
+	for _, m := range transcript.List(h.in.Dir, 40) { // fresh, not from the cache
+		if m.Kind != transcript.KindSchedule {
+			continue
+		}
+		switch m.Status {
+		case transcript.StatusCompleted, transcript.StatusFailed:
+			if last.IsZero() { // newest first
+				last = m.End
+				if last.IsZero() {
+					last = m.Start
+				}
 			}
-			break
+		case transcript.StatusRunning:
+			if oldestRunning.IsZero() || m.Start.Before(oldestRunning) {
+				oldestRunning = m.Start
+			}
 		}
 	}
-	ref := latest(h.in.Since, h.f.Wake, h.f.Started)
+	// A run that is still going on is a sign of life until it has gone on past
+	// the longest a turn may take (plus a margin); then it counts for nothing,
+	// and a newer run does not make a stuck one look alive.
+	stuck := !oldestRunning.IsZero() && h.now.Sub(oldestRunning) > turnLimit
+	alive := !oldestRunning.IsZero() && !stuck
+	ref := latest(h.in.Since, h.f.Wake, h.f.Started, h.f.SchedAt)
 	var overdue bool
 	if sc.Every != "" {
 		every, _ := model.ParseEvery(sc.Every)
 		limit := max(3*every, watchdogFloor)
 		ref = latest(ref, last)
-		overdue = h.now.Sub(ref) > limit
+		overdue = h.now.Sub(ref) > limit && !alive
+		if stuck {
+			overdue = true
+		}
 	} else if due := sc.LastDue(h.now); !due.IsZero() {
-		overdue = last.Before(due) && h.now.Sub(latest(ref, due)) > atGrace
+		overdue = last.Before(due) && h.now.Sub(latest(ref, due)) > atGrace && !alive
+		if stuck {
+			overdue = true
+		}
 		ref = latest(last, due)
 	}
 	if !overdue {
@@ -382,7 +514,11 @@ func (h *alertPass) watchdog() {
 	if !last.IsZero() {
 		since = last.UTC().Format("15:04 UTC 2006-01-02")
 	}
-	set(model.LevelAlert, "no completed run since "+since+": the schedule may be stuck or the agent may not be running")
+	why := "the schedule may be stuck or the agent may not be running"
+	if stuck {
+		why = "a run has been going on for more than an hour"
+	}
+	set(model.LevelAlert, "no completed run since "+since+": "+why)
 }
 
 func latest(ts ...time.Time) time.Time {
@@ -513,6 +649,71 @@ func (h *alertPass) deliver(ev alerts.Event, route model.AlertRoute) {
 	h.flushHooks()
 }
 
+// hookSig is a fingerprint of a webhook's URL, to notice that it was replaced
+// (a truncated hash: it cannot give the URL back).
+func hookSig(name, url string) string {
+	sum := sha256.Sum256([]byte(name + "\x00" + url))
+	return hex.EncodeToString(sum[:8])
+}
+
+// syncHooks makes the host's memory follow the settings: a webhook that was
+// removed loses its queue and its status (so it is not shown as failing any
+// more); one that was replaced (same name, new URL) loses its failing status
+// and its queued message is tried at once, with the new URL.
+func (h *alertPass) syncHooks() {
+	known := map[string]bool{}
+	if h.in.Settings != nil {
+		for _, w := range h.in.Settings.Webhooks {
+			known[w.Name] = true
+		}
+	}
+	changed := false
+	for n := range h.f.Webhooks {
+		if !known[n] {
+			delete(h.f.Webhooks, n)
+			changed = true
+		}
+	}
+	for n := range h.f.Queue {
+		if !known[n] {
+			delete(h.f.Queue, n)
+			changed = true
+		}
+	}
+	for n := range h.f.HookSig {
+		if !known[n] {
+			delete(h.f.HookSig, n)
+			changed = true
+		}
+	}
+	for n := range known {
+		u := h.in.URLs[n]
+		if u == "" {
+			continue
+		}
+		sig := hookSig(n, u)
+		if old := h.f.HookSig[n]; old != sig {
+			if old != "" {
+				delete(h.f.Webhooks, n)
+				if j := h.f.Queue[n]; j != nil {
+					j.Next, j.Tries = time.Time{}, 0
+				}
+			}
+			if h.f.HookSig == nil {
+				h.f.HookSig = map[string]string{}
+			}
+			h.f.HookSig[n] = sig
+			changed = true
+		}
+	}
+	if len(h.f.Queue) == 0 {
+		h.f.Queue = nil
+	}
+	if changed {
+		h.save()
+	}
+}
+
 // flushHooks tries every queued webhook message that is due. A failure is kept
 // and retried with a growing wait for up to 24 hours; the status says what went
 // wrong, never with the URL.
@@ -546,7 +747,10 @@ func (h *alertPass) flushHooks() {
 		switch {
 		case err == nil:
 			delete(h.f.Queue, n)
-		case h.now.Sub(job.First) > maxHookWait || errors.Is(err, errNoHook):
+		case errors.Is(err, errNoHook):
+			delete(h.f.Queue, n) // removed meanwhile: nothing to show or retry
+			delete(h.f.Webhooks, n)
+		case h.now.Sub(job.First) > maxHookWait:
 			delete(h.f.Queue, n)
 			res.Error += " (given up: the message was not delivered)"
 			h.f.Webhooks[n] = res

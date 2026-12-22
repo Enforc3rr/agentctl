@@ -80,7 +80,7 @@ func loadCmd(a *app.App) tea.Cmd {
 			msg.astat = map[string]*app.AlertStatus{}
 			for _, ag := range st.Agents {
 				if ag.Managed != nil && ag.Managed.Schedule != nil {
-					msg.astat[ag.ID] = a.AlertStatusOf(ag)
+					msg.astat[ag.ID] = a.AlertStatusOf(st, ag)
 				}
 			}
 		}

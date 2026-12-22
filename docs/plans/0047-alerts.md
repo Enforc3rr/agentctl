@@ -70,9 +70,21 @@ The rule behind all of it: a real problem must never end up both unsent and invi
 8. **Alerts look different in chat.** The CLI says "agentctl alert for NAME", the TUI shows an "agentctl alert" header; an agent's own text that starts with `[alert]` gets a label in front and no alert kind.
 9. **`agentctl chat` skips alerts when waiting for a reply** (they go to stderr).
 
-Nits: `BlockedAddr` refuses Teredo (2001::/32) and the local-use NAT64 prefix (64:ff9b:1::/48); docs corrected (recovery goes to the route of the level it recovers from; a failed or held-back message is retried, with the exact limits). Screens: the strip shows only when at least 5 agents still fit; the Alerts column dashes were misaligned because remembered rows ignored a column that grew (the row cache key now includes the column widths, a bug that existed before this PR); the agent rules page is titled "Agents › NAME › Alerts" with the Agents tab active; "Defaults for scheduled agents".
+### Re-review of 293b895, fixed
+
+1. **Floor.** It is never later than the host time (less a 10 minute margin, so a run made just now is never under it; the review said "now", but a floor exactly at now would hide the run created a moment before the pass), at trimming and on every pass. Ids more than 10 minutes ahead never move it and live in a small set of their own (64); more unhandled ones than that are not looked at one by one and raise one alert. Tests: 2,100 future records then a real failure; a clock one hour and one week ahead for two days (2,880 runs) then corrected.
+2. **Cache.** Relisted at least every 30 s, never trusted when taken within 2 s of the folder time; the alert pass lists fresh (`IDsFresh`).
+3. **Watchdog and long runs.** A running run is a sign of life until it passes 1 h 15 min; a newer run does not reset a stuck one.
+4. **Resume and schedule change.** The schedule (with its paused flag) is remembered; a change or resume counts from then. A weekdays-only `--at` agent over a weekend: the test passes without any change, so there was no defect to fix there.
+5. **Webhooks.** Removed: queue, status, fingerprint and marks are gone (read paths filter at once, the host prunes). Replaced (same name, new URL, noticed by a truncated hash of the URL): failing status reset, the newest queued state is sent to the new URL at the next pass.
+6. **Mark.** The host pass keeps monotone counters (warnings, alerts); an acknowledgement stores the totals it saw; the mark is the difference. Before the host has run, the list falls back to the newest 200 runs.
+7. **Nits.** The host file keeps a copy of the previous good save and is restored from it when damaged; a cached `interrupted` status is read again.
+
+Nits (first review): `BlockedAddr` refuses Teredo (2001::/32) and the local-use NAT64 prefix (64:ff9b:1::/48); docs corrected (recovery goes to the route of the level it recovers from; a failed or held-back message is retried, with the exact limits). Screens: the strip shows only when at least 5 agents still fit; the Alerts column dashes were misaligned because remembered rows ignored a column that grew (the row cache key now includes the column widths, a bug that existed before this PR); the agent rules page is titled "Agents › NAME › Alerts" with the Agents tab active; "Defaults for scheduled agents".
 
 ## Verification
+
+After the re-review fixes: gofmt, `go vet` on linux, windows and darwin, `make lint`, `codemap -check`, a full `go test -race ./...` and `make e2e` (14 sections) passed on the final code. Every fix of the re-review was checked by mutation: removing it makes its test fail (floor clamp, future set, fresh listing in the pass, running-run sign of life, resume, schedule change, webhook sync, host file copy, host counters, removed-webhook filter, cache age, cache quiet time, cached interrupted).
 
 After the review fixes (the last code change was a gofmt of `internal/alerts/send.go`; the checks below ran after it): gofmt, `go vet` on linux, windows and darwin, `make lint`, `codemap -check`, a full `go test -race ./...` and `make e2e` (14 sections) all passed. Mutation checks: no reserve fails the reserve test; deciding once per pass instead of per run fails the many-ok-runs test; the row key without column widths fails the alignment test. The earlier results below are from before the review.
 

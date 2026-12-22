@@ -82,3 +82,74 @@ func BenchmarkRecentUnchanged5000(b *testing.B) {
 		Recent(dir, 200)
 	}
 }
+
+func addRun(t *testing.T, dir, id, status string) {
+	t.Helper()
+	b, _ := json.Marshal(Meta{ID: id, Kind: KindSchedule, Status: status, Level: "alert"})
+	if err := os.WriteFile(filepath.Join(dir, DirName, id+".meta.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A process can set a folder's time back (touch -d) after a run was written, so
+// the time alone must never keep a record out of sight for good.
+func TestCacheIsNotBlindedByAFolderTimeSetBack(t *testing.T) {
+	dir := writeRuns(t, 3)
+	td := filepath.Join(dir, DirName)
+	fi, _ := os.Stat(td)
+	old := fi.ModTime()
+	if got := IDs(dir); len(got) != 3 {
+		t.Fatalf("%d", len(got))
+	}
+	addRun(t, dir, "20990101T000000Z-000001", StatusFailed)
+	_ = os.Chtimes(td, old, old) // the agent puts the folder time back
+	if got := IDs(dir); len(got) != 3 {
+		t.Fatalf("expected the stale list within the age limit, got %d", len(got))
+	}
+	real := cacheNow
+	t.Cleanup(func() { cacheNow = real })
+	cacheNow = func() time.Time { return real().Add(cacheMaxAge + time.Second) }
+	if got := IDs(dir); len(got) != 4 {
+		t.Fatalf("the record is still hidden after %v: %d ids", cacheMaxAge, len(got))
+	}
+	if got := IDsFresh(dir); len(got) != 4 {
+		t.Fatalf("IDsFresh %d", len(got))
+	}
+}
+
+// A listing taken within 2 seconds of the folder's last change is not trusted
+// (a coarse clock would hide a second change in the same tick).
+func TestCacheDoesNotTrustAListingTakenRightAfterAChange(t *testing.T) {
+	dir := writeRuns(t, 2)
+	td := filepath.Join(dir, DirName)
+	now := time.Now()
+	_ = os.Chtimes(td, now, now) // changed just now
+	_ = IDs(dir)
+	addRun(t, dir, "20990101T000000Z-000002", StatusFailed)
+	_ = os.Chtimes(td, now, now) // the same mtime again: a coarse clock
+	if got := IDs(dir); len(got) != 3 {
+		t.Fatalf("a change in the same tick was hidden: %d ids", len(got))
+	}
+}
+
+// A run that looked interrupted (no sign of life for 75 minutes) and then
+// finished or showed life must not stay "interrupted" in the cache.
+func TestCachedInterruptedStatusIsRefreshed(t *testing.T) {
+	dir := writeRuns(t, 1)
+	td := filepath.Join(dir, DirName)
+	id := "20990101T000000Z-000003"
+	addRun(t, dir, id, StatusRunning)
+	stale := time.Now().Add(-3 * time.Hour)
+	_ = os.Chtimes(filepath.Join(td, id+".meta.json"), stale, stale)
+	old := time.Now().Add(-time.Minute)
+	_ = os.Chtimes(td, old, old)
+	if m := Recent(dir, 1)[0]; m.Status != StatusInterrupted {
+		t.Fatalf("status %s", m.Status)
+	}
+	now := time.Now()
+	_ = os.Chtimes(filepath.Join(td, id+".meta.json"), now, now) // it shows life; the folder time does not change
+	_ = os.Chtimes(td, old, old)
+	if m := Recent(dir, 1)[0]; m.Status != StatusRunning {
+		t.Fatalf("a cached 'interrupted' was not refreshed: %s", m.Status)
+	}
+}

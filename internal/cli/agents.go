@@ -268,7 +268,7 @@ func alertsJSON(a *app.App, st *model.State, ag *model.Agent) any {
 	if ag.Managed == nil {
 		return nil
 	}
-	return map[string]any{"rules": app.RulesFor(st, ag), "status": a.AlertStatusOf(ag)}
+	return map[string]any{"rules": app.RulesFor(st, ag), "status": a.AlertStatusOf(st, ag)}
 }
 
 // alertsLong is one line for `agent show`: where each level goes, and what is wrong.
@@ -279,7 +279,7 @@ func alertsLong(a *app.App, st *model.State, ag *model.Agent) string {
 		parts = append(parts, v.Levels[i].Level+": "+v.Levels[i].Text)
 	}
 	out := strings.Join(parts, "; ") + "; remind " + v.Remind
-	if s := a.AlertStatusOf(ag); s != nil {
+	if s := a.AlertStatusOf(st, ag); s != nil {
 		for n := range s.Webhooks {
 			out += fmt.Sprintf("\n           ! webhook %s is failing (agentctl alert webhook list)", n)
 		}
