@@ -231,6 +231,8 @@ func (m *Model) launchForm() {
 		}
 		mc := byName[fl.choices[fl.choice]]
 		switch {
+		case !mc.Configured && mc.Found > 0:
+			return mc.Label + " is not set up yet, but an account was found on this machine: space offers to open the module store"
 		case !mc.Configured:
 			return mc.Label + " is not set up yet: space offers to open its settings"
 		case mc.Description != "":
@@ -245,8 +247,7 @@ func (m *Model) launchForm() {
 		}
 		m.modal = &modal{
 			title: "The " + mc.Label + " module is not set up",
-			body: []string{"An agent can only get " + mc.Label + " roles once the module is configured.",
-				"Settings (S) has a screen for it. Opening it closes this form and what you entered is lost."},
+			body:  notSetUpBody(mc),
 			opts: []option{
 				{"s", "open Settings and leave", func() tea.Cmd { m.form = nil; return m.open(scrSettings) }},
 				{"c", "stay here", nil},
@@ -628,4 +629,13 @@ func joinAnd(l []string) string {
 		return l[0]
 	}
 	return strings.Join(l[:len(l)-1], ", ") + " and " + l[len(l)-1]
+}
+
+// notSetUpBody is what the form says about a module that has no settings yet.
+func notSetUpBody(mc app.ModuleChoice) []string {
+	b := []string{"An agent can only get " + mc.Label + " roles once the module is configured."}
+	if mc.Found > 0 {
+		b = append(b, "An account was found on this machine: Settings › Modules (the module store) connects it.")
+	}
+	return append(b, "Settings (S) has a screen for it. Opening it closes this form and what you entered is lost.")
 }

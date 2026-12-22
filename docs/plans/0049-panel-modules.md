@@ -19,13 +19,13 @@
 
 ## Items
 
-- [ ] 1. Default panel width 70%
-- [ ] 2. Module and candidate types, per-machine on/off, `app.Accounts`, module store data
-- [ ] 3. GCP discovery: configurations, active account without project, VM service account, permissions and scopes
-- [ ] 4. Planner: account decision, questions, connect step first, fix flow
-- [ ] 5. Panel: header, review, questions, failure screen
-- [ ] 6. Module store screen
-- [ ] 7. Forms: "not set up yet" offers settings; docs, codemap
+- [x] 1. Default panel width 70%
+- [x] 2. Module and candidate types, per-machine on/off, `app.Accounts`, module store data
+- [x] 3. GCP discovery: configurations, active account without project, VM service account, permissions and scopes
+- [x] 4. Planner: account decision, questions, connect step first, fix flow
+- [x] 5. Panel: header, review, questions, failure screen
+- [x] 6. Module store screen
+- [x] 7. Forms: "not set up yet" offers settings; docs, codemap
 
 ## Out of scope
 
@@ -33,8 +33,17 @@ Keep running, take over, schedules in the panel (#50 to #52). The visual restyle
 
 ## Review and fixes
 
+- The model's word for the account is `<module>.use_account`, not `<module>.account`: a module's own flow already has a question called account (AWS), and the first name swallowed its answers.
+- With 70% for the panel the agents list at 120 columns is 36 wide. Its headers read "Las…" and the alert strip was cut. Below 46 columns a list with scheduled agents now shows the name (with the status as a dot) and the last run with the alert mark, and the strip under the list wraps.
+
 ## Verification
 
 ## Deviations
+
+- ctrl+o is already "AI full width", so the module store opens with ctrl+g.
+- A module with no config keys at all counts as set up, so it starts on; otherwise a module with nothing configured and nothing found starts off.
+- The role builder form is unchanged: only the new-agent form got the "found on this machine" wording. The role builder's modules come from the module being edited.
+- The "this agent only" choice pins the new role to the chosen connection (`connection` spec field, whatever the module calls it); it does not change the default.
+- When no account is selected, connecting one through the panel also selects it.
 
 ## Follow-ups
