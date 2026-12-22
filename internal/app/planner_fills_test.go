@@ -172,7 +172,7 @@ func TestPanelCommandQuestionHasTheDefaultTicked(t *testing.T) {
 		turn, _ = p.Answer(context.Background(), turn.Question.ID, v)
 	}
 	q := turn.Question
-	if q == nil || q.Kind != "multi" || q.Default != "read-vms,serial" || len(q.Options) != 3 {
+	if q == nil || q.Kind != "multi" || q.Default != "read-vms" || len(q.Options) != 3 {
 		t.Fatalf("question %+v", q)
 	}
 	if q.Options[1].Warning != "can show secrets" || !strings.Contains(q.Options[0].Hint, "fillcli vms list") {
@@ -195,7 +195,7 @@ func TestPanelChangesInWords(t *testing.T) {
 		t.Fatalf("%+v", turn)
 	}
 	ag := turn.Plan.Agent
-	if ag.Schedule == nil || ag.Schedule.Every != "10m" || ag.Start || len(ag.Commands) != 2 {
+	if ag.Schedule == nil || ag.Schedule.Every != "10m" || ag.Start || len(ag.Commands) != 1 {
 		t.Fatalf("%+v start=%v", ag.Schedule, ag.Start)
 	}
 	turn, _ = p.Ask(ctx, "keep one session")

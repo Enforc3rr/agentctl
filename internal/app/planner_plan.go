@@ -370,10 +370,8 @@ func planCLI(pl *Plan, l LaunchAgent) string {
 	for _, r := range a.Commands {
 		c = append(c, "--allow", r.String())
 	}
-	if t := pl.Agent.Instructions; t != "" && len(t) <= 160 && !strings.ContainsAny(t, "\n\r") {
-		c = append(c, "--task", t)
-	} else if t != "" {
-		c = append(c, "--task", "<the instructions shown above>")
+	if t := pl.Agent.Instructions; t != "" {
+		c = append(c, "--task", t) // the whole task, so the command makes the same agent
 	}
 	c = append(c, "--yes")
 	// own alert rules are set after the agent exists, so the agent starts last

@@ -1,7 +1,7 @@
 # 0053: The AI panel fills in schedule, commands and alerts
 
 - **PR:** #53 (branch `panel-fills`, based on `main`)
-- **Status:** in progress (ready for review)
+- **Status:** merged (2026-12-22)
 - **Area:** `internal/module`, `internal/modules/gcp`, `internal/app`, `internal/tui` (data and minimal rendering only), `docs`
 
 ## Goal
@@ -41,6 +41,16 @@ Transcript readers (take over), changing existing agents, the restyle (new look 
 - Existing tests used "monitor my VMs" / "watch my vms" as requests, which now (correctly) start the agent by default and fail on a fake host. The docker planner tests now say "check my VMs".
 - One fitting role is not asked about when the request's words settled the module's questions (`agentCfg.wordsSettled`): the review shows it. Without that the owner's request would have asked a role question beside the sign-in. Existing flows (no words) still ask.
 - `ongoingRe` does not include bare "every"/"each": a schedule already starts the agent, and "review every file" is not ongoing work.
+
+### Independent review of #53 (2026-12-22), all fixed
+
+- **Schedule is read clause by clause.** A reading is accepted silently only when the clause with the time phrase is fully understood. A negation near it ("not every 5 minutes"), a second time ("at 9am and 5pm"), a limit (until, between, except, only, "for the next ...", "once"), an interval limited to days ("every 5 minutes on weekdays": the schedule model stores days only with a time of day, so the question says it is not supported yet), an unread time word ("every other day", "every 5 minuts", "weekly", "at 9") all turn into one question that quotes the phrase. "each"/"per" no longer make an interval ("for each hour", "100 per hour" are ranges and rates, not schedules); "each 10 minutes" with a number still does. The negation default of the question is "no schedule".
+- **Access line** says what is true: "may read files in its own folder and run only the commands below" (claude and byok), and for codex that its read-only sandbox can still read the host.
+- **Start** is on for an accepted schedule or a verb with an object ("keep watching my VMs", "monitor the servers"); nouns ("a monitor for my desk", "the daily report"), "write a script that ..." and "fix the scheduler bug" leave it off. Only "do not start (it)", "leave it stopped" force it off. The space key on the review always toggles it.
+- **Negation is per clause** (`wordHit`): "do not under any circumstances restart" is negated, "do not reboot them but read serial logs" adds serial logs. A risky set (one with a warning) is never ticked by the default or by words: the question is asked with it unticked and the user ticks it.
+- **"Same as"** prints the whole task (quoted, newlines too), so the command makes the same agent; there is no `--task-file`, and no placeholder is shown.
+- **Webhook** is picked only from alert words ("alert/tell/notify/message me on slack"), not from a kind merely mentioned.
+- **Tests:** the review's failing cases are in the suite (`request_fuzz_test.go`), with a table of 90 sentences written from the words' meaning. The owner's exact request still asks only the sign-in question.
 
 ## Verification
 

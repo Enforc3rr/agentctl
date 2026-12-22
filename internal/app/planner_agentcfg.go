@@ -35,9 +35,11 @@ type agentCfg struct {
 	cmdCache map[string][]module.CommandSet
 }
 
+var negSchedRe = regexp.MustCompile(`negation|limit`)
+
 var (
 	noSchedRe  = regexp.MustCompile(`\b(no schedule|not on a schedule|without a schedule|(?:do not|don't|dont) (?:schedule|repeat)|run (?:it )?once|only once|just once|on demand|no repeat)\b`)
-	noStartRe  = regexp.MustCompile(`\b(?:(?:do not|don't|dont|no need to|without) (?:start|run|launch)|not start|leave it (?:stopped|off)|keep it stopped)\b`)
+	noStartRe  = regexp.MustCompile(`\b(?:(?:do not|don't|dont|no need to|without|never) start|not start|leave it (?:stopped|off)|keep it stopped)\b`)
 	yesStartRe = regexp.MustCompile(`\b(?:start it|start now|start right away|start immediately|and start|also start|please start|run it now)\b`)
 )
 
@@ -50,26 +52,32 @@ func (p *planner) allText() string {
 // its own, -1 when every hit follows a negation ("not the serial logs"), 0
 // when none is there. Whole words only, so "vm" is not found in "vmware".
 func wordHit(text string, words []string) int {
-	low := strings.ToLower(text)
-	neg := negatedWords(low)
 	res := 0
-	for _, w := range words {
-		w = strings.ToLower(strings.TrimSpace(w))
-		if w == "" {
-			continue
+	for _, cl := range clauseRe.Split(strings.ToLower(text), -1) {
+		cl = " " + cl + " "
+		for _, w := range words {
+			w = strings.ToLower(strings.TrimSpace(w))
+			if w == "" {
+				continue
+			}
+			re := regexp.MustCompile(`(?:^|[^a-z0-9])` + regexp.QuoteMeta(w) + `(?:[^a-z0-9]|$)`)
+			loc := re.FindStringIndex(cl)
+			if loc == nil {
+				continue
+			}
+			// negation is per clause: any negation word before the word in
+			// its own clause ("do not under any circumstances restart")
+			if clauseNegRe.MatchString(cl[:loc[0]+1]) {
+				res = -1
+				continue
+			}
+			return 1
 		}
-		re := regexp.MustCompile(`(?:^|[^a-z0-9])` + regexp.QuoteMeta(w) + `(?:[^a-z0-9]|$)`)
-		if !re.MatchString(low) {
-			continue
-		}
-		if neg[strings.Fields(w)[0]] {
-			res = -1
-			continue
-		}
-		return 1
 	}
 	return res
 }
+
+var clauseNegRe = regexp.MustCompile(`\b(not|no|never|dont|don't|doesnt|doesn't|without|except|avoid|exclude|excluding|skip|isnt|isn't|nothing)\b`)
 
 // readWords reads the words of one message (the request, or a change asked
 // for later) into the schedule, the start switch, the commands and the
@@ -228,16 +236,18 @@ func (p *planner) cmdDef(mod string) *qdef {
 		return nil
 	}
 	text := p.allText()
-	var matched, def []string
+	var matched, def, askRisky []string
 	for _, s := range sets {
-		if wordHit(text, s.Words) > 0 {
+		if wordHit(text, s.Words) != 0 && s.Warning != "" {
+			askRisky = append(askRisky, s.ID) // asked, never ticked
+		} else if wordHit(text, s.Words) > 0 {
 			matched = append(matched, s.ID)
 		}
-		if s.Default {
+		if s.Default && s.Warning == "" {
 			def = append(def, s.ID)
 		}
 	}
-	if len(matched) == 0 && !AsksOngoingWork(text) {
+	if len(matched) == 0 && len(askRisky) == 0 && !AsksOngoingWork(text) {
 		c.cmd[mod] = nil
 		return nil
 	}
@@ -248,7 +258,7 @@ func (p *planner) cmdDef(mod string) *qdef {
 			extra = true
 		}
 	}
-	if !extra && len(def) > 0 {
+	if !extra && len(askRisky) == 0 && len(def) > 0 {
 		c.cmd[mod] = ticked
 		return nil
 	}
@@ -272,7 +282,9 @@ func (p *planner) changeCommands(text string) {
 		for _, s := range p.cmdSets(mod) {
 			switch wordHit(text, s.Words) {
 			case 1:
-				cur = uniq(append(cur, s.ID))
+				if s.Warning == "" { // a risky set is ticked by the user, never by a word
+					cur = uniq(append(cur, s.ID))
+				}
 			case -1:
 				var keep []string
 				for _, x := range cur {
@@ -313,6 +325,14 @@ func (p *planner) commandRefs() []model.CommandRef {
 	return model.AddCommands(out, nil, nil)
 }
 
+// accessText says what a command-only agent can really do, per agent kind.
+func accessText(kind string) string {
+	if kind == model.KindCodex {
+		return "may run only the commands below; its read-only sandbox can still read files on the host"
+	}
+	return "may read files in its own folder and run only the commands below"
+}
+
 // ---------- the schedule ----------
 
 func (p *planner) schedDef() *qdef {
@@ -321,7 +341,10 @@ func (p *planner) schedDef() *qdef {
 		return nil
 	}
 	q := PlanQuestion{ID: "agent.schedule", Prompt: "How often should it run?", Kind: module.QuestionChoice, Options: scheduleChoices(), Default: "every:15m",
-		Hint: truncate("Not clear from your words ("+c.schedWhy+"). Or type it: every 10 minutes, every morning, at 9am", 200)}
+		Hint: truncate("Not clear: "+c.schedWhy+". Pick one, or type it: every 10 minutes, every morning, at 9am", 200)}
+	if negSchedRe.MatchString(c.schedWhy) {
+		q.Default = "none"
+	}
 	return &qdef{Q: q, kind: qSchedule, local: "schedule", required: true}
 }
 
@@ -368,13 +391,26 @@ func (p *planner) agentCfgPlan(st *model.State, a *PlanAgent) ([]PlanCommandSet,
 		}
 	}
 	if len(a.Commands) > 0 {
-		a.Access, a.AccessText = model.AccessRead, "may run only the commands below, nothing else"
+		a.Access, a.AccessText = model.AccessRead, accessText(a.Kind)
 	}
 	var pa *PlanAlerts
 	if a.Schedule != nil {
 		a.Alerts, pa = p.alertPlan(st)
 	}
 	return sets, pa, warns
+}
+
+var alertWordRe = regexp.MustCompile(`\b(alert|alerts|alerting|notify|notifies|notification|notifications|tell me|tell us|message me|message us|ping me|ping us|page me|dm me|send me|send us|post (?:\w+ ){0,2}(?:to|on|in))\b`)
+
+// alertHit is whether a clause ties the word to alerting ("alert me on
+// slack"). A kind only mentioned ("the VMs behind our slack bot") is not asked for.
+func alertHit(text, word string) bool {
+	for _, cl := range clauseRe.Split(strings.ToLower(text), -1) {
+		if alertWordRe.MatchString(cl) && wordHit(cl, []string{word}) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 var warnWordRe = regexp.MustCompile(`\bwarn(?:ing|ings)?\b`)
@@ -386,7 +422,7 @@ func (p *planner) alertPlan(st *model.State) (*model.AlertRules, *PlanAlerts) {
 	text := strings.ToLower(p.allText())
 	var wanted []string
 	for _, k := range model.WebhookKinds {
-		if wordHit(text, []string{k}) > 0 {
+		if alertHit(text, k) {
 			wanted = append(wanted, k)
 		}
 	}
@@ -398,7 +434,7 @@ func (p *planner) alertPlan(st *model.State) (*model.AlertRules, *PlanAlerts) {
 	pa := &PlanAlerts{Source: "your defaults from Settings"}
 	var chosen []string
 	for _, h := range hooks {
-		if wordHit(text, []string{h.Name}) > 0 || (contains(wanted, h.Kind) && !hasKind(hooks, chosen, h.Kind)) {
+		if alertHit(text, h.Name) || (contains(wanted, h.Kind) && !hasKind(hooks, chosen, h.Kind)) {
 			chosen = append(chosen, h.Name)
 		}
 	}

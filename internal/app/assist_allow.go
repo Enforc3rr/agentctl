@@ -117,7 +117,7 @@ func (s AssistStep) Line() string { return "agentctl " + strings.Join(quoteArgs(
 func quoteArgs(a []string) []string {
 	out := make([]string, len(a))
 	for i, s := range a {
-		if s == "" || strings.ContainsAny(s, " \t'\"$`\\;&|<>()*?[]{}#~") {
+		if s == "" || strings.ContainsAny(s, " \t\n\r'\"$`\\;&|<>()*?[]{}#~") {
 			s = "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 		}
 		out[i] = s
