@@ -1,6 +1,6 @@
 # 0056: Tell the owner when containers cannot reach agentctl
 
-- **PR:** not opened yet (branch `container-reach`; take the real number, rename this file)
+- **PR:** #56 (branch `container-reach`)
 - **Status:** in progress
 - **Area:** `internal/app` (reach.go, planner_setup.go, doctor.go, app.go), `internal/tui/aiplan_setup.go`
 
