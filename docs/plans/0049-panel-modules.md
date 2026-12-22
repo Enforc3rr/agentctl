@@ -111,6 +111,32 @@ After ctrl+s, accepting the data-read warning (y, enter), the final card:
 
 `agentctl agent list` showed vm-monitor (docker), the role gcp-prateek-devbox-viewer with connection prateek-devbox, defaults.json selected prateek-devbox. gcloud was run only for `auth print-access-token --configuration default`, after ctrl+s.
 
+Sign-in failure and retry, real binary (fake gcloud that exits 1 without a word until `gcloud auth login` has run): ctrl+s stopped on the first step with
+
+```
+│ ✦ AI  claude                                                                                                                              70% · ctrl+←
+│ ○ AWS  ● GCP pick an account  ○ GitHub  ○ Kubernetes   ctrl+g  modules
+│ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+│         ╭──────────────────────────────────────────────────────────────────╮
+│         │  Creating vm-monitor                                             │
+│         │    ✕  Connect GCP prateek-devbox with your gcloud                │
+│         │      gcloud could not sign in with configuration default.        │
+│         │      Fix                                                         │
+│         │       gcloud auth login                                          │
+│         │       enter  run it here, then carry on                          │
+│         │       r  try again, if you ran it yourself                       │
+│         │    ○  Set up the agent's sandbox: Claude Code                    │
+│         │    ○  Let containers on this machine reach agentctl (port 7443)  │
+│         │    ○  Create the gcp role gcp-prateek-devbox-viewer              │
+│         │    ○  Create agent vm-monitor                                    │
+│         │    ○  Give vm-monitor the role gcp-prateek-devbox-viewer         │
+│         │    Nothing was created. Your plan is kept.                       │
+│         ╰──────────────────────────────────────────────────────────────────╯
+│ > describe what you want
+```
+
+Enter ran `gcloud auth login` here, the run carried on by itself, and ended on the "Created vm-monitor" card with every step ticked; the header changed to "GCP prateek-devbox" at once.
+
 ## Deviations
 
 - ctrl+o is already "AI full width", so the module store opens with ctrl+g.
