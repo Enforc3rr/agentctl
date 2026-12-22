@@ -101,9 +101,15 @@ func (a *App) SetProviderKey(name, key string) (rotated bool, err error) {
 // the first credential is stored. It never changes a recorded choice: who pays
 // changes only on purpose (`claude token use`, or the review's i).
 func recordFirstSignIn(st *model.State, method string) {
-	if st.ClaudeSignIn() == "" {
-		st.Claude = &model.ClaudeSettings{SignIn: method}
+	if st.ClaudeSignIn() != "" {
+		return
 	}
+	// a workspace from before the choice was recorded: agents already use the
+	// credential that was there, and keep it
+	if method == agentrun.SignInSubscription && st.Secrets[model.ProviderSecret(model.ProviderAnthropic)] != "" {
+		method = agentrun.SignInAPIKey
+	}
+	st.Claude = &model.ClaudeSettings{SignIn: method}
 }
 
 // signInNote tells, through the notice channel, what the agents will do next

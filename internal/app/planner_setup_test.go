@@ -1020,3 +1020,20 @@ func TestAnotherProgramOnThePortIsNamedAsSuch(t *testing.T) {
 		t.Fatal("an agent was created")
 	}
 }
+
+// A workspace from before the choice was recorded has only an API key: adding a
+// token does not move its agents to the subscription.
+func TestOlderWorkspaceKeepsItsPayerWhenATokenIsAdded(t *testing.T) {
+	a, _ := plannerApp(t)
+	noKeys(t, a)
+	putSecrets(t, a, map[string]string{model.ProviderSecret(model.ProviderAnthropic): testKey})
+	if got := loadState(t, a).ClaudeSignIn(); got != "" {
+		t.Fatalf("setup: choice %q", got)
+	}
+	if _, err := a.SetClaudeToken("tok-aaaaaaaaaaaaaaaaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadState(t, a).ClaudeSignIn(); got != SignInAPIKey {
+		t.Fatalf("the agents moved to %q", got)
+	}
+}
