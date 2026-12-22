@@ -74,31 +74,32 @@ type planner struct {
 	delegated *AssistSession
 	ctxText   string
 
-	modules    []string
-	modulesSet bool
-	agent      PlanAgent
-	kindSet    bool
-	runtimeSet bool
-	instr      string
-	accepted   bool              // the user accepted the plan's warnings
-	shownFP    string            // fingerprint of the plan last returned to the caller
-	userGiven  map[string]bool   // answers the user gave: the model may not change them silently
-	proposed   map[string]string // changes the model asked for to user-given answers
-	delegPend  *AssistSession    // a delegated request waiting for the user's consent
-	pendingCfg []pendingEntry    // settings entries Execute adds first
-	nameAuto   bool              // the name is our suggestion, not the user's
-	instrExact bool              // the user edited the instructions: send them as typed
-	answers    map[string]string
-	unverified map[string]bool
-	extras     []extraQ
-	roleSel    map[string]*roleSel
-	flows      map[string]*modFlow
-	notes      []string
-	defNotes   []string // "I'll use your default ..." lines, said with the next question
-	pending    *qdef
-	consent    *consentState
-	plan       *Plan
-	dsg        *Design
+	modules     []string
+	modulesSet  bool
+	agent       PlanAgent
+	kindSet     bool
+	runtimeSet  bool
+	instr       string
+	accepted    bool              // the user accepted the plan's warnings
+	shownFP     string            // fingerprint of the plan last returned to the caller
+	userGiven   map[string]bool   // answers the user gave: the model may not change them silently
+	proposed    map[string]string // changes the model asked for to user-given answers
+	delegPend   *AssistSession    // a delegated request waiting for the user's consent
+	pendingCfg  []pendingEntry    // settings entries Execute adds first
+	nameAuto    bool              // the name is our suggestion, not the user's
+	instrExact  bool              // the user edited the instructions: send them as typed
+	answers     map[string]string
+	unverified  map[string]bool
+	extras      []extraQ
+	roleSel     map[string]*roleSel
+	flows       map[string]*modFlow
+	notes       []string
+	acctChanged string   // set when the account found at ctrl+s differs from the review
+	defNotes    []string // "I'll use your default ..." lines, said with the next question
+	pending     *qdef
+	consent     *consentState
+	plan        *Plan
+	dsg         *Design
 
 	acct        map[string]*acctChoice // the account decided per module
 	acctHint    map[string]string      // the model's word for the account the request names

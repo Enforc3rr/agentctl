@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -28,6 +29,7 @@ type acctChoice struct {
 type PlanAccount struct {
 	Module, Label                  string // "gcp", "GCP"
 	Name, Target, Identity, Source string
+	Warning                        string
 	Connect                        bool // connected by the plan (it was only found on this machine)
 	Select                         bool // becomes the default from now on
 }
@@ -60,7 +62,7 @@ func (p *planner) accountOpt(ac Account) PlanOption {
 	if !ac.Connected {
 		hint = strings.TrimSpace(hint + " · found on this machine")
 	}
-	return PlanOption{Value: ac.Key, Label: ac.Label(), Hint: strings.TrimPrefix(hint, " · ")}
+	return PlanOption{Value: ac.Key, Label: ac.Label(), Hint: strings.TrimPrefix(hint, " · "), Warning: ac.Warning}
 }
 
 func accountKnown(accts []Account) string {
@@ -96,17 +98,28 @@ func (p *planner) accountDef(mod string) *qdef {
 	}
 	label := ModuleLabel(mod)
 	text := p.request + " " + strings.Join(p.follow, " ")
+	// The request text decides, matched here in code. The model's hint only
+	// puts an account first in a question; it never selects one.
 	named := MatchAccount(text, accts)
-	if h := p.acctHint[mod]; h != "" {
-		if m := MatchAccount(h, accts); len(m) > 0 {
-			named = m
-		} else if m := exactAccount(h, accts); m != nil {
-			named = []Account{*m}
-		} else {
-			p.defNotes = append(p.defNotes, fmt.Sprintf("There is no %s account or project called %s. Known: %s.", label, Printable(truncate(h, 40)), accountKnown(accts)))
-			delete(p.acctHint, mod)
-			return p.whichAccountQ(mod, accts, "")
+	negated := NegatedAccounts(text, accts)
+	if len(named) == 0 && len(negated) == 0 {
+		if miss := unmatchedName(text); miss != "" && len(accts) > 0 {
+			note := fmt.Sprintf("There is no %s account or project called %s here.", label, Printable(truncate(miss, 40)))
+			if len(accts) == 1 {
+				p.defNotes = append(p.defNotes, note+fmt.Sprintf(" Using %s, the only one found.", accts[0].Label()))
+			} else {
+				p.defNotes = append(p.defNotes, note+" Known: "+accountKnown(accts)+".")
+				return p.whichAccountQ(mod, accts, "")
+			}
 		}
+	}
+	isNeg := func(a Account) bool {
+		for _, n := range negated {
+			if n.Key == a.Key {
+				return true
+			}
+		}
+		return false
 	}
 	switch {
 	case len(named) == 1:
@@ -117,11 +130,11 @@ func (p *planner) accountDef(mod string) *qdef {
 		p.decideAccount(mod, t, sel == nil)
 	case len(named) > 1:
 		return p.whichAccountQ(mod, named, "")
-	case sel != nil && sel.Reachable:
+	case sel != nil && sel.Reachable && !isNeg(*sel):
 		p.decideAccount(mod, *sel, false)
-	case sel != nil:
+	case sel != nil && !sel.Reachable:
 		return p.whichAccountQ(mod, accts, fmt.Sprintf("%s %s cannot be reached from this machine.", label, sel.Label()))
-	case len(accts) == 1:
+	case len(accts) == 1 && !isNeg(accts[0]):
 		p.decideAccount(mod, accts[0], true)
 	default:
 		return p.whichAccountQ(mod, accts, "")
@@ -147,11 +160,31 @@ func (p *planner) whichAccountQ(mod string, accts []Account, why string) *qdef {
 	q := PlanQuestion{ID: mod + ".account", Module: mod, Prompt: "Which " + ModuleLabel(mod) + " account or project?", Kind: module.QuestionChoice,
 		AllowOther: true, Hint: strings.TrimSpace(why + " found on this machine or connected; the request names none, or several fit")}
 	d := &qdef{kind: qAccount, mod: mod, local: "account", required: true, accts: map[string]Account{}}
+	// accounts with a caution go last: they are never the first thing offered
+	ordered := make([]Account, 0, len(accts))
 	for _, ac := range accts {
+		if ac.Warning == "" {
+			ordered = append(ordered, ac)
+		}
+	}
+	for _, ac := range accts {
+		if ac.Warning != "" {
+			ordered = append(ordered, ac)
+		}
+	}
+	for _, ac := range ordered {
 		q.Options = append(q.Options, p.accountOpt(ac))
 		d.accts[ac.Key] = ac
 	}
 	d.Q = q
+	if h := p.acctHint[mod]; h != "" { // the model's hint only orders the options
+		for i, o := range d.Q.Options {
+			if a := d.accts[o.Value]; strings.EqualFold(a.Name, h) || strings.EqualFold(a.Target, h) {
+				d.Q.Options = append([]PlanOption{o}, append(d.Q.Options[:i:i], d.Q.Options[i+1:]...)...)
+				break
+			}
+		}
+	}
 	return d
 }
 
@@ -265,7 +298,7 @@ func (p *planner) accountSteps() ([]SetupStep, []PlanAccount) {
 		if ac.Ask != nil && !ac.Connected && ch.ask != "" {
 			name = ch.ask
 		}
-		pa = append(pa, PlanAccount{Module: mod, Label: label, Name: name, Target: pt, Identity: ac.Identity, Source: ac.Source, Connect: !ac.Connected, Select: ch.selectIt})
+		pa = append(pa, PlanAccount{Module: mod, Label: label, Name: name, Target: pt, Identity: ac.Identity, Source: ac.Source, Warning: ac.Warning, Connect: !ac.Connected, Select: ch.selectIt})
 		if ac.Connected && !ch.selectIt {
 			continue
 		}
@@ -300,6 +333,13 @@ func (p *planner) runAccountStep(mod string) (*SetupIssue, error) {
 		return nil, fmt.Errorf("no account was chosen for %s", mod)
 	}
 	if !ch.acc.Connected && ch.conn == "" {
+		// connect exactly what the review showed: look again, and if anything
+		// differs, connect nothing and show the review again
+		if fresh, why := p.a.stillSame(ch.acc); why != "" {
+			ch.acc = fresh
+			p.acctChanged = fmt.Sprintf("%s changed since you looked at the review: %s. Nothing was connected. Review the plan again.", ModuleLabel(mod), why)
+			return nil, errAccountChanged
+		}
 		conn, _, err := p.a.ConnectAccount(ch.acc, ch.ask)
 		if err != nil {
 			var fx *module.FixError
@@ -391,4 +431,38 @@ func (p *planner) recheckDeferred(ctx context.Context, pl *Plan) (*Plan, string)
 		return rv, "The account is connected, but the new role did not pass the check against the cloud, so nothing else was created: " + strings.Join(errs, "; ")
 	}
 	return rv, "The account is connected. The check against the cloud found something new, so nothing else was created yet: " + strings.Join(fresh, "; ") + ". Review the plan again."
+}
+
+var errAccountChanged = errors.New("the account changed since the review")
+
+// stillSame looks the account up again. It returns what is found now and a
+// plain description of what differs ("" when it is the same).
+func (a *App) stillSame(shown Account) (Account, string) {
+	var now *Account
+	for _, f := range a.FoundAccounts(shown.Module) {
+		if f.CandID == shown.CandID {
+			f := f
+			now = &f
+			break
+		}
+	}
+	if now == nil {
+		return shown, shown.Label() + " is no longer found on this machine"
+	}
+	var diff []string
+	if shown.Ask == nil && now.Target != shown.Target {
+		diff = append(diff, fmt.Sprintf("it manages %s now, not %s", now.Target, shown.Target))
+	}
+	if now.Identity != shown.Identity {
+		diff = append(diff, fmt.Sprintf("it signs in as %s now, not %s", now.Identity, shown.Identity))
+	}
+	if now.Source != shown.Source {
+		diff = append(diff, fmt.Sprintf("it comes from %s now, not %s", now.Source, shown.Source))
+	}
+	if len(diff) == 0 {
+		return shown, ""
+	}
+	n := *now
+	n.Ask, n.Base = shown.Ask, shown.Base
+	return n, strings.Join(diff, "; ")
 }

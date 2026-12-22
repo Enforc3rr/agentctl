@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -341,14 +342,56 @@ func TestNamedAccountThatIsNotSelectedIsAsked(t *testing.T) {
 	}
 }
 
-func TestModelNamingNothingKnownListsWhatExists(t *testing.T) {
+func TestModelHintOnlyOrdersNeverSelects(t *testing.T) {
 	a, be := acctWorld(t)
-	setAcct([]module.ConnectCandidate{cand("c1", "alpha-proj", "a@x.com")}, false)
-	be.answers = []string{strings.Replace(acctReply, "%s", `,"acctcloud.use_account":"zeta"`, 1)}
+	setAcct([]module.ConnectCandidate{cand("c1", "alpha-proj", "a@x.com"), cand("c2", "beta-proj", "b@x.com")}, false)
+	be.answers = []string{strings.Replace(acctReply, "%s", `,"acctcloud.use_account":"beta-proj"`, 1)}
 	p := newPlanner(t, a, be)
-	turn, _ := p.Ask(context.Background(), "watch zeta")
-	if turn.Question == nil || turn.Question.ID != "acctcloud.account" || !strings.Contains(turn.Message, "zeta") || !strings.Contains(turn.Message, "alpha-proj") {
+	turn, _ := p.Ask(context.Background(), "watch my machines")
+	q := turn.Question
+	if q == nil || q.ID != "acctcloud.account" || len(q.Options) != 2 || !strings.Contains(q.Options[0].Label, "beta-proj") {
+		t.Fatalf("the hint must only put beta-proj first: %+v", turn)
+	}
+	if st := p.(*planner); st.acct["acctcloud"] != nil {
+		t.Fatal("the hint selected an account")
+	}
+}
+
+func TestRequestNamingNothingKnownSaysSoAndUsesTheOnlyOne(t *testing.T) {
+	a, be := acctWorld(t)
+	setAcct([]module.ConnectCandidate{cand("c1", "acme-prod", "a@x.com")}, false)
+	be.answers = []string{strings.Replace(acctReply, "%s", "", 1)}
+	p := newPlanner(t, a, be)
+	turn, _ := p.Ask(context.Background(), "monitor VMs in prateek-devbox")
+	if !strings.Contains(turn.Message, "no acctcloud account or project called prateek-devbox here. Using acme-prod, the only one found.") && !strings.Contains(turn.Message, "called prateek-devbox here. Using acme-prod, the only one found.") {
 		t.Fatalf("%+v", turn)
+	}
+}
+
+func TestRequestNamingNothingKnownAsksWhenSeveralExist(t *testing.T) {
+	a, be := acctWorld(t)
+	setAcct([]module.ConnectCandidate{cand("c1", "acme-prod", "a@x.com"), cand("c2", "acme-dev", "b@x.com")}, false)
+	be.answers = []string{strings.Replace(acctReply, "%s", "", 1)}
+	p := newPlanner(t, a, be)
+	turn, _ := p.Ask(context.Background(), "monitor VMs in prateek-devbox")
+	if turn.Question == nil || turn.Question.ID != "acctcloud.account" || !strings.Contains(turn.Message, "called prateek-devbox here") || !strings.Contains(turn.Message, "acme-prod, acme-dev") {
+		t.Fatalf("%+v", turn)
+	}
+}
+
+func TestNegatedAccountIsNeverAutoPicked(t *testing.T) {
+	for _, req := range []string{"watch things, not staging", "everything except staging", "anything but staging", "do not use staging"} {
+		a, be := acctWorld(t)
+		setAcct([]module.ConnectCandidate{cand("c1", "staging", "a@x.com")}, false)
+		be.answers = []string{strings.Replace(acctReply, "%s", "", 1)}
+		p := newPlanner(t, a, be)
+		turn, _ := p.Ask(context.Background(), req)
+		if turn.Question == nil || turn.Question.ID != "acctcloud.account" {
+			t.Fatalf("%q: %+v", req, turn)
+		}
+		if got := MatchAccount(req, []Account{{Name: "staging"}}); len(got) != 0 {
+			t.Fatalf("%q matched a negated name", req)
+		}
 	}
 }
 
@@ -427,5 +470,130 @@ func TestFixCommandRefusesMissingProgram(t *testing.T) {
 	}
 	if _, err := a.FixCommand([]string{"definitely-not-installed-xyz"}); err == nil || errors.Is(err, nil) {
 		t.Fatal("a program that is not there")
+	}
+}
+
+func TestTurningTheModuleOffAfterTheReviewStopsExecute(t *testing.T) {
+	a, be := acctWorld(t)
+	setAcct([]module.ConnectCandidate{cand("default", "devbox", "me@example.com")}, false)
+	be.answers = []string{strings.Replace(acctReply, "%s", "", 1)}
+	p := newPlanner(t, a, be)
+	ctx := context.Background()
+	p.Ask(ctx, "watch my machines")
+	p.Answer(ctx, "acctcloud.role", "new")
+	accept(t, p)
+	if err := a.SetModuleEnabled("acctcloud", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Execute(ctx, nil); err == nil || !strings.Contains(err.Error(), "turned off") {
+		t.Fatalf("%v", err)
+	}
+	if st, _ := a.Load(); len(st.Roles) != 0 || len(st.Agents) != 0 {
+		t.Fatal("something was created")
+	}
+}
+
+func TestCreateRoleRefusesAModuleThatIsOffButKeepsExistingOnes(t *testing.T) {
+	a, _ := acctWorld(t)
+	if _, err := a.CreateRole("keep", "acctcloud", "", map[string]any{"perms": []any{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetModuleEnabled("acctcloud", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CreateRole("newer", "acctcloud", "", nil); err == nil || !strings.Contains(err.Error(), "turned off") || !strings.Contains(err.Error(), "module store") {
+		t.Fatalf("%v", err)
+	}
+	if st, _ := a.Load(); len(st.Roles) != 1 {
+		t.Fatalf("the existing role must stay: %d", len(st.Roles))
+	}
+}
+
+func TestDamagedModulesFileDoesNotTurnEverythingOn(t *testing.T) {
+	a, _ := acctWorld(t)
+	configureModule(t, a, "acctcloud", map[string]any{"accounts": []any{map[string]any{"name": "prod", "project": "prod", "via": "x"}}})
+	if err := a.SetModuleEnabled("acctcloud", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ModulesPath(), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a.ModuleEnabled("acctcloud") {
+		t.Fatal("the last good copy says off")
+	}
+	if !strings.Contains(a.ModulesWarning(), "damaged") {
+		t.Fatal("no warning")
+	}
+	_ = os.Remove(ModulesPath() + ".good")
+	if !a.ModuleEnabled("acctcloud") { // configured: on
+		t.Fatal("configured modules stay on")
+	}
+	if a.ModuleEnabled("flowplain") {
+		t.Fatal("an unconfigured module must be off while the file is damaged")
+	}
+}
+
+func TestAccountThatChangedAfterTheReviewIsNotConnected(t *testing.T) {
+	for _, change := range []string{"target", "identity", "source", "gone"} {
+		a, be := acctWorld(t)
+		setAcct([]module.ConnectCandidate{cand("default", "dev-1", "me@example.com")}, false)
+		be.answers = []string{strings.Replace(acctReply, "%s", "", 1)}
+		p := newPlanner(t, a, be)
+		ctx := context.Background()
+		p.Ask(ctx, "watch my machines")
+		turn, _ := p.Answer(ctx, "acctcloud.role", "new")
+		if turn.Plan == nil || turn.Plan.Accounts[0].Target != "dev-1" {
+			t.Fatalf("%+v", turn)
+		}
+		accept(t, p)
+		c := cand("default", "dev-1", "me@example.com")
+		switch change {
+		case "target":
+			c.Target = "prod-1"
+		case "identity":
+			c.Identity = "other@example.com"
+		case "source":
+			c.Source = "somewhere else"
+		}
+		if change == "gone" {
+			setAcct(nil, false)
+		} else {
+			setAcct([]module.ConnectCandidate{c}, false)
+		}
+		res, err := p.Execute(ctx, nil)
+		if err != nil || res.Review == nil || !strings.Contains(res.Notice, "Nothing was connected") || res.Failed != "" {
+			t.Fatalf("%s: %+v %v", change, res, err)
+		}
+		if conns, _ := a.Connections("acctcloud"); len(conns) != 0 {
+			t.Fatalf("%s: something was connected", change)
+		}
+		if st, _ := a.Load(); len(st.Roles) != 0 {
+			t.Fatalf("%s: role created", change)
+		}
+	}
+}
+
+func TestAccountWithACautionIsNotOfferedFirstAndBlocksNewRoles(t *testing.T) {
+	a, be := acctWorld(t)
+	w := cand("vm", "vmproj", "vm@x.iam")
+	w.Warning = "default access scopes: cannot create roles"
+	setAcct([]module.ConnectCandidate{w, cand("c2", "other-proj", "b@x.com")}, false)
+	be.answers = []string{strings.Replace(acctReply, "%s", "", 1)}
+	p := newPlanner(t, a, be)
+	ctx := context.Background()
+	turn, _ := p.Ask(ctx, "watch my machines")
+	q := turn.Question
+	if q == nil || q.ID != "acctcloud.account" || q.Options[0].Label != "other-proj" || q.Options[1].Warning == "" {
+		t.Fatalf("%+v", q)
+	}
+	// alone, it is used, but the review says before ctrl+s that it cannot make the role
+	a2, be2 := acctWorld(t)
+	setAcct([]module.ConnectCandidate{w}, false)
+	be2.answers = []string{strings.Replace(acctReply, "%s", "", 1)}
+	p2 := newPlanner(t, a2, be2)
+	p2.Ask(ctx, "watch my machines")
+	turn, _ = p2.Answer(ctx, "acctcloud.role", "new")
+	if turn.Plan == nil || len(turn.Plan.Errors) == 0 || !strings.Contains(turn.Plan.Errors[0], "cannot create the new role") || !strings.Contains(turn.Plan.Errors[0], "gcloud auth login") && !strings.Contains(turn.Plan.Errors[0], "cannot create roles") {
+		t.Fatalf("%+v", turn.Plan)
 	}
 }

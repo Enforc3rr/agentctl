@@ -120,4 +120,7 @@ func (v *vmIdentity) canManageIAM() bool {
 	return false
 }
 
+// vmScopeWarning is the short form, shown next to the account.
+const vmScopeWarning = "default access scopes: cannot create roles. Change the VM's scopes to full access (cloud-platform), or use a gcloud account (gcloud auth login)"
+
 const scopeProblem = "This server's own access scopes are the default set, which cannot manage IAM, so it cannot create service accounts or roles. Stop the VM, change its access scopes to \"Allow full access to all Cloud APIs\" (cloud-platform), and start it again. Or connect a gcloud account instead."

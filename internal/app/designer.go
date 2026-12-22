@@ -529,6 +529,10 @@ func (d *Design) review(r *DesignRole, edited bool) {
 		fail("%v", err)
 		return
 	}
+	if err := a.RequireModuleOn(r.Module); err != nil {
+		fail("%v", err)
+		return
+	}
 	info := m.Info()
 	if len(info.RoleSpec) > 0 {
 		known := map[string]bool{}

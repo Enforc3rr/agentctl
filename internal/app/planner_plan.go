@@ -274,6 +274,17 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 	// the accounts come first: nothing is created before they are connected
 	acctSteps, accts := p.accountSteps()
 	pl.Accounts = accts
+	for _, ac := range accts {
+		if ac.Warning == "" {
+			continue
+		}
+		for _, r := range pl.NewRoles {
+			if r.Module == ac.Module {
+				fail("%s %s cannot create the new role %s: %s", ac.Label, ac.Name, r.Name, ac.Warning)
+				break
+			}
+		}
+	}
 	pl.Setup = append(acctSteps, pl.Setup...)
 	pl.Steps = planSteps(pl, pend)
 	for i := range pl.Setup {

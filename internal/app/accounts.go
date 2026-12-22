@@ -35,6 +35,7 @@ type Account struct {
 	Reachable bool // false for a connection that was not connected on this machine
 	Ask       *module.CandidateAsk
 	Base      map[string]any
+	Warning   string // the module's caution about this account (it cannot create roles)
 }
 
 // Label is "Name" or "Name · Identity" for one line.
@@ -88,7 +89,7 @@ func (a *App) FoundAccounts(mod string) []Account {
 			name = c.ID
 		}
 		out = append(out, Account{Module: mod, Key: "found:" + c.ID, CandID: c.ID, Name: Printable(name), Target: Printable(c.Target),
-			Identity: Printable(c.Identity), Source: Printable(c.Source), Reachable: true, Ask: c.Ask, Base: c.Base})
+			Identity: Printable(c.Identity), Source: Printable(c.Source), Reachable: true, Ask: c.Ask, Base: c.Base, Warning: Printable(c.Warning)})
 	}
 	return out
 }
@@ -160,16 +161,75 @@ func MatchAccount(text string, accts []Account) []Account {
 	}) {
 		words[strings.Trim(w, ".-_")] = true
 	}
+	neg := negatedWords(text)
 	var out []Account
 	for _, ac := range accts {
 		for _, n := range []string{ac.Name, ac.Target} {
-			if n = strings.ToLower(strings.TrimSpace(n)); len(n) >= 3 && words[n] {
+			if n = strings.ToLower(strings.TrimSpace(n)); len(n) >= 3 && words[n] && !neg[n] {
 				out = append(out, ac)
 				break
 			}
 		}
 	}
 	return out
+}
+
+// NegatedAccounts are the accounts the text names after a negation ("not
+// staging", "except prod", "anything but x"): never picked on their own.
+func NegatedAccounts(text string, accts []Account) []Account {
+	neg := negatedWords(text)
+	var out []Account
+	for _, ac := range accts {
+		for _, n := range []string{ac.Name, ac.Target} {
+			if n = strings.ToLower(strings.TrimSpace(n)); len(n) >= 3 && neg[n] {
+				out = append(out, ac)
+				break
+			}
+		}
+	}
+	return out
+}
+
+var negWords = map[string]bool{"not": true, "no": true, "never": true, "except": true, "but": true, "without": true, "avoid": true, "exclude": true, "excluding": true,
+	"dont": true, "don't": true, "don\u2019t": true, "isnt": true, "other": true, "than": true, "instead": true, "skip": true}
+
+// negatedWords: words within three words after a negation word.
+func negatedWords(text string) map[string]bool {
+	toks := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !(r == '-' || r == '_' || r == '.' || r == '\'' || r == '\u2019' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z')
+	})
+	out := map[string]bool{}
+	for i, t := range toks {
+		if !negWords[strings.Trim(t, ".-_")] {
+			continue
+		}
+		for j := i + 1; j < len(toks) && j <= i+3; j++ {
+			out[strings.Trim(toks[j], ".-_")] = true
+		}
+	}
+	return out
+}
+
+// unmatchedName finds the name the request gives to a project or account
+// ("in prateek-devbox", "project acme"): an identifier-like word after
+// project, account, profile or "in", or any word with a hyphen and a letter.
+func unmatchedName(text string) string {
+	toks := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !(r == '-' || r == '_' || r == '.' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z')
+	})
+	for i, t := range toks {
+		t = strings.Trim(t, ".-_")
+		if len(t) < 4 || !strings.ContainsAny(t, "-_0123456789") {
+			if i+1 < len(toks) && (t == "project" || t == "account" || t == "profile") {
+				if n := strings.Trim(toks[i+1], ".-_"); len(n) >= 3 && n != "called" && n != "named" {
+					return n
+				}
+			}
+			continue
+		}
+		return t
+	}
+	return ""
 }
 
 // ---------- modules on and off, per machine ----------
@@ -180,29 +240,68 @@ type modulesFile map[string]map[string]bool
 // ModulesPath is where the per-machine module switches are stored.
 func ModulesPath() string { return filepath.Join(filepath.Dir(DefaultsPath()), "modules.json") }
 
-func readModules() (modulesFile, error) {
+// readModules reads the switches. A damaged file is never read as "nothing
+// turned off": the last good copy is used, and when there is none, damaged is
+// true and the caller falls back to "configured modules on, the rest off".
+func readModules() (f modulesFile, damaged bool, err error) {
 	b, err := os.ReadFile(ModulesPath())
 	if errors.Is(err, os.ErrNotExist) {
-		return modulesFile{}, nil
+		return modulesFile{}, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var f modulesFile
-	if json.Unmarshal(b, &f) != nil || f == nil {
-		return modulesFile{}, nil
+	if json.Unmarshal(b, &f) == nil && f != nil {
+		return f, false, nil
 	}
-	return f, nil
+	f = nil
+	if g, gerr := os.ReadFile(ModulesPath() + ".good"); gerr == nil && json.Unmarshal(g, &f) == nil && f != nil {
+		return f, true, nil // the last good copy; still reported as damaged
+	}
+	return nil, true, nil
+}
+
+// ModulesWarning is the one sentence to show when modules.json is damaged.
+func (a *App) ModulesWarning() string {
+	if _, damaged, _ := readModules(); damaged {
+		return "Your module switches file (" + ModulesPath() + ") is damaged. Using the last good copy, or with none, only modules that are set up are on. Turn modules on or off in the module store (ctrl+g) to repair it."
+	}
+	return ""
+}
+
+// ModuleOff says whether the module is turned off on this machine: a stored
+// "off", or (damaged file, no good copy) not set up. Existing roles and
+// bindings are never touched by it.
+func (a *App) ModuleOff(name string) bool { return !a.moduleOn(name, false) }
+
+// RequireModuleOn is the error a path that would create something new returns
+// for a module turned off.
+func (a *App) RequireModuleOn(name string) error {
+	if a.ModuleOff(name) {
+		return fmt.Errorf("the %s module is turned off on this machine: turn it on in the module store (agentctl tui, then ctrl+g), then try again", name)
+	}
+	return nil
 }
 
 // ModuleEnabled says whether the AI may offer the module on this machine.
 // Without a stored choice a module with settings is on, and so is one with
 // an account found on the machine.
-func (a *App) ModuleEnabled(name string) bool {
-	if f, err := readModules(); err == nil {
+func (a *App) ModuleEnabled(name string) bool { return a.moduleOn(name, true) }
+
+// moduleOn: full is false for the check that stops new things (only an
+// explicit off, or the damaged-file fallback, says no).
+func (a *App) moduleOn(name string, full bool) bool {
+	f, damaged, err := readModules()
+	if err == nil {
 		if v, ok := f[a.workspaceKey()][name]; ok {
 			return v
 		}
+		if damaged {
+			return len(a.WS.ModuleConfig(name)) > 0
+		}
+	}
+	if !full {
+		return true
 	}
 	if m, err := a.Module(name); err == nil && len(m.Info().Config) == 0 {
 		return true // nothing to set up
@@ -223,9 +322,12 @@ func (a *App) SetModuleEnabled(name string, on bool) error {
 	if on && IsUntrusted(m) {
 		return fmt.Errorf("%s is a plugin from this workspace that you have not trusted yet: trust it first", name)
 	}
-	f, err := readModules()
+	f, _, err := readModules()
 	if err != nil {
 		return err
+	}
+	if f == nil {
+		f = modulesFile{}
 	}
 	key := a.workspaceKey()
 	if f[key] == nil {
@@ -236,7 +338,11 @@ func (a *App) SetModuleEnabled(name string, on bool) error {
 	if err := os.MkdirAll(filepath.Dir(ModulesPath()), 0o700); err != nil {
 		return err
 	}
-	return control.WriteFileAtomic(ModulesPath(), append(b, '\n'), 0o600)
+	if err := control.WriteFileAtomic(ModulesPath(), append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	_ = control.WriteFileAtomic(ModulesPath()+".good", append(b, '\n'), 0o600) // the last good copy
+	return nil
 }
 
 // ModuleRow is one line of the module store.

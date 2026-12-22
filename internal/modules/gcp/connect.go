@@ -336,12 +336,16 @@ func (g *GCP) Discover(env *module.Env) (*module.ConnectStep, error) {
 		step.Candidates = append(step.Candidates, cand)
 	}
 	if vm != nil {
-		step.Candidates = append(step.Candidates, module.ConnectCandidate{
+		vc := module.ConnectCandidate{
 			ID: "vm", Name: vm.Project, Target: vm.Project, Identity: vm.Account, Connected: connectedProject["vm"],
 			Source:  "this server's own service account",
 			Columns: []string{"this server", vm.Project, vm.Account},
 			Hint:    "uses the Google VM's own identity",
-		})
+		}
+		if !vm.canManageIAM() {
+			vc.Warning = vmScopeWarning
+		}
+		step.Candidates = append(step.Candidates, vc)
 	}
 	return step, nil
 }

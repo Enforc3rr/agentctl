@@ -39,6 +39,21 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 	// (names, roles and the designer's review may have changed) and refused if
 	// it differs from what was shown.
 	shown := p.shownFP
+	prev := p.plan
+	// turned off since the plan was built: nothing new is made in it
+	mods := map[string]bool{}
+	for _, r := range prev.NewRoles {
+		mods[r.Module] = true
+	}
+	for _, ac := range prev.Accounts {
+		mods[ac.Module] = true
+	}
+	for mod := range mods {
+		if err := p.a.RequireModuleOn(mod); err != nil {
+			p.mu.Unlock()
+			return nil, err
+		}
+	}
 	pl := p.buildPlan(ctx)
 	p.plan = pl
 	if shown == "" || p.planFP(pl) != shown {
@@ -113,6 +128,16 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 		sub := *pl
 		sub.Setup = acctSetup
 		if r, err, cont := p.runSetupSteps(ctx, &sub, l.Kind, p.specCommands(spec0), progress, res, step, ok, failed); !cont {
+			if msg := p.acctChanged; msg != "" && r != nil {
+				p.mu.Lock()
+				p.acctChanged, p.accepted, p.setupSeen = "", false, map[string]bool{}
+				p.plan = p.buildPlan(ctx)
+				rv := p.show()
+				p.mu.Unlock()
+				res.Failed, res.Err, res.Issue = "", nil, nil
+				res.Review, res.Notice = rv, msg
+				return res, nil
+			}
 			return r, err
 		}
 		n += len(acctSetup)

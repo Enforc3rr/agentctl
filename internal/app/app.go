@@ -456,6 +456,9 @@ func (a *App) CreateRole(name, mod, desc string, spec map[string]any) (*model.Ro
 	if err != nil {
 		return nil, err
 	}
+	if err := a.RequireModuleOn(mod); err != nil {
+		return nil, err
+	}
 	if spec == nil {
 		spec = map[string]any{}
 	}
