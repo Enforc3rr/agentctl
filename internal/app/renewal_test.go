@@ -48,7 +48,9 @@ type renewFix struct {
 	clk   *rclock
 	start time.Time
 	run   string
+	smu   sync.Mutex
 	spawn []string // agent ids the start spawned a renewer for
+	after func(time.Duration) <-chan time.Time
 }
 
 // newRenewFix starts a managed local agent with one role whose credentials live
@@ -65,13 +67,20 @@ func newRenewFix(t *testing.T, ttl time.Duration) *renewFix {
 	f.start = f.clk.t
 	fake.mu.Lock()
 	fake.ttl, fake.now, fake.credErr, fake.credHook, fake.credCalls = ttl, f.clk.Now, "", nil, 0
+	fake.failRole, fake.hangRole, fake.hang, fake.roleCalls = "", "", nil, map[string]int{}
 	fake.mu.Unlock()
 	oldSpawn := SpawnRenewer
-	SpawnRenewer = func(_ *App, _, id, run string) error { f.spawn = append(f.spawn, id); f.run = run; return nil }
+	SpawnRenewer = func(_ *App, _, id, run string) error {
+		f.smu.Lock()
+		f.spawn, f.run = append(f.spawn, id), run
+		f.smu.Unlock()
+		return nil
+	}
 	t.Cleanup(func() {
 		SpawnRenewer = oldSpawn
 		fake.mu.Lock()
 		fake.ttl, fake.now, fake.credErr, fake.credHook = 0, nil, "", nil
+		fake.failRole, fake.hangRole, fake.hang, fake.roleCalls = "", "", nil, nil
 		fake.mu.Unlock()
 	})
 	var err error
@@ -90,14 +99,17 @@ func newRenewFix(t *testing.T, ttl time.Duration) *renewFix {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { a.StopAgent("mon") })
-	if len(f.spawn) != 1 || f.spawn[0] != f.ag.ID || f.run == "" {
-		t.Fatalf("start spawned %v run %q", f.spawn, f.run)
+	if sp := f.spawned(); len(sp) != 1 || sp[0] != f.ag.ID || f.run == "" {
+		t.Fatalf("start spawned %v run %q", sp, f.run)
 	}
+	fake.mu.Lock()
+	fake.credCalls, fake.roleCalls = 0, map[string]int{} // the start's own issue is not the renewal's
+	fake.mu.Unlock()
 	return f
 }
 
 func (f *renewFix) opts() RenewOpts {
-	return RenewOpts{AgentID: f.ag.ID, Run: f.run, Now: f.clk.Now, Sleep: f.clk.Sleep, Jitter: func() float64 { return 0.5 }, WaitLock: time.Second}
+	return RenewOpts{AgentID: f.ag.ID, Run: f.run, Now: f.clk.Now, Sleep: f.clk.Sleep, After: f.after, Jitter: func() float64 { return 0.5 }, WaitLock: time.Second}
 }
 
 // runUntil runs the renewer until the fake clock reaches start+d.
@@ -137,9 +149,10 @@ func TestRenewalRenewsBeforeExpiryAndReadsOnly(t *testing.T) {
 	if err := f.runUntil(t, 3*time.Hour, nil); err != nil {
 		t.Fatal(err)
 	}
-	// two bindings, so two Credentials calls per renewal; renewals at 40, 80, 120 and 160 minutes
-	if got := (f.calls() - before) / 2; got != 4 {
-		t.Fatalf("renewals = %d, want 4", got)
+	// two bindings, so two Credentials calls per round: one at the start of the
+	// process and renewals at 40, 80, 120 and 160 minutes
+	if got := (f.calls() - before) / 2; got != 5 {
+		t.Fatalf("rounds = %d, want 5", got)
 	}
 	b, err := os.ReadFile(f.credPath(agentrun.ExpiryFile))
 	if err != nil {
@@ -155,7 +168,7 @@ func TestRenewalRenewsBeforeExpiryAndReadsOnly(t *testing.T) {
 	if n := len(auditActions(t, f.a, "agent.renewal.failing")) + len(auditActions(t, f.a, "agent.renewal.recovered")); n != 0 {
 		t.Fatalf("%d audit entries for working renewals", n)
 	}
-	if rn := f.a.Renewal(loadRefreshed(t, f.a), agentNow(t, f.a, "mon")); rn == nil || rn.State != RenewalNotRunning {
+	if rn := f.a.Renewal(loadRefreshed(t, f.a), agentNow(t, f.a, "mon")); rn == nil || rn.State != RenewalStopped {
 		// nobody holds the lock any more: this is how a dead renewer shows
 		t.Fatalf("status after the renewer ended = %+v", rn)
 	}
@@ -218,9 +231,19 @@ func TestRenewalFailsThenRecovers(t *testing.T) {
 	if total := f.calls() / 2; total < 8 || total > 30 {
 		t.Fatalf("attempts = %d: back-off is off", total)
 	}
+	// agent.log is readable by the agent: a category and the fix, never the
+	// cloud's own words
 	log, _ := os.ReadFile(f.a.WS.LocalPath("agents", f.ag.ID, "agent.log"))
-	if !strings.Contains(string(log), "credential renewal failed") || !strings.Contains(string(log), "works again") {
+	if !strings.Contains(string(log), "fake role r1: sign-in expired; the operator must sign in again") || !strings.Contains(string(log), "works again") {
 		t.Fatalf("agent.log lacks the renewal lines:\n%s", log)
+	}
+	if strings.Contains(string(log), "aws sso login") || strings.Contains(string(log), "SSO session") {
+		t.Fatalf("the cloud's message reached agent.log:\n%s", log)
+	}
+	// the detail is for the operator, on the host, outside the agent's folder
+	hostLog, _ := os.ReadFile(f.a.renewLogPath(f.ag.ID))
+	if !strings.Contains(string(hostLog), "aws sso login") {
+		t.Fatalf("the host log lacks the detail:\n%s", hostLog)
 	}
 	// recovered: the last status is ok
 	if _, err := os.Stat(f.credPath("fake-r1")); err != nil {
@@ -278,32 +301,63 @@ func TestRenewalFollowsBindingChanges(t *testing.T) {
 	}
 }
 
-func TestRenewalEndsWithoutRolesOrAgent(t *testing.T) {
+func TestRenewalStaysForAgentsWithoutRolesAndPicksUpNewBindings(t *testing.T) {
 	f := newRenewFix(t, time.Hour)
-	done := false
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	f.clk.hook = func(c *rclock) {
-		if c.Now().Sub(f.start) > 10*time.Minute && !done {
-			done = true
+	unbound, bound := false, false
+	var boundAt, wroteAt time.Duration
+	err := f.runUntil(t, 90*time.Minute, func(c *rclock) {
+		el := c.Now().Sub(f.start)
+		if el > 10*time.Minute && !unbound {
+			unbound = true
 			for _, r := range []string{"r1", "r2"} {
 				if err := f.a.Unbind("mon", r, ModeKeep); err != nil {
 					t.Error(err)
 				}
 			}
 		}
-		if c.Now().Sub(f.start) > 5*time.Hour {
-			cancel() // would mean it never ended
+		if el > 50*time.Minute && !bound {
+			bound = true
+			boundAt = el
+			if _, err := f.a.Bind("mon", "r1", ""); err != nil {
+				t.Error(err)
+			}
 		}
-	}
-	if err := f.a.RunRenewal(ctx, f.opts()); err != nil {
+		if bound && wroteAt == 0 {
+			if _, err := os.Stat(f.credPath("fake-r1")); err == nil {
+				wroteAt = el
+			}
+		}
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := f.clk.Now().Sub(f.start); got > time.Hour {
-		t.Fatalf("kept running %s after the roles were gone", got)
+	// it did not end when the last role went, and the new role was written
+	// within one look at the state (30 s) of its binding
+	if wroteAt == 0 || wroteAt-boundAt > 40*time.Second {
+		t.Fatalf("bound at %s, written at %s", boundAt, wroteAt)
 	}
-	if _, err := os.Stat(f.a.runPath(f.ag.ID)); !os.IsNotExist(err) {
-		t.Fatal("run file left behind")
+	if _, err := os.Stat(f.credPath("fake-r2")); !os.IsNotExist(err) {
+		t.Fatal("the unbound role's file is still there")
+	}
+}
+
+func TestStartSpawnsRenewalForAgentsWithoutRoles(t *testing.T) {
+	f := newRenewFix(t, time.Hour)
+	f.resetSpawn()
+	if _, err := f.a.CreateAgent(CreateAgentOpts{Name: "bare", Kind: model.KindClaudeCode, Managed: &model.ManagedSpec{Task: "t"}}); err != nil {
+		t.Fatal(err)
+	}
+	ag, err := f.a.StartAgent("bare")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.a.StopAgent("bare")
+	if len(f.spawned()) != 1 || f.spawned()[0] != ag.ID {
+		t.Fatalf("a managed agent with no role must get a renewal process too: %v", f.spawned())
+	}
+	// and it renews nothing, quietly, until a role comes
+	if f.a.currentRun(ag.ID) == "" {
+		t.Fatal("no run file")
 	}
 }
 
@@ -339,9 +393,9 @@ func TestRenewalAfterSleepRenewsOnceAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// one renewal on waking (about 2h10m) and the next 40 minutes later
-	if got := (f.calls() - before) / 2; got != 2 {
-		t.Fatalf("renewals = %d, want 2", got)
+	// the round at the start, one on waking (about 2h10m) and the next 40 minutes later
+	if got := (f.calls() - before) / 2; got != 3 {
+		t.Fatalf("rounds = %d, want 3", got)
 	}
 }
 
@@ -350,20 +404,23 @@ func TestRenewalNoExpiryAndBindingEnd(t *testing.T) {
 	end := f.start.Add(10 * time.Minute)
 	setExpiry(t, f.a, "mon", "r1", end)
 	setExpiry(t, f.a, "mon", "r2", end)
-	before := f.calls()
-	var first time.Duration
+	var gone time.Duration
 	err := f.runUntil(t, 40*time.Minute, func(c *rclock) {
-		if first == 0 && f.calls() > before {
-			first = c.Now().Sub(f.start)
+		el := c.Now().Sub(f.start)
+		if _, err := os.Stat(f.credPath("fake-r1")); os.IsNotExist(err) && gone == 0 {
+			gone = el
+		}
+		if el < 9*time.Minute && gone != 0 {
+			t.Errorf("files gone at %s, before the binding ended", el)
 		}
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// no expiry means 30 minutes, but a binding that ends at 10 minutes is
-	// looked at just after it
-	if first < 10*time.Minute || first > 11*time.Minute {
-		t.Fatalf("first renewal at %s, want just after 10m", first)
+	// no expiry means a look every 30 minutes, but a binding that ends at 10
+	// minutes is looked at just after it, and its files go then
+	if gone < 10*time.Minute || gone > 11*time.Minute {
+		t.Fatalf("the ended binding's files went at %s, want just after 10m", gone)
 	}
 }
 
@@ -468,18 +525,10 @@ func waitUntil(t *testing.T, cond func() bool) {
 	t.Fatal("condition never became true")
 }
 
-func TestStartSpawnsRenewalOnlyForManagedAgentsWithRoles(t *testing.T) {
+func TestStartSpawnsRenewalOnlyForManagedAgents(t *testing.T) {
 	f := newRenewFix(t, time.Hour)
 	a := f.a
-	f.spawn = nil
-	// a managed agent without a role: nothing to renew
-	if _, err := a.CreateAgent(CreateAgentOpts{Name: "bare", Kind: model.KindClaudeCode, Managed: &model.ManagedSpec{Task: "t"}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.StartAgent("bare"); err != nil {
-		t.Fatal(err)
-	}
-	defer a.StopAgent("bare")
+	f.resetSpawn()
 	// a custom (unmanaged) agent with a role: keeps today's behaviour
 	if _, err := a.CreateAgent(CreateAgentOpts{Name: "cust", Kind: "custom", Runtime: model.Runtime{Type: "local", Command: []string{"sleep", "30"}}}); err != nil {
 		t.Fatal(err)
@@ -491,15 +540,15 @@ func TestStartSpawnsRenewalOnlyForManagedAgentsWithRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.StopAgent("cust")
-	if len(f.spawn) != 0 {
-		t.Fatalf("spawned for %v", f.spawn)
+	if len(f.spawned()) != 0 {
+		t.Fatalf("spawned for %v", f.spawned())
 	}
 	// a refused second start must not touch the running agent's renewal
 	run := a.currentRun(f.ag.ID)
 	if _, err := a.StartAgent("mon"); err == nil {
 		t.Fatal("second start accepted")
 	}
-	if a.currentRun(f.ag.ID) != run || len(f.spawn) != 0 {
+	if a.currentRun(f.ag.ID) != run || len(f.spawned()) != 0 {
 		t.Fatal("a refused start changed the run number or spawned a second renewer")
 	}
 }
@@ -530,7 +579,7 @@ func TestRenewalStatusForDisplay(t *testing.T) {
 	f := newRenewFix(t, time.Hour)
 	st := loadRefreshed(t, f.a)
 	ag, _ := st.Agent("mon")
-	if rn := f.a.Renewal(st, ag); rn == nil || rn.State != RenewalNotRunning || rn.Short() == "" || !strings.Contains(rn.Fix, "refresh") {
+	if rn := f.a.Renewal(st, ag); rn == nil || rn.State != RenewalStopped || rn.Short() == "" || !strings.Contains(rn.Fix, "refresh") {
 		t.Fatalf("nobody renews yet: %+v", rn)
 	}
 	unlock, ok, err := f.a.WS.TryLocalLock(renewLockName(ag.ID))
@@ -552,4 +601,10 @@ func TestRenewalStatusForDisplay(t *testing.T) {
 	if needsSignIn("rate limit exceeded") {
 		t.Fatal("rate limit is not a sign-in problem")
 	}
+}
+
+func (f *renewFix) spawned() []string {
+	f.smu.Lock()
+	defer f.smu.Unlock()
+	return append([]string(nil), f.spawn...)
 }

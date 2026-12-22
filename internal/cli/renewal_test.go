@@ -42,8 +42,8 @@ func TestRenewalLong(t *testing.T) {
 		want []string
 	}{
 		{app.RenewalStatus{State: app.RenewalOK, Next: at}, []string{"automatic, working; next at 09:00:00"}},
-		{app.RenewalStatus{State: app.RenewalNeedsLogin, Error: "SSO expired", Fix: app.RenewalFixSignIn, Since: at}, []string{"NEEDS SIGN-IN since 09:00:00: SSO expired", "fix: sign in again"}},
-		{app.RenewalStatus{State: app.RenewalNotRunning, Fix: "restart"}, []string{"NOT RUNNING: restart"}},
+		{app.RenewalStatus{State: app.RenewalNeedsLogin, Message: "aws role prod: sign-in expired; the operator must sign in again", Error: "aws/prod: SSO expired", Fix: app.RenewalFixSignIn, Since: at}, []string{"NEEDS SIGN-IN since 09:00:00: aws role prod: sign-in expired", "detail: aws/prod: SSO expired", "fix: sign in again"}},
+		{app.RenewalStatus{State: app.RenewalStopped, Message: "renewal stopped", Fix: "restart", Since: at}, []string{"STOPPED since", "fix: restart"}},
 	} {
 		got := renewalLong(&tc.r)
 		for _, w := range tc.want {

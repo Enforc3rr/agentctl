@@ -261,24 +261,27 @@ func agentShowCmd() *cobra.Command {
 
 // renewalLong describes the automatic credential renewal in `agent show`.
 func renewalLong(r *app.RenewalStatus) string {
-	switch r.State {
-	case app.RenewalOK:
+	if r.State == app.RenewalOK {
 		if r.Next.IsZero() {
 			return "automatic, working"
 		}
 		return "automatic, working; next at " + r.Next.Local().Format("15:04:05")
-	case app.RenewalNotRunning:
-		return "NOT RUNNING: " + r.Fix
 	}
 	s := "FAILING"
-	if r.State == app.RenewalNeedsLogin {
+	switch r.State {
+	case app.RenewalNeedsLogin:
 		s = "NEEDS SIGN-IN"
+	case app.RenewalStopped:
+		s = "STOPPED"
 	}
 	if !r.Since.IsZero() {
 		s += " since " + r.Since.Local().Format("15:04:05")
 	}
-	s += ": " + r.Error + "\n           fix: " + r.Fix
-	return s
+	s += ": " + r.Message
+	if r.Error != "" {
+		s += "\n           detail: " + r.Error
+	}
+	return s + "\n           fix: " + r.Fix
 }
 
 // activityLong is the one-line activity for `agent show`.

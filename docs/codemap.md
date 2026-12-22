@@ -271,7 +271,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/control`, `internal
 - `presets.go`: Preset, Presets, PresetByID, (Preset).RoleName, (Preset).Resolve, (*App).PresetReady, (*App).EnsurePreset, (Preset).Spec
 - `providers.go`: ProviderKeyStatus, (*App).ProviderKeys, ProviderKeysIn, ValidateKey, (*App).SetProviderKey, (*App).RemoveProviderKey
 - `remotecreds.go`: CredsLimit, CredsWindow, (*App).RegisterCreds, (*App).IssueForControl
-- `renewal.go`: RenewalFixSignIn, RenewalOK, RenewalFailing, RenewalNeedsLogin, RenewalNotRunning, RenewalStatus, (*RenewalStatus).Short, (*App).RenewalRunIs, SpawnRenewer, (*App).Renewal, RenewOpts, (*App).RunRenewal
+- `renewal.go`: RenewalFixSignIn, RenewalOK, RenewalFailing, RenewalNeedsLogin, RenewalStopped, RenewalStatus, (*RenewalStatus).Short, (*App).RenewalRunIs, SpawnRenewer, (*App).EnsureRenewal, (*App).EnsureRenewals, (*App).Renewal, RenewOpts, (*App).RunRenewal
 - `schedule.go`: ScheduleChange, (*App).SetSchedule, ScheduleInfo, (*App).ScheduleInfo, (*App).ListRuns, RunView, (*App).ReadRun, (*App).CountRuns, (*App).DeleteRuns, (*App).RunNow, (*App).LatestRuns
 - `secrets.go`: (*App).SecretNames, (*App).SetSecret, (*App).RemoveSecret
 - `serve.go`: BuiltinServe, (*App).StartBuiltinServe, (*App).HasBuiltinServe, (*BuiltinServe).Stop, ServeStatus, (*App).ServeState, HeldServeLock, (*App).HoldServeLock, (*HeldServeLock).ForServer, (*HeldServeLock).Release, (*App).ServeLockWait, (*App).HandOver, NetworkListener, (*App).StopBuiltinServe

@@ -80,6 +80,9 @@ func (o *Options) defaults() {
 	if o.Recheck <= 0 {
 		o.Recheck = 30 * time.Second
 	}
+	if o.CredDir == "" {
+		o.CredDir = os.Getenv("AGENTCTL_CREDENTIALS_DIR") // where the host writes credentials (a container path in Docker)
+	}
 	if o.CredWait <= 0 {
 		o.CredWait = CredWait
 	}

@@ -92,3 +92,48 @@ func TestCredentialWaitIgnoresBadFiles(t *testing.T) {
 		t.Fatalf("waited %s on a garbage file", d)
 	}
 }
+
+// The scheduler must hold a run whose credentials have expired (the call in
+// runScheduled), starting it when the host writes new ones, or after 30 s.
+func TestSchedulerHoldsRunForExpiredCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		viaEnv   bool // the folder comes from AGENTCTL_CREDENTIALS_DIR, as in agent-run
+		renew    bool
+		min, max time.Duration
+	}{
+		{"renewed", false, true, 0, 5 * time.Second},
+		{"never renewed", false, false, CredWait, CredWait + 2*time.Second},
+		{"folder from the environment", true, false, CredWait, CredWait + 2*time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			clk := &fakeClock{now: time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)}
+			cred := t.TempDir()
+			writeExpiry(t, cred, clk.Now().Add(-time.Hour))
+			drv := &fakeDriver{fn: func(string) (string, error) { return "ok\nLEVEL: ok", nil }}
+			o := schedOpts(e, drv, clk)
+			if tc.viaEnv {
+				t.Setenv("AGENTCTL_CREDENTIALS_DIR", cred)
+			} else {
+				o.CredDir = cred
+			}
+			startSup(t, o)
+			time.Sleep(200 * time.Millisecond) // the schedule fires at once
+			if n := len(drv.got()); n != 0 {
+				t.Fatalf("the run started with expired credentials (%d turns)", n)
+			}
+			start := clk.Now()
+			waitFor(t, func() bool {
+				if tc.renew && clk.Now().Sub(start) >= 2*time.Second {
+					writeExpiry(t, cred, clk.Now().Add(time.Hour))
+				}
+				clk.Advance(500 * time.Millisecond)
+				return len(drv.got()) == 1
+			})
+			if d := clk.Now().Sub(start); d < tc.min || d > tc.max {
+				t.Fatalf("the run started after %s, want %s to %s", d, tc.min, tc.max)
+			}
+		})
+	}
+}

@@ -123,6 +123,7 @@ See docs/remote-agents.md.`,
 					if err := a.CheckSilence(); err != nil {
 						fmt.Fprintf(cmd.ErrOrStderr(), "warning: silence check failed (will retry): %v\n", err)
 					}
+					a.EnsureRenewals() // a renewal process that died is started again
 					// the interval is read afresh, so `config set clock_in.interval` applies
 					select {
 					case <-ctx.Done():

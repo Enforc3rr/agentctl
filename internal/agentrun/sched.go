@@ -430,7 +430,13 @@ func (s *Supervisor) waitCredentials(ctx context.Context) {
 		case <-t.C():
 		}
 		now := clock.Now().Round(0)
-		if n, ok := credentialsExpiry(s.o.CredDir); ok && now.Before(n) {
+		n, ok := credentialsExpiry(s.o.CredDir)
+		if !ok {
+			// the host took the file away: nothing healthy is left to wait for
+			s.o.Log.Printf("schedule: no healthy credentials to wait for, running now")
+			return
+		}
+		if now.Before(n) {
 			s.o.Log.Printf("schedule: credentials renewed, running now")
 			return
 		}

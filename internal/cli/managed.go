@@ -167,7 +167,7 @@ func agentRunCmd() *cobra.Command {
 			hb, _ := time.ParseDuration(os.Getenv("AGENTCTL_HEARTBEAT_INTERVAL"))
 			sup := agentrun.NewSupervisor(agentrun.Options{
 				URL: url, Token: agentTokenOrEmpty, Dir: dir, Driver: drv, Task: l.Spec.Task, Log: lg, Heartbeat: hb,
-				Schedule: l.Spec.Schedule, CredDir: os.Getenv("AGENTCTL_CREDENTIALS_DIR"),
+				Schedule: l.Spec.Schedule,
 				// Removed from transcripts: the provider key, the control token and the
 				// credential values in the agent's environment.
 				Secrets: func() []string {
@@ -203,7 +203,6 @@ func agentCredsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			lg := log.New(cmd.ErrOrStderr(), "", log.LstdFlags)
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			ctx, cancel := context.WithCancel(ctx)
@@ -233,7 +232,7 @@ func agentCredsCmd() *cobra.Command {
 					}
 				}
 			}()
-			return a.RunRenewal(ctx, app.RenewOpts{AgentID: args[0], Run: run, WaitLock: wait, Logf: lg.Printf})
+			return a.RunRenewal(ctx, app.RenewOpts{AgentID: args[0], Run: run, WaitLock: wait})
 		},
 	}
 	c.Flags().StringVar(&run, "run", "", "the run number `agent start` gave this process")
