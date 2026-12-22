@@ -63,3 +63,4 @@ Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a
 | [#46](https://github.com/Enforc3rr/agentctl/pull/46) | [Keep a running agent's cloud access fresh](0046-credential-renewal.md) | merged (2026-12-22) |
 | [#47](https://github.com/Enforc3rr/agentctl/pull/47) | [Alerts for scheduled agents](0047-alerts.md) | merged (2026-12-22) |
 | [#48](https://github.com/Enforc3rr/agentctl/pull/48) | [The panel sets up the sandbox itself](0048-sandbox-setup.md) | merged (2026-12-22) |
+| [#49](https://github.com/Enforc3rr/agentctl/pull/49) | [Modules and accounts in the AI panel](0049-panel-modules.md) | in progress |
