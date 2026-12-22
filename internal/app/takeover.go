@@ -273,8 +273,12 @@ func (a *App) TakeOver(ctx context.Context, oldRef string, o TakeOverOpts) (*Tak
 	if spec.Alerts != nil && !spec.Alerts.Empty() {
 		add("alerts", "same rules")
 	}
-	add("starts with", fmt.Sprintf("a handover note from the last %d runs", runs))
-	read := fmt.Sprintf("all %d transcripts of %s, read-only. They can include command output and names.", n, old.Name)
+	runWord := "runs"
+	if runs == 1 {
+		runWord = "run"
+	}
+	add("starts with", fmt.Sprintf("a handover note from the last %d %s", runs, runWord))
+	read := fmt.Sprintf("all %d transcript(s) of %s, read-only. They can include command output and names.", n, old.Name)
 	if len(p.Predecessors) > 0 {
 		read += " Also those of " + strings.Join(p.Predecessors, ", ") + "."
 	}

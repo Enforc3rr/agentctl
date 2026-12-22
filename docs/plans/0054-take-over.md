@@ -1,7 +1,7 @@
 # 0054: Take over from an old agent
 
 - **PR:** #54 (branch `take-over`)
-- **Status:** in progress
+- **Status:** ready for review
 - **Area:** `internal/model`, `internal/app` (takeover.go, readers.go), `internal/agentrun`, `internal/runtime`, `internal/cli`, `internal/tui`, `docs`
 
 ## Goal
@@ -32,7 +32,7 @@ Security first. The old agent may have been misled or compromised, so everything
 - [x] 5. TakeOver plan and TakeOverExecute with retry
 - [x] 6. CLI
 - [x] 7. TUI
-- [ ] 8. Docs, e2e section, reference, codemap
+- [x] 8. Docs, e2e section, reference, codemap
 
 ## Out of scope
 
@@ -51,5 +51,31 @@ The AI panel word route ("start a new agent that takes over from X") is one hook
 ## Review and fixes
 
 ## Verification
+
+Gates on the final tree: `gofmt -l .` empty; `go vet ./...` clean for linux, windows and darwin; `go run ./tools/codemap -check` up to date; `go run ./docs/gen docs/reference` regenerated and committed; `make e2e` all 16 sections passed (new section 16: takeover, grant list, audit, revoke); `go test -race ./...`: every package passed except (a) `internal/app`, whose three timing tests `TestRenewalOneFailingRoleDoesNotStopTheOther`, `TestRenewalRenewsBeforeExpiryAndReadsOnly` and `TestRenewalFailsThenRecovers` fail on this one-CPU server, also on a clean checkout of origin/main (checked in a temporary worktree); the package also needs `-timeout 45m` here (it took 1512 s), and (b) `internal/transcript` `TestRecentReadsNothingWhenTheFolderDidNotChange`, a 5 ms-per-look timing test that failed once under load and passed alone. No code was changed for either.
+
+Tests added: model (format 9, grants follow their agents), readers (grant, revoke, audit, self and unmanaged refused, local copy keeps only plain transcript-named files at 0400 and never links, FIFOs or folders, no old path in readable.json, revoked grant leaves no copy, a linked `transcripts` folder is neither mounted nor copied, Docker mounts only the transcripts folder, delete asks and keeps), runtime (the `-v ...:/agentctl/readable/old:ro` argument, never the agent folder), takeover (end to end with a hostile record: bounded, redacted, no old agent id or `</handover-note>` or escape in the note; new agent has its own binding and resource, old has none and no wish, exactly one runs, last start carried over, nothing of the old folder in the new one; a failed start then a retry carries on with the same agent; a huge record stays within 4 KB), agentrun (data marking, tag cannot be closed, told once, readable list, claude read rules).
+
+Real binary in tmux (`-L test-51`, 220x60), fake `claude` and `codex` programs, fakecloud GCP, temp identity, config, cache and HOME: a scheduled `claude-code` agent `vm-monitor` (access read, every 1m, role gcp-vm-read) ran once (level alert). The `claude` program was removed and the supervisor killed: after three tries the agent page said DOWN with "T  start a new agent that takes over from vm-monitor". `T` opened the review; with Claude missing it showed the problem (claude is not installed) and `a` switched to Codex ("Codex (was Claude Code)"). ctrl+s ran the five steps. Result: `vm-monitor` stopped, 0 roles, "No access yet", wish cleared; `vm-monitor-2` (codex, label `takeover-from=vm-monitor`) running with its own service account `ag-vm-monitor-2--gcp-vm-read@...`. Its first run's prompt (recorded by the fake codex) held the task, the `<handover-note>` marked as data, the `<previous-result>`, and the readable list; the fake codex opened the old transcript `20261222T140658Z-2cc821.jsonl` through the listed path and its run result said so. After putting `claude` back and running `keep-running watch --once`, `vm-monitor` stayed stopped ("wished from the next start" only), `vm-monitor-2` kept running. `agent transcripts revoke`, then stop and start: `readable.json` was gone and the `readable` folder empty. The audit log shows `transcripts.grant`, `agent.stop`, `unbind`, `agent.keep-running`, `agent.start`, `agent.takeover`.
+
+Final review screen (saved in full at `/tmp/claude-0/s/101639809651/scratchpad/take-over-review.txt`):
+
+```
+Review: a new agent that takes over from vm-monitor
+  name           vm-monitor-2
+  AI             Codex (was Claude Code)
+  instructions   same as vm-monitor
+  access         read
+  role           gcp-vm-read on prateek-devbox · same role, its own login
+  schedule       every 1m · same, and it does not run early
+  starts with    a handover note from the last 1 runs
+  can read       all 1 transcripts of vm-monitor, read-only. They can include command output and names.
+  keep running   on · same
+  old agent      stopped and kept; its cloud access is removed
+When you press ctrl+s: 1 Check ... 2 Create vm-monitor-2 and give it the roles
+  3 Write the handover note, share the transcripts  4 Stop vm-monitor and remove its access  5 Start vm-monitor-2
+```
+
+Not verified: a real claude or codex run (fake programs only; `--add-dir` and the `Read(//path/**)` rule for claude at read access are from `claude --help` reasoning, not run), Docker end to end (the mount argument is unit tested; no container was started with a granted folder), Windows and macOS runs, the AI-written summary (no command wires it), a note built from many hundreds of real runs.
 
 ## Follow-ups
