@@ -208,3 +208,28 @@ func TestOpenAppendChmodAndRemoveAll(t *testing.T) {
 		}
 	}
 }
+
+func TestHardLinkedFileIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret")
+	os.WriteFile(outside, []byte("SECRET"), 0o600)
+	os.MkdirAll(filepath.Join(dir, "t"), 0o700)
+	if err := os.Link(outside, filepath.Join(dir, "t", "x.jsonl")); err != nil {
+		t.Skip(err)
+	}
+	d, err := Open(dir, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, _, err := d.ReadFile("x.jsonl", 100); !errors.Is(err, ErrLinked) {
+		t.Fatalf("a file with two links must be refused: %v", err)
+	}
+	if _, _, err := d.ReadOwned("x.jsonl", 100); !errors.Is(err, ErrLinked) {
+		t.Fatalf("ReadOwned too: %v", err)
+	}
+	os.WriteFile(filepath.Join(dir, "t", "ok.jsonl"), []byte("{}"), 0o600)
+	if b, _, err := d.ReadOwned("ok.jsonl", 100); err != nil || string(b) != "{}" {
+		t.Fatalf("a plain file reads: %v", err)
+	}
+}

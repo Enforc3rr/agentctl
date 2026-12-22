@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -73,6 +74,14 @@ type TakeOverPlan struct {
 	Predecessors     []string
 	opts             TakeOverOpts
 	fp               string
+	roles            []takeRole
+}
+
+// takeRole is one role to bind again, with the old binding's expiry.
+type takeRole struct {
+	Name    string     `json:"name"`
+	Module  string     `json:"module"`
+	Expires *time.Time `json:"expires,omitempty"`
 }
 
 // DefaultTakeOverName is OLD-2, or the next free number.
@@ -148,6 +157,11 @@ func (a *App) TakeOver(ctx context.Context, oldRef string, o TakeOverOpts) (*Tak
 	// name, and whether a retry finds its earlier work
 	p.New = o.Name
 	if p.New == "" {
+		if rec := a.readTakeOver(old.ID); rec != nil {
+			p.New = rec.New // the first attempt's agent: a retry carries on with it
+		}
+	}
+	if p.New == "" {
 		p.New = DefaultTakeOverName(st, old.Name)
 		// an earlier try left an agent with our label: carry on with it
 		for _, ag := range st.Agents {
@@ -173,35 +187,45 @@ func (a *App) TakeOver(ctx context.Context, oldRef string, o TakeOverOpts) (*Tak
 		fail("the new agent needs a name of its own")
 	}
 	spec := a.takeOverSpec(old, p.NewKind)
-	// roles
+	// roles: on a retry the roles of the first attempt (the old agent may have
+	// lost its bindings by now); otherwise the old agent's bindings
 	var roleLines []string
-	for _, b := range st.BindingsForAgent(old.ID) {
-		r := st.RoleByID(b.RoleID)
-		if r == nil {
-			p.Warnings = append(p.Warnings, "a binding of "+old.Name+" points to a role that no longer exists: it is not bound again")
-			continue
+	var roles []takeRole
+	if rec := a.readTakeOver(old.ID); rec != nil && p.Resume && rec.New == p.New {
+		roles = rec.Roles
+	} else {
+		for _, b := range st.BindingsForAgent(old.ID) {
+			r := st.RoleByID(b.RoleID)
+			if r == nil {
+				p.Warnings = append(p.Warnings, "a binding of "+old.Name+" points to a role that no longer exists: it is not bound again")
+				continue
+			}
+			if b.ExpiresAt != nil && b.Expired(time.Now()) {
+				p.Warnings = append(p.Warnings, fmt.Sprintf("the binding of %s to %s has expired: it is not bound again", old.Name, r.Name))
+				continue
+			}
+			roles = append(roles, takeRole{Name: r.Name, Module: r.Module, Expires: b.ExpiresAt})
 		}
-		if b.ExpiresAt != nil && b.Expired(time.Now()) {
-			p.Warnings = append(p.Warnings, fmt.Sprintf("the binding of %s to %s has expired: it is not bound again", old.Name, r.Name))
-			continue
-		}
-		if err := a.RequireModuleOn(r.Module); err != nil {
+	}
+	p.roles = roles
+	for _, tr := range roles {
+		if err := a.RequireModuleOn(tr.Module); err != nil {
 			fail("%v", err)
 			continue
 		}
-		m, err := a.Module(r.Module)
+		m, err := a.Module(tr.Module)
 		if err != nil {
-			fail("role %s: %v", r.Name, err)
+			fail("role %s: %v", tr.Name, err)
 			continue
 		}
-		if c := a.CheckModule(ctx, st, r.Module, m); c.Status == CheckFail {
-			fail("the %s account cannot be reached (%s): %s", r.Module, c.Message, c.Hint)
+		if c := a.CheckModule(ctx, st, tr.Module, m); c.Status == CheckFail {
+			fail("the %s account cannot be reached (%s): %s", tr.Module, c.Message, c.Hint)
 		}
 		acct := ""
-		if v := fmt.Sprint(a.Env(r.Module, st).Config["project"]); v != "" && v != "<nil>" {
+		if v := fmt.Sprint(a.Env(tr.Module, st).Config["project"]); v != "" && v != "<nil>" {
 			acct = " on " + v
 		}
-		roleLines = append(roleLines, fmt.Sprintf("%s%s", r.Name, acct))
+		roleLines = append(roleLines, fmt.Sprintf("%s%s", tr.Name, acct))
 	}
 	// sandbox and sign-in of the new AI
 	if len(p.Errors) == 0 || p.NewKind != "" {
@@ -230,8 +254,8 @@ func (a *App) TakeOver(ctx context.Context, oldRef string, o TakeOverOpts) (*Tak
 	}
 	p.Note, p.Runs = note, runs
 	// transcripts to read
-	n := transcript.Count(oldDir)
-	p.Transcripts = n
+	shared, n := a.SharedTranscripts(oldDir)
+	p.Transcripts = shared
 	if o.WithPredecessors {
 		for _, g := range st.SourcesOf(old.ID) {
 			v := a.grantView(st, g)
@@ -278,7 +302,10 @@ func (a *App) TakeOver(ctx context.Context, oldRef string, o TakeOverOpts) (*Tak
 		runWord = "run"
 	}
 	add("starts with", fmt.Sprintf("a handover note from the last %d %s", runs, runWord))
-	read := fmt.Sprintf("all %d transcript(s) of %s, read-only. They can include command output and names.", n, old.Name)
+	read := fmt.Sprintf("all %d transcript(s) of %s, read-only. They can include command output and names.", shared, old.Name)
+	if shared < n {
+		read = fmt.Sprintf("the newest %d of %d transcripts of %s, read-only (the rest is over the size limit). They can include command output and names.", shared, n, old.Name)
+	}
 	if len(p.Predecessors) > 0 {
 		read += " Also those of " + strings.Join(p.Predecessors, ", ") + "."
 	}
@@ -293,8 +320,9 @@ func (a *App) TakeOver(ctx context.Context, oldRef string, o TakeOverOpts) (*Tak
 	p.Steps = []string{
 		fmt.Sprintf("Check the roles, the account, the sandbox and the sign-in for %s", ai),
 		fmt.Sprintf("Create %s and give it the roles", p.New),
+		fmt.Sprintf("Stop %s", old.Name),
 		"Write the handover note, share the transcripts",
-		fmt.Sprintf("Stop %s and remove its access", old.Name),
+		fmt.Sprintf("Remove the access of %s", old.Name),
 		fmt.Sprintf("Start %s", p.New),
 	}
 	if p.Resume {
@@ -524,12 +552,60 @@ func cleanSummary(s string) string {
 	return s
 }
 
+// takeOverHook is a test seam: it runs right before the last check.
+var takeOverHook func()
+
+// ---------- the record of the first attempt, and the lock ----------
+
+// takeRecord is kept on this machine from the first attempt until the
+// take-over is done, so a retry shows (and uses) the roles of the first
+// attempt: the old agent has no bindings once its access is removed.
+type takeRecord struct {
+	Old   string     `json:"old"`
+	New   string     `json:"new"`
+	Kind  string     `json:"kind"`
+	Roles []takeRole `json:"roles"`
+	By    string     `json:"by"`
+	At    time.Time  `json:"at"`
+	Pred  bool       `json:"with_predecessors,omitempty"`
+}
+
+func (a *App) takeOverPath(oldID string) string {
+	return a.WS.LocalPath("takeover", oldID+".json")
+}
+
+func (a *App) readTakeOver(oldID string) *takeRecord {
+	b, err := os.ReadFile(a.takeOverPath(oldID))
+	if err != nil || len(b) > 64<<10 {
+		return nil
+	}
+	var r takeRecord
+	if json.Unmarshal(b, &r) != nil || model.ValidName(r.New) != nil {
+		return nil
+	}
+	return &r
+}
+
+func (a *App) writeTakeOver(oldID string, r takeRecord) error {
+	if err := os.MkdirAll(filepath.Dir(a.takeOverPath(oldID)), 0o700); err != nil {
+		return err
+	}
+	b, _ := json.Marshal(r)
+	return writeAtomic(a.takeOverPath(oldID), b, 0o600)
+}
+
 // ---------- execute ----------
 
 // TakeOverExecute runs the reviewed plan. The plan is built again and refused
-// if it changed since it was shown. Every step can be repeated: a retry finds
-// the new agent by its label and carries on. A failure leaves one usable side
-// (the result's Err says which).
+// if it changed since it was shown. Two take-overs from one agent are locked:
+// the second says who is doing it. Every step can be repeated: a retry finds
+// the new agent by its label, and the roles of the first attempt in the record,
+// and carries on. A failure says which side is usable.
+//
+// Order: create the new agent and bind its roles, stop the old agent, only
+// then take the snapshot (last start, last result, the note) and share the
+// transcripts, remove the old agent's access, and right before the start check
+// again, under the old agent's lock, that nobody started it: never both run.
 func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress func(PlanProgress)) (*PlanResult, error) {
 	if p == nil {
 		return nil, errors.New("there is no take-over to run")
@@ -551,6 +627,25 @@ func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress fun
 		progress(PlanProgress{Index: i, Step: p.Steps[i], State: StepFailed, Elapsed: time.Since(start)})
 		return res, err
 	}
+	st0, err := a.Load()
+	if err != nil {
+		return nil, err
+	}
+	old0, err := st0.Agent(p.Old)
+	if err != nil {
+		return nil, err
+	}
+	// one take-over from this agent at a time
+	unlockTake, err := a.lockWait("takeover-"+old0.ID+".lock", time.Second)
+	if err != nil {
+		who := ""
+		if r := a.readTakeOver(old0.ID); r != nil {
+			who = fmt.Sprintf(" (started by %s at %s, making %s)", r.By, r.At.Local().Format("15:04"), r.New)
+		}
+		return nil, fmt.Errorf("another take-over from %s is running%s: wait for it, then look at the result", p.Old, who)
+	}
+	defer unlockTake()
+
 	// 0: check (again: it may have changed since the review)
 	run(0)
 	cur, err := a.TakeOver(ctx, p.Old, p.opts)
@@ -565,7 +660,6 @@ func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress fun
 	}
 	p = cur
 	done(0)
-
 	st, err := a.Load()
 	if err != nil {
 		return failed(1, err)
@@ -574,8 +668,14 @@ func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress fun
 	if err != nil {
 		return failed(1, err)
 	}
-	oldDirSnap := a.WS.LocalPath("agents", old.ID)
+	oldDir := a.WS.LocalPath("agents", old.ID)
 	oldKeeps := old.Managed.KeepsRunning()
+	if rec := a.readTakeOver(old.ID); rec == nil || rec.New != p.New {
+		if err := a.writeTakeOver(old.ID, takeRecord{Old: p.Old, New: p.New, Kind: p.NewKind, Roles: p.roles, By: a.Actor(), At: time.Now().UTC(), Pred: p.opts.WithPredecessors}); err != nil {
+			return failed(1, fmt.Errorf("remember the plan: %w", err))
+		}
+	}
+	startOld := fmt.Sprintf("%s is the usable side: `agentctl agent start %s` starts it again", p.Old, p.Old)
 
 	// 1: create and bind
 	run(1)
@@ -594,40 +694,57 @@ func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress fun
 		res.Notes = append(res.Notes, "created "+p.New)
 	}
 	st, _ = a.Load()
-	for _, b := range st.BindingsForAgent(old.ID) {
-		r := st.RoleByID(b.RoleID)
-		if r == nil || (b.ExpiresAt != nil && b.Expired(time.Now())) {
+	newID := st.AgentByIDName(p.New)
+	for _, tr := range p.roles {
+		r, err := st.Role(tr.Name)
+		if err != nil {
+			return failed(1, fmt.Errorf("role %s: %w. %s is unchanged and still the usable one", tr.Name, err, p.Old))
+		}
+		if st.Binding(newID, r.ID) != nil {
 			continue
 		}
-		if st.Binding(st.AgentByIDName(p.New), r.ID) != nil {
-			continue
-		}
-		if _, err := a.BindExpiring(p.New, r.Name, "", b.ExpiresAt); err != nil {
+		if _, err := a.BindExpiring(p.New, r.Name, "", tr.Expires); err != nil {
 			return failed(1, fmt.Errorf("give %s the role %s: %w. %s is unchanged and still the usable one; %s has the roles done so far and is not started. Run the take-over again to carry on", p.New, r.Name, err, p.Old, p.New))
 		}
 	}
 	done(1)
 
-	// 2: note, schedule memory, grants
+	// 2: the old agent is stopped, its wish cleared, before anything is copied
 	run(2)
+	if err := a.StopAgent(p.Old); err != nil {
+		return failed(2, fmt.Errorf("stop %s: %w. %s is not started and nothing was shared. %s may still be running: stop it with `agentctl agent stop %s`, then run the take-over again", p.Old, err, p.New, p.Old, p.Old))
+	}
+	if st2, e := a.Load(); e == nil {
+		if o2, e := st2.Agent(p.Old); e == nil && a.agentRunning(o2) {
+			return failed(2, fmt.Errorf("%s is still running after the stop. %s is not started, so only one agent runs. Stop %s by hand, then run the take-over again", p.Old, p.New, p.Old))
+		}
+	}
+	done(2)
+
+	// 3: snapshot, note, schedule memory, grants
+	run(3)
 	st, _ = a.Load()
 	nw, err := st.Agent(p.New)
 	if err != nil {
-		return failed(2, err)
+		return failed(3, err)
 	}
 	newDir, err := a.WS.AgentDir(nw.ID)
 	if err != nil {
-		return failed(2, err)
+		return failed(3, err)
 	}
 	mode := fileModeFor(nw)
 	if transcript.Count(newDir) == 0 { // never ran: the note is still to be told
-		prev, _ := transcript.LastReply(oldDirSnap)
-		h := agentrun.Handover{From: old.Name, Note: p.Note, Previous: a.noteField(prev, 2000, []string{oldDirSnap, a.WS.Dir})}
+		note, _ := a.buildNote(oldDir, old, st)
+		if p.opts.Summarize != nil && len(note) < NoteMax-200 {
+			note = addSummary(ctx, note, p.opts.Summarize)
+		}
+		prev, _ := transcript.LastReply(oldDir)
+		h := agentrun.Handover{From: old.Name, Note: note, Previous: a.noteField(prev, 2000, []string{oldDir, a.WS.Dir})}
 		if err := agentrun.WriteHandover(newDir, h, mode); err != nil {
-			return failed(2, fmt.Errorf("write the handover note: %w. %s is unchanged and still the usable one", err, p.Old))
+			return failed(3, fmt.Errorf("write the handover note: %w. %s; %s is not started", err, startOld, p.New))
 		}
 	}
-	if err := agentrun.CarrySchedule(newDir, agentrun.ReadLastStart(oldDirSnap), agentrun.ReadLastOccurrence(oldDirSnap)); err != nil {
+	if err := agentrun.CarrySchedule(newDir, agentrun.ReadLastStart(oldDir), agentrun.ReadLastOccurrence(oldDir)); err != nil {
 		res.Notes = append(res.Notes, "the last start could not be carried over, so the schedule may run once at the start: "+err.Error())
 	}
 	err = a.WS.Update(func(s *model.State) error {
@@ -648,20 +765,12 @@ func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress fun
 		return nil
 	})
 	if err != nil {
-		return failed(2, fmt.Errorf("share the transcripts: %w. %s is unchanged and still the usable one", err, p.Old))
+		return failed(3, fmt.Errorf("share the transcripts: %w. %s; %s is not started", err, startOld, p.New))
 	}
-	done(2)
+	done(3)
 
-	// 3: the old agent: stopped (wish cleared), then without access
-	run(3)
-	if err := a.StopAgent(p.Old); err != nil {
-		return failed(3, fmt.Errorf("stop %s: %w. %s is not started. %s may still be running: stop it with `agentctl agent stop %s`, then run the take-over again", p.Old, err, p.New, p.Old, p.Old))
-	}
-	if st2, e := a.Load(); e == nil {
-		if o2, e := st2.Agent(p.Old); e == nil && a.agentRunning(o2) {
-			return failed(3, fmt.Errorf("%s is still running after the stop. %s is not started, so only one agent runs. Stop %s by hand, then run the take-over again", p.Old, p.New, p.Old))
-		}
-	}
+	// 4: the old agent's access
+	run(4)
 	st, _ = a.Load()
 	var unbindFailed []string
 	for _, b := range st.BindingsForAgent(old.ID) {
@@ -676,27 +785,44 @@ func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress fun
 	if len(unbindFailed) > 0 {
 		res.Notes = append(res.Notes, p.Old+" still has access through: "+strings.Join(unbindFailed, "; ")+". It is stopped. Remove it with `agentctl unbind "+p.Old+" ROLE`")
 	}
-	done(3)
+	done(4)
 
-	// 4: keep running as before, then start
-	run(4)
-	if err := a.SetKeepRunning(p.New, oldKeeps); err != nil {
-		return failed(4, fmt.Errorf("%w. %s is stopped and has no access; %s is ready: `agentctl agent start %s`", err, p.Old, p.New, p.New))
+	// 5: nobody started the old agent meanwhile; keep running as before; start
+	run(5)
+	if takeOverHook != nil {
+		takeOverHook()
+	}
+	unlockOld, err := a.lockWait(keepLockName(old.ID), keepLockWait)
+	if err != nil {
+		return failed(5, fmt.Errorf("%s is being started or stopped by someone else right now. %s is not started so that never both run. Run the take-over again in a moment", p.Old, p.New))
+	}
+	defer unlockOld()
+	if st5, e := a.Load(); e == nil {
+		if o5, e := st5.Agent(p.Old); e == nil {
+			if k := a.readKeep(old.ID); a.agentRunning(o5) || (k != nil && k.Want) {
+				return failed(5, fmt.Errorf("%s was started again by someone (it is running or wished) while this ran. %s is not started so that never both run. Stop %s (`agentctl agent stop %s`) and run the take-over again, or keep %s and delete %s", p.Old, p.New, p.Old, p.Old, p.Old, p.New))
+			}
+		}
 	}
 	if st3, e := a.Load(); e == nil {
 		if n3, e := st3.Agent(p.New); e == nil && a.agentRunning(n3) {
-			done(4)
+			_ = os.Remove(a.takeOverPath(old.ID))
+			done(5)
 			return res, nil
 		}
 	}
+	if err := a.SetKeepRunning(p.New, oldKeeps); err != nil {
+		return failed(5, fmt.Errorf("%w. %s is stopped and has no access; %s is ready: `agentctl agent start %s`", err, p.Old, p.New, p.New))
+	}
 	if _, err := a.StartAgent(p.New); err != nil {
-		return failed(4, fmt.Errorf("start %s: %w. %s is stopped and has no access; %s is ready: fix that and run `agentctl agent start %s`", p.New, err, p.Old, p.New, p.New))
+		return failed(5, fmt.Errorf("start %s: %w. %s is stopped and has no access; %s is ready: fix that and run `agentctl agent start %s` (or run the take-over again)", p.New, err, p.Old, p.New, p.New))
 	}
 	_ = a.WS.Update(func(s *model.State) error {
 		s.Log(a.Actor(), "agent.takeover", p.New, "from="+p.Old)
 		return nil
 	})
-	done(4)
+	_ = os.Remove(a.takeOverPath(old.ID))
+	done(5)
 	return res, nil
 }
 

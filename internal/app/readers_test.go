@@ -36,7 +36,7 @@ func readersFix(t *testing.T) (a *App, old, nw *model.Agent) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{tid1, tid2} {
-		os.WriteFile(filepath.Join(td, id+".jsonl"), []byte(`{"type":"reply","text":"hi "`+id+`}`+"\n"), 0o600)
+		os.WriteFile(filepath.Join(td, id+".jsonl"), []byte(`{"type":"reply","text":"hi `+id+`"}`+"\n"), 0o600)
 		os.WriteFile(filepath.Join(td, id+".meta.json"), []byte(`{"id":"`+id+`"}`), 0o600)
 	}
 	return

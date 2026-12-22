@@ -85,7 +85,7 @@ func TestTakeOverEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v %+v", err, res)
 	}
-	if len(steps) != 5 {
+	if len(steps) != 6 {
 		t.Fatalf("steps: %v", steps)
 	}
 	st, _ := a.Load()
@@ -160,8 +160,18 @@ func TestTakeOverRetryCarriesOn(t *testing.T) {
 	if err != nil || p2.New != "vm-monitor-2" || !p2.Resume {
 		t.Fatalf("retry must find its agent: %+v %v", p2, err)
 	}
+	found := false
+	for _, l := range p2.Lines {
+		found = found || (l.Label == "role" && strings.Contains(l.Value, "vm-read"))
+	}
+	if !found {
+		t.Fatalf("the retry review must show the first attempt's roles: %+v", p2.Lines)
+	}
 	if _, err := a.TakeOverExecute(ctx, p2, nil); err != nil {
 		t.Fatal(err)
+	}
+	if a.readTakeOver(st0ID(t, a, "vm-monitor")) != nil {
+		t.Fatal("the record goes when the take-over is done")
 	}
 	st, _ := a.Load()
 	if n := len(st.Agents); n != 2 {
@@ -181,5 +191,64 @@ func TestNoteIsBoundedWithHugeRecords(t *testing.T) {
 	note, _ := a.buildNote(dir, old, nil)
 	if len(note) > NoteMax {
 		t.Fatalf("%d", len(note))
+	}
+}
+
+func st0ID(t *testing.T, a *App, name string) string {
+	t.Helper()
+	st, _ := a.Load()
+	return st.AgentByIDName(name)
+}
+
+func TestTakeOverNeverStartsWhenTheOldAgentWasStartedAgain(t *testing.T) {
+	a, _ := takeFix(t)
+	ctx := context.Background()
+	p, _ := a.TakeOver(ctx, "vm-monitor", TakeOverOpts{})
+	takeOverHook = func() { a.StartAgent("vm-monitor") }
+	defer func() { takeOverHook = nil }()
+	res, err := a.TakeOverExecute(ctx, p, nil)
+	takeOverHook = nil
+	if err == nil || !strings.Contains(err.Error(), "never both run") {
+		t.Fatalf("must stop and say so: %v %+v", err, res)
+	}
+	st, _ := a.Load()
+	nw, _ := st.Agent("vm-monitor-2")
+	o, _ := st.Agent("vm-monitor")
+	if a.agentRunning(nw) || !a.agentRunning(o) {
+		t.Fatal("only the old agent may run")
+	}
+	a.StopAgent("vm-monitor")
+}
+
+func TestTwoTakeOversOfOneAgentAreLocked(t *testing.T) {
+	a, old := takeFix(t)
+	ctx := context.Background()
+	p, _ := a.TakeOver(ctx, "vm-monitor", TakeOverOpts{})
+	unlock, err := a.lockWait("takeover-"+old.ID+".lock", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	a.writeTakeOver(old.ID, takeRecord{Old: "vm-monitor", New: "vm-monitor-2", By: "someone", At: time.Now()})
+	_, err = a.TakeOverExecute(ctx, p, nil)
+	if err == nil || !strings.Contains(err.Error(), "another take-over") || !strings.Contains(err.Error(), "someone") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestTakeOverSnapshotIsTakenAfterTheStop(t *testing.T) {
+	a, old := takeFix(t)
+	ctx := context.Background()
+	p, _ := a.TakeOver(ctx, "vm-monitor", TakeOverOpts{})
+	// a run finishes between the review and the take-over: it must be in the note
+	dir := a.WS.LocalPath("agents", old.ID)
+	writeRun(t, dir, "20261222T150000Z-eeeeee", map[string]any{"id": "20261222T150000Z-eeeeee", "kind": "schedule", "start": time.Now(), "end": time.Now(), "status": "completed", "level": "ok", "summary": "disk cleaned up"},
+		[]map[string]any{{"type": "reply", "text": "disk cleaned up\nLEVEL: ok"}})
+	if _, err := a.TakeOverExecute(ctx, p, nil); err != nil {
+		t.Fatal(err)
+	}
+	h, ok := agentrun.ReadHandover(a.WS.LocalPath("agents", st0ID(t, a, "vm-monitor-2")))
+	if !ok || !strings.Contains(h.Note, "disk cleaned up") {
+		t.Fatalf("the note must be written from the records as they are after the stop: %+v", h)
 	}
 }

@@ -59,3 +59,26 @@ func TestSameNameSourcesGetOwnFolders(t *testing.T) {
 		}
 	}
 }
+
+func TestRefreshAddsNewFilesAndDropsARevokedGrant(t *testing.T) {
+	a, old, nw := readersFix(t)
+	a.GrantTranscripts("nw", "old")
+	dir, _ := a.WS.AgentDir(nw.ID)
+	st, _ := a.Load()
+	if _, err := a.prepareReadable(st, nw, dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	copyDir := filepath.Join(a.WS.LocalPath("readable", nw.ID), "old")
+	td := filepath.Join(a.WS.LocalPath("agents", old.ID), "transcripts")
+	id := "20261202T100000Z-dddddd"
+	os.WriteFile(filepath.Join(td, id+".meta.json"), []byte(`{"id":"`+id+`"}`), 0o600)
+	a.RefreshReadable(nw.ID)
+	if _, err := os.Stat(filepath.Join(copyDir, id+".meta.json")); err != nil {
+		t.Fatal("a new transcript must reach the copy while the reader runs")
+	}
+	a.RevokeTranscripts("nw", "old")
+	a.RefreshReadable(nw.ID)
+	if _, err := os.Stat(copyDir); !os.IsNotExist(err) {
+		t.Fatal("a revoked grant's copy must go while the reader runs")
+	}
+}
