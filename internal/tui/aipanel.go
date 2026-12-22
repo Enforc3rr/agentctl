@@ -840,7 +840,11 @@ func (m *Model) aiQuestionLines(cw int) (out []string, focus, next int) {
 			line = fmt.Sprintf("Step %d of %d.", q.Step, q.Steps)
 		}
 		if len(q.Next) > 0 {
-			line = strings.TrimSpace(line + " Next: " + strings.Join(q.Next, " · ") + ".")
+			next := strings.Join(q.Next, " · ")
+			if !strings.ContainsAny(next[max(0, len(next)-1):], ".?!") {
+				next += "."
+			}
+			line = strings.TrimSpace(line + " Next: " + next)
 		}
 		for _, l := range aiWrap(line, cw-ind) {
 			out = append(out, pad+faintStyle.Render(l))

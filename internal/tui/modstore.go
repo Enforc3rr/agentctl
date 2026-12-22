@@ -27,6 +27,7 @@ type modStore struct {
 	msg    string
 	ask    *textinput.Model // a found account that needs one more answer (a project)
 	askFor *app.Account
+	page   bool // drawn as the Settings page, not over the conversation
 	// loading: nothing has been looked for yet; busy: an account is being connected
 	loading, busy bool
 }
@@ -109,7 +110,11 @@ func (s *modStore) footer() string {
 // lines draws the store in at most w cells per line.
 func (s *modStore) lines(w int) []string {
 	var out []string
-	out = append(out, titleStyle.Render("Modules")+"  "+dimStyle.Render("what the assistant may use, and with which account"), "")
+	if s.page { // Settings › Modules already says "Modules" in its header
+		out = append(out, dimStyle.Render("what the assistant may use, and with which account"), "")
+	} else {
+		out = append(out, titleStyle.Render("Modules")+"  "+dimStyle.Render("what the assistant may use, and with which account"), "")
+	}
 	out = append(out, "      "+faintStyle.Render(pad("Module", 14)+pad("Account", 28)+"Signed in with"))
 	for i, r := range s.rows {
 		box := "[ ]"

@@ -403,7 +403,7 @@ func (m *Model) detailView() (string, string) {
 			return l
 		}))
 		if i == m.detail.cursor {
-			lines = append(lines, "  "+faintStyle.Render(fmt.Sprintf("given %s by %s", br.b.CreatedAt.Format("2006-01-02"), br.b.CreatedBy)))
+			lines = append(lines, "    "+faintStyle.Render(fmt.Sprintf("given %s by %s", br.b.CreatedAt.Format("2006-01-02"), br.b.CreatedBy)))
 		}
 	}
 	avail := m.bodyHeight() - strings.Count(b.String(), "\n")
@@ -556,7 +556,7 @@ func (m *Model) keepBlock(ag *model.Agent) string {
 		box, word = "[ ]", "off"
 	}
 	b.WriteString("\n" + bleed + strings.Repeat(" ", gutter) + renderBar(w, false, 0, func(base lipgloss.Style) string { // no bar: the one bar on this page is the selected role
-		return base.Bold(true).Render(pad("Keep running", 14)) + base.Render(box+" "+word) + base.Foreground(muted).Render("  restart after a crash or a reboot")
+		return base.Bold(true).Render(pad("Keep running", 14)) + base.Render(box+" "+word) + base.Foreground(muted).Render("  restart after a crash or a reboot") + base.Foreground(faint).Render("   space to change")
 	}) + "\n")
 	b.WriteString("  " + strings.Repeat(" ", 14) + dimStyle.Render(trunc("waits longer after each failed try; alerts you after 3", w-16)) + "\n")
 	switch k.State {

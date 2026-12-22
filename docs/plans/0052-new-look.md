@@ -1,7 +1,7 @@
 # 0052: The new look of the TUI
 
 - **PR:** #52 (branch `new-look`)
-- **Status:** built, waiting for review
+- **Status:** merged (2026-12-22)
 - **Area:** `internal/tui` (styles, panel, list, cards, footer), `tools/tuishots`
 
 ## Goal
