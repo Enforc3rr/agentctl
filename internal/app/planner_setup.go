@@ -186,7 +186,7 @@ func (p *planner) runSetup(ctx context.Context, s SetupStep, kind string, spec m
 		switch r.State {
 		case ReachBlocked:
 			return &SetupIssue{StepID: s.ID, Fix: r.Fix}, errors.New(r.Problem)
-		case ReachNoServe:
+		case ReachNoServe, ReachProblem:
 			return &SetupIssue{StepID: s.ID, Restart: r.Problem}, errors.New(r.Problem)
 		}
 		return nil, nil

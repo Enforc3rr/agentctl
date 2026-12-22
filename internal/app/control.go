@@ -295,8 +295,13 @@ func (a *App) noContact(ag *model.Agent, h control.Heartbeat, hasHB bool, now ti
 		if control.ListenPort(a.WS.LiveControl().Listen) == 0 {
 			return "there is no network listener, so a container cannot clock in: run `agentctl config set control.listen ADDR`"
 		}
-		if r, ok := a.CachedReach(ag.Runtime.Image); ok && r.Blocked() {
-			return "this machine's firewall blocks containers from reaching agentctl (see `agentctl doctor`)"
+		if r, ok := a.CachedReach(ag.Runtime.Image); ok {
+			switch r.State {
+			case ReachBlocked:
+				return "this machine's firewall blocks containers from reaching agentctl (see `agentctl doctor`)"
+			case ReachProblem, ReachNoServe:
+				return r.Problem
+			}
 		}
 	}
 	if s := a.ServeState(); s.Mode == "off" {

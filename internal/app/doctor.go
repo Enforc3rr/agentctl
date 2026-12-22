@@ -452,6 +452,8 @@ func checkContainerReach(ctx context.Context, a *App, st *model.State) []CheckRe
 		return []CheckResult{{Check: "container reach", Status: DocWarn, Message: "containers cannot reach agentctl serve on " + r.Listen + ": agents there cannot chat or report in (scheduled runs still work)", Hint: hint}}
 	case ReachNoServe:
 		return []CheckResult{{Check: "container reach", Status: DocWarn, Message: r.Problem, Hint: "start `agentctl serve`"}}
+	case ReachProblem:
+		return []CheckResult{{Check: "container reach", Status: DocWarn, Message: "containers cannot reach agentctl serve on " + r.Listen + ": agents there cannot chat or report in (scheduled runs still work)", Hint: r.Problem}}
 	}
 	return nil
 }

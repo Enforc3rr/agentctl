@@ -21,15 +21,23 @@ A host firewall (ufw on Ubuntu, firewalld) drops container-to-host traffic: the 
 - [x] 5. Tests that assumed a free port: grep found one (`TestAnotherProgramOnThePortIsNamedAsSuch`, fixed in #55); the rest are literal strings or skip when the port is held.
 - [x] 6. Docs (`docs/managed-agents.md`).
 
+## Review of #56 (2026-12-22): changes
+
+- `agent start` never waits: it prints from a kept result only; the check runs in the agent's host process (renewal process) in the background and is kept in `<workspace>/.agentctl/reach.json`, which list, show and the page read. Not on scheduled runs.
+- Three answers; blocked only when the container ran, curl said timeout (28) or refusal (7), the listener is bound to an address the bridge reaches, and the host reaches our serve. Docker errors (125), a missing image, no curl, name (6) and TLS (35, 51, 58, 59, 60, 77) errors and loopback or foreign listeners have their own sentence (`ReachProblem`) or are `unknown`, never a firewall command.
+- Unknown is kept 2 minutes, doubling per repeat up to 10.
+- Undo commands next to the fix and in the docs; interface name checked (`^[A-Za-z0-9_.-]{1,15}$`, else no command); covers the default bridge network only (the one agents run on); rootless Docker, Docker Desktop and Podman get no firewall command.
+- Tests: the three review tests (renamed), exit-code mapping against a fake docker script, start-path test (a probe that never returns, start still returns, no probe ran), file sharing, undo/iface, flavor.
+
 ## Verification
 
 - Unit tests: `reach_test.go` (ok and cache, blocked with ufw, firewalld and no tool, no serve, other program, no curl, no listener, the plan stops on a firewall and goes on after the fix or `no_chat`, `no contact` with and without a heartbeat and with the firewall named); TUI test for the fix card and `c`. Existing planner tests now expect the extra `reach` step.
 - Real, on this server (its firewall really drops container to host traffic; I did not change it): my own image (alpine, curl, a fake claude), a wrapper over docker that only answers `build` by tagging that image, the AI panel in tmux (`-L test-56`, 220x60) with a fake `claude` as the AI. Review listed step 3. Create stopped at it with the card ("This machine's firewall blocks containers..."; no firewall tool is installed here so it gave the generic text and the port 7443 and docker0 it names). `c` created the agent. `agent start` printed the one warning line (7.9 s the first time, the check is cached after). `agentctl doctor` printed `container reach` as a warning with the fix. After 90 s the list said `no contact` and the page said why. The working case is covered with fakes only (no firewall to open here).
 - #55's install path, fake `systemctl`, `loginctl` and a `sudo` that records a call, first on PATH, temp HOME, binary of this tree: `keep-running install` printed the unit (with the new launcher) and ran only the fake tools; `status` said installed, active, the program path, one workspace; `uninstall` removed the unit and kept `keep-running.json`; `install` again kept the list; with the binary moved `status` said the program was gone. Sudo calls: 0.
-- Not verified: ufw and firewalld commands on a machine that has them (the text is tested, the commands never ran); Docker Desktop; the CLI process names the firewall in `no contact` only when it ran the check itself (the TUI did; `agent show` in another process says "see `agentctl agent logs`").
+- Not verified: ufw and firewalld commands on a machine that has them (the text is tested, the commands never ran); Docker Desktop.
 
 - Gates on the final tree: gofmt, vet (linux, windows, darwin), codemap, reference docs clean; `make e2e` all 15 sections pass; `go test -race ./...` passes except the `TestRenewal*` tests, which are real-time and failed in the first race run and in one plain group run while the box had load 8 to 10 (rounds 3, want 5); they pass alone and in a plain group re-run (17 and 21 tests ok), and pass on main. The first race run also found 4 tests that started a real check container; fixed by a default test probe (`reach_default_test.go`).
 
 ## Follow-ups
 
-Keep the last check result in a file so `agent show` can always name the firewall.
+None: the result is a file now, so `agent show` names the cause from any process.

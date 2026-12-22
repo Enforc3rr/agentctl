@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	goruntime "runtime"
 	"strconv"
 	"strings"
@@ -31,7 +34,8 @@ const (
 	ReachOK      ReachState = iota // a container reached our serve
 	ReachBlocked                   // the host reaches serve, a container does not: a firewall
 	ReachNoServe                   // nothing answers on the address, even from the host
-	ReachUnknown                   // it could not be checked (no listener, no docker, no curl in the image)
+	ReachUnknown                   // it could not be checked (no listener, a docker error, no curl in the image)
+	ReachProblem                   // a container cannot reach it, and it is not the firewall: Problem says what and how to fix it
 )
 
 // ReachCheck is what CheckReach found.
@@ -56,7 +60,9 @@ const ReachSkipNote = "Continue without chat: the agent runs, and scheduled runs
 
 // reachProbe runs the container and returns curl's exit code. A variable so
 // tests need no Docker.
-var reachProbe = func(ctx context.Context, image string, port int, caPEM []byte) (int, string, error) {
+var reachProbe = realReachProbe
+
+func realReachProbe(ctx context.Context, image string, port int, caPEM []byte) (int, string, error) {
 	dir, err := os.MkdirTemp("", "agentctl-reach-")
 	if err != nil {
 		return 0, "", err
@@ -114,35 +120,79 @@ var firewall = func() string {
 	return ""
 }
 
-// bridgeIface is the docker bridge interface name ("docker0" by default). A
-// variable for tests.
+// validIface is what a bridge interface name may look like (the kernel allows
+// 15 bytes): the name is printed in a command to copy, so nothing else passes.
+var validIface = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
+
+// bridgeIface is the interface of the default docker bridge network, the one a
+// real agent runs on (it is started without --network): "docker0" unless the
+// daemon names it otherwise; "" when the name is not a plain one. A variable
+// for tests.
 var bridgeIface = func() string {
 	out, err := exec.Command(runtime.DockerBin(), "network", "inspect", "bridge", "--format", `{{index .Options "com.docker.network.bridge.name"}}`).Output()
-	if n := strings.TrimSpace(string(out)); err == nil && n != "" && n != "<no value>" && !strings.ContainsAny(n, " \t\r\n/") {
+	n := strings.TrimSpace(string(out))
+	if err != nil || n == "" || n == "<no value>" {
+		return "docker0"
+	}
+	if validIface.MatchString(n) {
 		return n
 	}
-	return "docker0"
+	return ""
 }
 
-// reachFix is the plain-words problem and the command for this machine.
+// dockerFlavor names a container engine whose containers do not arrive on
+// docker0 from the host's point of view ("rootless Docker", "Docker Desktop",
+// "Podman"), "" for a normal Linux Docker. A firewall rule on docker0 is wrong
+// there. A variable for tests.
+var dockerFlavor = func() string {
+	if goruntime.GOOS != "linux" {
+		return "Docker Desktop"
+	}
+	if v, err := exec.Command(runtime.DockerBin(), "--version").Output(); err == nil && strings.Contains(strings.ToLower(string(v)), "podman") {
+		return "Podman"
+	}
+	out, err := exec.Command(runtime.DockerBin(), "info", "--format", "{{json .SecurityOptions}} {{.OperatingSystem}}").Output()
+	if err != nil {
+		return ""
+	}
+	low := strings.ToLower(string(out))
+	switch {
+	case strings.Contains(low, "rootless"):
+		return "rootless Docker"
+	case strings.Contains(low, "docker desktop"):
+		return "Docker Desktop"
+	}
+	return ""
+}
+
+// reachFix is the plain-words problem and the command for this machine, with
+// the command that undoes it.
 func reachFix(port int, iface string) (string, *FixIssue) {
-	what := fmt.Sprintf("This opens TCP port %d for containers arriving on %s (the containers on this machine) and for nothing else: it is not opened to your network.", port, iface)
 	problem := "This machine's firewall blocks containers from reaching agentctl, so the agent could not chat with you or report in. "
+	if !validIface.MatchString(iface) {
+		p := problem + fmt.Sprintf("allow TCP port %d in from the docker bridge network (containers on this machine) in your firewall, then check again. Do not open it to your network.", port)
+		return p, &FixIssue{Problem: p}
+	}
+	what := fmt.Sprintf("This opens TCP port %d for containers arriving on %s (the containers on this machine) and for nothing else: it is not opened to your network.", port, iface)
 	switch firewall() {
 	case "ufw":
 		cmd := []string{"sudo", "ufw", "allow", "in", "on", iface, "to", "any", "port", strconv.Itoa(port), "proto", "tcp"}
-		return problem + what, &FixIssue{Problem: problem + what, Command: cmd}
+		p := problem + what + " To take it back: sudo ufw delete allow in on " + iface + " to any port " + strconv.Itoa(port) + " proto tcp"
+		return p, &FixIssue{Problem: p, Command: cmd}
 	case "firewalld":
 		sh := fmt.Sprintf("firewall-cmd --zone=docker --add-port=%d/tcp --permanent && firewall-cmd --reload", port)
-		return problem + what, &FixIssue{Problem: problem + what + " (firewalld: the docker zone, then a reload)", Command: []string{"sudo", "sh", "-c", sh}}
+		undo := fmt.Sprintf(`sudo sh -c "firewall-cmd --zone=docker --remove-port=%d/tcp --permanent && firewall-cmd --reload"`, port)
+		p := problem + what + " (firewalld: the docker zone, which exists with firewalld 0.9 and newer when Docker is installed; if the command says the zone is not there, add the port to the zone that holds " + iface + "). To take it back: " + undo
+		return p, &FixIssue{Problem: p, Command: []string{"sudo", "sh", "-c", sh}}
 	}
 	p := problem + fmt.Sprintf("No firewall tool was recognised here: allow TCP port %d in from %s (containers on this machine) in your firewall, then check again. Do not open it to your network.", port, iface)
 	return p, &FixIssue{Problem: p}
 }
 
 type reachEntry struct {
-	at time.Time
-	r  ReachCheck
+	at    time.Time
+	fails int // checks in a row that could not tell
+	r     ReachCheck
 }
 
 var (
@@ -150,47 +200,179 @@ var (
 	reachCache = map[string]reachEntry{}
 	// reachTTL is how long a result is kept for the same address and image.
 	reachTTL = 10 * time.Minute
+	// reachUnknownTTL is how long "could not tell" is kept: a few minutes, twice
+	// as long after each repeat, so a slow Docker or an image without curl is
+	// not tried at every start.
+	reachUnknownTTL = 2 * time.Minute
 )
 
-// ResetReachCache forgets what was found (a fix was just applied).
+func (e reachEntry) fresh(now time.Time) bool {
+	ttl := reachTTL
+	if e.r.State == ReachUnknown {
+		ttl = reachUnknownTTL << min(e.fails-1, 3)
+		if ttl > reachTTL {
+			ttl = reachTTL
+		}
+	}
+	return now.Sub(e.at) < ttl
+}
+
+// ResetReachCache forgets what this process found.
 func ResetReachCache() {
 	reachMu.Lock()
 	reachCache = map[string]reachEntry{}
 	reachMu.Unlock()
 }
 
+func (a *App) reachKey(listen, image string) string { return listen + "|" + image + "|" + a.WS.Dir }
+
+// reachRec is a result as kept in the small file <workspace>/.agentctl/reach.json
+// on this machine: every process of this workspace (the agent's host process,
+// the CLI, serve, the TUI) reads what another one found.
+type reachRec struct {
+	At      time.Time `json:"at"`
+	Fails   int       `json:"fails,omitempty"`
+	State   int       `json:"state"`
+	Listen  string    `json:"listen"`
+	Port    int       `json:"port"`
+	Iface   string    `json:"iface,omitempty"`
+	Problem string    `json:"problem,omitempty"`
+	Detail  string    `json:"detail,omitempty"`
+	Command []string  `json:"command,omitempty"`
+	Skip    string    `json:"skip,omitempty"`
+}
+
+func (a *App) reachFile() string { return a.WS.LocalPath("reach.json") }
+
+func (a *App) readReachFile() map[string]reachRec {
+	m := map[string]reachRec{}
+	if b, err := os.ReadFile(a.reachFile()); err == nil {
+		_ = json.Unmarshal(b, &m)
+	}
+	return m
+}
+
+// reachGet is the kept result for key: this process's, else the file's.
+func (a *App) reachGet(key string) (reachEntry, bool) {
+	reachMu.Lock()
+	e, ok := reachCache[key]
+	reachMu.Unlock()
+	if ok {
+		return e, true
+	}
+	rec, ok := a.readReachFile()[key]
+	if !ok {
+		return reachEntry{}, false
+	}
+	r := ReachCheck{State: ReachState(rec.State), Listen: rec.Listen, Port: rec.Port, Iface: rec.Iface, Problem: rec.Problem, Detail: rec.Detail}
+	if len(rec.Command) > 0 || rec.Skip != "" {
+		r.Fix = &FixIssue{Problem: rec.Problem, Command: rec.Command, Skip: rec.Skip}
+	}
+	return reachEntry{at: rec.At, fails: rec.Fails, r: r}, true
+}
+
+func (a *App) reachPut(key string, e reachEntry) {
+	reachMu.Lock()
+	reachCache[key] = e
+	reachMu.Unlock()
+	rec := reachRec{At: e.at, Fails: e.fails, State: int(e.r.State), Listen: e.r.Listen, Port: e.r.Port, Iface: e.r.Iface, Problem: e.r.Problem, Detail: e.r.Detail}
+	if e.r.Fix != nil {
+		rec.Command, rec.Skip = e.r.Fix.Command, e.r.Fix.Skip
+	}
+	m := a.readReachFile()
+	for k, v := range m { // forget what is long stale
+		if time.Since(v.At) > time.Hour {
+			delete(m, k)
+		}
+	}
+	m[key] = rec
+	if b, err := json.Marshal(m); err == nil {
+		_ = control.WriteFileAtomic(a.reachFile(), b, 0o600) // best effort: the result is only a cache
+	}
+}
+
 // CheckReach checks, with a throwaway container from image, that a container
 // can reach `agentctl serve` through host.docker.internal. fresh skips the
-// cache (the user pressed "check again"). It changes nothing.
+// cache (the user pressed "check again"). It changes nothing but the cache.
 func (a *App) CheckReach(ctx context.Context, image string, fresh bool) ReachCheck {
 	listen := a.WS.LiveControl().Listen
 	port := control.ListenPort(listen)
 	if port == 0 {
 		return ReachCheck{State: ReachUnknown, Detail: "there is no network listener (control.listen)"}
 	}
-	key := listen + "|" + image + "|" + a.WS.Dir
-	reachMu.Lock()
-	if e, ok := reachCache[key]; ok && !fresh && time.Since(e.at) < reachTTL {
-		reachMu.Unlock()
-		return e.r
+	key := a.reachKey(listen, image)
+	prev, had := a.reachGet(key)
+	if had && !fresh && prev.fresh(time.Now()) {
+		return prev.r
 	}
-	reachMu.Unlock()
 	r := a.checkReach(ctx, image, listen, port)
-	if r.State != ReachUnknown {
-		reachMu.Lock()
-		reachCache[key] = reachEntry{time.Now(), r}
-		reachMu.Unlock()
+	e := reachEntry{at: time.Now(), r: r}
+	if r.State == ReachUnknown {
+		e.fails = 1
+		if had && prev.r.State == ReachUnknown {
+			e.fails = prev.fails + 1
+		}
 	}
+	a.reachPut(key, e)
 	return r
 }
 
-// CachedReach is the last result for the listener and image, if one is kept.
+// CachedReach is the last result for the listener and image, if a recent one is
+// kept (by this process or another one of this workspace).
 func (a *App) CachedReach(image string) (ReachCheck, bool) {
-	listen := a.WS.LiveControl().Listen
-	reachMu.Lock()
-	defer reachMu.Unlock()
-	e, ok := reachCache[listen+"|"+image+"|"+a.WS.Dir]
-	return e.r, ok && time.Since(e.at) < reachTTL
+	e, ok := a.reachGet(a.reachKey(a.WS.LiveControl().Listen, image))
+	return e.r, ok && e.fresh(time.Now())
+}
+
+// reachClass sorts a curl exit code from the check container.
+type reachClass int
+
+const (
+	reachClassOther   reachClass = iota
+	reachClassDone               // verified handshake
+	reachClassNoCurl             // the image has no curl
+	reachClassDocker             // docker itself failed (exit 125 and the like)
+	reachClassName               // the name host.docker.internal did not resolve
+	reachClassTLS                // something answered, the TLS check failed
+	reachClassNoRoute            // connect timeout or refusal: a firewall, or nothing there
+)
+
+func classifyReach(code int, stderr string) reachClass {
+	switch {
+	case code == 126 || code == 127 || strings.Contains(stderr, "executable file not found"):
+		return reachClassNoCurl
+	case reachHandshakeDone(code):
+		return reachClassDone
+	case code == 125:
+		return reachClassDocker
+	case code == 6:
+		return reachClassName
+	case code == 35 || code == 51 || code == 58 || code == 59 || code == 60 || code == 77:
+		return reachClassTLS
+	case code == 7 || code == 28:
+		return reachClassNoRoute
+	}
+	return reachClassOther
+}
+
+// listenProblem is a variable for tests.
+var listenProblem = listenReachable
+
+// listenReachable says whether a container can get to a listener on this
+// address at all: loopback cannot be reached from a container, and nor can an
+// address that is not the bridge's or a wildcard.
+func listenReachable(listen string) string {
+	if control.LoopbackOnly(listen) {
+		return fmt.Sprintf("agentctl serve listens only on %s, which a container cannot reach (it is the container's own loopback). Set control.listen to the docker bridge address, or let the AI panel set it up for you.", listen)
+	}
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil || host == "" || host == "0.0.0.0" || host == "::" {
+		return ""
+	}
+	if gw, err := dockerBridgeGateway(); err == nil && gw != "" && host != gw {
+		return fmt.Sprintf("agentctl serve listens on %s, but containers reach this machine at %s: set control.listen to %s:PORT (or :PORT for every address), or let the AI panel set it up for you.", listen, gw, gw)
+	}
+	return ""
 }
 
 func (a *App) checkReach(ctx context.Context, image, listen string, port int) ReachCheck {
@@ -209,18 +391,46 @@ func (a *App) checkReach(ctx context.Context, image, listen string, port int) Re
 		r.Detail = "the check container could not be started: " + oneLine(err.Error(), 100)
 		return r
 	}
-	if code == 126 || code == 127 || strings.Contains(stderr, "executable file not found") || strings.Contains(stderr, "no such file or directory") {
-		r.Detail = "the image has no curl, so the check could not run"
-		return r
-	}
-	if reachHandshakeDone(code) {
+	switch classifyReach(code, stderr) {
+	case reachClassDone:
 		r.State = ReachOK
 		return r
+	case reachClassNoCurl:
+		r.Detail = "the image has no curl, so the check could not run"
+		return r
+	case reachClassDocker:
+		if strings.Contains(stderr, "Unable to find image") || strings.Contains(stderr, "No such image") {
+			r.State, r.Problem = ReachProblem, "The agent's sandbox image is not on this machine, so the check could not run: run `agentctl image build claude-code` (or codex), then check again."
+			return r
+		}
+		r.Detail = "docker could not start the check container: " + oneLine(strings.TrimSpace(stderr), 120)
+		return r
+	case reachClassName:
+		r.State, r.Problem = ReachProblem, "A container cannot find "+dockerHostName+" (it needs Docker 20.10 or newer on Linux): update Docker, then check again."
+		return r
+	case reachClassTLS:
+		r.State, r.Problem = ReachProblem, fmt.Sprintf("A container reaches %s but its certificate is not accepted for the name %s: add that name to control.tls_hosts (agentctl config set control.tls_hosts ...), restart serve, then check again.", listen, dockerHostName)
+		return r
+	case reachClassOther:
+		r.Detail = fmt.Sprintf("the check failed in a way agentctl does not know (curl exit %d): %s", code, oneLine(strings.TrimSpace(stderr), 100))
+		return r
 	}
-	// It failed. Is it the firewall, or does serve not answer at all?
+	// A connect timeout or a refusal. A firewall only when serve is up, bound to
+	// an address a container can reach, and the host itself reaches it.
+	if why := listenProblem(listen); why != "" {
+		r.State, r.Problem = ReachProblem, why
+		return r
+	}
 	switch probeServe(a, listen) {
 	case serveOurs:
+		if f := dockerFlavor(); f != "" {
+			r.State, r.Problem = ReachProblem, fmt.Sprintf("A container on %s cannot reach agentctl serve on %s although this machine can. %s does not connect containers through docker0, so agentctl cannot name a firewall rule: look at what filters traffic to %s port %d, then check again.", f, listen, f, dockerHostName, port)
+			return r
+		}
 		r.State, r.Iface = ReachBlocked, bridgeIface()
+		if !validIface.MatchString(r.Iface) {
+			r.Iface = ""
+		}
 		r.Problem, r.Fix = reachFix(port, r.Iface)
 		if r.Fix != nil {
 			r.Fix.Skip = ReachSkipNote
@@ -243,29 +453,52 @@ func ReachWarning(r ReachCheck) string {
 		if r.Fix != nil && len(r.Fix.Command) > 0 {
 			line += " Fix: " + strings.Join(r.Fix.Command, " ") + " (`agentctl doctor` has the details)"
 		} else {
-			line += " Allow that port in from " + r.Iface + " (`agentctl doctor` has the details)"
+			from := "the docker bridge network"
+			if r.Iface != "" {
+				from = r.Iface
+			}
+			line += " Allow that port in from " + from + " (`agentctl doctor` has the details)"
 		}
 		return line
 	case ReachNoServe:
 		return "warning: " + r.Problem + " The agent cannot chat or report in until it does."
+	case ReachProblem:
+		return "warning: " + r.Problem + " Until then the agent cannot chat or report in (scheduled runs still work)."
 	}
 	return ""
 }
 
-// warnIfUnreachable prints one warning line after a docker agent started when a
-// container cannot reach serve. The result is cached for the address and image,
-// the check is short, and nothing here can fail or delay a start for long.
+// warnIfUnreachable prints one warning line after a docker agent started, from
+// a result that is already kept; it never runs a check, so a start never waits
+// for one. The check runs in the agent's host process (ProbeReach), and the
+// next start, `agent list`, `agent show` and `agentctl doctor` see its result.
 func (a *App) warnIfUnreachable(image string) {
-	ctx, cancel := context.WithTimeout(a.ctxOrBackgroundReach(), 20*time.Second)
-	defer cancel()
-	if line := ReachWarning(a.CheckReach(ctx, image, false)); line != "" {
-		a.notice(line)
+	if r, ok := a.CachedReach(image); ok {
+		if line := ReachWarning(r); line != "" {
+			a.notice(line)
+		}
 	}
 }
 
-func (a *App) ctxOrBackgroundReach() context.Context {
-	if a.Ctx != nil {
-		return a.Ctx
+// ProbeReach checks in the background, for the agent's host process, when no
+// recent result is kept. It returns at once when one is.
+func (a *App) ProbeReach(ctx context.Context, agentID string) string {
+	st, err := a.Load()
+	if err != nil {
+		return ""
 	}
-	return context.Background()
+	ag, err := st.Agent(agentID)
+	if err != nil || ag.Managed == nil || ag.Runtime.Type != "docker" || ag.Runtime.Image == "" {
+		return ""
+	}
+	if _, ok := a.CachedReach(ag.Runtime.Image); ok {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	r := a.CheckReach(ctx, ag.Runtime.Image, false)
+	if line := ReachWarning(r); line != "" {
+		return line
+	}
+	return ""
 }

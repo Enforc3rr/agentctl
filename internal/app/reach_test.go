@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,8 @@ func reachApp(t *testing.T) *App {
 	t.Helper()
 	a, _ := plannerApp(t)
 	newDockerWorld(t, a)
+	dockerBridgeGateway = func() (string, error) { return "172.17.0.1", nil } // restored by newDockerWorld
+	listenProblem = listenReachable                                           // the real rule, not the planner world's
 	if err := a.WS.UpdateControl(func(c *workspace.ControlConfig) error { c.Listen = "172.17.0.1:7443"; return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -189,5 +192,211 @@ func TestNoContactIsShownWithItsReason(t *testing.T) {
 	}
 	if x = a.Activity(st)["ag_0000000a"]; x.NoContact != "" {
 		t.Fatalf("%+v", x)
+	}
+}
+
+// A failure of docker itself is not a firewall: no command is offered.
+func TestReachDockerErrorIsNotAFirewall(t *testing.T) {
+	a := reachApp(t)
+	reachProbe = func(context.Context, string, int, []byte) (int, string, error) {
+		return 125, "docker: Error response from daemon: boom", nil
+	}
+	r := a.CheckReach(context.Background(), "img:1", true)
+	if r.Blocked() || r.Fix != nil || r.State != ReachUnknown || !strings.Contains(r.Detail, "boom") {
+		t.Fatalf("%+v", r)
+	}
+	reachProbe = func(context.Context, string, int, []byte) (int, string, error) {
+		return 125, "Unable to find image 'img:1' locally", nil
+	}
+	r = a.CheckReach(context.Background(), "img:1", true)
+	if r.State != ReachProblem || r.Fix != nil || !strings.Contains(r.Problem, "image build") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// A listener a container cannot reach is its own problem, never a firewall.
+func TestReachUnreachableListenerIsNotAFirewall(t *testing.T) {
+	a := reachApp(t)
+	reachProbe = func(context.Context, string, int, []byte) (int, string, error) { return 28, "", nil }
+	for _, listen := range []string{"127.0.0.1:7443", "192.168.1.5:7443"} {
+		_ = a.WS.UpdateControl(func(c *workspace.ControlConfig) error { c.Listen = listen; return nil })
+		r := a.CheckReach(context.Background(), "img:1", true)
+		if r.Blocked() || r.Fix != nil || r.State != ReachProblem || !strings.Contains(r.Problem, listen) {
+			t.Fatalf("%s: %+v", listen, r)
+		}
+	}
+	_ = a.WS.UpdateControl(func(c *workspace.ControlConfig) error { c.Listen = ":7443"; return nil })
+	if r := a.CheckReach(context.Background(), "img:1", true); !r.Blocked() {
+		t.Fatalf("a wildcard listener is reachable: %+v", r)
+	}
+}
+
+// Could not tell is kept for a few minutes, longer after each repeat.
+func TestReachUnknownIsCachedWithBackoff(t *testing.T) {
+	a := reachApp(t)
+	n := 0
+	reachProbe = func(context.Context, string, int, []byte) (int, string, error) {
+		n++
+		return 127, "executable file not found", nil
+	}
+	for i := 0; i < 3; i++ {
+		a.CheckReach(context.Background(), "img:1", false)
+	}
+	if n != 1 {
+		t.Fatalf("probed %d times for 3 starts", n)
+	}
+	key := a.reachKey(a.WS.LiveControl().Listen, "img:1")
+	e, _ := a.reachGet(key)
+	if e.fails != 1 || !e.fresh(e.at.Add(time.Minute)) || e.fresh(e.at.Add(3*time.Minute)) {
+		t.Fatalf("%+v", e)
+	}
+	e.fails = 2
+	if !e.fresh(e.at.Add(3*time.Minute)) || e.fresh(e.at.Add(5*time.Minute)) {
+		t.Fatal("the second repeat waits twice as long")
+	}
+	e.fails = 9
+	if e.fresh(e.at.Add(reachTTL + time.Second)) {
+		t.Fatal("never longer than the ordinary cache")
+	}
+}
+
+// Another process sees what one found: the result is a file.
+func TestReachResultIsSharedThroughAFile(t *testing.T) {
+	a := reachApp(t)
+	reachProbe = func(context.Context, string, int, []byte) (int, string, error) { return 28, "", nil }
+	if r := a.CheckReach(context.Background(), "img:1", true); !r.Blocked() {
+		t.Fatalf("%+v", r)
+	}
+	ResetReachCache() // as if in another process
+	r, ok := a.CachedReach("img:1")
+	if !ok || !r.Blocked() || r.Fix == nil || strings.Join(r.Fix.Command, " ") != "sudo ufw allow in on docker0 to any port 7443 proto tcp" || r.Iface != "docker0" {
+		t.Fatalf("%v %+v", ok, r)
+	}
+}
+
+func TestReachUndoAndInterfaceName(t *testing.T) {
+	a := reachApp(t)
+	reachProbe = func(context.Context, string, int, []byte) (int, string, error) { return 28, "", nil }
+	r := a.CheckReach(context.Background(), "img:1", true)
+	if !strings.Contains(r.Problem, "To take it back: sudo ufw delete allow in on docker0 to any port 7443 proto tcp") {
+		t.Fatal(r.Problem)
+	}
+	firewall = func() string { return "firewalld" }
+	r = a.CheckReach(context.Background(), "img:1", true)
+	if !strings.Contains(r.Problem, "--remove-port=7443/tcp --permanent && firewall-cmd --reload") || !strings.Contains(r.Problem, "docker zone") {
+		t.Fatal(r.Problem)
+	}
+	firewall = func() string { return "ufw" }
+	for _, bad := range []string{"", "docker 0", "a/b", "x;rm", "averyveryverylongname", "dock$er"} {
+		bridgeIface = func() string { return bad }
+		r = a.CheckReach(context.Background(), "img:1", true)
+		if !r.Blocked() || len(r.Fix.Command) != 0 || r.Iface != "" && r.Iface != bad {
+			t.Fatalf("%q: %+v", bad, r)
+		}
+		if strings.Contains(ReachWarning(r), bad) && bad != "" {
+			t.Fatalf("the bad name is printed: %q", ReachWarning(r))
+		}
+	}
+}
+
+func TestReachRootlessAndDesktopGetNoFirewallCommand(t *testing.T) {
+	a := reachApp(t)
+	reachProbe = func(context.Context, string, int, []byte) (int, string, error) { return 28, "", nil }
+	for _, f := range []string{"rootless Docker", "Docker Desktop", "Podman"} {
+		dockerFlavor = func() string { return f }
+		r := a.CheckReach(context.Background(), "img:1", true)
+		if r.Blocked() || r.Fix != nil || r.State != ReachProblem || !strings.Contains(r.Problem, f) {
+			t.Fatalf("%s: %+v", f, r)
+		}
+	}
+}
+
+// The real exit-code mapping, with a fake docker that answers like a container
+// whose curl ended with the given code.
+func TestReachExitCodeMappingWithAFakeDocker(t *testing.T) {
+	a := reachApp(t)
+	reachProbe = realReachProbe
+	dir := t.TempDir()
+	script := filepath.Join(dir, "docker")
+	body := "#!/bin/sh\ncase \"$1\" in run) cat '" + dir + "/err' >&2; exit $(cat '" + dir + "/code') ;; *) exit 1 ;; esac\n"
+	if err := os.WriteFile(script, []byte(strings.ReplaceAll(body, "\\n", "\n")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTCTL_DOCKER", script)
+	cases := []struct {
+		code   int
+		stderr string
+		want   ReachState
+	}{
+		{0, "", ReachOK}, {22, "", ReachOK}, {52, "", ReachOK}, {56, "", ReachOK},
+		{28, "Connection timed out", ReachBlocked}, {7, "Connection refused", ReachBlocked},
+		{125, "daemon error", ReachUnknown}, {127, "exec: \"curl\": executable file not found", ReachUnknown},
+		{6, "Could not resolve host", ReachProblem}, {60, "SSL certificate problem", ReachProblem}, {35, "", ReachProblem},
+		{99, "odd", ReachUnknown},
+	}
+	for _, c := range cases {
+		_ = os.WriteFile(filepath.Join(dir, "code"), []byte(fmt.Sprint(c.code)), 0o644)
+		_ = os.WriteFile(filepath.Join(dir, "err"), []byte(c.stderr), 0o644)
+		r := a.CheckReach(context.Background(), "img:1", true)
+		if r.State != c.want {
+			t.Errorf("exit %d (%s): state %d, want %d (%+v)", c.code, c.stderr, r.State, c.want, r)
+		}
+		if r.State != ReachBlocked && r.Fix != nil {
+			t.Errorf("exit %d: a command offered", c.code)
+		}
+	}
+}
+
+// A start never waits for the check: it prints from a kept result and returns
+// while a probe that would take forever has not even begun.
+func TestReachStartDoesNotWaitForTheCheck(t *testing.T) {
+	a, _, _ := dockerManagedApp(t)
+	setKey(t, a, "openai")
+	oldProbe := reachProbe
+	t.Cleanup(func() { reachProbe = oldProbe })
+	hold := make(chan struct{})
+	t.Cleanup(func() { close(hold) })
+	probes := 0
+	reachProbe = func(ctx context.Context, _ string, _ int, _ []byte) (int, string, error) {
+		probes++
+		select {
+		case <-hold:
+		case <-ctx.Done():
+		}
+		return 28, "", nil
+	}
+	var notes []string
+	a.Notice = func(m string) { notes = append(notes, m) }
+	ag, err := a.CreateAgent(CreateAgentOpts{Name: "rs", Kind: model.KindBYOK, Runtime: model.Runtime{Type: "docker"},
+		Managed: &model.ManagedSpec{Provider: "openai", Model: "m"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	if _, err := a.StartAgent("rs"); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(began) > 10*time.Second || probes != 0 {
+		t.Fatalf("start took %v and ran %d probes", time.Since(began), probes)
+	}
+	for _, n := range notes {
+		if strings.Contains(n, "firewall") {
+			t.Fatalf("nothing is known yet: %s", n)
+		}
+	}
+	// with a kept result the next start says it, still without a probe
+	key := a.reachKey(a.WS.LiveControl().Listen, ag.Runtime.Image)
+	a.reachPut(key, reachEntry{at: time.Now(), r: ReachCheck{State: ReachBlocked, Port: 7443, Iface: "docker0", Problem: "p", Fix: &FixIssue{Command: []string{"sudo", "ufw", "x"}}}})
+	_ = a.StopAgent("rs")
+	notes = nil
+	if _, err := a.StartAgent("rs"); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, n := range notes {
+		found = found || strings.Contains(n, "firewall blocks containers")
+	}
+	if !found || probes != 0 {
+		t.Fatalf("notes %v, probes %d", notes, probes)
 	}
 }

@@ -62,14 +62,16 @@ esac
 	canListen = func(string) bool { return true }
 	t.Cleanup(func() { dockerBridgeGateway, hostGatewayIP, canListen = oldGW, oldHost, oldCan })
 	// the reach check: a container reaches serve unless a test says otherwise
-	oldProbe, oldFW, oldBr, oldPS := reachProbe, firewall, bridgeIface, probeServe
+	oldProbe, oldFW, oldBr, oldPS, oldFl, oldLP := reachProbe, firewall, bridgeIface, probeServe, dockerFlavor, listenProblem
+	listenProblem = func(string) string { return "" }
+	dockerFlavor = func() string { return "" }
 	reachProbe = func(context.Context, string, int, []byte) (int, string, error) { return w.reach, "", nil }
 	firewall = func() string { return "ufw" }
 	bridgeIface = func() string { return "docker0" }
 	probeServe = func(*App, string) serveProbe { return serveOurs }
 	ResetReachCache()
 	t.Cleanup(func() {
-		reachProbe, firewall, bridgeIface, probeServe = oldProbe, oldFW, oldBr, oldPS
+		reachProbe, firewall, bridgeIface, probeServe, dockerFlavor, listenProblem = oldProbe, oldFW, oldBr, oldPS, oldFl, oldLP
 		ResetReachCache()
 	})
 	return w
