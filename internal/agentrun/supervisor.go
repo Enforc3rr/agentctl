@@ -214,7 +214,11 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		}
 		s.markTaskDone() // before the turn: at most once, like a chat message
 		s.o.Log.Printf("running the first task")
-		s.turn(ctx, s.o.Task, transcript.KindTask, "", false, true)
+		task := s.o.Task
+		if extra, _, _ := s.extraPrompt(true); extra != "" {
+			task += "\n\n" + extra
+		}
+		s.turn(ctx, task, transcript.KindTask, "", false, true)
 	}
 
 	// Three goroutines besides the heartbeat: the chat long poll, the
@@ -229,7 +233,14 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 		case msgs := <-chatCh:
-			s.turn(ctx, strings.Join(msgs, "\n\n"), transcript.KindChat, "", false, true)
+			prompt := strings.Join(msgs, "\n\n")
+			if s.o.Task == "" && HasHandover(s.o.Dir) {
+				// an agent with no task or schedule is told in its first chat turn
+				if extra, _, _ := s.extraPrompt(true); extra != "" {
+					prompt += "\n\n" + extra
+				}
+			}
+			s.turn(ctx, prompt, transcript.KindChat, "", false, true)
 		case trigger := <-runCh:
 			s.runScheduled(ctx, trigger)
 		}

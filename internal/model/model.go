@@ -153,6 +153,55 @@ type State struct {
 	// choice of who pays, not a secret, so it is not in Secrets (which are
 	// redacted from every log and refused in tool arguments).
 	Claude *ClaudeSettings `yaml:"claude,omitempty" json:"claude,omitempty"`
+	// Readers are the transcript grants (format 9): which agent may read the
+	// transcripts of which other agent, read-only.
+	Readers []*TranscriptGrant `yaml:"readers,omitempty" json:"readers,omitempty"`
+}
+
+// TranscriptGrant lets one agent (Reader) read the transcripts of exactly one
+// other agent (Source), read-only. Both are agent ids, so a rename changes
+// nothing. When Source is deleted with its transcripts kept, Archived is set
+// and SourceName is what the grant shows.
+type TranscriptGrant struct {
+	ID         string    `yaml:"id" json:"id"`
+	Reader     string    `yaml:"reader" json:"reader"`
+	Source     string    `yaml:"source" json:"source"`
+	SourceName string    `yaml:"source_name,omitempty" json:"source_name,omitempty"`
+	Archived   bool      `yaml:"archived,omitempty" json:"archived,omitempty"`
+	At         time.Time `yaml:"at" json:"at"`
+	By         string    `yaml:"by" json:"by"`
+}
+
+// ReadersOf lists the grants whose source is the agent id.
+func (s *State) ReadersOf(source string) []*TranscriptGrant {
+	var out []*TranscriptGrant
+	for _, g := range s.Readers {
+		if g.Source == source {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// SourcesOf lists the grants held by the reader agent id.
+func (s *State) SourcesOf(reader string) []*TranscriptGrant {
+	var out []*TranscriptGrant
+	for _, g := range s.Readers {
+		if g.Reader == reader {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// Grant finds the grant of source to reader, nil if none.
+func (s *State) Grant(reader, source string) *TranscriptGrant {
+	for _, g := range s.Readers {
+		if g.Reader == reader && g.Source == source {
+			return g
+		}
+	}
+	return nil
 }
 
 // ClaudeSettings holds the recorded sign-in of Claude Code agents in Docker.
@@ -195,9 +244,13 @@ func (s *State) ClaudeSignIn() string {
 //
 // 8 added ManagedSpec.NoRestart: an older build would drop the "keep running is
 // off" switch on its next save and restart an agent its owner turned off.
-const StateVersion = 8
+//
+// 9 added State.Readers (transcript grants): an older build would drop them
+// on its next save, and a revoked or granted read would silently change.
+const StateVersion = 9
 
-// FormatVersion is the format version to write: 8 only when some agent has
+// FormatVersion is the format version to write: 9 only when transcript
+// grants exist, 8 only when some agent has
 // keep running turned off, 7 only when a Claude sign-in
 // is recorded, 6 only when alerts are set,
 // 5 only when some agent has
@@ -206,11 +259,14 @@ const StateVersion = 8
 // use none of these still open in older builds.
 func (s *State) FormatVersion() int {
 	v := 2
-	if !s.Alerts.Empty() {
-		v = 6
+	if len(s.Readers) > 0 {
+		v = 9
 	}
 	if s.Claude != nil && s.Claude.SignIn != "" {
-		v = 7
+		v = max(v, 7)
+	}
+	if !s.Alerts.Empty() {
+		v = max(v, 6)
 	}
 	for _, a := range s.Agents {
 		if a.Managed == nil {

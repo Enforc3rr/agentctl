@@ -155,7 +155,7 @@ func (d *claudeDriver) run(ctx context.Context, prompt, id string, st *Streamer,
 	rec.SetSession(id)
 	stream := st != nil || rec != nil
 	wd := absWorkdir(d.cfg.Workdir)
-	cmd := exec.CommandContext(ctx, d.bin, claudeArgsTool(d.cfg.Spec, wd, id, fresh, stream, d.toolExe(), d.cfg.Dir, d.cfg.RulesHash)...)
+	cmd := exec.CommandContext(ctx, d.bin, withReadable(claudeArgsTool(d.cfg.Spec, wd, id, fresh, stream, d.toolExe(), d.cfg.Dir, d.cfg.RulesHash), d.cfg.Spec.Access, ReadReadable(d.cfg.Dir))...)
 	cmd.Dir = d.cfg.Workdir
 	cmd.Env = d.cfg.Env
 	cmd.Stdin = strings.NewReader(prompt)
@@ -434,4 +434,21 @@ func argvLine(l []any, redact func(string) string) (string, bool) {
 		parts = append(parts, a)
 	}
 	return strings.Join(parts, " "), true
+}
+
+// withReadable lets the file tools of a read or edit agent read the transcript
+// folders it was granted (and nothing else outside the workdir): --add-dir,
+// and for read access a Read allow rule per folder, in the same form as the
+// workdir's. Full access reads anywhere already.
+func withReadable(args []string, access string, l []Readable) []string {
+	if access == model.AccessFull {
+		return args
+	}
+	for _, r := range l {
+		args = append(args, "--add-dir="+r.Path)
+		if access == model.AccessRead {
+			args = append(args, "--allowedTools=Read(/"+r.Path+"/**)")
+		}
+	}
+	return args
 }
