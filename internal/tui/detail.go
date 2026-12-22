@@ -151,6 +151,8 @@ func (m *Model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.openRuns(ag)
 	case "a":
 		return m, m.openAgentAlerts(ag)
+	case "T":
+		return m, m.startTakeOver(ag)
 	case " ", "space":
 		if ag.Managed == nil || (ag.Runtime.Type != "local" && ag.Runtime.Type != "docker") {
 			m.setFlash(false, "only managed local and docker agents are kept running")
@@ -435,7 +437,7 @@ func (m *Model) detailView() (string, string) {
 	for _, l := range lines[m.detail.offset:end] {
 		b.WriteString(l + "\n")
 	}
-	return b.String(), hints("b", "give role", "u", "remove role", "s", "start", "x", "stop", "c", "chat", "t", "runs", "a", "alerts", "space", "keep running", "esc", "back")
+	return b.String(), hints("b", "give role", "u", "remove role", "s", "start", "x", "stop", "T", "take over", "c", "chat", "t", "runs", "a", "alerts", "space", "keep running", "esc", "back")
 }
 
 func init() {
@@ -573,6 +575,9 @@ func (m *Model) keepBlock(ag *model.Agent) string {
 				st = warnStyle
 			}
 			b.WriteString("  " + st.Render(trunc("! "+k.Message, w-2)) + "\n")
+		}
+		if k.State == "down" {
+			b.WriteString(dimStyle.Render("  T  start a new agent that takes over from "+ag.Name) + "\n")
 		}
 		if k.Fix != "" && k.State != "waiting" {
 			b.WriteString("  " + dimStyle.Render(trunc("what to do: "+k.Fix, w)) + "\n")

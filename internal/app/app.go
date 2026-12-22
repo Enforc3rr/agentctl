@@ -352,6 +352,26 @@ func (a *App) DeleteAgent(ref string, mode DeleteMode) error {
 // DeleteAgentWarn is DeleteAgent that also returns non-fatal warnings (e.g. the
 // runtime could not stop the agent) for the caller to show.
 func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
+	return a.DeleteAgentKeeping(ref, mode, false, false)
+}
+
+// DeleteAgentKeeping is DeleteAgentWarn for an agent whose transcripts others
+// read: it returns a *ReadersError unless keepTranscripts (they are moved to
+// the archive and the grants follow) or force (the grants go with them).
+func (a *App) DeleteAgentKeeping(ref string, mode DeleteMode, keepTranscripts, force bool) ([]string, error) {
+	if st, err := a.Load(); err == nil {
+		if ag, err := st.Agent(ref); err == nil && !keepTranscripts && !force {
+			var names []string
+			for _, g := range st.ReadersOf(ag.ID) {
+				if r := st.AgentByID(g.Reader); r != nil {
+					names = append(names, r.Name)
+				}
+			}
+			if len(names) > 0 {
+				return nil, &ReadersError{Agent: ag.Name, Readers: names}
+			}
+		}
+	}
 	defer guardInterrupt()()
 	var failure error
 	var warnings []string
@@ -390,6 +410,11 @@ func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
 				return nil // save what was done so far
 			}
 		}
+		if keepTranscripts {
+			if err := a.archiveTranscripts(st, ag); err != nil {
+				return err
+			}
+		}
 		st.RemoveAgent(ag.ID)
 		st.Log(a.Actor(), "agent.delete", ag.Name, "resources="+string(mode))
 		removed = true
@@ -403,6 +428,7 @@ func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
 	if removed {
 		a.keepStop(agentID, true)
 		_ = os.RemoveAll(a.WS.LocalPath("agents", agentID))
+		_ = os.RemoveAll(a.readableRoot(agentID)) // the copies it was given
 		_ = a.ControlTokens().Do(func(*control.Tx) error { a.endRenewalRun(agentID); return nil })
 		_ = os.Remove(a.WS.LocalPath(renewLockName(agentID)))
 		_ = os.Remove(a.renewLogPath(agentID))
@@ -834,6 +860,11 @@ func (a *App) PlanUnbind(agentRef, roleRef string) ([]module.Change, error) {
 
 // Unbind removes one binding, deleting or keeping its resources.
 func (a *App) Unbind(agentRef, roleRef string, mode DeleteMode) error {
+	return a.unbindWith(agentRef, roleRef, mode, nil)
+}
+
+// unbindWith is Unbind; with, when set, changes the state in the same write.
+func (a *App) unbindWith(agentRef, roleRef string, mode DeleteMode, with func(st *model.State, ag *model.Agent, r *model.Role)) error {
 	defer guardInterrupt()()
 	var agentID string
 	err := a.WS.Update(func(st *model.State) error {
@@ -850,7 +881,13 @@ func (a *App) Unbind(agentRef, roleRef string, mode DeleteMode) error {
 			return fmt.Errorf("%s is not bound to %s", ag.Name, r.Name)
 		}
 		agentID = ag.ID
-		return a.releaseBinding(st, ag, r, b, mode)
+		if err := a.releaseBinding(st, ag, r, b, mode); err != nil {
+			return err
+		}
+		if with != nil {
+			with(st, ag, r)
+		}
+		return nil
 	})
 	if err == nil {
 		a.dropStaleCredentials(agentID)
@@ -1631,6 +1668,15 @@ func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]st
 	}
 	if err := agentrun.WriteLaunch(agentDir, agentrun.Launch{Kind: ag.Kind, Name: ag.Name, Spec: *ag.Managed}); err != nil {
 		return nil, err
+	}
+	if st, lerr := a.Load(); lerr == nil {
+		notes, err := a.prepareReadable(st, ag, agentDir, mounts)
+		if err != nil {
+			return nil, fmt.Errorf("prepare the transcripts %s may read: %w", ag.Name, err)
+		}
+		for _, n := range notes {
+			a.notice(n)
+		}
 	}
 	if mounts != nil {
 		cdir := runtime.ContainerAgentDir(ag.ID)

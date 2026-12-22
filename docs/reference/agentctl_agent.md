@@ -29,6 +29,8 @@ Create, inspect, start, stop and delete agents
 - [`agentctl agent show`](agentctl_agent_show.md) Show an agent, its roles and its effective permissions
 - [`agentctl agent start`](agentctl_agent_start.md) Issue fresh credentials and start the agent in its sandbox (not for remote agents)
 - [`agentctl agent stop`](agentctl_agent_stop.md) Stop the agent and wipe its local credential files
+- [`agentctl agent takeover`](agentctl_agent_takeover.md) Start a new agent that takes over from an old, down or stopped one
 - [`agentctl agent transcript`](agentctl_agent_transcript.md) Print the transcript of one run
+- [`agentctl agent transcripts`](agentctl_agent_transcripts.md) Let one agent read another agent's transcripts (read-only)
 
 See also: [`agentctl`](agentctl.md)

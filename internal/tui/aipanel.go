@@ -990,6 +990,11 @@ func (m *Model) aiSubmit(s aiSend) tea.Cmd {
 	if s.answer && s.qid == app.SignInQuestionID && !s.signedIn {
 		return m.aiSignIn(s)
 	}
+	if !s.answer {
+		if cmd, ok := m.takeOverWords(s.text); ok {
+			return cmd
+		}
+	}
 	m.aiProbe()
 	if p.be == nil {
 		p.pending, p.phase = &s, aiSettingUp
@@ -1689,7 +1694,7 @@ func (m *Model) aiNormalize(body string, w int) []string {
 
 // aiReviewTyping is whether the review is open and takes a typed change.
 func (m *Model) aiReviewTyping() bool {
-	return m.aiCardShown() && m.aiCard.phase == rvReview && !m.aiCard.editing && m.modal == nil
+	return m.aiCardShown() && m.aiCard.phase == rvReview && !m.aiCard.editing && m.modal == nil && m.aiCard.take == nil
 }
 
 // aiTabHint is the footer hint for tab, only when there is a list to go to.

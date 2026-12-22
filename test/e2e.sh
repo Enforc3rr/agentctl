@@ -148,6 +148,8 @@ RESULTS=()
 FAILED=0
 section() { # section "name" function
 	local name=$1 fn=$2 rc
+	# AGENTCTL_E2E_ONLY="16 17" runs just those sections (for a quick look)
+	if [ -n "${AGENTCTL_E2E_ONLY:-}" ] && ! case " $AGENTCTL_E2E_ONLY " in *" ${name%%.*} "*) true ;; *) false ;; esac; then return 0; fi
 	echo "== $name"
 	set +e
 	(set -e; "$fn")
@@ -798,6 +800,8 @@ s10_listener() {
 	spid=$!
 	trap 'kill "$spid" 2>/dev/null; docker rm -f "$(docker ps -aq --filter label=agentctl.name=agent-tls)" >/dev/null 2>&1' EXIT
 	waitport "$port" || { cat "$LOGS/serve-tls.log"; fail "serve did not listen on $port"; }
+	# the port opens a moment before the line is written
+	for _ in $(seq 100); do grep -q "TLS 1.3" "$LOGS/serve-tls.log" && break; sleep 0.1; done
 	has "$(cat "$LOGS/serve-tls.log")" "TLS 1.3" "serve announces the TLS listener"
 	ac agent start agent-tls >/dev/null
 	cid=$(docker ps -q --filter label=agentctl.name=agent-tls)
@@ -1217,6 +1221,89 @@ s15_keep_running() {
 	trap - EXIT
 }
 
+s16_take_over() {
+	local llm lpid out
+	go build -o "$WORK/fakellm" ./test/fakellm
+	llm=$(freeport)
+	"$WORK/fakellm" "127.0.0.1:$llm" >"$LOGS/fakellm-to.log" 2>&1 &
+	lpid=$!
+	trap 'kill "$lpid" 2>/dev/null' EXIT
+	waitport "$llm" || fail "fakellm did not listen"
+	printf %s sk-e2e-not-a-real-key | ac provider set openai >/dev/null
+	ac agent create e2e-old --kind byok --provider openai --model fake --base-url "http://127.0.0.1:$llm" --runtime local --task "check things" >/dev/null || fail "create"
+	ac agent start e2e-old >/dev/null || fail "start old"
+	ac agent stop e2e-old >/dev/null || fail "stop old"
+	out=$(ac agent takeover e2e-old --yes 2>&1) || fail "takeover: $out"
+	has "$out" "e2e-old-2" "takeover names the new agent"
+	has "$(ac agent list)" "e2e-old-2" "the new agent is listed"
+	has "$(ac agent transcripts list e2e-old-2)" "e2e-old" "the new agent may read the old transcripts"
+	has "$(ac audit --json 2>/dev/null)" "transcripts.grant" "the grant is audited"
+	ac agent transcripts revoke e2e-old-2 e2e-old >/dev/null || fail "revoke"
+	has "$(ac agent transcripts list e2e-old-2)" "nobody" "revoked"
+	ac agent delete e2e-old-2 -y >/dev/null 2>&1 || true
+	ac agent delete e2e-old -y >/dev/null 2>&1 || true
+	kill "$lpid" 2>/dev/null || true
+	trap - EXIT
+}
+
+s17_take_over_docker() {
+	if [ "$DOCKER" != 1 ]; then echo "    SKIP: docker not available"; return 0; fi
+	local port spid cidn arch img dir out agid i
+	port=$(freeport)
+	arch=$(docker version --format '{{.Server.Arch}}')
+	dir="$WORK/dk-to-image"
+	mkdir -p "$dir"
+	CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$dir/fakellm" ./test/fakellm
+	CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$WORK/agentctl-linux-$arch" ./cmd/agentctl
+	printf '#!/bin/sh\n/fakellm 127.0.0.1:18080 &\nexec "$@"\n' >"$dir/entry.sh"
+	chmod 755 "$dir/entry.sh"
+	printf 'FROM alpine:3\nCOPY fakellm entry.sh /\nENTRYPOINT ["/entry.sh"]\n' >"$dir/Dockerfile"
+	img="agentctl-e2e-to:$$"
+	docker build -q -t "$img" "$dir" >/dev/null || fail "building the test image"
+	docker_hostnet
+	ac config set control.listen ":$port" >/dev/null
+	printf %s sk-e2e-not-a-real-key | ac provider set openai >/dev/null
+	( cd "$WS" && exec "$BIN" serve ) >"$LOGS/serve-to.log" 2>&1 &
+	spid=$!
+	trap 'kill "$spid" 2>/dev/null; docker rm -f $(docker ps -aq --filter label=agentctl.name=e2e-dko --filter label=agentctl.name=e2e-dkn) >/dev/null 2>&1; docker rmi -f "$img" >/dev/null 2>&1' EXIT
+	waitport "$port" || fail "serve did not listen on $port"
+	ac launch e2e-dko --kind byok --provider openai --model fake --base-url http://127.0.0.1:18080 \
+		--runtime docker --image "$img" --agentctl-binary "$WORK/agentctl-linux-$arch" --task "check" --every 1m --yes >/dev/null || fail "launch the old docker agent"
+	for i in $(seq 1 40); do
+		[ -n "$(ac agent runs e2e-dko 2>/dev/null | sed 1d)" ] && break
+		sleep 1
+	done
+	[ -n "$(ac agent runs e2e-dko 2>/dev/null | sed 1d)" ] || fail "the old agent made no transcript"
+	ac agent stop e2e-dko >/dev/null || fail "stop old"
+	ac config set runtime.agentctl_binary "$WORK/agentctl-linux-$arch" >/dev/null || fail "config agentctl_binary"
+	out=$(ac agent takeover e2e-dko --name e2e-dkn --yes 2>&1) || { echo "$out" >&2; fail "takeover between docker agents"; }
+	cidn=$(docker ps -q --filter label=agentctl.name=e2e-dkn)
+	[ -n "$cidn" ] || fail "the new container is not running"
+	agid=$(docker inspect --format '{{index .Config.Labels "agentctl.agent"}}' "$cidn")
+	has "$(docker exec "$cidn" sh -c 'ls /agentctl/readable/e2e-dko')" ".jsonl" "the old transcripts are readable in the new container"
+	if docker exec "$cidn" sh -c 'touch /agentctl/readable/e2e-dko/x' >/dev/null 2>&1; then fail "the readable folder is writable inside the container"; fi
+	ok "the readable folder is read-only inside the container"
+	[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/agentctl/readable/e2e-dko"}}{{.RW}}{{end}}{{end}}' "$cidn")" = false ] || fail "the readable mount is not read-only"
+	for m in $(docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}' "$cidn"); do
+		case "$m" in
+		"$WS/.agentctl/agents/$agid" | "$WS/.agentctl/agents/$agid/credentials" | "$WS/.agentctl/secrets/$agid" | "$WORK/agentctl-linux-$arch" | "$WS/.agentctl/readable/$agid/e2e-dko") ;;
+		*) fail "container mounts $m, which is not one of the allowed paths" ;;
+		esac
+	done
+	ok "no folder of the old agent is mounted, only the copy"
+	hasnt "$(docker exec "$cidn" sh -c 'ls /agentctl/agents')" "$(ac --json agent show e2e-dko | python3 -c 'import json,sys;print(json.load(sys.stdin)["agent"]["id"])')" "the old agent's folder is not in the container"
+	ac agent transcripts revoke e2e-dkn e2e-dko >/dev/null || fail "revoke"
+	ac agent stop e2e-dkn >/dev/null && ac agent start e2e-dkn >/dev/null || fail "restart the new agent"
+	cidn=$(docker ps -q --filter label=agentctl.name=e2e-dkn)
+	hasnt "$(docker exec "$cidn" sh -c 'ls /agentctl/readable 2>&1')" "e2e-dko" "a revoked grant is gone after a restart"
+	ac agent stop e2e-dkn >/dev/null || true
+	ac agent delete e2e-dkn --delete-resources -y >/dev/null 2>&1 || true
+	ac agent delete e2e-dko --delete-resources -y >/dev/null 2>&1 || true
+	kill "$spid" 2>/dev/null || true
+	trap - EXIT
+	docker rmi -f "$img" >/dev/null 2>&1 || true
+}
+
 section "1. workspace and team" s1_team
 section "2. module config" s2_config
 section "3. agents" s3_agents
@@ -1232,6 +1319,8 @@ section "12. codex in docker with an AWS preset" s12_codex_aws_preset
 section "13. automatic credential renewal (local managed agent)" s13_renewal
 section "14. alerts (webhook secret, rules, test message)" s14_alerts
 section "15. keep running (killed agent returns, stopped one stays)" s15_keep_running
+section "16. take over from an old agent (note, grant, revoke)" s16_take_over
+section "17. take over between docker agents (read-only copy, revoke)" s17_take_over_docker
 
 echo
 echo "== summary"

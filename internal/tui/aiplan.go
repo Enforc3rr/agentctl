@@ -62,8 +62,9 @@ type aiReview struct {
 	// failure) hands the renderer its own sections and a headline.
 	custom   []rvSection
 	headline *rvHeadline
-	label    string // the card title when custom is set ("Review")
-	side     string // faint text after it
+	take     *takeState // set for a take-over review: its keys and what it does
+	label    string     // the card title when custom is set ("Review")
+	side     string     // faint text after it
 }
 
 // rvHeadline is a red line with its reason above a review, and the keys that
@@ -311,7 +312,10 @@ func (rv *aiReview) paneLines(m *Model, w, h int) []string {
 		for _, k := range h.keys {
 			ks = append(ks, keycap(k[0])+" "+dimStyle.Render(k[1]))
 		}
-		pre = append(pre, "  "+strings.Join(ks, "  "), "")
+		if len(ks) > 0 {
+			pre = append(pre, "  "+strings.Join(ks, "  "))
+		}
+		pre = append(pre, "")
 		out = append(pre, out...)
 	}
 	var keys []string
@@ -339,22 +343,22 @@ func (rv *aiReview) paneLines(m *Model, w, h int) []string {
 		end := min(len(b), rv.off+room-2)
 		win := append([]string(nil), b[rv.off:end]...)
 		if rv.off > 0 {
-			win = append([]string{faintStyle.Render("↑ more")}, win...)
+			win = append([]string{faintStyle.Render("↑ more · pgup")}, win...)
 		}
 		if end < len(b) {
-			more := "↓ more"
+			more := "↓ more · pgdn"
 			if rv.phase == rvAccept {
-				more = "↓ " + fmt.Sprint(len(b)-end) + " more"
+				more = "↓ " + fmt.Sprint(len(b)-end) + " more · pgdn"
 			}
 			win = append(win, faintStyle.Render(more))
 		}
-		if rv.phase == rvAccept {
+		if rv.phase == rvAccept || rv.take != nil {
 			rv.seenEnd = rv.seenEnd || end >= len(b)
 		}
 		b = win
 	} else {
 		rv.off, rv.max = 0, 0
-		if rv.phase == rvAccept {
+		if rv.phase == rvAccept || rv.take != nil {
 			rv.seenEnd = true
 		}
 	}
@@ -547,6 +551,9 @@ func (rv *aiReview) footer() string { return "" }
 
 // keys is the key row drawn inside the card.
 func (rv *aiReview) keys() string {
+	if rv.take != nil && rv.phase == rvReview {
+		return rv.takeKeys()
+	}
 	switch {
 	case rv.phase == rvAccept:
 		if !rv.seenEnd {
@@ -586,6 +593,9 @@ func (rv *aiReview) keys() string {
 // aiCardKey handles keys while the review card is open.
 func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	rv, p := m.aiCard, m.ai()
+	if rv.take != nil {
+		return m.takeKey(k)
+	}
 	ks := k.String()
 	switch rv.phase {
 	case rvRunning:

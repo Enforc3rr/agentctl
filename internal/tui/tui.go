@@ -234,6 +234,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onUnbindPlan(msg)
 	case deletePlanMsg:
 		return m.onDeletePlan(msg)
+	case takeOverMsg:
+		return m.onTakeOver(msg)
 	case agentCreatedMsg:
 		return m.onAgentCreated(msg)
 	case tea.KeyMsg:

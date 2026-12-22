@@ -214,7 +214,14 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		}
 		s.markTaskDone() // before the turn: at most once, like a chat message
 		s.o.Log.Printf("running the first task")
-		s.turn(ctx, s.o.Task, transcript.KindTask, "", false, true)
+		task := s.o.Task
+		extra, finish := s.extraPrompt()
+		if extra != "" {
+			task += "\n\n" + extra
+		}
+		if s.turn(ctx, task, transcript.KindTask, "", false, true) {
+			finish()
+		}
 	}
 
 	// Three goroutines besides the heartbeat: the chat long poll, the
@@ -229,7 +236,18 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 		case msgs := <-chatCh:
-			s.turn(ctx, strings.Join(msgs, "\n\n"), transcript.KindChat, "", false, true)
+			prompt := strings.Join(msgs, "\n\n")
+			finish := func() {}
+			if HasHandover(s.o.Dir) && (s.o.Task == "" || (s.taskDone() && s.resolveSchedule() == nil)) {
+				// an agent with no task or schedule (or whose first task failed) is told in its next chat turn
+				var extra string
+				if extra, finish = s.extraPrompt(); extra != "" {
+					prompt += "\n\n" + extra
+				}
+			}
+			if s.turn(ctx, prompt, transcript.KindChat, "", false, true) {
+				finish()
+			}
 		case trigger := <-runCh:
 			s.runScheduled(ctx, trigger)
 		}
@@ -389,7 +407,7 @@ func sleep(ctx context.Context, d time.Duration) bool {
 // turn is never retried (it may have had side effects); the operator is told,
 // the details stay in the log and the transcript. fresh runs it in a new
 // session that leaves the chat session alone.
-func (s *Supervisor) turn(ctx context.Context, prompt, kind, trigger string, fresh, toChat bool) {
+func (s *Supervisor) turn(ctx context.Context, prompt, kind, trigger string, fresh, toChat bool) (completed bool) {
 	s.busy.Store(true)
 	defer s.busy.Store(false)
 	what := "working on a message"
@@ -422,7 +440,7 @@ func (s *Supervisor) turn(ctx context.Context, prompt, kind, trigger string, fre
 	case ctx.Err() != nil:
 		run.End(transcript.StatusInterrupted, "", "stopped during a turn")
 		s.o.Log.Printf("stopped during a turn")
-		return
+		return false
 	case err != nil:
 		run.Error(err.Error())
 		run.End(transcript.StatusFailed, "", err.Error())
@@ -436,10 +454,12 @@ func (s *Supervisor) turn(ctx context.Context, prompt, kind, trigger string, fre
 			level = transcript.ParseLevel(reply)
 		}
 		run.End(transcript.StatusCompleted, level, transcript.Summarize(reply))
+		completed = true
 	}
 	if toChat {
 		s.reply(ctx, FormatReply(reply), streamID)
 	}
+	return completed
 }
 
 // FormatReply makes a driver's reply fit the chat: cleaned, never empty, cut

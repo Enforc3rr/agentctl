@@ -144,7 +144,47 @@ func (d *Dir) openRead(name string) (*os.File, error) {
 		f.Close()
 		return nil, fmt.Errorf("%s: %w", name, ErrNotRegular)
 	}
+	// A hard link to a file outside the folder (a token, a key) is a regular
+	// file with another name: refuse any file with more than one link, on every
+	// platform where the count is available.
+	if n, _, ok := linkInfo(fi); ok && n > 1 {
+		f.Close()
+		return nil, fmt.Errorf("%s: %w", name, ErrLinked)
+	}
 	return f, nil
+}
+
+// ErrLinked is returned for a file with more than one hard link.
+var ErrLinked = errors.New("file has more than one hard link")
+
+// ReadOwned is ReadFile that also requires the file to belong to the same
+// owner as the folder (where the owner is available), checked on the open
+// descriptor. It is how files are copied out of an agent's folder.
+func (d *Dir) ReadOwned(name string, max int64) (data []byte, cut bool, err error) {
+	f, err := d.openRead(name)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if _, uid, ok := linkInfo(fi); ok {
+		if dfi, err := d.r.Stat("."); err == nil {
+			if _, duid, ok2 := linkInfo(dfi); ok2 && duid != uid {
+				return nil, false, fmt.Errorf("%s: owned by another user than its folder", name)
+			}
+		}
+	}
+	data, err = io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(data)) > max {
+		return data[:max], true, nil
+	}
+	return data, false, nil
 }
 
 // ReadFile reads at most max bytes of a regular file. cut says the file was

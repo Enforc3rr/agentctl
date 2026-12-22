@@ -16,8 +16,10 @@ agentctl agent delete NAME [flags]
 ## Flags
 
 ```
-      --delete-resources   delete cloud resources
-      --keep-resources     keep cloud resources as orphans
+      --delete-resources     delete cloud resources
+      --delete-transcripts   delete the transcripts even though other agents read them
+      --keep-resources       keep cloud resources as orphans
+      --keep-transcripts     keep the transcripts that other agents read (moved to the archive, read-only)
 ```
 
 ## Global flags

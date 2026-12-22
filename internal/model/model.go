@@ -153,6 +153,109 @@ type State struct {
 	// choice of who pays, not a secret, so it is not in Secrets (which are
 	// redacted from every log and refused in tool arguments).
 	Claude *ClaudeSettings `yaml:"claude,omitempty" json:"claude,omitempty"`
+	// Readers are the transcript grants (format 9): which agent may read the
+	// transcripts of which other agent, read-only.
+	Readers []*TranscriptGrant `yaml:"readers,omitempty" json:"readers,omitempty"`
+	// TakeOvers are the plans of take-overs that are not finished (format 9),
+	// kept in the encrypted state, not in a folder an agent can write: a retry
+	// gives only the roles recorded here.
+	TakeOvers []*TakeOverRecord `yaml:"take_overs,omitempty" json:"take_overs,omitempty"`
+}
+
+// TakeOverRole is one role to bind again; Expires is the old binding's expiry.
+type TakeOverRole struct {
+	Name    string     `yaml:"name" json:"name"`
+	Module  string     `yaml:"module" json:"module"`
+	Expires *time.Time `yaml:"expires,omitempty" json:"expires,omitempty"`
+}
+
+// TakeOverRecord is the plan of an unfinished take-over from the agent OldID.
+type TakeOverRecord struct {
+	OldID string         `yaml:"old_id" json:"old_id"`
+	Old   string         `yaml:"old" json:"old"`
+	New   string         `yaml:"new" json:"new"`
+	Kind  string         `yaml:"kind" json:"kind"`
+	Roles []TakeOverRole `yaml:"roles,omitempty" json:"roles,omitempty"`
+	// Removed are the roles the take-over itself unbound from the old agent
+	// (written in the same state write as each unbind): a retry gives a
+	// recorded role only if the old agent still holds it or it is listed here.
+	Removed []string  `yaml:"removed,omitempty" json:"removed,omitempty"`
+	By      string    `yaml:"by" json:"by"`
+	At      time.Time `yaml:"at" json:"at"`
+	Pred    bool      `yaml:"with_predecessors,omitempty" json:"with_predecessors,omitempty"`
+}
+
+// TakeOverOf is the record of an unfinished take-over from the agent id.
+func (s *State) TakeOverOf(oldID string) *TakeOverRecord {
+	for _, r := range s.TakeOvers {
+		if r.OldID == oldID {
+			return r
+		}
+	}
+	return nil
+}
+
+// SetTakeOver stores r, replacing the record of the same old agent.
+func (s *State) SetTakeOver(r *TakeOverRecord) {
+	s.DropTakeOver(r.OldID)
+	s.TakeOvers = append(s.TakeOvers, r)
+}
+
+// DropTakeOver removes the record of the old agent.
+func (s *State) DropTakeOver(oldID string) {
+	out := s.TakeOvers[:0]
+	for _, r := range s.TakeOvers {
+		if r.OldID != oldID {
+			out = append(out, r)
+		}
+	}
+	s.TakeOvers = out
+}
+
+// TranscriptGrant lets one agent (Reader) read the transcripts of exactly one
+// other agent (Source), read-only. Both are agent ids, so a rename changes
+// nothing. When Source is deleted with its transcripts kept, Archived is set
+// and SourceName is what the grant shows.
+type TranscriptGrant struct {
+	ID         string    `yaml:"id" json:"id"`
+	Reader     string    `yaml:"reader" json:"reader"`
+	Source     string    `yaml:"source" json:"source"`
+	SourceName string    `yaml:"source_name,omitempty" json:"source_name,omitempty"`
+	Archived   bool      `yaml:"archived,omitempty" json:"archived,omitempty"`
+	At         time.Time `yaml:"at" json:"at"`
+	By         string    `yaml:"by" json:"by"`
+}
+
+// ReadersOf lists the grants whose source is the agent id.
+func (s *State) ReadersOf(source string) []*TranscriptGrant {
+	var out []*TranscriptGrant
+	for _, g := range s.Readers {
+		if g.Source == source {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// SourcesOf lists the grants held by the reader agent id.
+func (s *State) SourcesOf(reader string) []*TranscriptGrant {
+	var out []*TranscriptGrant
+	for _, g := range s.Readers {
+		if g.Reader == reader {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// Grant finds the grant of source to reader, nil if none.
+func (s *State) Grant(reader, source string) *TranscriptGrant {
+	for _, g := range s.Readers {
+		if g.Reader == reader && g.Source == source {
+			return g
+		}
+	}
+	return nil
 }
 
 // ClaudeSettings holds the recorded sign-in of Claude Code agents in Docker.
@@ -195,9 +298,13 @@ func (s *State) ClaudeSignIn() string {
 //
 // 8 added ManagedSpec.NoRestart: an older build would drop the "keep running is
 // off" switch on its next save and restart an agent its owner turned off.
-const StateVersion = 8
+//
+// 9 added State.Readers (transcript grants): an older build would drop them
+// on its next save, and a revoked or granted read would silently change.
+const StateVersion = 9
 
-// FormatVersion is the format version to write: 8 only when some agent has
+// FormatVersion is the format version to write: 9 only when transcript
+// grants exist, 8 only when some agent has
 // keep running turned off, 7 only when a Claude sign-in
 // is recorded, 6 only when alerts are set,
 // 5 only when some agent has
@@ -206,11 +313,14 @@ const StateVersion = 8
 // use none of these still open in older builds.
 func (s *State) FormatVersion() int {
 	v := 2
-	if !s.Alerts.Empty() {
-		v = 6
+	if len(s.Readers) > 0 || len(s.TakeOvers) > 0 {
+		v = 9
 	}
 	if s.Claude != nil && s.Claude.SignIn != "" {
-		v = 7
+		v = max(v, 7)
+	}
+	if !s.Alerts.Empty() {
+		v = max(v, 6)
 	}
 	for _, a := range s.Agents {
 		if a.Managed == nil {
@@ -356,7 +466,28 @@ func (s *State) RemoveAgent(id string) {
 			out = append(out, a)
 		}
 	}
+	for _, a := range s.Agents {
+		if a.ID == id {
+			// a take-over plan that made this agent is stale now
+			for _, r := range append([]*TakeOverRecord(nil), s.TakeOvers...) {
+				if r.New == a.Name {
+					s.DropTakeOver(r.OldID)
+				}
+			}
+		}
+	}
 	s.Agents = out
+	// An agent that is gone reads nothing; its transcripts go with it unless
+	// they were archived (then the grant stays, see Archived).
+	g := s.Readers[:0]
+	for _, r := range s.Readers {
+		if r.Reader == id || (r.Source == id && !r.Archived) {
+			continue
+		}
+		g = append(g, r)
+	}
+	s.Readers = g
+	s.DropTakeOver(id)
 }
 
 // RemoveRole deletes a role by id.
@@ -486,6 +617,16 @@ func (s *State) Validate() error {
 			return fmt.Errorf("binding %q has a malformed id", b.ID)
 		}
 	}
+	for _, g := range s.Readers {
+		if !ValidID(g.ID) || !ValidID(g.Reader) || !ValidID(g.Source) {
+			return fmt.Errorf("transcript grant %q has a malformed id", g.ID)
+		}
+		if g.Archived {
+			if err := ValidName(g.SourceName); err != nil {
+				return fmt.Errorf("transcript grant %s: %w", g.ID, err)
+			}
+		}
+	}
 	for _, o := range s.Orphans {
 		if !ValidID(o.ID) {
 			return fmt.Errorf("orphan has a malformed id %q", o.ID)
@@ -538,4 +679,14 @@ func validateRuntime(r *Runtime) error {
 		}
 	}
 	return nil
+}
+
+// AgentByIDName returns the id of the agent called name, "" if none.
+func (s *State) AgentByIDName(name string) string {
+	for _, a := range s.Agents {
+		if a.Name == name {
+			return a.ID
+		}
+	}
+	return ""
 }

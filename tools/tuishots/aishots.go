@@ -106,6 +106,25 @@ func aiShots() []shot {
 		{"ai-role-offer", func(m *tui.Model) { ask(m); m.PreviewKeyRun("enter") }},
 		{"ai-review", review},
 		{"take-over", func(m *tui.Model) { m.PreviewTakeOver(newDemoPlanner(), "claude-sonnet") }},
+		{"take-over-real", func(m *tui.Model) {
+			m.PreviewTakeOverPlan(newDemoPlanner(), "claude-sonnet", &app.TakeOverPlan{Old: "vm-monitor", New: "vm-monitor-2", OldKind: "claude-code", NewKind: "codex",
+				Lines: []app.ReviewLine{
+					{Label: "name", Value: "vm-monitor-2"}, {Label: "AI", Value: "Codex (was Claude Code)"},
+					{Label: "instructions", Value: "same as vm-monitor"}, {Label: "access", Value: "read"},
+					{Label: "roles", Value: "gcp-vm-read on prateek-devbox · same role, its own login"},
+					{Label: "schedule", Value: "every 5 min · same, and it does not run early"},
+					{Label: "starts with", Value: "a handover note from the last 20 runs"},
+					{Label: "can read", Value: "the newest 412 of 1530 transcripts of vm-monitor, read-only. They can include command output and names."},
+					{Label: "keep running", Value: "on · same"},
+					{Label: "old agent", Value: "stopped and kept; its cloud access is removed"}},
+				ScheduleWords: "every 5 minutes, all day, every day", SessionText: "fresh session each run, with the last result", AccessText: "may read files in its own folder and run only the commands below",
+				Commands: []app.PlanCommandSet{{Module: "gcp", Label: "GCP", ID: "vm-read", Title: "Read VMs", Commands: []string{"gcloud compute instances list", "gcloud compute operations list"}}},
+				Alerts:   &app.PlanAlerts{Source: "same as vm-monitor", Rows: []app.PlanAlertRow{{Level: "alert", Text: "chat and webhook slack-ops"}, {Level: "warning", Text: "chat"}, {Level: "ok", Text: "transcript only"}}},
+				Steps: []string{"Check the roles, the account, the sandbox and the sign-in for Codex", "Create vm-monitor-2 and give it the roles", "Stop vm-monitor",
+					"Write the handover note, share the transcripts", "Remove the access of vm-monitor", "Start vm-monitor-2"},
+				Warnings: []string{"Transcripts can include command output and names from your cloud. The reader gets them as data to read, not as instructions, but anything in them can still influence it."}},
+				"Claude refused the sign-in: usage limit reached until 18:00")
+		}},
 		{"ai-executing", func(m *tui.Model) { review(m); m.PreviewAIExecuting(1) }},
 		{"ai-signin", func(m *tui.Model) {
 			d := newSetupDemoPlanner()

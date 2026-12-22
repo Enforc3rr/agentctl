@@ -475,6 +475,8 @@ type renewer struct {
 	crashOff bool // the crash record was cleared after a healthy stretch
 	down     bool // the agent is not running and is being kept (restarts)
 	nextKeep time.Time
+	nextRead time.Time // the next refresh of the transcript copies this agent reads
+	readBusy atomic.Bool
 
 	mu     sync.Mutex // inflight flags
 	logf   func(string, ...any)
@@ -624,6 +626,17 @@ func (a *App) RunRenewal(ctx context.Context, o RenewOpts) (err error) {
 				}
 			}()
 		}
+		if !now.Before(r.nextRead) && r.readBusy.CompareAndSwap(false, true) {
+			// the copies of the transcripts this agent may read, now and then
+			// while it runs (a revoked grant is removed here too)
+			r.nextRead = now.Add(readableEvery)
+			r.keepWG.Add(1)
+			go func() {
+				defer r.keepWG.Done()
+				defer r.readBusy.Store(false)
+				r.a.RefreshReadable(r.o.AgentID)
+			}()
+		}
 		if r.down {
 			o.Sleep(ctx, o.Poll)
 			continue
@@ -646,6 +659,9 @@ func (a *App) RunRenewal(ctx context.Context, o RenewOpts) (err error) {
 	}
 	return nil
 }
+
+// readableEvery is how often a running agent's transcript copies are refreshed.
+const readableEvery = 5 * time.Minute
 
 func minDur(ds ...time.Duration) time.Duration {
 	m := ds[0]
