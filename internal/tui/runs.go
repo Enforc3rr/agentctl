@@ -606,7 +606,7 @@ func cutRunes(s string, n int) string {
 
 func init() {
 	register(ScreenFuncs{
-		Id: scrRuns, Name: "runs", NoTitle: true,
+		Id: scrRuns, Name: "runs", NoTitle: true, LeadHeadOn: true,
 		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.runsKey(k) },
 		ViewFn: func(m *Model) (string, string) { return m.runsView() },
 		MsgFn:  func(m *Model, msg tea.Msg) (tea.Cmd, bool) { return m.runsMsg(msg) },
@@ -619,7 +619,7 @@ func init() {
 		},
 	})
 	register(ScreenFuncs{
-		Id: scrTranscript, Name: "transcript", NoTitle: true,
+		Id: scrTranscript, Name: "transcript", NoTitle: true, LeadHeadOn: true,
 		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.transcriptKey(k) },
 		ViewFn: func(m *Model) (string, string) { return m.transcriptView() },
 		TypeFn: func(m *Model) bool { return m.trSt().searching },

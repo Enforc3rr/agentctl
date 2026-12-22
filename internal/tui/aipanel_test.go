@@ -98,6 +98,10 @@ func acctQuestion() *app.PlanQuestion {
 func aiSetupWith(t *testing.T, fp *fakePlanner, w, h int) *Model {
 	t.Helper()
 	a := setup(t)
+	// one agent, so the screen is split (with none the assistant has all of it)
+	if _, err := a.CreateAgent(app.CreateAgentOpts{Name: "alpha", Kind: model.KindCustom, Runtime: model.Runtime{Type: "none"}}); err != nil {
+		t.Fatal(err)
+	}
 	oldB, oldP, oldL := assistBackendFn, newPlannerFn, aiLookPath
 	assistBackendFn = func(*model.State, app.AssistBackendOpts) (app.AssistBackend, error) { return fakeBE{}, nil }
 	newPlannerFn = func(*Model, app.AssistBackend) (app.Planner, error) { return fp, nil }
@@ -133,7 +137,7 @@ func TestAIPanelEmptyStateAndExample(t *testing.T) {
 	fp := planFP()
 	m := aiSetupWith(t, fp, 120, 36)
 	v := m.View()
-	wantIn(t, v, "✦ AI", "fakeai", "Try", "Deploy an agent with AWS access")
+	wantIn(t, v, "Assistant", "fakeai", "Or start from one of these", "Check the health of my VMs")
 	press(t, m, "enter") // the focused example
 	wantIn(t, m.View(), "Ready to send to fakeai", "tab shows exactly what is sent")
 	press(t, m, "tab")
@@ -142,10 +146,10 @@ func TestAIPanelEmptyStateAndExample(t *testing.T) {
 		t.Fatal("sent before the user said so")
 	}
 	press(t, m, "enter")
-	if len(fp.asked) != 1 || !strings.HasPrefix(fp.asked[0], "Deploy an agent") {
+	if len(fp.asked) != 1 || !strings.HasPrefix(fp.asked[0], "Check the health") {
 		t.Fatalf("asked %v", fp.asked)
 	}
-	wantIn(t, m.View(), "you", "ai", "Which account?", "AWS · 1 of 3", "configured", "Next: read everything")
+	wantIn(t, m.View(), "you", "ai", "Which account?", "Step 1 of 3", "configured", "Next: read everything")
 }
 
 func TestAIPanelFlowToReviewAndExecute(t *testing.T) {
@@ -160,7 +164,7 @@ func TestAIPanelFlowToReviewAndExecute(t *testing.T) {
 		t.Fatalf("answered %v", fp.answered)
 	}
 	v := m.View()
-	wantIn(t, v, "Review", "Nothing is created until you press ctrl+s", "aws-read-all-prod", "can read your data", "existing-role", "Start aws-reader-1  (off")
+	wantIn(t, v, "Review", "nothing is created until ctrl+s", "aws-read-all-prod", "can read your data", "existing-role", "Start aws-reader-1  (off")
 	wantNotIn(t, v, "Same as:") // the command line is behind c
 	press(t, m, "c")
 	wantIn(t, m.View(), "Same as: agentctl launch")
@@ -360,7 +364,7 @@ func TestAIPanelNoAISetupContinues(t *testing.T) {
 	}
 	m.ai().probed = false
 	press(t, m, "esc", "tab") // re-focus: probes again
-	wantIn(t, m.View(), "Set up the AI", "Use Claude Code on this machine", "Use Codex on this machine", "Anthropic API key")
+	wantIn(t, m.View(), "Set up the assistant", "Use Claude Code on this machine", "Use Codex on this machine", "Anthropic API key")
 	press(t, m, "down")
 	wantIn(t, m.View(), "Codex's read-only sandbox")
 	press(t, m, "up")
@@ -387,7 +391,7 @@ func TestAIPanelSetupContinuesPendingRequest(t *testing.T) {
 	m.ai().in.SetValue("deploy it")
 	m.ai().lines = append(m.ai().lines, aiLine{who: "note", text: "x"})
 	press(t, m, "enter")
-	wantIn(t, m.View(), "Set up the AI")
+	wantIn(t, m.View(), "Set up the assistant")
 	press(t, m, "enter") // Anthropic: masked key form
 	wantIn(t, m.View(), "API key for anthropic")
 	typeText(t, m, "sk-ant-secret-ZZZ")
@@ -435,18 +439,17 @@ func TestAIPanelCodexNeedsConfirm(t *testing.T) {
 func TestAIPanelLayouts(t *testing.T) {
 	m := aiSetupWith(t, planFP(), 120, 36)
 	m.ai().in.Blur()
-	wantIn(t, m.View(), "│", "✦ AI")
+	wantIn(t, m.View(), "│", "Assistant", "Agents")
+	// below 100 columns one pane at a time: the list, tab asks the assistant
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
 	m.aiUnfocus()
 	v := m.View()
-	wantIn(t, v, "✦ AI", "Try")
-	// short terminal: an input line; focused it takes the body
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 17})
-	v = m.View()
-	wantIn(t, v, "✦ AI")
-	wantNotIn(t, v, "Try")
+	wantIn(t, v, "alpha", "tab  ask the assistant")
+	wantNotIn(t, v, "Or start from one of these")
 	press(t, m, "tab")
-	wantIn(t, m.View(), "Try")
+	wantIn(t, m.View(), "Assistant", "Or start from one of these")
+	wantNotIn(t, m.View(), "alpha")
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 17})
 	for _, l := range strings.Split(m.View(), "\n") {
 		if w := cellWidth(l); w > 80 {
 			t.Fatalf("line wider than the terminal (%d): %q", w, l)
@@ -476,11 +479,11 @@ func TestAIPanelQuestionVisibleAt80x24(t *testing.T) {
 	m := aiSetupWith(t, fp, 80, 24)
 	typeText(t, m, "Deploy an agent for me with AWS access that reads all the resources")
 	press(t, m, "enter", "enter")
-	wantIn(t, m.View(), "AWS · 1 of 3  Which account?", "● prod")
+	wantIn(t, m.View(), "Which account?", "Step 1 of 3", "● prod")
 	press(t, m, "down", "down")
-	wantIn(t, m.View(), "AWS · 1 of 3  Which account?", "● sandbox")
+	wantIn(t, m.View(), "Which account?", "Step 1 of 3", "● sandbox")
 	press(t, m, "down")
-	wantIn(t, m.View(), "AWS · 1 of 3  Which account?", "● Other…")
+	wantIn(t, m.View(), "Which account?", "Step 1 of 3", "● Other…")
 }
 
 func TestReviewCardShowsLabels(t *testing.T) {
@@ -497,8 +500,8 @@ func TestAgentListDropsColumnsNextToPanel(t *testing.T) {
 	m.ai().pct = 50
 	press(t, m, "tab", "r")
 	v := m.View()
-	wantIn(t, v, "Modules", "Roles")
-	wantNotIn(t, v, "Activity", "Runtime", "Rol…")
+	wantIn(t, v, "Name", "Status", "Schedule")
+	wantNotIn(t, v, "Activity", "Runtime", "Modules", "Kind")
 }
 
 func TestReviewWarningsNeedAcceptance(t *testing.T) {

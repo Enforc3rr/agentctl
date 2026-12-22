@@ -56,7 +56,7 @@ func (m *Model) rolesKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) rolesView() (string, string) {
-	foot := hints("enter", "open", "n", "new", "e", "edit", "d", "delete", "b", "give to agent", "w", "who has", "esc", "back")
+	foot := hints("enter", "open", "n", "new", "w", "who has", "b", "give to agent", "e", "edit", "d", "delete", "esc", "back")
 	if m.st == nil {
 		return "loading…", foot
 	}

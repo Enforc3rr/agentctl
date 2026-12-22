@@ -165,6 +165,9 @@ type ScreenFuncs struct {
 	// screen draws its own header (no title row).
 	SummaryFn func(m *Model) string
 	NoTitle   bool
+	// LeadHead says the first line of View is the screen's header: the grid
+	// puts it on the header row and draws the rule under it.
+	LeadHeadOn bool
 }
 
 // Summary implements Summarizer.
@@ -174,6 +177,12 @@ func (f ScreenFuncs) Summary(m *Model) string {
 	}
 	return f.SummaryFn(m)
 }
+
+// LeadHeaded is implemented by screens whose first line is their header.
+type LeadHeaded interface{ LeadHead() bool }
+
+// LeadHead implements LeadHeaded.
+func (f ScreenFuncs) LeadHead() bool { return f.LeadHeadOn }
 
 // Headed implements Headed.
 func (f ScreenFuncs) Headed() bool { return f.NoTitle }

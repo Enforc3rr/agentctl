@@ -70,6 +70,13 @@ func fitFooterRaw(foot string, width int, help bool) string {
 		}
 		keys, labels = append(keys, k), append(labels, l)
 	}
+	if len(keys) > 5 { // at most five: the first four, and esc last when it ends the list
+		if keys[len(keys)-1] == "esc" {
+			keys, labels = append(keys[:4:4], "esc"), append(labels[:4:4], labels[len(labels)-1])
+		} else {
+			keys, labels = keys[:5], labels[:5]
+		}
+	}
 	const gap = 2
 	budget := width - gutter
 	if help {
@@ -92,7 +99,7 @@ func fitFooterRaw(foot string, width int, help bool) string {
 	if help {
 		parts = append(parts, keycap("?")+" "+footerStyle.Render("all keys"))
 	}
-	return strings.Repeat(" ", gutter-1) + strings.Join(parts, strings.Repeat(" ", gap))
+	return strings.Repeat(" ", gutter) + strings.Join(parts, strings.Repeat(" ", gap))
 }
 
 // hairline is a full-width rule in the line colour.
@@ -175,6 +182,7 @@ type tableSpec struct {
 	sel     int   // selected row, -1 none
 	offset  *int  // first visible row (kept so the selection stays visible)
 	visible int
+	spaced  bool // a blank row between the header and the rows
 	// cell renders the padded text of one cell on base; nil uses the default
 	// (first column ink, the rest muted).
 	cell func(r, c int, text string, base lipgloss.Style) string
@@ -182,7 +190,12 @@ type tableSpec struct {
 
 // table renders the table; the lines carry the bleed marker.
 func (m *Model) table(t tableSpec) string {
-	w := m.width
+	right := gutter
+	if m.inPane {
+		right = 0
+	}
+	w := m.width - gutter - right // the lines carry their own left margin
+	lm := strings.Repeat(" ", gutter)
 	cw := colWidths(t.head, t.rows, t.max, w-gutter)
 	var b strings.Builder
 	var hl strings.Builder
@@ -190,7 +203,10 @@ func (m *Model) table(t tableSpec) string {
 	for i, h := range t.head {
 		hl.WriteString(pad(h, cw[i]) + "  ")
 	}
-	b.WriteString(bleed + faintStyle.Render(trunc(strings.TrimRight(hl.String(), " "), w)) + "\n")
+	b.WriteString(bleed + lm + faintStyle.Render(trunc(strings.TrimRight(hl.String(), " "), w)) + "\n")
+	if t.spaced {
+		b.WriteString(bleed + "\n")
+	}
 	vis := max(1, t.visible)
 	off := 0
 	if t.offset != nil {
@@ -207,7 +223,7 @@ func (m *Model) table(t tableSpec) string {
 	for i := off; i < len(t.rows) && i < off+vis; i++ {
 		i := i
 		if line, ok := m.restingRow(t, i, w, cw); ok {
-			b.WriteString(bleed + line + "\n")
+			b.WriteString(bleed + lm + line + "\n")
 			continue
 		}
 		line := m.selRow(t.id, i, t.sel, w, func(base lipgloss.Style) string {
@@ -230,7 +246,7 @@ func (m *Model) table(t tableSpec) string {
 			}
 			return strings.Join(cells, base.Render("  "))
 		})
-		b.WriteString(bleed + line + "\n")
+		b.WriteString(bleed + lm + line + "\n")
 		m.memoRow(t, i, w, cw, line)
 	}
 	return b.String()
@@ -390,6 +406,8 @@ func overlay(base []string, card string, width, dy int) []string {
 func (m *Model) statusLine() string {
 	g := strings.Repeat(" ", gutter)
 	switch {
+	case m.busy != "" && m.aiCardShown():
+		return "" // the card says it
 	case m.busy != "":
 		return g + m.spin.View() + " " + dimStyle.Render(trunc(m.busy, m.width-gutter-2))
 	case m.flash != "" && m.flashOK:

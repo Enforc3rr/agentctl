@@ -333,7 +333,7 @@ func TestAlertsColumnAlignsAfterTheDataChanges(t *testing.T) {
 
 // In a short list the strip under the table must not push the agents out of sight.
 func TestStripGivesWayInAShortList(t *testing.T) {
-	m, st := alertPreview(t, 80, 24)
+	m, st := alertPreview(t, 80, 16)
 	v := m.View()
 	shown := 0
 	for _, ag := range st.Agents {

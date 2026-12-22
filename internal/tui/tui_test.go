@@ -180,7 +180,8 @@ func start(t *testing.T, a *app.App) *Model {
 	_ = m.filter.Cursor.SetMode(cursor.CursorStatic) // no blink timers in tests
 	_ = m.cat.input.Cursor.SetMode(cursor.CursorStatic)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	m.ai().pct = 50 // most tests are not about the panel width (the default is 70)
+	m.ai().pct = 50    // most tests are not about the panel width (the default is 70)
+	m.ai().away = true // most tests are not about the first-agent screen, whose input has the focus
 	drain(t, m, loadCmd(a))
 	a.RefreshStore() // what the background look does at startup
 	return m
@@ -207,7 +208,7 @@ func wantNotIn(t *testing.T, view string, subs ...string) {
 func TestEmptyWorkspace(t *testing.T) {
 	a := setup(t)
 	m := start(t, a)
-	wantIn(t, m.View(), "agentctl", "testfleet", "No agents yet")
+	wantIn(t, m.View(), "agentctl", "testfleet", "What should your first agent do?")
 }
 
 func TestAgentsListAndFilter(t *testing.T) {
@@ -215,7 +216,7 @@ func TestAgentsListAndFilter(t *testing.T) {
 	mustAgent(t, a, "alpha-agent", "local")
 	mustAgent(t, a, "beta-agent", "none")
 	m := start(t, a)
-	wantIn(t, m.View(), "Name", "Status", "alpha-agent", "beta-agent", "claude-code", "created", "2 · 0 running")
+	wantIn(t, m.View(), "Name", "Status", "alpha-agent", "beta-agent", "Agents", "2")
 
 	press(t, m, "f")
 	typeText(t, m, "beta")
@@ -319,7 +320,7 @@ func TestDeleteAsksEveryTime(t *testing.T) {
 	press(t, m, "d")
 	wantIn(t, m.View(), "Delete agent beta-agent?", "nothing in the cloud changes")
 	press(t, m, "y")
-	wantIn(t, m.View(), "No agents yet")
+	wantIn(t, m.View(), "What should your first agent do?")
 }
 
 func mustLoad(t *testing.T, a *app.App) *model.State {
@@ -347,7 +348,7 @@ func TestCatalogSearch(t *testing.T) {
 	press(t, m, "esc") // clears the query
 	wantIn(t, m.View(), "5 of 5")
 	press(t, m, "esc", "esc")
-	wantIn(t, m.View(), "No agents yet")
+	wantIn(t, m.View(), "What should your first agent do?")
 }
 
 func TestRolesAndAudit(t *testing.T) {
@@ -534,7 +535,7 @@ func TestNewManagedAgentForm(t *testing.T) {
 		t.Fatalf("agent = %+v managed %+v", ag, ag.Managed)
 	}
 	press(t, m, "enter")
-	wantIn(t, m.View(), "managed, access read")
+	wantIn(t, m.View(), "read access")
 }
 
 func TestFormSwallowsGlobalKeys(t *testing.T) {

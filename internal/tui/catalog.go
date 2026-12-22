@@ -206,7 +206,7 @@ func addPermCmd(a *app.App, role, perm string) tea.Cmd {
 
 func init() {
 	register(ScreenFuncs{
-		Id: scrCatalog, Name: "catalogue", NoTitle: true,
+		Id: scrCatalog, Name: "catalogue", NoTitle: true, LeadHeadOn: true,
 		InitFn: func(m *Model) tea.Cmd {
 			m.cat.stage = 0
 			if !m.cat.modulesLoaded {

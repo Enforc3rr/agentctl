@@ -56,17 +56,21 @@ type animState struct {
 	clock   time.Duration
 	step    time.Duration // interval of the tick in flight
 
-	enterAt  time.Duration     // screen enter (and startup)
-	enterTB  bool              // the enter includes the top bar (startup)
-	closeAt  time.Duration     // a card closed (its last picture fades out)
-	lastCard string            // the card as last drawn, for the close fade
-	schedAt  time.Time         // when the tick in flight was scheduled
-	rowMemo  map[string]string // table rows at rest, by content
-	dimMemo  map[string]string // the settled dim of backdrop lines
-	tabAt    time.Duration
-	tabFrom  int
-	cardAt   time.Duration
-	flashAt  time.Duration
+	splitAt      time.Duration // the first agent appeared: the list comes in beside the assistant
+	splitOn      bool
+	seenAgents   int
+	seenAgentsOK bool
+	enterAt      time.Duration     // screen enter (and startup)
+	enterTB      bool              // the enter includes the top bar (startup)
+	closeAt      time.Duration     // a card closed (its last picture fades out)
+	lastCard     string            // the card as last drawn, for the close fade
+	schedAt      time.Time         // when the tick in flight was scheduled
+	rowMemo      map[string]string // table rows at rest, by content
+	dimMemo      map[string]string // the settled dim of backdrop lines
+	tabAt        time.Duration
+	tabFrom      int
+	cardAt       time.Duration
+	flashAt      time.Duration
 
 	sels map[string]*selAnim
 
@@ -550,6 +554,9 @@ func (m *Model) moving() bool {
 	if m.rbFlashing() || m.aiMoving() {
 		return true
 	}
+	if a.splitOn && a.clock-a.splitAt < enterDur {
+		return true
+	}
 	if m.flash != "" && m.flashOK {
 		d := a.clock - a.flashAt
 		if d < toastIn || (d >= toastIn+toastHold && d < toastIn+toastHold+toastOut) {
@@ -598,6 +605,13 @@ func (m *Model) cardID() any {
 // clock if an animation needs it.
 func (m *Model) track() tea.Cmd {
 	a := &m.anim
+	if m.st != nil {
+		n := len(m.st.Agents)
+		if a.seenAgentsOK && a.seenAgents == 0 && n > 0 {
+			a.splitAt, a.splitOn = a.clock, true
+		}
+		a.seenAgents, a.seenAgentsOK = n, true
+	}
 	if id := m.cardID(); id != a.seenCard {
 		if id == nil && a.seenCard != nil {
 			a.closeAt = a.clock
@@ -671,4 +685,18 @@ func (m *Model) onAnim(msg animMsg) tea.Cmd {
 	}
 	m.anim.clock += m.anim.step
 	return m.track()
+}
+
+// splitFade is how far the list has come in (0 to 1) after the first agent
+// appeared and the assistant, which had the whole screen, made room for it.
+func (m *Model) splitFade() float64 {
+	a := &m.anim
+	if !a.splitOn {
+		return 1
+	}
+	t := float64(a.clock-a.splitAt) / float64(enterDur)
+	if t >= 1 {
+		return 1
+	}
+	return ease(max(0, t))
 }

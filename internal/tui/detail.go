@@ -298,44 +298,49 @@ func (m *Model) detailView() (string, string) {
 		return b.String(), hints("enter", "give role", "↑/↓", "move", "esc", "back")
 	}
 	var b strings.Builder
-	b.WriteString(titleStyle.Render(ag.Name) + "   " + m.dotStyle(ag.Status).Render(statusGlyph(ag.Status)) + statusStyle(ag.Status).Render(" "+ag.Status) + faintStyle.Render("   "+ag.ID) + "\n")
-	rt := ag.Runtime.Type
-	if ag.Runtime.Image != "" {
-		rt += " " + ag.Runtime.Image
+	b.WriteString(dimStyle.Render("Agents › ") + titleStyle.Render(ag.Name) + "\n\n")
+	row := func(label, v string) { b.WriteString(dimStyle.Render(pad(label, 14)) + v + "\n") }
+	row("Status", m.dotStyle(ag.Status).Render(statusGlyph(ag.Status))+statusStyle(ag.Status).Render(" "+ag.Status)+faintStyle.Render("   "+ag.ID))
+	ai := kindLabel(ag.Kind)
+	switch ag.Runtime.Type {
+	case "docker":
+		ai += " in Docker"
+	case "local", "":
+	default:
+		ai += " · " + ag.Runtime.Type
 	}
 	if len(ag.Runtime.Command) > 0 {
-		rt += " · " + strings.Join(ag.Runtime.Command, " ")
+		ai += " · " + strings.Join(ag.Runtime.Command, " ")
 	}
-	info := fmt.Sprintf("%s · %s · created %s by %s", ag.Kind, rt, ag.CreatedAt.Format("2006-01-02"), ag.CreatedBy)
 	if mg := ag.Managed; mg != nil {
-		kind := fmt.Sprintf("%s (managed, access %s", ag.Kind, mg.Access)
+		ai += " · " + mg.Access + " access"
 		if mg.Provider != "" {
-			kind += ", " + mg.Provider
+			ai += " · " + mg.Provider
 		}
 		if mg.Model != "" {
-			kind += ", " + mg.Model
+			ai += " · " + mg.Model
 		}
-		info = fmt.Sprintf("%s) · %s · created %s by %s", kind, rt, ag.CreatedAt.Format("2006-01-02"), ag.CreatedBy)
 	}
-	b.WriteString(dimStyle.Render(trunc(info, m.width-gutter)) + "\n")
+	row("AI", inkStyle.Render(trunc(ai, m.width-gutter-14)))
+	row("Created", inkStyle.Render(ag.CreatedAt.Format("2006-01-02")+" by "+ag.CreatedBy))
 	if ag.Description != "" {
-		b.WriteString(dimStyle.Render(trunc(ag.Description, m.width-gutter)) + "\n")
+		row("About", dimStyle.Render(trunc(ag.Description, m.width-gutter-14)))
 	}
 	if x, ok := m.act[ag.ID]; ok {
 		line := "activity " + x.Short(time.Now())
 		if x.Task != "" {
 			line += " · " + x.Task
 		}
-		b.WriteString(dimStyle.Render(trunc(line, m.width-gutter)) + "\n")
+		row("Activity", dimStyle.Render(trunc(line, m.width-gutter-14)))
 	}
 	// The important line first: what the agent can do right now.
 	all := m.allBoundRoles()
 	switch {
 	case len(all) == 0:
-		b.WriteString(warnStyle.Render("No access yet") + dimStyle.Render(": it can not touch any cloud. Press ") + keycap("b") + dimStyle.Render(" to give it a role.") + "\n")
+		row("Access", warnStyle.Render("No access yet")+dimStyle.Render(": it can not touch any cloud. Press ")+keycap("b")+dimStyle.Render(" to give it a role."))
 	default:
 		mods := m.st.ModulesForAgent(ag.ID)
-		b.WriteString(dimStyle.Render("Access: ") + lipgloss.NewStyle().Render(plural(len(all), "role", "roles")) + dimStyle.Render(" in "+strings.Join(mods, ", ")) + "\n")
+		row("Access", inkStyle.Render(plural(len(all), "role", "roles"))+dimStyle.Render(" in "+strings.Join(mods, ", ")))
 	}
 	b.WriteString(m.keepBlock(ag))
 	b.WriteString(m.alertsBlock(ag))
@@ -429,7 +434,7 @@ func (m *Model) detailView() (string, string) {
 
 func init() {
 	register(ScreenFuncs{
-		Id: scrDetail, Name: "agent", NoTitle: true,
+		Id: scrDetail, Name: "agent", NoTitle: true, LeadHeadOn: true,
 		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.detailKey(k) },
 		ViewFn: func(m *Model) (string, string) { return m.detailView() },
 		Rows: []HelpRow{

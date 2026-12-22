@@ -30,7 +30,7 @@ func TestIntuitiveDetailAccessAndGrouping(t *testing.T) {
 		}
 		press(t, m, "b", "enter", "y")
 		v := m.View()
-		wantIn(t, v, "Access:", "1 role", "ECHO", "echo-read", "echo:read")
+		wantIn(t, v, "Access", "1 role", "ECHO", "echo-read", "echo:read")
 		for _, l := range strings.Split(stripANSI(v), "\n") {
 			if strings.Contains(l, "▌ echo-read") && !strings.Contains(l, "channels:list") {
 				t.Fatalf("a role should be one line with what it grants:\n%s", v)

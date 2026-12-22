@@ -109,7 +109,7 @@ func (s *modStore) footer() string {
 // lines draws the store in at most w cells per line.
 func (s *modStore) lines(w int) []string {
 	var out []string
-	out = append(out, titleStyle.Render("Modules")+"  "+dimStyle.Render("what the AI may use, and with which account"), "")
+	out = append(out, titleStyle.Render("Modules")+"  "+dimStyle.Render("what the assistant may use, and with which account"), "")
 	out = append(out, "      "+faintStyle.Render(pad("Module", 14)+pad("Account", 28)+"Signed in with"))
 	for i, r := range s.rows {
 		box := "[ ]"
@@ -202,7 +202,7 @@ func (s *modStore) lines(w int) []string {
 		out = append(out, "")
 		out = append(out, wrapPrefixed(warnStyle, "", s.msg, w)...)
 	}
-	out = append(out, "", faintStyle.Render("A module that is off is never offered to the AI and gets no new roles."),
+	out = append(out, "", faintStyle.Render("A module that is off is never offered to the assistant and gets no new roles."),
 		faintStyle.Render("Agents that already use it keep working."))
 	return out
 }

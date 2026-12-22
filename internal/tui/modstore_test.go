@@ -59,7 +59,7 @@ func TestModuleStoreOpensOverTheConversationAndEscReturns(t *testing.T) {
 	}
 	press(t, m, "ctrl+g")
 	v := m.View()
-	wantIn(t, v, "Modules", "what the AI may use, and with which account", "Signed in with", "A module that is off is never offered")
+	wantIn(t, v, "Modules", "what the assistant may use, and with which account", "Signed in with", "A module that is off is never offered")
 	wantIn(t, m.aiFooter(), "on/off", "accounts", "back")
 	press(t, m, "esc")
 	if m.ai().store != nil || len(m.ai().lines) != before {
@@ -67,7 +67,7 @@ func TestModuleStoreOpensOverTheConversationAndEscReturns(t *testing.T) {
 	}
 	// ctrl+o still toggles the full width; the store did not take it
 	press(t, m, "ctrl+o")
-	if m.aiLayout().mode != aiFull {
+	if m.aiLayout().mode != aiSolo {
 		t.Fatal("ctrl+o lost its meaning")
 	}
 }
@@ -76,7 +76,7 @@ func TestPanelHeaderListsModulesEvenWhenNoneIsSetUp(t *testing.T) {
 	a := setup(t)
 	m := start(t, a)
 	m.ai().pct = 0
-	wantIn(t, m.View(), "ctrl+g", "modules")
+	wantIn(t, m.View(), "ctrl+g to change")
 }
 
 // The list at 30% of 120 and 220 columns stays readable: the name with its
@@ -94,7 +94,7 @@ func TestListAtThirtyPercentIsReadable(t *testing.T) {
 			t.Fatalf("width %d: layout %+v", w, lay)
 		}
 		v := stripANSI(m.View())
-		for _, want := range []string{"vm-monitor", "reviewer", "Last run", "2m ago"} {
+		for _, want := range []string{"vm-monitor", "reviewer", "Status"} {
 			if !strings.Contains(v, want) {
 				t.Errorf("width %d: %q missing:\n%s", w, want, v)
 			}
@@ -113,7 +113,7 @@ func TestReviewSaysOnceThatTheCloudCheckWaitsForTheAccount(t *testing.T) {
 	fp.plan.NewRoles[0].Deferred = true
 	fp.plan.Notes = []string{"GCP: the new role is checked against the GCP catalogue right after the account is connected. If that finds a problem, only the account is connected and nothing else is created."}
 	m := toReview(t, fp, 160, 60)
-	v := strings.Join(strings.Fields(strings.ReplaceAll(stripANSI(m.aiCard.view(m)), "│", " ")), " ")
+	v := strings.Join(strings.Fields(strings.ReplaceAll(stripANSI(strings.Join(m.aiCard.paneLines(m, 90, 60), "\n")), "│", " ")), " ")
 	if n := strings.Count(v, "checked against the GCP catalogue right after the account is connected"); n != 1 {
 		t.Fatalf("said %d times:\n%s", n, v)
 	}
@@ -148,6 +148,6 @@ func TestCheckThatWaitedFindsAProblemGoesBackToTheReview(t *testing.T) {
 	if m.aiCard.phase != rvReview {
 		t.Fatalf("phase %v", m.aiCard.phase)
 	}
-	v := strings.Join(strings.Fields(strings.ReplaceAll(stripANSI(m.aiCard.view(m)), "│", " ")), " ")
+	v := strings.Join(strings.Fields(strings.ReplaceAll(stripANSI(strings.Join(m.aiCard.paneLines(m, 90, 60), "\n")), "│", " ")), " ")
 	wantIn(t, v, "did not pass the check against the cloud", "nothing else was created")
 }

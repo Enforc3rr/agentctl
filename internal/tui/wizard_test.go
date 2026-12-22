@@ -106,7 +106,7 @@ func TestWizardCreatesWorkspaceAndShowsChecklist(t *testing.T) {
 	if m.screen != scrAgents {
 		t.Fatalf("screen = %v", m.screen)
 	}
-	wantIn(t, m.View(), "fleet", "No agents yet")
+	wantIn(t, m.View(), "fleet", "What should your first agent do?")
 }
 
 func TestWizardRuntimeChoiceIsSaved(t *testing.T) {

@@ -27,7 +27,7 @@ import (
 
 const (
 	scrAIPanel screen = "aipanel" // key of the panel's state; not a real screen
-	aiWideMin         = 110       // columns from which the panel sits on the right
+	aiWideMin         = 100       // columns from which the panel sits beside the list
 )
 
 var (
@@ -43,9 +43,9 @@ var (
 )
 
 var aiExamples = []string{
-	"Deploy an agent with AWS access that reads all the resources",
-	"Create a role that can read one S3 bucket",
-	"Give the reviewer agent read access to our GitHub repos",
+	"Check the health of my VMs every 5 minutes",
+	"Review every pull request on my repo each morning",
+	"Read our AWS account and tell me what costs the most",
 }
 
 type aiPhase int
@@ -77,6 +77,7 @@ type aiSend struct {
 
 type aiPanel struct {
 	focused bool
+	away    bool // the first-agent screen has the input focused unless the user left it
 	in      textinput.Model
 	phase   aiPhase
 
@@ -146,7 +147,7 @@ type (
 func (m *Model) ai() *aiPanel {
 	return stateOf(m, scrAIPanel, func() *aiPanel {
 		in := textinput.New()
-		in.Prompt = "> "
+		in.Prompt = "› "
 		in.CharLimit = 2000
 		in.Cursor.SetMode(cursor.CursorStatic)
 		on := lipgloss.NewStyle().Background(surface)
@@ -156,29 +157,52 @@ func (m *Model) ai() *aiPanel {
 	})
 }
 
+// aiEmptyAuto is whether the assistant is the whole screen because there are
+// no agents: its input has the focus from the start.
+func (m *Model) aiEmptyAuto() bool {
+	return m.app != nil && !m.setup && m.st != nil && m.screen == scrAgents && len(m.st.Agents) == 0
+}
+
 // aiFocused is true while the panel has the keys (letters are text).
 func (m *Model) aiFocused() bool {
 	if m.screen != scrAgents {
 		return false
+	}
+	if m.aiEmptyAuto() {
+		p := m.ai()
+		if !p.away && !p.focused {
+			p.focused = true
+			p.in.Focus()
+		}
 	}
 	p, ok := m.screenState[scrAIPanel].(*aiPanel)
 	return ok && p.focused && m.aiLayout().mode != aiOff
 }
 
 func (m *Model) aiFocus() tea.Cmd {
-	if m.aiLayout().mode == aiOff {
+	if m.app == nil || m.st == nil || m.screen != scrAgents {
 		return nil
 	}
 	p := m.ai()
 	m.aiProbe()
-	p.focused = true
+	p.focused, p.away = true, false
 	return p.in.Focus()
 }
 
 func (m *Model) aiUnfocus() {
 	p := m.ai()
-	p.focused, p.full, p.viewing = false, false, false
+	p.focused, p.full, p.viewing, p.away = false, false, false, true
 	p.in.Blur()
+}
+
+// modalInPane is whether the open modal belongs to the assistant: it was
+// started from the conversation, so it is drawn there, not over everything.
+func (m *Model) modalInPane() bool {
+	if m.modal == nil || m.modal.list || m.screen != scrAgents || m.aiLayout().mode == aiOff {
+		return false
+	}
+	p, ok := m.screenState[scrAIPanel].(*aiPanel)
+	return ok && p.focused
 }
 
 // aiLog adds a line to the transcript.
@@ -233,39 +257,43 @@ func (m *Model) aiSetupState() *aiSetupState {
 // ---- layout ----
 
 const (
-	aiOff   = iota
-	aiSide  // right of the list
-	aiStack // below the list
-	aiColl  // an input line below the list
-	aiFull  // collapsed panel with the focus: it takes the whole body
+	aiOff      = iota
+	aiSide     // the list on the left, the assistant on the right
+	aiSolo     // the assistant alone: no agents yet, a narrow terminal, or ctrl+o
+	aiListOnly // a narrow terminal with the list showing (tab switches)
 )
 
-type aiLay struct{ mode, listW, panelW, panelH int }
+// aiLay is the geometry of the agents screen. listW is the list pane's width
+// including its left margin; panelX and panelW place the assistant.
+type aiLay struct{ mode, listW, panelX, panelW, panelH int }
+
+// aiGap is the space between the panes: a blank column, the divider, two blanks.
+const aiGap = 4
 
 func (m *Model) aiLayout() aiLay {
 	if m.app == nil || m.setup || m.st == nil || m.screen != scrAgents {
 		return aiLay{}
 	}
-	r := m.bodyTotal() - 2
+	r := m.bodyTotal() - m.headRows()
 	p, _ := m.screenState[scrAIPanel].(*aiPanel)
-	if m.width >= aiWideMin {
-		if p != nil && p.full && p.focused {
-			return aiLay{aiFull, 0, m.width, r}
-		}
-		pw := m.width * m.aiPct() / 100
-		pw = max(min(pw, m.width-40), 44)
-		return aiLay{aiSide, m.width - pw, pw, r}
+	solo := aiLay{aiSolo, 0, gutter, m.width - 2*gutter, r}
+	if len(m.st.Agents) == 0 {
+		return solo
 	}
-	if r < 6 {
-		return aiLay{}
-	}
-	if r < 15 {
+	if m.width < aiWideMin {
 		if p != nil && p.focused {
-			return aiLay{aiFull, 0, m.width, r}
+			return solo
 		}
-		return aiLay{aiColl, m.width, m.width, 1}
+		return aiLay{aiListOnly, m.width, 0, 0, r}
 	}
-	return aiLay{aiStack, m.width, m.width, min(14, max(12, r*2/3))}
+	if p != nil && p.full && p.focused {
+		return solo
+	}
+	list := max(34, m.width*(100-m.aiPct())/100)
+	list = min(list, m.width-gutter-aiGap-gutter-40)
+	lw := gutter + list
+	px := lw + aiGap
+	return aiLay{aiSide, lw, px, m.width - gutter - px, r}
 }
 
 // aiPct is the side panel's width in percent: the saved one, else 70.
@@ -280,13 +308,12 @@ func (m *Model) aiPct() int {
 	return p.pct
 }
 
-// aiResizeKey handles ctrl+left, ctrl+right and ctrl+o (side layout only;
-// the stacked layout has no resize and ctrl+o does nothing there).
+// aiResizeKey handles ctrl+left, ctrl+right and ctrl+o (side layout only).
 func (m *Model) aiResizeKey(ks string) bool {
 	if ks != "ctrl+left" && ks != "ctrl+right" && ks != "ctrl+o" {
 		return false
 	}
-	if m.aiLayout().mode == aiOff || m.width < aiWideMin {
+	if m.aiLayout().mode == aiOff || m.width < aiWideMin || len(m.st.Agents) == 0 {
 		return false
 	}
 	p := m.ai()
@@ -299,6 +326,7 @@ func (m *Model) aiResizeKey(ks string) bool {
 		p.full = !p.full
 		if p.full {
 			p.focused = true
+			p.away = false
 			p.in.Focus()
 		}
 		return true
@@ -315,79 +343,35 @@ func (m *Model) aiResizeKey(ks string) bool {
 	return true
 }
 
-// aiSizeLabel is the size shown in the panel header.
+// aiSizeLabel is the faint note at the right of the assistant's title.
 func (m *Model) aiSizeLabel() string {
-	switch m.aiLayout().mode {
-	case aiFull:
-		return "full width · ctrl+o back to split"
-	case aiSide:
-		return fmt.Sprintf("%d%% · ctrl+←/→", m.aiPct())
+	lay := m.aiLayout()
+	switch {
+	case lay.mode == aiSide:
+		return fmt.Sprintf("%d%%  ctrl+←/→", m.aiPct())
+	case lay.mode == aiSolo && len(m.st.Agents) == 0:
+		return "agents: none yet"
+	case lay.mode == aiSolo && m.width >= aiWideMin:
+		return "full width  ctrl+o back to split"
 	}
 	return ""
 }
 
-// aiCompose puts the list and the panel together.
-func (m *Model) aiCompose(list string, lay aiLay) string {
-	r := m.bodyTotal() - 2
-	left := m.aiNormalize(list, lay.listW)
-	var out []string
-	div := lipgloss.NewStyle().Foreground(lineCol).Render("│")
-	switch lay.mode {
-	case aiSide:
-		pl := m.aiPanelLines(lay.panelW-2, r)
-		for i := 0; i < r; i++ {
-			l := ""
-			if i < len(left) {
-				l = left[i]
-			}
-			out = append(out, bleed+pad(l, lay.listW)+div+" "+pl[i])
-		}
-	case aiFull:
-		for _, l := range m.aiPanelLines(m.width-2*gutter, r) {
-			out = append(out, bleed+strings.Repeat(" ", gutter)+l)
-		}
-	default:
-		keep := r - lay.panelH
-		for i := 0; i < keep; i++ {
-			l := ""
-			if i < len(left) {
-				l = left[i]
-			}
-			out = append(out, bleed+pad(l, m.width))
-		}
-		if lay.mode == aiColl {
-			out = append(out, bleed+strings.Repeat(" ", gutter)+m.aiCollapsed(m.width-gutter*2))
-		} else {
-			out = append(out, bleed+hairline(m.width))
-			for _, l := range m.aiPanelLines(m.width-2*gutter, lay.panelH-1) {
-				out = append(out, bleed+strings.Repeat(" ", gutter)+l)
-			}
-		}
-	}
-	return strings.Join(out, "\n") + "\n"
-}
-
-// aiNormalize turns the list body into lines that carry their own gutter.
-func (m *Model) aiNormalize(body string, w int) []string {
-	var out []string
-	for _, l := range strings.Split(strings.TrimRight(body, "\n"), "\n") {
-		if rest, ok := strings.CutPrefix(l, bleed); ok {
-			out = append(out, trunc(rest, w))
-		} else if l == "" {
-			out = append(out, "")
-		} else {
-			out = append(out, trunc(strings.Repeat(" ", gutter)+l, w))
-		}
-	}
-	return out
-}
-
-func (m *Model) aiCollapsed(w int) string {
+// aiHead is the assistant's title row.
+func (m *Model) aiHead(w int) string {
 	p := m.ai()
-	m.aiPrep()
-	label := keyStyle.Render("✦ AI") + "  "
-	p.in.Width = max(8, w-6-3)
-	return label + p.in.View()
+	m.aiProbe()
+	name := "not set up"
+	if p.be != nil {
+		name = p.be.Name()
+	}
+	left := keyStyle.Render("✦") + " " + titleStyle.Render("Assistant") + "  " + dimStyle.Render(name)
+	if side := m.aiSizeLabel(); side != "" {
+		if gap := w - lipgloss.Width(left) - lipgloss.Width(side); gap >= 2 {
+			left += strings.Repeat(" ", gap) + faintStyle.Render(side)
+		}
+	}
+	return trunc(left, w)
 }
 
 // ---- drawing ----
@@ -402,9 +386,11 @@ func (m *Model) aiPrep() {
 	case p.q != nil:
 		p.in.Placeholder = "or type an answer"
 	case p.setup != nil:
-		p.in.Placeholder = "ask the AI (set it up first)"
+		p.in.Placeholder = "ask the assistant (set it up first)"
+	case m.aiEmptyBlock():
+		p.in.Placeholder = "For example: watch my servers and tell me when one is down"
 	default:
-		p.in.Placeholder = "describe what you want"
+		p.in.Placeholder = "Describe what you want"
 	}
 }
 
@@ -442,58 +428,92 @@ func aiWrap(s string, w int) []string {
 	return strings.Split(ansi.Wrap(s, w, ""), "\n")
 }
 
-// aiPanelLines draws the panel in exactly h lines of at most cw cells.
+// aiPanelLines draws the assistant under its title: the module dots, the
+// conversation or the open card, and the input bar. Exactly h lines of at most
+// cw cells; prose and cards stay within measure.
 func (m *Model) aiPanelLines(cw, h int) []string {
 	p := m.ai()
 	m.aiPrep()
-	var head string
-	switch {
-	case p.be != nil:
-		head = keyStyle.Bold(true).Render("✦ AI") + "  " + dimStyle.Render(p.be.Name())
-	default:
-		head = keyStyle.Bold(true).Render("✦ AI") + "  " + faintStyle.Render("not set up")
+	bw := measureW(cw)
+	if m.aiEmptyBlock() {
+		return m.aiEmptySolo(cw, h)
 	}
-	size := m.aiSizeLabel()
-	if !p.focused {
-		hint := faintStyle.Render("tab or / to ask")
-		if size != "" {
-			hint = faintStyle.Render(size)
-		}
-		if gap := cw - lipgloss.Width(head) - lipgloss.Width(hint); gap > 1 {
-			head += strings.Repeat(" ", gap) + hint
-		}
-	} else if size != "" {
-		if gap := cw - lipgloss.Width(head) - lipgloss.Width(size); gap > 1 {
-			head += strings.Repeat(" ", gap) + faintStyle.Render(size)
-		}
+	out := m.aiUsesLines(cw)
+	out = append(out, "")
+	inputRows := 1
+	card := m.aiCardLines(bw, h-len(out))
+	if card != nil {
+		inputRows = 0
 	}
-	out := []string{trunc(head, cw)}
-	out = append(out, m.aiUsesLines(cw)...)
-	out = append(out, lipgloss.NewStyle().Foreground(lineCol).Render(strings.Repeat("─", max(0, cw))))
-	bodyH := max(1, h-len(out)-1)
+	bodyH := max(1, h-len(out)-inputRows)
 	var body []string
-	if !m.aiCardShown() { // behind the review card the chat would show cut-off words
-		body = m.aiBody(cw, bodyH)
+	if card != nil {
+		body = card
+	} else {
+		body = m.aiBody(bw, bodyH)
 	}
 	// the newest lines; PgUp shows older ones
 	end := len(body) - p.scroll
 	end = max(min(end, len(body)), 0)
 	start := max(0, end-bodyH)
+	if card != nil {
+		start = 0
+		end = min(len(body), bodyH)
+	}
 	win := body[start:end]
-	if p.scroll > 0 && len(win) > 0 {
+	if p.scroll > 0 && len(win) > 0 && card == nil {
 		win[len(win)-1] = faintStyle.Render("↓ pgdn for newer")
 	}
 	for _, l := range win {
 		out = append(out, trunc(l, cw))
 	}
-	for len(out) < h-1 {
+	for len(out) < h-inputRows {
 		out = append(out, "")
 	}
-	out = append(out, m.aiInputLine(cw))
+	if inputRows > 0 {
+		out = append(out, m.aiInputLine(bw))
+	}
 	if len(out) > h {
 		out = out[:h]
 	}
 	return out
+}
+
+// aiCardLines is the open card (the review, a Docker fix, a sign-in choice)
+// as lines of the pane, or nil when there is none.
+func (m *Model) aiCardLines(w, h int) []string {
+	var lines []string
+	switch {
+	case m.modalInPane():
+		lines = m.modal.paneLines(w, h)
+	case m.aiCardShown():
+		lines = m.aiCard.paneLines(m, w, h)
+	default:
+		return nil
+	}
+	return m.aiFade(lines, m.anim.cardAt)
+}
+
+// aiEmptyBlock is whether the assistant shows the first-agent screen: no agents,
+// nothing said yet, nothing open.
+func (m *Model) aiEmptyBlock() bool {
+	p := m.ai()
+	if m.st == nil || len(m.st.Agents) != 0 || len(p.lines) != 0 || p.q != nil || p.phase != aiIdle || p.store != nil || p.viewing || m.aiCardShown() || m.modalInPane() {
+		return false
+	}
+	showSetup := p.setup != nil && p.pending == nil
+	return !showSetup
+}
+
+func (m *Model) aiInputBar(w int) string {
+	p := m.ai()
+	prompt := lipgloss.Width(p.in.Prompt)
+	p.in.Width = max(8, w-prompt-1)
+	v := strings.TrimRight(p.in.View(), " ")
+	if n := lipgloss.Width(v); n < w {
+		v += lipgloss.NewStyle().Background(surface).Render(strings.Repeat(" ", w-n))
+	}
+	return v
 }
 
 func (m *Model) aiInputLine(cw int) string {
@@ -513,8 +533,7 @@ func (m *Model) aiInputLine(cw int) string {
 	case p.phase == aiSettingUp || (p.setup != nil && p.pending == nil && p.q == nil && len(p.lines) == 0):
 		return faintStyle.Render("enter picks one · esc goes back")
 	}
-	p.in.Width = max(8, cw-len(p.in.Prompt)-1)
-	return p.in.View()
+	return m.aiInputBar(cw)
 }
 
 // aiBody lists the lines of the transcript and what is open at its end.
@@ -597,10 +616,17 @@ func (m *Model) aiRenderLine(l aiLine, cw int) []string {
 func (m *Model) aiEmpty(cw int) []string {
 	p := m.ai()
 	var out []string
-	for _, l := range aiWrap("Describe what you want. I ask for what is missing, then show everything for review. Nothing is created until you press ctrl+s.", cw) {
+	for _, l := range aiWrap("Describe it in your own words. I ask for whatever is missing, show everything for review, and create nothing until you press ctrl+s.", cw) {
 		out = append(out, dimStyle.Render(l))
 	}
-	out = append(out, "", faintStyle.Render("Try"))
+	out = append(out, "", faintStyle.Render("Or start from one of these"))
+	out = append(out, m.aiExampleRows(cw, p)...)
+	return out
+}
+
+// aiExampleRows are the numbered examples; the focused one has the bar.
+func (m *Model) aiExampleRows(cw int, p *aiPanel) []string {
+	var out []string
 	for i, ex := range aiExamples {
 		sel := p.focused && p.in.Value() == "" && i == p.ex
 		wrapped := aiWrap(ex, cw-5)
@@ -621,6 +647,38 @@ func (m *Model) aiEmpty(cw int) []string {
 		}
 	}
 	return out
+}
+
+// aiEmptySolo is the first-agent screen: one question, the input right under
+// it, three examples and what an agent can reach. The block is placed a little
+// above the middle; its text is left-aligned.
+func (m *Model) aiEmptySolo(cw, h int) []string {
+	p := m.ai()
+	bw := measureW(cw)
+	blk := []string{titleStyle.Render("What should your first agent do?"), ""}
+	for _, l := range aiWrap("Describe it in your own words. I ask for whatever is missing, show everything for review, and create nothing until you press ctrl+s.", bw) {
+		blk = append(blk, dimStyle.Render(l))
+	}
+	blk = append(blk, "", m.aiInputBar(bw), "", faintStyle.Render("Or start from one of these"))
+	blk = append(blk, m.aiExampleRows(bw, p)...)
+	if dots := m.aiUsesLines(bw); len(dots) > 0 {
+		blk = append(blk, "")
+		blk = append(blk, dots...)
+		blk = append(blk, faintStyle.Render("What an agent can reach. ctrl+g to change."))
+	}
+	top := max(0, (h-len(blk))/4)
+	left := strings.Repeat(" ", max(0, (cw-bw)/2))
+	out := make([]string, 0, h)
+	for i := 0; i < top; i++ {
+		out = append(out, "")
+	}
+	for _, l := range blk {
+		out = append(out, left+l)
+	}
+	for len(out) < h {
+		out = append(out, "")
+	}
+	return out[:h]
 }
 
 // aiOptionRow draws one choice with the selection bar when focused.
@@ -665,26 +723,25 @@ func (m *Model) aiQuestionLines(cw int) (out []string, focus, next int) {
 	p, q := m.ai(), m.ai().q
 	next = -1
 	head := keyStyle.Render(aiModuleLabel(q.Module))
-	if q.Steps > 1 || q.Step > 1 {
-		head += keyStyle.Render(fmt.Sprintf(" · %d of %d", q.Step, q.Steps))
-	}
 	if q.Extra {
 		head += faintStyle.Render(" · extra")
 	}
 	head += "  "
-	prompt := aiWrap(q.Prompt, cw-lipgloss.Width(head))
-	for i, l := range prompt {
+	ind := lipgloss.Width(head)
+	pad := strings.Repeat(" ", ind)
+	for i, l := range aiWrap(q.Prompt, cw-ind) {
 		if i == 0 {
 			out = append(out, head+titleStyle.Render(l))
 		} else {
-			out = append(out, strings.Repeat(" ", lipgloss.Width(head))+titleStyle.Render(l))
+			out = append(out, pad+titleStyle.Render(l))
 		}
 	}
 	if q.Hint != "" {
-		for _, l := range aiWrap(q.Hint, cw-2) {
-			out = append(out, "  "+faintStyle.Render(l))
+		for _, l := range aiWrap(q.Hint, cw-ind) {
+			out = append(out, pad+faintStyle.Render(l))
 		}
 	}
+	out = append(out, "")
 	opts := aiOptions(q)
 	for i, o := range opts {
 		glyph := "○"
@@ -697,18 +754,32 @@ func (m *Model) aiQuestionLines(cw int) (out []string, focus, next int) {
 		if i == p.qCur {
 			focus = len(out)
 		}
-		out = append(out, aiOptionRow(cw, i == p.qCur && !p.other, glyph, o.Label, o.Hint))
+		out = append(out, strings.Repeat(" ", ind-2)+aiOptionRow(cw-ind+2, i == p.qCur && !p.other, glyph, o.Label, o.Hint))
 	}
 	if p.qCur >= 0 && p.qCur < len(opts) && opts[p.qCur].Warning != "" {
-		for _, l := range aiWrap("! "+opts[p.qCur].Warning, cw-2) {
-			out = append(out, "  "+warnStyle.Render(l))
+		for _, l := range aiWrap("! "+opts[p.qCur].Warning, cw-ind) {
+			out = append(out, pad+warnStyle.Render(l))
 		}
 	}
-	if len(q.Next) > 0 {
+	if q.Kind != "text" {
+		keys := hints("enter", "choose", "↑/↓", "move", "1-9", "pick", "esc", "back")
+		if q.Kind == "multi" {
+			keys = hints("space", "tick", "enter", "answer", "↑/↓", "move", "esc", "back")
+		}
+		out = append(out, "", pad+keyRow(keys, cw-ind))
+	}
+	if len(q.Next) > 0 || q.Steps > 1 {
 		next = len(out)
 		out = append(out, "")
-		for _, l := range aiWrap("Next: "+strings.Join(q.Next, " · "), cw) {
-			out = append(out, faintStyle.Render(l))
+		line := ""
+		if q.Steps > 1 || q.Step > 1 {
+			line = fmt.Sprintf("Step %d of %d.", q.Step, q.Steps)
+		}
+		if len(q.Next) > 0 {
+			line = strings.TrimSpace(line + " Next: " + strings.Join(q.Next, " · ") + ".")
+		}
+		for _, l := range aiWrap(line, cw-ind) {
+			out = append(out, pad+faintStyle.Render(l))
 		}
 	}
 	return out, focus, next
@@ -752,8 +823,8 @@ func (m *Model) aiFitQuestion(cw, bodyH, before int) []string {
 
 func (m *Model) aiSetupLines(cw int) []string {
 	p := m.ai()
-	out := []string{titleStyle.Render("Set up the AI"), ""}
-	for _, l := range aiWrap("No AI is configured yet. Pick one; the key is stored encrypted and never shown or sent anywhere else.", cw) {
+	out := []string{titleStyle.Render("Set up the assistant"), ""}
+	for _, l := range aiWrap("The assistant has no AI tool yet. Pick one; the key is stored encrypted and never shown or sent anywhere else.", cw) {
 		out = append(out, dimStyle.Render(l))
 	}
 	out = append(out, "")
@@ -774,7 +845,7 @@ func (m *Model) aiSetupLines(cw int) []string {
 
 func (m *Model) aiPreviewSummary(cw int) []string {
 	p := m.ai()
-	name := "the AI"
+	name := "the assistant"
 	if p.be != nil {
 		name = p.be.Name()
 	}
@@ -858,7 +929,7 @@ func (m *Model) aiDispatch(s aiSend) tea.Cmd {
 		return aiTurnMsg{seq, t, err}
 	}
 	p.pendingCmd = run
-	return m.startBusy("waiting for the AI…", run)
+	return m.startBusy("waiting for the assistant…", run)
 }
 
 func (m *Model) aiSetQuestion(q *app.PlanQuestion) {
@@ -879,7 +950,7 @@ func (m *Model) aiOnTurn(msg aiTurnMsg) tea.Cmd {
 	if msg.seq != p.seq {
 		return nil
 	}
-	m.clearBusy("waiting for the AI…")
+	m.clearBusy("waiting for the assistant…")
 	p.cancel = nil
 	p.phase = aiIdle
 	if msg.err != nil {
@@ -1237,7 +1308,7 @@ func (m *Model) aiFooter() string {
 		return p.store.footer()
 	}
 	if p.viewing {
-		return hints("↑/↓", "scroll", "pgup/pgdn", "page", "←/→", "scroll sideways", "esc", "back to the AI")
+		return hints("↑/↓", "scroll", "pgup/pgdn", "page", "←/→", "scroll sideways", "esc", "back to the assistant")
 	}
 	switch p.phase {
 	case aiWaiting:
@@ -1262,18 +1333,27 @@ func (m *Model) aiFooter() string {
 	case p.other:
 		return hints("enter", "answer", "esc", "back to the choices")
 	case p.q != nil && p.q.Kind == "multi":
-		return hints("↑/↓", "move", "space", "tick", "enter", "answer", "esc", "list", "tab", "AI ↔ list")
+		return hints("enter", "answer", "↑/↓", "move", "space", "tick", "tab", "assistant ↔ list", "esc", "back")
 	case p.q != nil:
-		return hints("↑/↓", "choose", "enter", "answer", "1-9", "pick", "esc", "list", "tab", "AI ↔ list")
+		return hints("enter", "choose", "↑/↓", "move", "1-9", "pick", "tab", "assistant ↔ list", "esc", "back")
 	}
-	return hints(append([]string{"enter", "send", "pgup", "older", "esc", "list", "tab", "AI ↔ list"}, m.aiSizeHints()...)...)
+	if m.aiEmptyBlock() {
+		return hints("enter", "send", "1-3", "pick an example", "esc", "more keys")
+	}
+	f := []string{"enter", "send"}
+	if len(m.st.Agents) > 0 {
+		f = append(f, "tab", "assistant ↔ list")
+	}
+	f = append(f, "pgup", "older")
+	f = append(f, m.aiSizeHints()...)
+	return hints(append(f, "esc", "back")...)
 }
 
 // aiSizeHints are the footer hints for the size keys (none in the stacked layout).
 func (m *Model) aiSizeHints() []string {
 	switch m.aiLayout().mode {
-	case aiFull:
-		if m.width >= aiWideMin {
+	case aiSolo:
+		if m.width >= aiWideMin && len(m.st.Agents) > 0 {
 			return []string{"ctrl+o", "back to split"}
 		}
 	case aiSide:
@@ -1449,7 +1529,7 @@ const scrAIUses screen = "ai-uses"
 func (m *Model) aiUsesLines(cw int) []string {
 	items := m.aiModules()
 	if c := stateOf(m, scrAIUses, func() *usesCache { return &usesCache{} }); c.looking && len(items) == 0 {
-		return []string{faintStyle.Render("looking for accounts…") + "  " + keycap("ctrl+g") + " " + dimStyle.Render("modules")}
+		return []string{faintStyle.Render("looking for accounts…")}
 	}
 	if len(items) == 0 || cw < 24 {
 		return nil
@@ -1470,12 +1550,20 @@ func (m *Model) aiUsesLines(cw int) []string {
 			parts = append(parts, on+" "+inkStyle.Render(it.label))
 		}
 	}
-	note := keycap("ctrl+g") + " " + dimStyle.Render("modules")
-	lines := aiWrap(strings.Join(parts, "  "), cw)
-	if last := len(lines) - 1; lipgloss.Width(lines[last])+2+lipgloss.Width(note) <= cw {
-		lines[last] += "  " + note
-	} else {
-		lines = append(lines, note)
+	return aiWrap(strings.Join(parts, "  "), cw)
+}
+
+// aiNormalize turns the list body into lines that carry their own gutter.
+func (m *Model) aiNormalize(body string, w int) []string {
+	var out []string
+	for _, l := range strings.Split(strings.TrimRight(body, "\n"), "\n") {
+		if rest, ok := strings.CutPrefix(l, bleed); ok {
+			out = append(out, trunc(rest, w))
+		} else if l == "" {
+			out = append(out, "")
+		} else {
+			out = append(out, trunc(strings.Repeat(" ", gutter)+l, w))
+		}
 	}
-	return lines
+	return out
 }

@@ -15,24 +15,26 @@ import (
 func panelW(m *Model) int { return m.aiLayout().panelW }
 
 func TestAIPanelWidths(t *testing.T) {
-	for _, c := range []struct{ w, pct, want int }{
-		{120, 50, 60}, {160, 50, 80}, {220, 50, 110},
-		{120, 30, 44}, {160, 30, 48}, {220, 30, 66},
-		{120, 80, 80}, {160, 80, 120}, {220, 80, 176},
-	} {
-		m := aiSetupWith(t, planFP(), c.w, 40)
-		m.ai().pct = c.pct
-		if got := panelW(m); got != c.want {
-			t.Errorf("width %d at %d%%: panel %d, want %d", c.w, c.pct, got, c.want)
-		}
-		if l := m.aiLayout(); l.listW < 40 || l.panelW < 44 {
-			t.Errorf("width %d at %d%%: list %d panel %d", c.w, c.pct, l.listW, l.panelW)
+	for _, w := range []int{100, 120, 160, 220} {
+		for _, pct := range []int{30, 50, 70, 80} {
+			m := aiSetupWith(t, planFP(), w, 40)
+			m.ai().pct = pct
+			l := m.aiLayout()
+			if l.mode != aiSide {
+				t.Fatalf("width %d: mode %d", w, l.mode)
+			}
+			if l.listW < 34+gutter || l.panelW < 40 {
+				t.Errorf("width %d at %d%%: list %d panel %d", w, pct, l.listW, l.panelW)
+			}
+			if l.panelX+l.panelW+gutter != w {
+				t.Errorf("width %d at %d%%: panel %d..%d does not end at the margin", w, pct, l.panelX, l.panelX+l.panelW)
+			}
 		}
 	}
-	m := aiSetupWith(t, planFP(), 110, 40)
-	m.ai().pct = 80
-	if l := m.aiLayout(); l.listW != 40 || l.panelW != 70 {
-		t.Errorf("110 at 80%%: %+v", l)
+	// the default is 70%: the list gets about 30% of the screen
+	m := aiSetupWith(t, planFP(), 220, 60)
+	if l := m.aiLayout(); l.listW != 68 || l.panelX != 72 || l.panelW != 146 {
+		t.Errorf("220 at 70%%: %+v", l)
 	}
 }
 
@@ -54,7 +56,7 @@ func TestAIPanelResizeKeys(t *testing.T) {
 	if m.aiPct() != 30 {
 		t.Fatalf("not clamped to 30: %d", m.aiPct())
 	}
-	wantIn(t, m.View(), "30% · ctrl+←/→")
+	wantIn(t, m.View(), "30%  ctrl+←/→")
 	// from the list too
 	press(t, m, "esc")
 	press(t, m, "ctrl+right")
@@ -66,18 +68,18 @@ func TestAIPanelResizeKeys(t *testing.T) {
 func TestAIPanelFullWidth(t *testing.T) {
 	m := aiSetupWith(t, planFP(), 160, 40)
 	press(t, m, "ctrl+o")
-	if l := m.aiLayout(); l.mode != aiFull || l.panelW != 160 {
+	if l := m.aiLayout(); l.mode != aiSolo || l.panelW != 156 {
 		t.Fatalf("layout %+v", l)
 	}
-	wantIn(t, m.View(), "full width · ctrl+o back to split")
+	wantIn(t, m.View(), "full width  ctrl+o back to split")
 	press(t, m, "ctrl+o")
 	if m.aiLayout().mode != aiSide {
 		t.Fatal("did not go back to split")
 	}
-	// stacked layout: no resize
-	s := aiSetupWith(t, planFP(), 100, 40)
+	// below 100 columns: one pane, no resize
+	s := aiSetupWith(t, planFP(), 99, 40)
 	press(t, s, "ctrl+right", "ctrl+o")
-	if s.aiLayout().mode != aiStack || s.ai().pct != 0 || s.ai().full {
+	if s.aiLayout().mode != aiSolo || s.ai().pct != 0 || s.ai().full {
 		t.Fatal("stacked layout changed")
 	}
 }

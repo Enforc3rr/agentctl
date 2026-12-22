@@ -56,8 +56,8 @@ func (m *Model) signInStore(method, provider string, proceed func(m *Model) tea.
 	case app.SignInSubscription:
 		m.modal = &modal{
 			title: "Make a token with your Claude subscription",
-			body: []string{"agentctl runs `claude setup-token` in this terminal. It opens your browser once",
-				"and prints a token. Copy it, then paste it on the next screen.",
+			body: []string{"agentctl runs `claude setup-token` in this terminal. It opens your browser once and prints a token. Copy it, then paste it on the next screen.",
+				"",
 				"The token is stored encrypted in this workspace and is used for Claude Code agents only."},
 			opts: []option{
 				{"enter", "run claude setup-token", func() tea.Cmd {
