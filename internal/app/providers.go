@@ -81,6 +81,9 @@ func (a *App) SetProviderKey(name, key string) (rotated bool, err error) {
 		sec := model.ProviderSecret(name)
 		_, rotated = st.Secrets[sec]
 		st.Secrets[sec] = key
+		if name == model.ProviderAnthropic {
+			recordFirstSignIn(st, agentrun.SignInAPIKey)
+		}
 		action := "provider.set"
 		if rotated {
 			action = "provider.rotate"
@@ -88,7 +91,45 @@ func (a *App) SetProviderKey(name, key string) (rotated bool, err error) {
 		st.Log(a.Actor(), action, name, "")
 		return nil
 	})
+	if err == nil && name == model.ProviderAnthropic {
+		a.signInNote(agentrun.SignInAPIKey, false)
+	}
 	return rotated, err
+}
+
+// recordFirstSignIn records the way Claude Code agents in Docker sign in when
+// the first credential is stored. It never changes a recorded choice: who pays
+// changes only on purpose (`claude token use`, or the review's i).
+func recordFirstSignIn(st *model.State, method string) {
+	if st.ClaudeSignIn() == "" {
+		st.Claude = &model.ClaudeSettings{SignIn: method}
+	}
+}
+
+// signInNote tells, through the notice channel, what the agents will do next
+// after a credential for Claude Code was stored or removed. It says nothing
+// when nothing changes for them.
+func (a *App) signInNote(method string, removed bool) {
+	st, err := a.Load()
+	if err != nil {
+		return
+	}
+	name := map[string]string{agentrun.SignInSubscription: "your Claude subscription", agentrun.SignInAPIKey: "your Anthropic API key"}
+	other := agentrun.SignInSubscription
+	if method == agentrun.SignInSubscription {
+		other = agentrun.SignInAPIKey
+	}
+	cur := st.ClaudeSignIn()
+	switch {
+	case removed && cur == method:
+		msg := "Claude Code agents in Docker are set to sign in with " + name[method] + ", which is gone now: they will not start until you store it again or switch with `agentctl claude token use " + other + "`."
+		if _, err := agentrun.ClaudeSignIn(st.Secrets, other); err == nil {
+			msg += " " + name[other] + " is stored but is not used unless you switch."
+		}
+		a.notice(msg)
+	case !removed && cur != "" && cur != method:
+		a.notice("Claude Code agents in Docker keep signing in with " + name[cur] + ". To use " + name[method] + " instead: `agentctl claude token use " + method + "`.")
+	}
 }
 
 // RemoveProviderKey deletes a provider's API key.
@@ -96,7 +137,7 @@ func (a *App) RemoveProviderKey(name string) error {
 	if err := checkProvider(name); err != nil {
 		return err
 	}
-	return a.WS.Update(func(st *model.State) error {
+	err := a.WS.Update(func(st *model.State) error {
 		sec := model.ProviderSecret(name)
 		if _, ok := st.Secrets[sec]; !ok {
 			return fmt.Errorf("no %s key is stored", name)
@@ -105,6 +146,10 @@ func (a *App) RemoveProviderKey(name string) error {
 		st.Log(a.Actor(), "provider.remove", name, "")
 		return nil
 	})
+	if err == nil && name == model.ProviderAnthropic {
+		a.signInNote(agentrun.SignInAPIKey, true)
+	}
+	return err
 }
 
 // SetClaudeToken stores (or replaces) the Claude subscription token that
@@ -116,23 +161,30 @@ func (a *App) SetClaudeToken(token string) (replaced bool, err error) {
 	err = a.WS.Update(func(st *model.State) error {
 		_, replaced = st.Secrets[model.ClaudeTokenSecret]
 		st.Secrets[model.ClaudeTokenSecret] = token
+		recordFirstSignIn(st, agentrun.SignInSubscription)
 		st.Log(a.Actor(), "claude.token.set", "claude", "")
 		return nil
 	})
+	if err == nil {
+		a.signInNote(agentrun.SignInSubscription, false)
+	}
 	return replaced, err
 }
 
 // RemoveClaudeToken deletes the stored token.
 func (a *App) RemoveClaudeToken() error {
-	return a.WS.Update(func(st *model.State) error {
+	err := a.WS.Update(func(st *model.State) error {
 		if _, ok := st.Secrets[model.ClaudeTokenSecret]; !ok {
 			return errors.New("no Claude token is stored")
 		}
-		delete(st.Secrets, model.ClaudeTokenSecret)
-		delete(st.Secrets, model.ClaudeSignInSecret)
+		delete(st.Secrets, model.ClaudeTokenSecret) // the recorded choice stays
 		st.Log(a.Actor(), "claude.token.remove", "claude", "")
 		return nil
 	})
+	if err == nil {
+		a.signInNote(agentrun.SignInSubscription, true)
+	}
+	return err
 }
 
 // ClaudeTokenSet says whether a token is stored.
@@ -145,9 +197,10 @@ func (a *App) ClaudeTokenSet() (bool, error) {
 }
 
 // ClaudeSignInStored is whether claude-code agents in Docker have a way to sign
-// in: a subscription token or an Anthropic API key.
+// in: the recorded one is stored, or only one of the two is.
 func ClaudeSignInStored(st *model.State) bool {
-	return st.Secrets[model.ClaudeTokenSecret] != "" || st.Secrets[model.ProviderSecret(model.ProviderAnthropic)] != ""
+	m, err := agentrun.ClaudeSignIn(st.Secrets, st.ClaudeSignIn())
+	return err == nil && m != ""
 }
 
 // ClaudeCLIOnHost is whether `claude` is on PATH, so `claude setup-token` can
@@ -174,7 +227,7 @@ func (a *App) SetClaudeSignIn(method string) error {
 		default:
 			return errors.New(`the sign-in is "subscription" or "apikey"`)
 		}
-		st.Secrets[model.ClaudeSignInSecret] = method
+		st.Claude = &model.ClaudeSettings{SignIn: method}
 		st.Log(a.Actor(), "claude.signin.set", "claude", method)
 		return nil
 	})
@@ -192,4 +245,13 @@ func (e *SignInNeeded) Error() string {
 		return "no Claude token is stored yet: run `agentctl claude token set`"
 	}
 	return "no " + e.Provider + " API key is stored yet: run `agentctl provider set " + e.Provider + "`"
+}
+
+// claudeChoice is the recorded sign-in of Claude Code agents in Docker.
+func (a *App) claudeChoice() string {
+	st, err := a.Load()
+	if err != nil {
+		return ""
+	}
+	return st.ClaudeSignIn()
 }

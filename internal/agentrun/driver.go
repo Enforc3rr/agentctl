@@ -305,7 +305,7 @@ const (
 // DockerKey returns the provider key a managed agent needs in a container, or
 // an error saying what is missing. The host's own login (~/.claude, ~/.codex)
 // is not available in a container, so claude-code and codex need a stored key.
-func DockerKey(kind string, spec model.ManagedSpec, secrets map[string]string) (string, error) {
+func DockerKey(kind string, spec model.ManagedSpec, secrets map[string]string, signin string) (string, error) {
 	switch kind {
 	case model.KindBYOK:
 		if !model.ValidProvider(spec.Provider) {
@@ -320,7 +320,7 @@ func DockerKey(kind string, spec model.ManagedSpec, secrets map[string]string) (
 		return "", fmt.Errorf("no %s key stored: run `agentctl provider set %s`", spec.Provider, spec.Provider)
 	case model.KindClaudeCode, model.KindCodex:
 		if kind == model.KindClaudeCode {
-			method, err := ClaudeSignIn(secrets)
+			method, err := ClaudeSignIn(secrets, signin)
 			if err != nil {
 				return "", err
 			}
@@ -347,9 +347,9 @@ const KeyKindOAuth = "oauth"
 
 // DockerKeyKind is "oauth" when DockerKey would give a Claude subscription
 // token, else "".
-func DockerKeyKind(kind string, secrets map[string]string) string {
+func DockerKeyKind(kind string, secrets map[string]string, signin string) string {
 	if kind == model.KindClaudeCode {
-		if m, err := ClaudeSignIn(secrets); err == nil && m == SignInSubscription {
+		if m, err := ClaudeSignIn(secrets, signin); err == nil && m == SignInSubscription {
 			return KeyKindOAuth
 		}
 	}
@@ -362,19 +362,28 @@ const (
 	SignInAPIKey       = "apikey"
 )
 
-// ClaudeSignIn is the way a Claude Code agent in Docker signs in: the one
-// that is stored, or the remembered choice when both are. With both stored and
-// no choice it is an error: neither silently wins, because they are paid by
-// different people. "" when nothing is stored.
-func ClaudeSignIn(secrets map[string]string) (string, error) {
+// ClaudeSignIn is the way a Claude Code agent in Docker signs in. choice is
+// the recorded one (State.Claude): it is used, and if its credential is not
+// stored that is an error, never a quiet switch to the other one, because they
+// are paid by different people. Without a recorded choice only a single stored
+// credential is used; with both stored it is an error. "" when nothing is stored.
+func ClaudeSignIn(secrets map[string]string, choice string) (string, error) {
 	tok := secrets[model.ClaudeTokenSecret] != ""
 	key := secrets[model.ProviderSecret(model.ProviderAnthropic)] != ""
+	switch choice {
+	case SignInSubscription:
+		if tok {
+			return choice, nil
+		}
+		return "", errors.New("Claude Code agents in Docker are set to sign in with your Claude subscription, but no token is stored: run `agentctl claude token set`, or switch to your API key with `agentctl claude token use apikey`")
+	case SignInAPIKey:
+		if key {
+			return choice, nil
+		}
+		return "", errors.New("Claude Code agents in Docker are set to sign in with your Anthropic API key, but none is stored: run `agentctl provider set anthropic`, or switch to your Claude subscription with `agentctl claude token use subscription`")
+	}
 	switch {
 	case tok && key:
-		switch c := secrets[model.ClaudeSignInSecret]; c {
-		case SignInSubscription, SignInAPIKey:
-			return c, nil
-		}
 		return "", errors.New("both a Claude subscription token and an Anthropic API key are stored: choose which one agents use with `agentctl claude token use subscription` or `agentctl claude token use apikey`")
 	case tok:
 		return SignInSubscription, nil

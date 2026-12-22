@@ -2,12 +2,15 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"github.com/Enforc3rr/agentctl/internal/control"
+	"github.com/Enforc3rr/agentctl/internal/workspace"
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -546,7 +549,7 @@ func TestBothStoredAsksOnceAndRemembers(t *testing.T) {
 	}
 	// until chosen, a start would fail instead of one silently winning
 	st0, _ := a.Load()
-	if _, err := agentrun.ClaudeSignIn(st0.Secrets); err == nil {
+	if _, err := agentrun.ClaudeSignIn(st0.Secrets, st0.ClaudeSignIn()); err == nil {
 		t.Fatal("one silently won")
 	}
 	turn, err := p.Answer(ctx, SignInQuestionID, SignInAPIKey)
@@ -554,7 +557,7 @@ func TestBothStoredAsksOnceAndRemembers(t *testing.T) {
 		t.Fatalf("%+v %v", turn, err)
 	}
 	st, _ := a.Load()
-	if st.Secrets[model.ClaudeSignInSecret] != SignInAPIKey {
+	if st.ClaudeSignIn() != SignInAPIKey {
 		t.Fatal("the choice was not remembered")
 	}
 	turn, _ = p.Answer(ctx, "agent.modules", "none")
@@ -572,7 +575,7 @@ func TestBothStoredAsksOnceAndRemembers(t *testing.T) {
 	if err != nil || pl.SignIn.Method != SignInSubscription {
 		t.Fatalf("%+v %v", pl, err)
 	}
-	if st, _ = a.Load(); st.Secrets[model.ClaudeSignInSecret] != SignInSubscription {
+	if st, _ = a.Load(); st.ClaudeSignIn() != SignInSubscription {
 		t.Fatal("the change was not remembered")
 	}
 }
@@ -681,10 +684,15 @@ func TestAnotherServeProcessStopsBeforeAnythingIsCreated(t *testing.T) {
 	a, be := plannerApp(t)
 	newDockerWorld(t, a)
 	// serve runs as another process: agentctl does not own it
-	oldAns := serveAnswers
+	oldAns := probeServe
 	answers := false
-	serveAnswers = func(string) bool { return answers }
-	t.Cleanup(func() { serveAnswers = oldAns })
+	probeServe = func(*App, string) serveProbe {
+		if answers {
+			return serveOurs
+		}
+		return serveNothing
+	}
+	t.Cleanup(func() { probeServe = oldAns })
 	if err := os.MkdirAll(filepath.Dir(a.ControlSocket()), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -715,13 +723,17 @@ func TestAnotherServeProcessStopsBeforeAnythingIsCreated(t *testing.T) {
 	if len(st.Agents) != 0 {
 		t.Fatal("an agent was created that could not connect")
 	}
+	// the address was written before it stopped: the message must say so, not "nothing was created"
+	if left := res.Left(); strings.Contains(left, "Nothing was created") || !strings.Contains(left, "was saved as control.listen") {
+		t.Fatalf("the message hides what was saved: %q", left)
+	}
 	// check again while nothing answers: the same stop
 	if res, _ = p.Execute(ctx, nil); res.Issue == nil || res.Issue.Restart == "" {
 		t.Fatalf("%+v", res)
 	}
 	// once the new address answers, it goes on
 	answers = true
-	if res, err = p.Execute(ctx, nil); err != nil || res.Failed != "" {
+	if res, err = p.Execute(ctx, nil); err != nil || res.Failed != "" || len(res.Partial) != 0 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	if st, _ = a.Load(); len(st.Agents) != 1 {
@@ -784,5 +796,227 @@ func TestTheYesToOpenThePortIsForThePlanItWasGivenFor(t *testing.T) {
 	res, err := p.Execute(context.Background(), nil)
 	if err != nil || res.Issue == nil || res.Issue.Confirm == "" {
 		t.Fatalf("the earlier yes still counted: %+v %v", res, err)
+	}
+}
+
+func TestTheSignInChoiceIsNotASecret(t *testing.T) {
+	a, _ := plannerApp(t)
+	putSecrets(t, a, map[string]string{model.ClaudeTokenSecret: "tok-aaaaaaaaaaaaaaaaaaaa"})
+	if err := a.SetClaudeSignIn(SignInSubscription); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := a.Load()
+	// every value in Secrets is redacted everywhere: the words of the choice must not be one
+	for k, v := range st.Secrets {
+		if v == SignInSubscription || v == SignInAPIKey {
+			t.Fatalf("the sign-in choice is in Secrets[%q]", k)
+		}
+	}
+	if got := Redact("use subscription or apikey for it", a.secretValues(st)); got != "use subscription or apikey for it" {
+		t.Fatalf("the choice words are redacted: %q", got)
+	}
+	if st.FormatVersion() != 7 {
+		t.Fatalf("format %d: an older build must refuse a state that records who pays", st.FormatVersion())
+	}
+	// it survives a save and a load
+	if got := loadState(t, a).ClaudeSignIn(); got != SignInSubscription {
+		t.Fatalf("after reload: %q", got)
+	}
+}
+
+func TestWhoPaysIsRecordedFirstAndNeverChangesSilently(t *testing.T) {
+	a, be := plannerApp(t)
+	noKeys(t, a)
+	var notes []string
+	a.Notice = func(m string) { notes = append(notes, m) }
+	newDockerWorld(t, a)
+	if _, err := a.SetClaudeToken("tok-aaaaaaaaaaaaaaaaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadState(t, a).ClaudeSignIn(); got != SignInSubscription {
+		t.Fatalf("first credential stored: choice %q", got)
+	}
+	// a key stored later does not take over, and it says so
+	if _, err := a.SetProviderKey("anthropic", testKey); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadState(t, a).ClaudeSignIn(); got != SignInSubscription {
+		t.Fatalf("a second credential changed who pays: %q", got)
+	}
+	if len(notes) == 0 || !strings.Contains(notes[len(notes)-1], "keep signing in with your Claude subscription") {
+		t.Fatalf("notes %q", notes)
+	}
+	// removing the chosen one keeps the choice and says what happens next
+	notes = nil
+	if err := a.RemoveClaudeToken(); err != nil {
+		t.Fatal(err)
+	}
+	st := loadState(t, a)
+	if st.ClaudeSignIn() != SignInSubscription {
+		t.Fatal("removing the credential changed the choice")
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "will not start until") || !strings.Contains(notes[0], "is stored but is not used unless you switch") {
+		t.Fatalf("notes %q", notes)
+	}
+	// a start fails clearly, instead of the key being billed
+	if _, err := agentrun.DockerKey(model.KindClaudeCode, model.ManagedSpec{}, st.Secrets, st.ClaudeSignIn()); err == nil || !strings.Contains(err.Error(), "claude token set") {
+		t.Fatalf("%v", err)
+	}
+	// and the panel asks again, naming what happened
+	be.answers = []string{dockerReq}
+	turn, _ := newPlanner(t, a, be).Ask(context.Background(), "x")
+	if turn.Question == nil || turn.Question.ID != SignInQuestionID || !strings.Contains(turn.Question.Hint, "not stored any more") || len(turn.Question.Stored) != 1 || turn.Question.Stored[0] != SignInAPIKey {
+		t.Fatalf("%+v", turn.Question)
+	}
+	// removing the other one (not chosen) says nothing about agents
+	notes = nil
+	if _, err := a.SetClaudeToken("tok-bbbbbbbbbbbbbbbbbbbb"); err != nil {
+		t.Fatal(err)
+	}
+	notes = nil
+	if err := a.RemoveProviderKey("anthropic"); err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 0 {
+		t.Fatalf("removing the credential that is not used said %q", notes)
+	}
+}
+
+func finalPlanner(t *testing.T, instr string, final bool, answers map[string]string) *planner {
+	t.Helper()
+	a, be := plannerApp(t)
+	p := newPlanner(t, a, be).(*planner)
+	p.instr, p.instrFinal = instr, final
+	p.answers = map[string]string{}
+	for id, v := range answers {
+		p.extras = append(p.extras, extraQ{ID: id, Prompt: "Q " + id + "?"})
+		p.answers[id] = v
+	}
+	sort.Slice(p.extras, func(i, j int) bool { return p.extras[i].ID < p.extras[j].ID })
+	return p
+}
+
+func TestAnAnswerCountsAsUsedOnlyIfItsWordsAreInTheTask(t *testing.T) {
+	// the model may claim anything: only the text counts
+	p := finalPlanner(t, "Check the VMs and report.", true, map[string]string{"x.1": "every 5 minutes"})
+	if got := p.finalInstructions(); !strings.Contains(got, "also said: every 5 minutes") {
+		t.Fatalf("an answer missing from the final text was dropped: %q", got)
+	}
+	// case, spacing and punctuation do not matter
+	p = finalPlanner(t, "Look at the VMs EVERY  5-minutes, then report.", true, map[string]string{"x.1": "every 5 minutes"})
+	if got := p.finalInstructions(); strings.Contains(got, "also said") {
+		t.Fatalf("an answer that is in the text was appended again: %q", got)
+	}
+	// a draft that happens to contain the words is not a final text
+	p = finalPlanner(t, "Check daily.", false, map[string]string{"x.1": "daily"})
+	if got := p.finalInstructions(); !strings.Contains(got, "also said: daily") {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestTruncationNeverCutsAnAnswer(t *testing.T) {
+	long := strings.Repeat("Check the machines and write a careful report about each of them. ", model.MaxTask/60)
+	// the answer is worked in at the very end of a text that is too long
+	p := finalPlanner(t, long+"Do it every 5 minutes.", true, map[string]string{"x.1": "every 5 minutes", "x.2": "in #ops"})
+	got := p.finalInstructions()
+	if len(got) > model.MaxTask+3 {
+		t.Fatalf("too long: %d", len(got))
+	}
+	// the one in the cut-off end is appended; the other was never in the text
+	if !strings.Contains(got, "also said: every 5 minutes") || !strings.Contains(got, "also said: in #ops") {
+		t.Fatalf("an answer was cut off: ...%q", got[max(0, len(got)-300):])
+	}
+}
+
+func TestProbeServeProvesItIsOurServe(t *testing.T) {
+	a, _ := plannerApp(t)
+	// our serve: a TLS listener with the workspace's own certificate
+	cs := a.CertStore()
+	if _, err := cs.Certificate(); err != nil {
+		t.Fatal(err)
+	}
+	tl, err := tls.Listen("tcp", "127.0.0.1:0", control.ServerConfig(cs.Certificate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tl.Close()
+	go func() {
+		for {
+			c, err := tl.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _ = c.(*tls.Conn).Handshake(); c.Close() }()
+		}
+	}()
+	if got := probeServe(a, tl.Addr().String()); got != serveOurs {
+		t.Fatalf("our serve: %v", got)
+	}
+	// a TLS server with another certificate is another program
+	other := &control.CertStore{Dir: t.TempDir()}
+	ol, err := tls.Listen("tcp", "127.0.0.1:0", control.ServerConfig(other.Certificate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ol.Close()
+	go func() {
+		for {
+			c, err := ol.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _ = c.(*tls.Conn).Handshake(); c.Close() }()
+		}
+	}()
+	if got := probeServe(a, ol.Addr().String()); got != serveOther {
+		t.Fatalf("a certificate from another CA: %v", got)
+	}
+	// a plain program (say, a web server) on the port
+	pl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pl.Close()
+	go func() {
+		for {
+			c, err := pl.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				c.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+				time.Sleep(50 * time.Millisecond)
+				c.Close()
+			}()
+		}
+	}()
+	if got := probeServe(a, pl.Addr().String()); got != serveOther {
+		t.Fatalf("a plain program: %v", got)
+	}
+	// nothing at all
+	addr := pl.Addr().String()
+	pl.Close()
+	if got := probeServe(a, addr); got != serveNothing {
+		t.Fatalf("closed port: %v", got)
+	}
+}
+
+func TestAnotherProgramOnThePortIsNamedAsSuch(t *testing.T) {
+	a, be := plannerApp(t)
+	newDockerWorld(t, a)
+	old := probeServe
+	probeServe = func(*App, string) serveProbe { return serveOther }
+	t.Cleanup(func() { probeServe = old })
+	p := dockerPlan(t, a, be, false).(*planner)
+	p.serveWait = "127.0.0.1:7443" // a serve restart was asked for
+	if err := a.WS.UpdateControl(func(c *workspace.ControlConfig) error { c.Listen = "127.0.0.1:7443"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	res, err := p.Execute(context.Background(), nil)
+	if err != nil || res.Issue == nil || !strings.Contains(res.Issue.Restart, "taken by another program") {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if st, _ := a.Load(); len(st.Agents) != 0 {
+		t.Fatal("an agent was created")
 	}
 }

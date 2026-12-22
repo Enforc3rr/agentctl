@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -94,7 +96,7 @@ func (p *planner) dockerSetup(ctx context.Context, kind string, spec model.Manag
 		// they are listed as they will probably be needed. The key is still checked.
 		needs.Image = b
 		needs.Listener = control.ListenPort(p.a.WS.LiveControl().Listen) == 0
-		if _, err := agentrun.DockerKey(kind, spec, secrets); err != nil {
+		if _, err := agentrun.DockerKey(kind, spec, secrets, p.a.claudeChoice()); err != nil {
 			return nil, err
 		}
 	}
@@ -161,12 +163,21 @@ func (p *planner) runSetup(ctx context.Context, s SetupStep, kind string, spec m
 			if p.serveWait == "" {
 				return nil, nil
 			}
-			// another serve process was asked to restart: carry on only when
+			// serve was asked to restart (or could not): carry on only when
 			// the new address really answers
-			if !serveAnswers(p.serveWait) {
+			if p.a.HasBuiltinServe() {
+				if _, err := p.a.RestartBuiltinServe(nil); err != nil {
+					return nil, fmt.Errorf("the address %s is saved, but serve could not restart on it: %w", p.serveWait, err)
+				}
+			}
+			switch probeServe(p.a, p.serveWait) {
+			case serveOther:
+				msg := portTakenText(p.serveWait)
+				return &SetupIssue{StepID: s.ID, Restart: msg}, errors.New(msg)
+			case serveNothing:
 				return &SetupIssue{StepID: s.ID, Restart: restartText(p.serveWait)}, errors.New(restartText(p.serveWait))
 			}
-			p.serveWait = ""
+			p.serveWait, p.partial = "", nil
 			return nil, nil
 		}
 		ls := p.a.PlanListenerSetup(ctx, p.probeImage)
@@ -180,6 +191,12 @@ func (p *planner) runSetup(ctx context.Context, s SetupStep, kind string, spec m
 			return &SetupIssue{StepID: s.ID, Confirm: ls.Note}, errors.New("this needs your yes: it opens a port to your network")
 		}
 		r, err := p.a.ApplyListenerSetup(ls, p.listenerOK, nil)
+		if r.Listen != "" && (err != nil || r.OtherServe) {
+			// control.listen was written before this stopped: say so, and make
+			// a retry restart serve and check it instead of calling it done
+			p.serveWait = r.Listen
+			p.partial = append(p.partial, "The address "+r.Listen+" was saved as control.listen.")
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -259,25 +276,62 @@ func (p *planner) setupKey(id, kind string, spec model.ManagedSpec) string {
 	return id
 }
 
-// serveAnswers is whether something accepts connections on a control.listen
-// address (a bare ":port" is this machine). Tests replace it.
-var serveAnswers = func(listen string) bool {
+// serveProbe is what answers on a control.listen address.
+type serveProbe int
+
+const (
+	serveNothing serveProbe = iota // nothing accepts connections
+	serveOurs                      // agentctl serve: the TLS handshake is verified against this workspace's CA
+	serveOther                     // something else is on the port
+)
+
+// probeServe tells whether it is our serve that answers: it connects, then
+// does a TLS 1.3 handshake verified against the CA that agents pin (the
+// client code of internal/control), with a short timeout. A bare ":port" is
+// this machine. Tests replace it.
+var probeServe = func(a *App, listen string) serveProbe {
 	host, port, err := net.SplitHostPort(listen)
 	if err != nil {
-		return false
+		return serveNothing
 	}
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
 	}
 	c, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 2*time.Second)
 	if err != nil {
-		return false
+		return serveNothing
 	}
-	c.Close()
-	return true
+	defer c.Close()
+	ca, err := a.ControlCAPEM("")
+	if err != nil {
+		return serveOther
+	}
+	f, err := os.CreateTemp("", "ca-*.pem")
+	if err != nil {
+		return serveOther
+	}
+	defer os.Remove(f.Name())
+	_, _ = f.Write(ca)
+	f.Close()
+	pin, err := control.NewPin(f.Name(), "")
+	if err != nil {
+		return serveOther
+	}
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	// no name check: the chain must come from our CA, whatever address it is reached by
+	tc := tls.Client(c, pin.TLSConfig(""))
+	if err := tc.Handshake(); err != nil {
+		return serveOther
+	}
+	return serveOurs
 }
 
 // restartText is the one sentence for a serve process agentctl does not own.
 func restartText(listen string) string {
 	return "Another `agentctl serve` is running. Stop it and start `agentctl serve` again so it listens on " + listen + ", then check again."
+}
+
+// portTakenText is for a port that something other than agentctl serve holds.
+func portTakenText(listen string) string {
+	return "The port in " + listen + " is taken by another program, not by agentctl serve. Stop that program, or choose another address with `agentctl config set control.listen ADDRESS`, then check again."
 }

@@ -1331,7 +1331,7 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 				return nil, err
 			}
 			if cur.Runtime.Type == "docker" {
-				mgdKeyKind = agentrun.DockerKeyKind(cur.Kind, st0.Secrets)
+				mgdKeyKind = agentrun.DockerKeyKind(cur.Kind, st0.Secrets, st0.ClaudeSignIn())
 			}
 			if cur.Runtime.Type == "docker" {
 				d := runtime.Docker{Bin: runtime.DockerBin()}

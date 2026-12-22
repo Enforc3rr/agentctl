@@ -119,7 +119,7 @@ printf %s "$KEY" | agentctl provider set anthropic
 agentctl claude token set                           # a Claude subscription token for Claude Code in Docker (from `claude setup-token`); wins over the API key there
 agentctl claude token status                        # stored or not; never prints it
 agentctl claude token remove
-agentctl claude token use apikey                    # when both a token and an API key are stored: which one agents use (asked once otherwise)
+agentctl claude token use apikey                    # switch who pays: the choice is recorded when the first credential is stored and only changed by this (or `i` in the review)
 agentctl provider set openrouter --from-env OPENROUTER_API_KEY
 agentctl provider list                             # which are set, with the last 4 characters
 agentctl provider remove openai

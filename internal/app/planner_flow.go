@@ -796,40 +796,62 @@ func (p *planner) signinQ() *qdef {
 	if provider == "" || l.Kind == model.KindBYOK && p.a.WS.Config.Runtime.DockerImage == "" {
 		return nil
 	}
-	both := false
-	if l.Kind == model.KindClaudeCode {
-		if ClaudeSignInStored(st) {
-			// both stored and no remembered choice: ask once, never let one
-			// silently win (they are paid by different people)
-			if _, err := agentrun.ClaudeSignIn(st.Secrets); err == nil {
-				return nil
-			}
-			both = true
+	claude := l.Kind == model.KindClaudeCode
+	var stored []string
+	missing := ""
+	if claude {
+		if st.Secrets[model.ClaudeTokenSecret] != "" {
+			stored = append(stored, SignInSubscription)
+		}
+		if st.Secrets[model.ProviderSecret(model.ProviderAnthropic)] != "" {
+			stored = append(stored, SignInAPIKey)
+		}
+		choice := st.ClaudeSignIn()
+		m, cerr := agentrun.ClaudeSignIn(st.Secrets, choice)
+		if cerr == nil && m != "" {
+			return nil // one way to sign in, recorded or the only one stored
+		}
+		if choice != "" {
+			missing = choice
 		}
 	} else if st.Secrets[model.ProviderSecret(provider)] != "" {
 		return nil
 	}
 	q := PlanQuestion{ID: SignInQuestionID, Provider: provider, Prompt: "How should the agent sign in?", Kind: module.QuestionChoice,
-		Hint: "a sandbox cannot use the login on your machine; it is stored encrypted in this workspace and asked only once"}
-	if both {
+		Hint: "a sandbox cannot use the login on your machine; it is stored encrypted in this workspace and asked only once", Stored: stored}
+	switch {
+	case missing != "":
+		q.Hint = "agents were set to sign in with " + map[string]string{SignInSubscription: "your Claude subscription", SignInAPIKey: "your Anthropic API key"}[missing] + ", which is not stored any more. Pick again: the choice is remembered, and it decides who pays"
+	case len(stored) == 2:
 		q.Hint = "both a Claude subscription token and an Anthropic API key are stored; they are paid by different people. Your choice is remembered (change it in the review)"
-		q.Stored = []string{SignInSubscription, SignInAPIKey}
-		q.Options = append(q.Options,
-			PlanOption{Value: SignInSubscription, Label: "With my Claude subscription", Hint: "counts against your plan"},
-			PlanOption{Value: SignInAPIKey, Label: "With " + signinName(provider) + " API key", Hint: "billed per use"})
-		q.Default = SignInSubscription
-		return &qdef{Q: q, kind: qAgent, local: "signin", required: true}
 	}
-	if l.Kind == model.KindClaudeCode {
-		if ClaudeCLIOnHost() {
-			q.Options = append(q.Options, PlanOption{Value: SignInSubscription, Label: "With my Claude subscription",
-				Hint: "opens your browser once, to make a token for agents: claude setup-token"})
+	if claude {
+		isStored := func(v string) bool {
+			for _, s := range stored {
+				if s == v {
+					return true
+				}
+			}
+			return false
+		}
+		if ClaudeCLIOnHost() || isStored(SignInSubscription) {
+			h := "opens your browser once, to make a token for agents: claude setup-token"
+			if isStored(SignInSubscription) {
+				h = "counts against your plan"
+			}
+			q.Options = append(q.Options, PlanOption{Value: SignInSubscription, Label: "With my Claude subscription", Hint: h})
 			q.Default = SignInSubscription
 		} else {
 			q.Hint += ". The claude command is not on this machine, so only an API key can be used here"
 		}
+		h := "paste it here; billed per use"
+		if isStored(SignInAPIKey) {
+			h = "billed per use"
+		}
+		q.Options = append(q.Options, PlanOption{Value: SignInAPIKey, Label: "With " + signinName(provider) + " API key", Hint: h})
+	} else {
+		q.Options = append(q.Options, PlanOption{Value: SignInAPIKey, Label: "With " + signinName(provider) + " API key", Hint: "paste it here; billed per use"})
 	}
-	q.Options = append(q.Options, PlanOption{Value: SignInAPIKey, Label: "With " + signinName(provider) + " API key", Hint: "paste it here; billed per use"})
 	if q.Default == "" {
 		q.Default = SignInAPIKey
 	}
@@ -862,7 +884,7 @@ func (p *planner) signedIn() bool { return p.signinQ() == nil }
 func (p *planner) signinPlan(st *model.State, l LaunchAgent) *PlanSignIn {
 	switch l.Kind {
 	case model.KindClaudeCode:
-		m, err := agentrun.ClaudeSignIn(st.Secrets)
+		m, err := agentrun.ClaudeSignIn(st.Secrets, st.ClaudeSignIn())
 		if err != nil || m == "" {
 			return nil
 		}
@@ -900,8 +922,7 @@ func (p *planner) chooseSignIn(val string) error {
 	if (val == SignInSubscription && !tok) || (val != SignInSubscription && !key) {
 		return errors.New("nothing is stored")
 	}
-	if tok && key {
-		return p.a.SetClaudeSignIn(val)
-	}
-	return nil
+	_ = tok
+	_ = key
+	return p.a.SetClaudeSignIn(val) // explicit: who pays is recorded on purpose
 }

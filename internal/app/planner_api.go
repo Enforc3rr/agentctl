@@ -186,6 +186,10 @@ type PlanResult struct {
 	Issue   *SetupIssue // set when a setup step stopped and the user can act
 	Notes   []string    // things to tell the user afterwards (serve must be restarted)
 
+	// Partial says what a step that then stopped had already written, which
+	// is not a finished step (control.listen saved but serve not restarted).
+	Partial []string
+
 	dockerStep string // title of the Docker step: it changes nothing
 }
 
@@ -200,8 +204,15 @@ func (r *PlanResult) Left() string {
 		}
 		kept = append(kept, c)
 	}
-	if len(kept) == 0 {
+	extra := ""
+	if len(r.Partial) > 0 {
+		extra = " " + strings.Join(r.Partial, " ")
+	}
+	if len(kept) == 0 && extra == "" {
 		return "Nothing was created. Your plan is kept."
 	}
-	return "Already done and kept: " + strings.Join(kept, "; ") + ". Your plan is kept; trying again carries on from here."
+	if len(kept) == 0 {
+		return "Your plan is kept." + extra + " Trying again carries on from here."
+	}
+	return "Already done and kept: " + strings.Join(kept, "; ") + "." + extra + " Your plan is kept; trying again carries on from here."
 }

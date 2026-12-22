@@ -102,7 +102,7 @@ func (a *App) preflightManaged(kind, runtimeType, image string, spec model.Manag
 		}
 		needs.Listener = true
 	}
-	key, err = agentrun.DockerKey(kind, spec, secrets)
+	key, err = agentrun.DockerKey(kind, spec, secrets, a.claudeChoice())
 	return nil, key, needs, err
 }
 

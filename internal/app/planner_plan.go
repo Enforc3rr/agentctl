@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
@@ -21,23 +22,69 @@ func (p *planner) finalInstructions() string {
 	if p.instrExact {
 		return truncate(in, model.MaxTask)
 	}
-	// Answers the final text does not cover (or all of them, when there is
-	// no final text) go in as plain sentences, without the questions (a
-	// question pasted into the task reads as noise). No answer is lost.
-	var notes []string
+	// An answer counts as used only if its words are in the task text
+	// itself (the model's claim is not trusted). The others go in as plain
+	// sentences, without the questions (a question pasted into the task reads
+	// as noise). Cutting the prose to fit never cuts an answer: it is checked
+	// again after the cut.
+	type ans struct{ text, sentence string }
+	var all []ans
 	for _, e := range p.extras {
-		if v := p.answers[e.ID]; v != "" && !(p.instrFinal && p.instrUsed[e.ID]) {
-			notes = append(notes, "The person who deployed you also said: "+strings.TrimRight(p.answerLabel(e, v), ".")+".")
+		if v := p.answers[e.ID]; v != "" {
+			lab := strings.TrimRight(p.answerLabel(e, v), ".")
+			all = append(all, ans{lab, "The person who deployed you also said: " + lab + "."})
 		}
 	}
-	if len(notes) == 0 {
-		return truncate(in, model.MaxTask)
+	covered := func(text, a string) bool { return p.instrFinal && containsAnswer(text, a) }
+	base := in
+	var tail string
+	for i := 0; i < 4; i++ {
+		var notes []string
+		for _, x := range all {
+			if !covered(base, x.text) {
+				notes = append(notes, x.sentence)
+			}
+		}
+		tail = ""
+		if len(notes) > 0 {
+			tail = "\n\n" + strings.Join(notes, " ")
+		}
+		room := model.MaxTask - len(tail) - 3 // truncate adds "..."
+		if room < 0 {
+			return truncate(strings.TrimSpace(tail), model.MaxTask)
+		}
+		cut := in
+		if len(in) > model.MaxTask-len(tail) {
+			cut = truncate(in, room)
+		}
+		if cut == base {
+			break
+		}
+		base = cut
 	}
-	tail := "\n\n" + strings.Join(notes, " ")
-	if room := model.MaxTask - len(tail); room > 0 {
-		return truncate(in, room) + tail
+	return base + tail
+}
+
+// containsAnswer is whether the answer's words are in text, ignoring case,
+// spacing and punctuation.
+func containsAnswer(text, answer string) bool {
+	a := normWords(answer)
+	return a != "" && strings.Contains(normWords(text), a)
+}
+
+func normWords(s string) string {
+	var b strings.Builder
+	space := true
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			space = false
+		} else if !space {
+			b.WriteByte(' ')
+			space = true
+		}
 	}
-	return truncate(strings.TrimSpace(tail), model.MaxTask)
+	return strings.TrimSpace(b.String())
 }
 
 // answerLabel is the label of the option an answer picked, else the answer.
@@ -76,10 +123,6 @@ func (p *planner) finalizeTask(ctx context.Context) {
 		return
 	}
 	p.instr, p.instrFinal = truncate(in, model.MaxTask), true
-	p.instrUsed = map[string]bool{}
-	for _, id := range r.Used {
-		p.instrUsed[id] = true
-	}
 }
 
 func (p *planner) design() *Design {
@@ -333,10 +376,8 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 		if (value == SignInSubscription && !tok) || (value == SignInAPIKey && !key) {
 			return nil, &SignInNeeded{Method: value, Provider: model.ProviderAnthropic}
 		}
-		if tok && key {
-			if err := p.a.SetClaudeSignIn(value); err != nil {
-				return nil, err
-			}
+		if err := p.a.SetClaudeSignIn(value); err != nil {
+			return nil, err
 		}
 	case "no_docker":
 		// The user chose to run on this machine because Docker cannot be set

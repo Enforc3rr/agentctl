@@ -80,6 +80,7 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 		return nil
 	}
 	failed := func(text string, err error) (*PlanResult, error) {
+		res.Partial = append([]string(nil), p.partial...)
 		res.Failed, res.Err = text, errors.New(Redact(err.Error(), p.secrets))
 		_ = p.audit(pl.Agent.Name, "failed step="+text)
 		return res, nil

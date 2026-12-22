@@ -129,3 +129,27 @@ func TestLaunchInDockerSetsTheImageUpByItself(t *testing.T) {
 		t.Fatalf("custom image lost: %s", list)
 	}
 }
+
+func TestWhoPaysIsSaidWhenCredentialsChange(t *testing.T) {
+	setup(t)
+	if _, _, err := runIn(t, "sk-ant-oat01-AAAAAAAAAAAAAAAAAAAAAA\n", "claude", "token", "set"); err != nil {
+		t.Fatal(err)
+	}
+	// a key stored later does not take over
+	_, errs, err := runIn(t, "sk-ant-api03-BBBBBBBBBBBBBBBBBBBBBB\n", "provider", "set", "anthropic")
+	if err != nil || !strings.Contains(errs, "keep signing in with your Claude subscription") || !strings.Contains(errs, "claude token use apikey") {
+		t.Fatalf("%q %v", errs, err)
+	}
+	// the chosen one removed: say what the agents do now
+	_, errs, err = runIn(t, "", "claude", "token", "remove")
+	if err != nil || !strings.Contains(errs, "will not start until") || !strings.Contains(errs, "not used unless you switch") {
+		t.Fatalf("%q %v", errs, err)
+	}
+	// switching on purpose works, and the choice is not in any listing as a secret
+	if out, _, err := runIn(t, "", "claude", "token", "use", "apikey"); err != nil || !strings.Contains(out, "Anthropic API key") {
+		t.Fatalf("%q %v", out, err)
+	}
+	if out, _, _ := runIn(t, "", "secret", "list"); strings.Contains(out, "signin") {
+		t.Fatalf("the choice is listed as a secret: %q", out)
+	}
+}
