@@ -1,0 +1,55 @@
+# 0050: Keep running: managed agents come back after a crash or a reboot
+
+- **PR:** #50 (branch `keep-running`)
+- **Status:** in progress
+- **Area:** `internal/model`, `internal/app`, `internal/runtime`, `internal/agentrun`, `internal/cli`, `internal/tui`, `docs`
+
+## Goal
+
+A managed local or Docker agent should keep running. Today, after a crash or a reboot it stays stopped, because the provider key is handed over once and never kept on disk. "Keep running" is on by default for every managed agent, with a switch per agent. The agent comes back through the normal start path, so the key, credentials and command rules are issued fresh. The key is never written to disk to make Docker restart a container.
+
+## Design
+
+Parts, each one reviewable alone (see Items).
+
+1. **The wish and the switch.**
+   - The wish ("this machine should run this agent") is a machine-local file `.agentctl/keep/ID.json`: set by `agent start`, removed first thing by `agent stop`. It is local on purpose: the encrypted state is shared by every machine that uses the workspace, and a pid or container only exists on the machine that started it. The file records the host name and the boot id, and a machine that is not the one in the file never restarts the agent ("two machines sharing a workspace").
+   - The switch is `ManagedSpec.NoRestart` (written `no_restart`), default off, so "on" is the zero value and nothing is stored for the common case. Writing it raises the state format to 7 only for a workspace where some agent has the switch off, because an older build would drop it and restart anyway (see `FormatVersion`).
+2. **Who restarts.**
+   - The per-agent host process of #46 no longer ends when the agent dies while the wish is on. It stays, and on each loop looks at the agent: dead and wished means a restart step. Alerts keep working in that time (the process that sends them is alive).
+   - **A crash of the host process itself** is covered three ways: `EnsureRenewals` (serve, the TUI, `bind`, `refresh`) now also runs a restart step for a wished agent whose process and host are both gone; the reboot service below runs `agentctl keep-running watch`, which does the same every 30 s for every registered workspace; and the service itself is supervised by systemd or launchd.
+   - **The reboot service** is one small unit that the user installs once: a systemd user unit with linger on Linux, a launchd agent on macOS, a scheduled task on Windows. `agentctl keep-running install` prints the exact files and commands, needs a yes, never runs `sudo` (if `loginctl enable-linger` is refused it prints the line to run by hand), and `agentctl keep-running uninstall` removes it with one command. The app function `RebootService*` is what the AI panel's setup step will call later.
+3. **One restart step** (`internal/app/keep.go`, policy in `internal/keep`, pure and tested with a fake clock):
+   - Under a per-agent `keep-ID.lock` (the same lock `agent start` and `agent stop` take), re-read the wish, check this machine is the owner and the switch is on, and start the agent with the normal `StartAgent` path, with a guard that re-checks the wish just before the sandbox starts and a check after it (a stop racing a restart wins, always).
+   - The reason is "crash" or "server reboot" (boot id differs). A supervisor that ended by itself on purpose (`exit.json` says `done`) is not restarted, and the wish is cleared. A signal (shutdown) is treated as a crash.
+   - **Backoff** 10 s, 1 min, 5 min; after 3 failed tries in a row the agent is marked down, alerted once (#47, as a source of its own: once and once on recovery), and tried every 15 minutes. A start that stays up for 10 minutes resets the count. More than 12 automatic restarts in 24 hours also marks the agent down and stops, so a loop that dies every few minutes can never keep burning AI usage.
+   - **Failures a retry cannot fix** are read from the start error and from the tail of the agent's log, and named in plain words: sign-in refused, provider key missing, usage limit, workspace key not available. These are not retried (a usage limit waits for the reset time it names, at most 6 hours, 1 hour when it names none); the agent page says what to do, and `agent start` clears the state.
+   - **Scheduled agents do not run extra**: a restart is a normal start, and the supervisor's `schedule-state.json` (last start, #44) lives in the agent folder, which a start does not clear. A test restarts and checks the next run time is unchanged.
+   - **Audit and list**: `agent.restart`, `agent.restart-failed`, `agent.down` and `agent.up` entries; the last 20 restarts are in the keep file and shown on the agent page and by `agentctl agent restarts NAME`.
+4. **A workspace key not available at boot.** The watcher opens each registered workspace; if the identity cannot be read (a file on a drive that is not mounted yet, a key held only in `AGENTCTL_IDENTITY`) it writes into each wish file of that workspace "the workspace key is not available: ..., run `agentctl agent start NAME` after signing in" and tries again each round. `keep-running install` warns when the key is only in an environment variable.
+5. **Surfaces.** `agent show` (Keep running and Restarts lines, `--json` field `keep`), `agent list` (down state), the TUI agent page (mockup: Keep running row, space toggles, Restarts list), `agentctl agent keep-running NAME [on|off]`, `agentctl agent restarts NAME`, `agentctl keep-running install|uninstall|status`, one line in `agent start` output when the reboot service is not set up.
+
+## Items
+
+- [ ] 1. Model: the switch, state format 7 only when off
+- [ ] 2. Pure restart policy (`internal/keep`): backoff, healthy reset, daily cap, failure classes
+- [ ] 3. Wish file, owner check, exit marker, per-agent lock, stop and start integration
+- [ ] 4. The restart step and the host process staying alive; `EnsureRenewals` covers a lost host
+- [ ] 5. Alert source for "down", audit entries
+- [ ] 6. Reboot service: files, install, remove, status, watcher; fake systemctl, loginctl, launchctl
+- [ ] 7. CLI and TUI
+- [ ] 8. Docs, tests, reference
+
+## Out of scope
+
+Custom and remote agents (they have no supervisor; they keep today's behaviour). Wiring the reboot service into the AI panel's plan (a later PR; this PR adds the app function). Taking over from an old agent (#51).
+
+## Deviations
+
+(filled as the work goes)
+
+## Review and fixes
+
+## Verification
+
+## Follow-ups
