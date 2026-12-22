@@ -2,52 +2,116 @@ package images
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
-func TestExamplesMatchEmbedded(t *testing.T) {
-	for _, k := range Kinds() {
-		emb, err := Dockerfile(k)
+// exampleSpecs are the Dockerfiles kept in examples/docker, by folder.
+var exampleSpecs = map[string]Spec{
+	"claude-code":        {Kind: "claude-code"},
+	"codex":              {Kind: "codex"},
+	"claude-code-gcloud": {Kind: "claude-code", Tools: []string{"gcloud"}},
+}
+
+// TestExamplesMatchGenerator keeps examples/docker in step with the generator.
+// UPDATE_EXAMPLES=1 rewrites them.
+func TestExamplesMatchGenerator(t *testing.T) {
+	for dir, spec := range exampleSpecs {
+		b, err := Make(spec)
 		if err != nil {
 			t.Fatal(err)
 		}
-		ex, err := os.ReadFile(filepath.Join("..", "..", "examples", "docker", k, "Dockerfile"))
+		p := filepath.Join("..", "..", "examples", "docker", dir, "Dockerfile")
+		if os.Getenv("UPDATE_EXAMPLES") != "" {
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, b.Dockerfile, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		ex, err := os.ReadFile(p)
 		if err != nil {
 			t.Fatal(err)
 		}
 		ex = bytes.ReplaceAll(ex, []byte("\r\n"), []byte("\n")) // a Windows checkout may use CRLF
-		if !bytes.Equal(emb, ex) {
-			t.Errorf("examples/docker/%s/Dockerfile differs from internal/images/%s/Dockerfile", k, k)
+		if !bytes.Equal(b.Dockerfile, ex) {
+			t.Errorf("%s differs from the generator: run UPDATE_EXAMPLES=1 go test ./internal/images", p)
 		}
 	}
 }
 
-func TestPinned(t *testing.T) {
-	from := regexp.MustCompile(`(?m)^FROM \S+@sha256:[0-9a-f]{64}$`)
-	npm := regexp.MustCompile(`npm install -g \S+@\d+\.\d+\.\d+`)
-	for _, k := range Kinds() {
-		b, _ := Dockerfile(k)
-		if !from.Match(b) {
-			t.Errorf("%s: base image is not pinned by digest", k)
+func TestPinnedAndChecked(t *testing.T) {
+	from := regexp.MustCompile(`(?m)^FROM \S+@sha256:[0-9a-f]{64}`)
+	for _, spec := range exampleSpecs {
+		b, _ := Make(spec)
+		s := string(b.Dockerfile)
+		if !from.MatchString(s) {
+			t.Errorf("%v: base not pinned by digest", spec)
 		}
-		if !npm.Match(b) {
-			t.Errorf("%s: npm package is not pinned to a version", k)
+		if strings.Contains(s, "FROM node") || strings.Contains(s, "npm install") {
+			t.Errorf("%v: no node or npm needed", spec)
 		}
-		if !bytes.Contains(b, []byte("USER node")) {
-			t.Errorf("%s: not non-root", k)
+		if !strings.Contains(s, "sha512sum -c") {
+			t.Errorf("%v: harness download not checked", spec)
+		}
+		if len(spec.Tools) > 0 && !strings.Contains(s, "sha256sum -c") {
+			t.Errorf("%v: tool download not checked", spec)
+		}
+		if !strings.Contains(s, "USER node") {
+			t.Errorf("%v: not non-root", spec)
+		}
+		if regexp.MustCompile(`\|\s*(ba)?sh\b`).MatchString(s) {
+			t.Errorf("%v: pipes into a shell", spec)
 		}
 	}
-	if Tag("codex") != "agentctl/codex:local" || Tag("byok") != "" {
-		t.Error("tags")
+	// Every pinned hash is the right length.
+	for k, h := range harnesses {
+		for a, p := range h.arch {
+			if !regexp.MustCompile(`^[0-9a-f]{128}$`).MatchString(p.sha512) {
+				t.Errorf("%s %s: bad sha512", k, a)
+			}
+		}
 	}
 }
 
-func TestCRLFIsNormalised(t *testing.T) {
-	b, _ := Dockerfile("codex")
-	if bytes.Contains(b, []byte("\r")) {
-		t.Fatal("Dockerfile() must return LF only")
+func TestTagIsContentHash(t *testing.T) {
+	a, _ := Make(Spec{Kind: "codex"})
+	b, _ := Make(Spec{Kind: "codex", Tools: []string{"gcloud", "gcloud"}})
+	c, _ := Make(Spec{Kind: "codex", Tools: []string{"gcloud"}})
+	if a.Tag == b.Tag || b.Tag != c.Tag {
+		t.Fatalf("tags: %s %s %s", a.Tag, b.Tag, c.Tag)
+	}
+	if !IsManagedTag("codex", a.Tag) || !IsManagedTag("codex", "agentctl/codex:local") || IsManagedTag("codex", "agentctl/claude-code:local") || IsManagedTag("codex", "mine/codex:1") {
+		t.Fatal("IsManagedTag")
+	}
+	if LegacyTag("codex") != "agentctl/codex:local" || LegacyTag("byok") != "" {
+		t.Fatal("legacy tag")
+	}
+}
+
+func TestUnknownToolAndKind(t *testing.T) {
+	_, err := Make(Spec{Kind: "codex", Tools: []string{"kubectl"}})
+	var u *UnknownToolError
+	if !errors.As(err, &u) || !strings.Contains(err.Error(), "--image") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := Make(Spec{Kind: "byok"}); err == nil {
+		t.Fatal("byok has no generated image")
+	}
+}
+
+func TestSharedLayersOrder(t *testing.T) {
+	// The tool layers come before the harness so agents with the same tools
+	// share them whatever their harness.
+	b, _ := Make(Spec{Kind: "claude-code", Tools: []string{"gcloud"}})
+	s := string(b.Dockerfile)
+	if strings.Index(s, "COPY --from=tool-gcloud") > strings.Index(s, "COPY --from=harness") {
+		t.Fatal("tools must come before the harness")
 	}
 }
