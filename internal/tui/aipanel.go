@@ -267,13 +267,13 @@ func (m *Model) aiLayout() aiLay {
 	return aiLay{aiStack, m.width, m.width, min(14, max(12, r*2/3))}
 }
 
-// aiPct is the side panel's width in percent: the saved one, else 50.
+// aiPct is the side panel's width in percent: the saved one, else 70.
 func (m *Model) aiPct() int {
 	p := m.ai()
 	if p.pct == 0 {
 		p.pct = app.AIPanelPct()
 		if p.pct == 0 {
-			p.pct = 50
+			p.pct = 70
 		}
 	}
 	return p.pct
