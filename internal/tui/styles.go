@@ -19,7 +19,7 @@ import (
 var (
 	ink     = lipgloss.AdaptiveColor{Light: "#111316", Dark: "#E6E8EB"} // main text
 	muted   = lipgloss.AdaptiveColor{Light: "#5F6168", Dark: "#8E9099"} // secondary text, labels
-	faint   = lipgloss.AdaptiveColor{Light: "#9A9CA3", Dark: "#5B5E66"} // column headers, separators, hints
+	faint   = lipgloss.AdaptiveColor{Light: "#6B6E76", Dark: "#797C85"} // column headers, placeholders, hints (at least 4.5:1 on canvas)
 	lineCol = lipgloss.AdaptiveColor{Light: "#E2E4E8", Dark: "#262A31"} // hairlines, card borders
 	surface = lipgloss.AdaptiveColor{Light: "#EEF0F3", Dark: "#171A20"} // keycaps, pills, input fields
 	selBg   = lipgloss.AdaptiveColor{Light: "#E3EDFB", Dark: "#172436"} // selected row bar
@@ -162,7 +162,7 @@ var asciiGlyphs = map[rune]rune{
 	'▌': '|', '▍': '|', // selection edge, stream cursor
 	'─': '-', '╭': '+', '╮': '+', '╰': '+', '╯': '+', '│': '|', // hairlines and card borders
 	'↑': '^', '↓': 'v', '←': '<', '→': '>', // "^ more", "v more", key labels
-	'…': '.', '·': '-', '›': '>', '‹': '<', '◆': '*', '✓': '+', '•': '*',
+	'…': '.', '↔': '/', '–': '-', '—': '-', '✦': '+', '★': '*', '·': '-', '›': '>', '‹': '<', '◆': '*', '✓': '+', '•': '*',
 	'⠋': '|', '⠙': '/', '⠹': '-', '⠸': '\\', '⠼': '|', '⠴': '/', '⠦': '-', '⠧': '\\', '⠇': '|', '⠏': '/', // spinner
 }
 

@@ -51,7 +51,7 @@ func TestMainScreensFit80x24(t *testing.T) {
 			}
 		}
 		if len(lines) == 24 {
-			if !strings.HasPrefix(lines[1], "──") || !strings.HasPrefix(lines[22], "──") {
+			if !strings.HasPrefix(strings.TrimSpace(lines[1]), "──") || !strings.HasPrefix(strings.TrimSpace(lines[22]), "──") {
 				t.Errorf("key %q: hairlines missing:\n%s", k, strings.Join(lines, "\n"))
 			}
 			if !strings.Contains(lines[23], "all keys") {

@@ -48,7 +48,8 @@ type Model struct {
 	inBackdrop bool // drawing the screen behind a card: no selection bar
 	modal      *modal
 	aiCard     *aiReview // the AI panel's review card
-	aiCut      int       // rows the AI panel takes below the list while it draws
+	inPane     bool      // drawing the list pane of the split: tables have no right margin
+	listRows   int       // when set, the lines the agents list may use (the pane is shorter than the body)
 	form       *form
 	// selectAgent / selectRole name an item to put the cursor on once the
 	// reloaded state contains it (after creating one).
@@ -166,13 +167,16 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	case storeLoadedMsg:
 		m.storeChanged()
+		return m, examplesCmd(m.app)
+	case examplesMsg:
+		stateOf(m, scrAIUses, func() *usesCache { return &usesCache{} }).ex = msg.ex
 		return m, nil
 	case storeUsedMsg:
 		for _, s := range m.stores() {
 			s.used(msg)
 		}
 		m.storeChanged()
-		return m, nil
+		return m, examplesCmd(m.app)
 	case warnMsg:
 		m.setFlash(false, "%s", string(msg))
 		return m, nil
@@ -338,10 +342,16 @@ func (m *Model) bodyHeight() int {
 	if c, ok := base.(Carded); ok {
 		base = c.Under(m)
 	}
-	if headedScreen(base) {
-		n -= 2
+	if m.listRows > 0 {
+		return m.listRows
 	}
-	return max(3, n-1-m.aiCut)
+	if lh, ok := base.(LeadHeaded); ok && lh.LeadHead() {
+		n -= m.headRows() - 1
+	}
+	if headedScreen(base) {
+		n -= m.headRows() + 1 // the header and one blank row under it
+	}
+	return max(3, n-1)
 }
 
 // body lays out a screen's content: the title row, a blank line, then the
@@ -350,10 +360,21 @@ func (m *Model) bodyLines(s Screen, body string) []string {
 	total := m.bodyTotal()
 	var lines []string
 	if headedScreen(s) {
-		lines = append(lines, m.titleRow(s), "")
+		lines = append(lines, m.headLines(s)...)
+		lines = append(lines, "")
+	}
+	content := strings.Split(strings.TrimRight(body, "\n"), "\n")
+	if lh, ok := s.(LeadHeaded); ok && lh.LeadHead() && len(content) > 0 {
+		if m.height >= 30 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, trunc(strings.Repeat(" ", gutter)+content[0], m.width), m.rule(m.width), "")
+		content = content[1:]
+		if len(content) > 0 && content[0] == "" {
+			content = content[1:]
+		}
 	}
 	room := total - len(lines)
-	content := strings.Split(strings.TrimRight(body, "\n"), "\n")
 	if len(content) > room {
 		content = content[:room]
 	}
@@ -375,12 +396,12 @@ func (m *Model) bodyLines(s Screen, body string) []string {
 // cardString is the card that is open (modal, form, help, palette), or "".
 func (m *Model) cardString() string {
 	switch {
+	case m.paneCard():
+		return "" // drawn inside the assistant pane
 	case m.modal != nil:
 		return m.modal.view(m.width, m.bodyTotal())
 	case m.form != nil:
 		return m.form.view(m.width, m.bodyTotal())
-	case m.aiCardShown():
-		return m.aiCard.view(m)
 	case m.help:
 		return m.helpCard()
 	}
@@ -417,7 +438,7 @@ func (m *Model) View() string {
 		base = c.Under(m)
 		card, foot = scr.View(m)
 	}
-	m.inBackdrop = m.modal != nil || m.form != nil || m.aiCardShown() || m.help || carded ||
+	m.inBackdrop = (m.modal != nil && !m.modalInPane()) || m.form != nil || m.help || carded ||
 		(m.fx() && m.anim.lastCard != "" && m.anim.clock-m.anim.closeAt < closeDur)
 	body, bfoot := base.View(m)
 	m.inBackdrop = false
@@ -427,17 +448,25 @@ func (m *Model) View() string {
 	lines := m.bodyLines(base, body)
 
 	switch {
+	case m.modal != nil && m.modalInPane() && m.form == nil && !m.help:
+		foot = m.modal.footer()
 	case m.modal != nil:
 		card, foot = m.modal.view(m.width, m.bodyTotal()), m.modal.footer()
 	case m.form != nil:
 		card, foot = m.form.view(m.width, m.bodyTotal()), m.form.footer()
-	case m.aiCardShown():
-		card, foot = m.aiCard.view(m), m.aiCard.footer()
+	case m.aiCardShown() && !m.help:
+		foot = m.aiTabFooter() // the card says its own keys
+		if foot == "" && m.aiCard.phase == rvRunning {
+			foot = hints("tab", "put this aside")
+		}
+		if m.aiCard.phase == rvReview && m.ai().in.Value() != "" {
+			foot = hints("enter", "send", "esc", "clear")
+		}
 	case m.help:
 		card, foot = m.helpCard(), hints("↑/↓", "scroll", "esc", "close")
 	}
 
-	top, hair := m.topBar(), hairline(m.width)
+	top, hair := m.topBar(), m.rule(m.width)
 	if m.fx() {
 		a := &m.anim
 		for i := range lines {
@@ -489,7 +518,7 @@ func (m *Model) View() string {
 	b.WriteString(trunc(top, m.width) + "\n" + hair + "\n")
 	b.WriteString(strings.Join(lines, "\n") + "\n")
 	b.WriteString(trunc(m.statusLine(), m.width) + "\n")
-	b.WriteString(hairline(m.width) + "\n")
+	b.WriteString(m.rule(m.width) + "\n")
 	b.WriteString(fitFooter(foot, m.width, canHelp))
 	if useASCII() {
 		return asciify(b.String())
@@ -516,4 +545,13 @@ func (m *Model) clamp() {
 	if m.roles.cursor < 0 {
 		m.roles.cursor = 0
 	}
+}
+
+// paneCard is whether the open card is drawn inside the assistant pane (the
+// review and every state of it, and modals started from the conversation).
+func (m *Model) paneCard() bool {
+	if m.form != nil || m.help {
+		return false
+	}
+	return m.aiCardShown() || (m.modal != nil && m.modalInPane())
 }

@@ -16,12 +16,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/keep"
+	"github.com/Enforc3rr/agentctl/internal/model"
 	_ "github.com/Enforc3rr/agentctl/internal/modules/all" // the modules the new-agent wizard lists
 	"github.com/Enforc3rr/agentctl/internal/tui"
 )
@@ -30,10 +33,55 @@ type size struct{ w, h int }
 
 var sizes = []size{{120, 36}, {80, 24}, {160, 40}}
 
+// agentCount is -agents: how many sample agents the frames show (0 means none,
+// 3 is the stock sample, more are made up by padAgents).
+var agentCount = 3
+
+// parseSizes reads "220x60,160x45" into sizes.
+func parseSizes(v string) ([]size, error) {
+	var out []size
+	for _, f := range strings.Split(v, ",") {
+		var s size
+		if _, err := fmt.Sscanf(f, "%dx%d", &s.w, &s.h); err != nil {
+			return nil, fmt.Errorf("bad size %q (want WxH)", f)
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+// padAgents makes the sample state hold n agents (n 0 empties it).
+func padAgents(st *model.State, n int) *model.State {
+	if n <= len(st.Agents) {
+		st.Agents = st.Agents[:n]
+		return st
+	}
+	kinds := []string{"claude-code", "codex", "custom"}
+	stat := []string{model.StatusRunning, model.StatusStopped, model.StatusExited}
+	for i := len(st.Agents); i < n; i++ {
+		st.Agents = append(st.Agents, &model.Agent{ID: fmt.Sprintf("ag_%06d", i), Name: fmt.Sprintf("agent-%02d", i+1), Kind: kinds[i%3], Status: stat[i%3],
+			Runtime: model.Runtime{Type: "docker", Image: "node:22"}, CreatedAt: st.Agents[0].CreatedAt.AddDate(0, 0, -i), CreatedBy: "prateek"})
+	}
+	return st
+}
+
+var lightBG bool
+
 func main() {
 	out := flag.String("out", "", "folder to write into (required)")
 	frames := flag.Bool("frames", false, "write animation frames instead of settled screens")
+	sz := flag.String("sizes", "", "comma list of WxH to render instead of the defaults, e.g. 220x60,160x45")
+	flag.IntVar(&agentCount, "agents", 3, "how many sample agents to show (0 for the empty state)")
+	flag.BoolVar(&lightBG, "light", false, "render for a terminal with a light background")
 	flag.Parse()
+	if *sz != "" {
+		v, err := parseSizes(*sz)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(2)
+		}
+		sizes = v
+	}
 	if *out == "" {
 		flag.Usage()
 		os.Exit(2)
@@ -57,7 +105,7 @@ func run(out string, frames bool) error {
 	os.Setenv("AGENTCTL_CACHE_DIR", filepath.Join(tmp, "cache"))
 	os.Setenv("AGENTCTL_USER", "prateek")
 	lipgloss.SetColorProfile(termenv.TrueColor)
-	lipgloss.SetHasDarkBackground(true)
+	lipgloss.SetHasDarkBackground(!lightBG)
 	// A sample AWS config for the connections screens, and a default.
 	if err := writeAWSSample(tmp); err != nil {
 		return err
@@ -82,7 +130,9 @@ func run(out string, frames bool) error {
 		return err
 	}
 	now := time.Date(2026, 12, 16, 9, 30, 0, 0, time.Local)
-	fresh := func(s size) *tui.Model { return tui.NewPreview(res.App, tui.SampleState(now), s.w, s.h) }
+	fresh := func(s size) *tui.Model {
+		return tui.NewPreview(res.App, padAgents(tui.SampleState(now), agentCount), s.w, s.h)
+	}
 	if frames {
 		return writeFrames(out, fresh)
 	}
@@ -102,6 +152,10 @@ func writeShots(out string, a *app.App, now time.Time, fresh func(size) *tui.Mod
 	shots := []shot{
 		{"agents", func(m *tui.Model) {}},
 		{"detail", func(m *tui.Model) { m.PreviewDetail("ag_7f3k2q", tui.SamplePerms()) }},
+		{"agent-keep-running", func(m *tui.Model) {
+			m.PreviewDetail("ag_7f3k2q", tui.SamplePerms())
+			m.PreviewKeep(&app.KeepStatus{On: true, Wished: true, State: "running", History: []keep.Record{{At: time.Now().Add(-26 * time.Hour), Reason: "server reboot", After: "40s", OK: true}}})
+		}},
 		{"roles", func(m *tui.Model) { m.PreviewKey("R") }},
 		{"audit", func(m *tui.Model) { m.PreviewKey("a") }},
 		{"settings", func(m *tui.Model) { m.PreviewKey("S") }},
@@ -141,9 +195,11 @@ func writeShots(out string, a *app.App, now time.Time, fresh func(size) *tui.Mod
 		{"error", func(m *tui.Model) { m.PreviewFlash(false, "docker is not running: start Docker and try again") }},
 	}
 	shots = append(shots, aiShots()...)
+	base := shots
 	for _, s := range sizes {
+		shots = base
 		if s.w >= 160 {
-			shots = aiWideShots()
+			shots = append(append([]shot{}, base...), aiWideShots()...)
 		}
 		for _, sh := range shots {
 			m := fresh(s)

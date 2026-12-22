@@ -111,49 +111,28 @@ func TestRunsAndTranscriptScreens(t *testing.T) {
 	}
 }
 
-// A narrow agents list (the default 120 columns with the AI panel open) shows
-// one compact Last run column instead of Modules and Roles, and none of the
-// Schedule or Activity columns; "—" for an agent without a run, "paused" when
-// the schedule is paused. A list with room keeps the full columns.
-func TestNarrowListShowsCompactLastRun(t *testing.T) {
+// A narrow agents list (the default 120 columns with the assistant open) shows
+// the name and the status; a list with room adds the schedule and the last run.
+// Modules, roles, kind and activity are on the agent's page.
+func TestNarrowListShowsNameAndStatus(t *testing.T) {
 	a := setup(t)
 	st, last, _, _, _ := SampleSchedule(time.Now())
 	for _, size := range [][2]int{{120, 36}, {100, 30}, {80, 24}} {
 		m := NewPreview(a, st, size[0], size[1])
 		m.PreviewLastRuns(last)
 		v := m.View()
-		if !strings.Contains(v, "Last run") || !strings.Contains(v, "2m ago · alert") || !strings.Contains(v, "—") {
-			t.Fatalf("%v:\n%s", size, v)
-		}
-		head := ""
-		for _, l := range strings.Split(v, "\n") {
-			if strings.Contains(l, "Name") && (strings.Contains(l, "Kind") || strings.Contains(l, "Last")) {
-				head = l
+		for _, want := range []string{"Name", "Status", "vm-monitor"} {
+			if !strings.Contains(v, want) {
+				t.Fatalf("%v lacks %q:\n%s", size, want, v)
 			}
 		}
-		if strings.Contains(head, "Modules") || strings.Contains(head, "Roles") || strings.Contains(head, "Schedule") {
-			t.Fatalf("%v still shows Modules or Roles:\n%s", size, v)
+		for _, bad := range []string{"Modules", "Kind", "Activity", "Runtime"} {
+			if strings.Contains(v, bad) {
+				t.Fatalf("%v still shows %q:\n%s", size, bad, v)
+			}
 		}
 	}
-	st.Agents[0].Managed.Schedule.Paused = true
-	m := NewPreview(a, st, 100, 30)
+	m := NewPreview(a, st, 220, 60)
 	m.PreviewLastRuns(last)
-	if v := m.View(); !strings.Contains(v, "paused") {
-		t.Fatalf("no paused:\n%s", v)
-	}
-	// No scheduled agent: the usual columns.
-	plain := SampleState(time.Now())
-	m = NewPreview(a, plain, 100, 30)
-	if v := m.View(); !strings.Contains(v, "Modules") || strings.Contains(v, "Last run") {
-		t.Fatalf("unscheduled list changed:\n%s", v)
-	}
-	// Room: full columns.
-	st.Agents[0].Managed.Schedule.Paused = false
-	m = NewPreview(a, st, 260, 40)
-	m.ai().pct = 50
-	m.PreviewLastRuns(last)
-	v := m.View()
-	if !strings.Contains(v, "Schedule") && !strings.Contains(v, "every 5 min") {
-		t.Fatalf("wide list lacks the Schedule column:\n%s", v)
-	}
+	wantIn(t, m.View(), "Schedule", "Last run", "2m ago · alert")
 }

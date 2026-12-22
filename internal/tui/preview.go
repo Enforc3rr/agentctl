@@ -423,3 +423,39 @@ func SampleAlerts(now time.Time, st *model.State) (marks map[string]app.AlertMar
 	next = map[string]time.Time{"ag_4d8n1w": now.Add(3 * time.Minute)}
 	return
 }
+
+// PreviewTakeOver shows a review of something other than a new agent: an
+// agent is down, and the review is of the agent that takes over. It proves the
+// review draws any list of sections, a red headline and steps.
+func (m *Model) PreviewTakeOver(pl app.Planner, backend string) {
+	m.PreviewAI(pl, backend)
+	m.aiFocus()
+	rv := newAIReview(&app.Plan{Agent: app.PlanAgent{Name: "vm-monitor-2"}})
+	rv.label, rv.side = "Review", "a new agent that takes over from vm-monitor"
+	rv.headline = &rvHeadline{
+		title: "vm-monitor is down", reason: "restarted 3 times since 14:02, last error:",
+		detail: []string{"Claude refused the sign-in: usage limit reached until 18:00"},
+		keys:   [][2]string{{"s", "try again now"}, {"n", "new agent that takes over"}},
+	}
+	rv.custom = []rvSection{
+		{rows: []rvRow{
+			plain("name", "vm-monitor-2"),
+			plain("AI", "Codex (was Claude Code)"),
+			plain("instructions", "same as vm-monitor"),
+			plain("role", "gcp-vm-read on prateek-devbox · same role, its own login"),
+			plain("schedule", "every 5 min · same"),
+			plain("starts with", "a handover note from the last 20 runs"),
+			plain("can read", "all 412 transcripts of vm-monitor, read-only. They can include command output and names."),
+			plain("old agent", "stopped and kept; its cloud access is removed"),
+		}},
+		{title: "When you press ctrl+s", steps: []rvStep{{text: "Create vm-monitor-2 and give it the role"}, {text: "Write the handover note, share the transcripts"},
+			{text: "Stop vm-monitor and remove its access"}, {text: "Start vm-monitor-2"}}},
+	}
+	m.aiCard = rv
+}
+
+// PreviewKeep sets the keep-running status the agent page shows (it is read
+// from disk otherwise, at most every two seconds).
+func (m *Model) PreviewKeep(k *app.KeepStatus) {
+	m.detail.keep, m.detail.keepAt, m.detail.keepBoot = k, time.Now().Add(time.Hour), true
+}

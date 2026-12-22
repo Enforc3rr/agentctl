@@ -33,6 +33,7 @@ func (g *GCP) Flow(*module.Env) (module.Flow, error) {
 			}},
 		},
 		Presets: []string{"gcp-viewer"},
+		Example: "Check the health of my VMs in {account} every 5 minutes",
 	}, nil
 }
 

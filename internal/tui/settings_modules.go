@@ -239,6 +239,7 @@ func (settingsModules) View(m *Model) (string, string) {
 		b.WriteString(m.spin.View() + " " + dimStyle.Render("loading…") + "\n")
 		return b.String(), hints("esc", "back")
 	}
+	s.store.page = true
 	for _, l := range s.store.lines(max(40, m.width-2*gutter)) {
 		b.WriteString(l + "\n")
 	}

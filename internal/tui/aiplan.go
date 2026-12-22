@@ -45,6 +45,7 @@ type aiReview struct {
 
 	accepted bool // the warnings were accepted (any edit resets it, as in the engine)
 	off, max int  // scroll of a long card
+	seenEnd  bool // the accept card has shown its last warning
 	follow   bool // the focus moved: keep its row in view
 
 	mu     sync.Mutex
@@ -53,8 +54,25 @@ type aiReview struct {
 	cancel  context.CancelFunc // stops Execute (esc while it runs)
 	hidden  bool               // the card is put aside while it runs (tab); the panel stays usable
 	started time.Time
+	showCLI bool   // ctrl+l: the command line that does the same
 	waiting string // "waiting for Docker…" while the daemon starts
 	notice  string // one line under the Docker screen after a check
+
+	// A review of something other than a new agent (a take-over after a
+	// failure) hands the renderer its own sections and a headline.
+	custom   []rvSection
+	headline *rvHeadline
+	label    string // the card title when custom is set ("Review")
+	side     string // faint text after it
+}
+
+// rvHeadline is a red line with its reason above a review, and the keys that
+// answer it: "vm-monitor is down  restarted 3 times", the last error, then
+// "s try again now   n new agent that takes over".
+type rvHeadline struct {
+	title, reason string
+	detail        []string
+	keys          [][2]string
 }
 
 func newAIReview(p *app.Plan) *aiReview {
@@ -167,31 +185,36 @@ func hasStartStep(steps []string) bool {
 	return false
 }
 
-func (rv *aiReview) view(m *Model) string {
-	w := min(m.width-10, 96)
+// cardParts is what an open card says: a title with a faint note beside it,
+// the body, and the line of the body the focus is on.
+type cardParts struct {
+	title, side string
+	danger      bool
+	body        []string
+	focus       int
+	pin         []string // lines kept under the body, always in view
+	keys        string   // the keys that answer it, shown under the body ("" when the body shows them)
+}
+
+func (rv *aiReview) parts(m *Model, w int) cardParts {
 	p := rv.plan
-	var b []string
-	sec := func(t string) { b = append(b, "", titleStyle.Render(t)) }
-	title := "Review: deploy " + p.Agent.Name
-	var sub []string
+	title := "Review"
 	switch rv.phase {
-	case rvReview:
-		sub = []string{"Everything below is created when you press ctrl+s. Nothing exists yet."}
 	case rvRunning:
-		title = "Creating " + p.Agent.Name + "…"
+		title = "Creating " + p.Agent.Name
 	case rvDone:
 		title = "Created " + p.Agent.Name
 		if rv.res != nil && rv.res.Failed != "" {
 			title = "Stopped part way"
 		}
 	}
-	if rv.phase == rvDone {
-		return renderCardMax(m.width, w, title, rv.res != nil && rv.res.Failed != "", nil, strings.Join(rv.doneLines(w-8), "\n"))
-	}
-	if rv.phase == rvAccept {
+	switch rv.phase {
+	case rvDone:
+		return cardParts{title: title, danger: rv.res != nil && rv.res.Failed != "", body: rv.doneLines(w), keys: rv.keys()}
+	case rvAccept:
 		var l []string
 		for _, x := range p.Warnings {
-			for i, wl := range wrapLines(printable(x), w-14) {
+			for i, wl := range wrapLines(printable(x), w-6) {
 				pre := "  "
 				if i == 0 {
 					pre = warnStyle.Render("! ")
@@ -199,190 +222,102 @@ func (rv *aiReview) view(m *Model) string {
 				l = append(l, pre+warnStyle.Render(wl))
 			}
 		}
-		l = append(l, "", titleStyle.Render("Accept these warnings and create everything?"),
-			keycap("enter")+" "+dimStyle.Render("yes, create everything")+"   "+keycap("esc")+" "+dimStyle.Render("no, back to the review")+"   "+faintStyle.Render("(y / n also work)"))
-		return renderCardMax(m.width, w, "Warnings", false, nil, strings.Join(l, "\n"))
+		return cardParts{title: "Warnings", body: l, pin: []string{"", titleStyle.Render("Accept these warnings and create everything?")}, keys: rv.keys()}
+	case rvRunning:
+		return cardParts{title: title, body: rv.runLines(m, w), keys: rv.keys()}
+	case rvDocker:
+		return cardParts{title: rv.dockerTitle(), body: rv.dockerLines(w), keys: rv.keys()}
+	case rvFix:
+		return cardParts{title: "Creating " + p.Agent.Name, danger: true, body: rv.fixLines(w), keys: rv.keys()}
+	case rvConfirm:
+		return cardParts{title: "One thing needs your yes", body: rv.confirmLines(w), keys: rv.keys()}
 	}
-	if rv.phase == rvRunning {
-		return renderCardMax(m.width, w, title, false, nil, strings.Join(rv.runLines(m, w-8), "\n"))
-	}
-	if rv.phase == rvDocker {
-		return renderCardMax(m.width, w, rv.dockerTitle(), false, nil, strings.Join(rv.dockerLines(w-8), "\n"))
-	}
-	if rv.phase == rvFix {
-		return renderCardMax(m.width, w, "Creating "+p.Agent.Name, true, nil, strings.Join(rv.fixLines(w-8), "\n"))
-	}
-	if rv.phase == rvConfirm {
-		return renderCardMax(m.width, w, "One thing needs your yes", false, nil, strings.Join(rv.confirmLines(w-8), "\n"))
-	}
+	var b []string
 	if rv.err != "" { // why the review is shown again: first, where it is seen
+		b = append(b, wrapPrefixed(warnStyle, "", rv.err, w)...)
 		b = append(b, "")
-		b = append(b, wrapPrefixed(warnStyle, "", rv.err, w-8)...)
 	}
-	sec("Agent")
-	focusLine := 0
-	for i, f := range aiFields {
-		v := rv.field(f.key)
-		if v == "" {
-			if f.key == "model" {
-				continue
-			}
-			v = "-"
-		}
-		edge := "  "
-		if i == rv.cur {
-			edge = keyStyle.Render("▌") + " "
-			focusLine = len(b) - 1
-		}
-		if rv.editing && i == rv.cur {
-			rv.edit.Width = max(10, w-24)
-			v = rv.edit.View()
-		} else if f.key == "instructions" {
-			ls := wrapLines(printable(v), max(20, w-24))
-			b = append(b, edge+dimStyle.Render(pad(f.label, 13))+inkStyle.Render(ls[0]))
-			for _, l := range ls[1:] {
-				b = append(b, strings.Repeat(" ", 15)+inkStyle.Render(l))
-			}
-			continue
-		} else {
-			switch f.key {
-			case "kind":
-				v = kindLabel(v)
-			case "runtime":
-				v = runtimeLabel(v)
-			}
-			v = trunc(inkStyle.Render(v), w-24)
-		}
-		b = append(b, edge+dimStyle.Render(pad(f.label, 13))+v)
+	secs := rv.sections()
+	if rv.custom != nil {
+		secs = rv.custom
 	}
-	if sg := p.SignIn; sg != nil {
-		for i, l := range wrapLines(printable(sg.Text), max(20, w-24)) {
-			pre := strings.Repeat(" ", 15)
-			if i == 0 {
-				pre = "  " + dimStyle.Render(pad("sign-in", 13))
-			}
-			b = append(b, pre+inkStyle.Render(l))
-		}
-		if len(sg.Change) > 0 {
-			b = append(b, strings.Repeat(" ", 15)+faintStyle.Render("press i to change it"))
-		}
-	}
-	for _, ac := range p.Accounts {
-		sec(ac.Label + "  " + ac.Name)
-		if ac.Target != "" && ac.Target != ac.Name {
-			b = append(b, "  "+dimStyle.Render(pad("manages", 13))+inkStyle.Render(printable(ac.Target)))
-		}
-		who := printable(ac.Source)
-		if who == "" {
-			who = "already connected"
-		}
-		b = append(b, "  "+dimStyle.Render(pad("signed in", 13))+inkStyle.Render(trunc(who, w-24)))
-		var more []string
-		if ac.Identity != "" {
-			more = append(more, printable(ac.Identity))
-		}
-		if ac.Connect {
-			more = append(more, "found on this machine")
-		}
-		if ac.Select {
-			more = append(more, "selected from now on")
-		}
-		if len(more) > 0 {
-			b = append(b, strings.Repeat(" ", 15)+faintStyle.Render(trunc(strings.Join(more, " · "), w-24)))
-		}
-	}
-	if len(p.NewRoles) > 0 || len(p.Grants) > 0 {
-		sec("Roles")
-		for _, n := range p.Notes {
-			b = append(b, wrapPrefixed(dimStyle, "  ", n, w-8)...)
-		}
-		isNew := map[string]bool{}
-		for _, r := range p.NewRoles {
-			isNew[r.Name] = true
-			line := "  " + okStyle.Render("+") + " " + titleStyle.Render(r.Name) + "  " + okStyle.Render("new")
-			if r.Summary != "" {
-				line += "  " + dimStyle.Render(r.Summary)
-			}
-			b = append(b, trunc(line, w-8))
-			for _, x := range r.Warnings {
-				b = append(b, wrapPrefixed(warnStyle, "      ! ", x, w-8)...)
-			}
-			for _, x := range r.Errors {
-				b = append(b, wrapPrefixed(errStyle, "      ✕ ", x, w-8)...)
-			}
-		}
-		for _, g := range p.Grants {
-			if !isNew[g] {
-				b = append(b, "    "+inkStyle.Render(g)+"  "+faintStyle.Render("existing"))
-			}
-		}
-	}
+	rows, fl := rv.renderRows(secs, w)
+	focus := len(b) + fl
+	b = append(b, rows...)
 	for _, x := range p.Warnings {
 		if rv.shownUnderRole(x) {
 			continue
 		}
 		b = append(b, "")
-		b = append(b, wrapPrefixed(warnStyle, "! ", x, w-8)...)
+		b = append(b, wrapPrefixed(warnStyle, "! ", x, w)...)
 	}
-	sec("When you press ctrl+s")
-	detail := map[int]string{}
-	for _, st := range p.Setup {
-		detail[st.Step] = st.Detail
-	}
-	for i, s := range p.Steps {
-		b = append(b, wrapNumbered(i+1, s, w-8)...)
-		if d := detail[i]; d != "" {
-			for _, l := range wrapLines(printable(d), w-14) {
-				b = append(b, "     "+faintStyle.Render(l))
-			}
-		}
-	}
-	if !hasStartStep(p.Steps) {
-		state, st := "off", faintStyle
-		if p.Agent.Start {
-			state, st = "on", inkStyle
-		}
-		b = append(b, "  "+st.Render(fmt.Sprintf("%d  Start %s  (%s · space to toggle)", len(p.Steps)+1, p.Agent.Name, state)))
-	} else {
-		b = append(b, "  "+faintStyle.Render("space toggles starting the agent"))
-	}
-	if p.CLI != "" {
+	if rv.showCLI && p.CLI != "" {
 		b = append(b, "")
 		for i, l := range strings.Split(p.CLI, "\n") {
 			pre := "  "
 			if i == 0 {
 				pre = "  Same as: "
 			}
-			b = append(b, trunc(faintStyle.Render(pre+l), w-8))
+			b = append(b, trunc(faintStyle.Render(pre+l), w))
 		}
-	}
-	if len(p.Errors) > 0 {
-		sec("Errors")
-		for _, x := range p.Errors {
-			if rv.shownUnderRole(x) {
-				continue
-			}
-			b = append(b, wrapPrefixed(errStyle, "  ✕ ", x, w-8)...)
-		}
-		b = append(b, "  "+errStyle.Render("ctrl+s is off until these are fixed."))
 	}
 	if len(p.Errors) == 0 && len(p.Setup) > 0 {
-		b = append(b, "", "  "+okStyle.Render("Ready.")+" "+dimStyle.Render("agentctl sets up the rest itself."))
+		b = append(b, "", "  "+okStyle.Render("✓")+" "+inkStyle.Render("Ready. Nothing left for you to set up."))
 	}
-	b = b[min(1, len(b)):]
-	// a short terminal: the subtitle goes and the card scrolls; moving the
-	// focus keeps its row in view (pgup/pgdn scroll by hand)
-	room := m.bodyTotal() - 4
-	if len(b)+len(sub)+2 > room {
-		sub = nil
-		rv.max = max(0, len(b)-room+2)
+	side := "nothing is created until ctrl+s"
+	if rv.custom != nil {
+		title, side = rv.label, rv.side
+	}
+	ck := rv.keys()
+	if m.ai().in.Value() != "" {
+		ck = hints("enter", "send", "esc", "clear")
+	}
+	return cardParts{title: title, side: side, body: b, focus: focus, keys: ck}
+}
+
+// paneLines is the card as lines of the assistant pane: its title, the body
+// (scrolled when it is longer than the room) and the keys that answer it.
+func (rv *aiReview) paneLines(m *Model, w, h int) []string {
+	cp := rv.parts(m, w)
+	head := titleStyle.Render(cp.title)
+	if cp.danger {
+		head = errStyle.Bold(true).Render(cp.title)
+	}
+	if cp.side != "" {
+		head += "  " + faintStyle.Render(cp.side)
+	}
+	out := []string{head, ""}
+	if h := rv.headline; h != nil && rv.phase == rvReview {
+		pre := []string{errStyle.Bold(true).Render(h.title) + "  " + dimStyle.Render(h.reason)}
+		for _, d := range h.detail {
+			pre = append(pre, wrapPrefixed(inkStyle, "  ", d, w)...)
+		}
+		var ks []string
+		for _, k := range h.keys {
+			ks = append(ks, keycap(k[0])+" "+dimStyle.Render(k[1]))
+		}
+		pre = append(pre, "  "+strings.Join(ks, "  "), "")
+		out = append(pre, out...)
+	}
+	var keys []string
+	if cp.keys != "" {
+		keys = keyRows(cp.keys, w)
+	}
+	room := h - len(out) - len(cp.pin)
+	if len(keys) > 0 {
+		room -= 1 + len(keys)
+	}
+	room = max(3, room)
+	b := cp.body
+	if len(b) > room {
+		rv.max = len(b) - room + 2
 		if rv.follow {
 			rv.follow = false
-			if focusLine < rv.off+1 {
-				rv.off = max(0, focusLine-1)
+			if cp.focus < rv.off+1 {
+				rv.off = max(0, cp.focus-1)
 			}
-			if focusLine >= rv.off+room-2 {
-				rv.off = focusLine - room + 3
+			if cp.focus >= rv.off+room-2 {
+				rv.off = cp.focus - room + 3
 			}
 		}
 		rv.off = max(0, min(rv.off, rv.max))
@@ -392,13 +327,62 @@ func (rv *aiReview) view(m *Model) string {
 			win = append([]string{faintStyle.Render("↑ more")}, win...)
 		}
 		if end < len(b) {
-			win = append(win, faintStyle.Render("↓ more"))
+			more := "↓ more"
+			if rv.phase == rvAccept {
+				more = "↓ " + fmt.Sprint(len(b)-end) + " more"
+			}
+			win = append(win, faintStyle.Render(more))
+		}
+		if rv.phase == rvAccept {
+			rv.seenEnd = rv.seenEnd || end >= len(b)
 		}
 		b = win
 	} else {
 		rv.off, rv.max = 0, 0
+		if rv.phase == rvAccept {
+			rv.seenEnd = true
+		}
 	}
-	return renderCardMax(m.width, w, title, false, sub, strings.Join(b, "\n"))
+	if rv.phase == rvAccept {
+		keys = keyRows(rv.keys(), w) // the keys follow what has been read
+	}
+	out = append(out, b...)
+	out = append(out, cp.pin...)
+	if len(keys) > 0 {
+		out = append(out, "")
+		out = append(out, keys...)
+	}
+	return out
+}
+
+// keyRow draws hints as keycaps in a row of the pane, the way the footer does.
+func keyRow(foot string, w int) string {
+	return strings.Join(keyRows(foot, w), "\n")
+}
+
+// keyRows is keyRow that wraps to more lines instead of dropping a key.
+func keyRows(foot string, w int) []string {
+	var rows, cur []string
+	used := 0
+	for _, seg := range strings.Split(foot, hintSep) {
+		k, l, _ := strings.Cut(seg, hintKV)
+		if k == "?" {
+			continue
+		}
+		hw := hintWidth(k, l)
+		if used > 0 && used+2+hw > w {
+			rows, cur, used = append(rows, strings.Join(cur, "  ")), nil, 0
+		}
+		if used > 0 {
+			used += 2
+		}
+		used += hw
+		cur = append(cur, keycap(k)+" "+footerStyle.Render(l))
+	}
+	if len(cur) > 0 {
+		rows = append(rows, strings.Join(cur, "  "))
+	}
+	return rows
 }
 
 func (rv *aiReview) runLines(m *Model, w int) []string {
@@ -418,10 +402,13 @@ func (rv *aiReview) runLines(m *Model, w int) []string {
 		case has && pp.State == app.StepRunning:
 			out = append(out, wrapMark(keyStyle.Render("◐"), titleStyle, text, w)...)
 			if pp.Elapsed > 0 {
-				out[len(out)-1] += "  " + faintStyle.Render(elapsedText(pp.Elapsed))
+				e := elapsedText(pp.Elapsed)
+				gap := max(2, w-lipgloss.Width(out[len(out)-1])-len(e))
+				out[len(out)-1] += strings.Repeat(" ", gap) + faintStyle.Render(e)
 			}
 			if pp.Total > 0 {
-				out = append(out, "     "+progressBar(pp.Done, pp.Total, max(10, w-20))+"  "+dimStyle.Render(fmt.Sprintf("%d of %d", pp.Done, pp.Total)))
+				cnt := fmt.Sprintf("%d of %d", pp.Done, pp.Total)
+				out = append(out, "     "+progressBar(pp.Done, pp.Total, max(10, w-5-2-len(cnt)))+"  "+dimStyle.Render(cnt)) // ends at the column the time ends at
 			}
 			if pp.Label != "" {
 				out = append(out, "     "+dimStyle.Render(pp.Label))
@@ -539,14 +526,22 @@ func (rv *aiReview) doneLines(w int) []string {
 	return append(out, "", dimStyle.Render(next), faintStyle.Render("esc closes this."))
 }
 
-func (rv *aiReview) footer() string {
+// footer is what the key row of the card does not say: the keys that work
+// beside it (the footer adds "? all keys" itself).
+func (rv *aiReview) footer() string { return "" }
+
+// keys is the key row drawn inside the card.
+func (rv *aiReview) keys() string {
 	switch {
 	case rv.phase == rvAccept:
-		return hints("enter", "yes, create everything", "y", "yes", "esc", "no", "n", "no")
+		if !rv.seenEnd {
+			return hints("pgdn", "read on", "↑/↓", "scroll", "esc", "no, back to the review")
+		}
+		return hints("enter", "yes, create everything", "esc", "no, back to the review", "pgup", "read again")
 	case rv.editing:
 		return hints("enter", "apply", "esc", "cancel")
 	case rv.phase == rvRunning:
-		return hints("l", "setup log", "tab", "AI ↔ list", "esc", "stop")
+		return hints("l", "setup log", "esc", "stop")
 	case rv.phase == rvDocker:
 		d := rv.dockerIssue()
 		if d != nil && d.Fix.Display() != "" {
@@ -556,7 +551,7 @@ func (rv *aiReview) footer() string {
 	case rv.phase == rvConfirm:
 		return hints("enter", "yes", "esc", "no")
 	case rv.phase == rvFix:
-		return hints("enter", "sign in", "r", "retry", "tab", "AI ↔ list", "esc", "back to review")
+		return hints("enter", "sign in", "r", "retry", "esc", "back to review")
 	case rv.phase == rvDone && rv.res != nil && rv.res.Failed != "" && rv.isSetup(rv.res.Failed):
 		if rv.res.Issue != nil && rv.res.Issue.Restart != "" {
 			return hints("r", "check again", "esc", "back to review")
@@ -565,9 +560,12 @@ func (rv *aiReview) footer() string {
 	case rv.phase == rvDone:
 		return hints("esc", "close")
 	case rv.blocked():
-		return hints("e", "edit a field", "↑/↓", "field", "space", "toggle start", "i", "sign-in", "esc", "back to chat")
+		return hints("enter", "edit", "↑/↓", "field", "ctrl+l", "command line", "esc", "back")
 	}
-	return hints("ctrl+s", "create all", "e", "edit a field", "space", "toggle start", "esc", "back to chat")
+	if sg := rv.plan.SignIn; sg != nil && len(sg.Change) > 0 {
+		return hints("ctrl+s", "create", "enter", "edit", "↑/↓", "field", "space", "start or not", "ctrl+l", "command line", "ctrl+t", "sign-in", "esc", "back")
+	}
+	return hints("ctrl+s", "create", "enter", "edit", "↑/↓", "field", "space", "start or not", "ctrl+l", "command line", "esc", "back")
 }
 
 // aiCardKey handles keys while the review card is open.
@@ -611,7 +609,15 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if rv.phase == rvAccept {
 		switch ks {
+		case "up", "down", "pgup", "pgdown":
+			d := map[string]int{"up": -1, "down": 1, "pgup": -5, "pgdown": 5}[ks]
+			rv.off = max(0, min(rv.max, rv.off+d))
+			return m, nil
 		case "enter", "y":
+			if !rv.seenEnd {
+				rv.off = min(rv.max, rv.off+5)
+				return m, nil
+			}
 			plan, err := p.planner.Edit("accept_warnings", "true")
 			if err != nil {
 				rv.phase, rv.err = rvReview, clean(err.Error())
@@ -650,23 +656,58 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if rv.phase == rvReview {
+		// The input bar under the review takes a typed change. Every printable
+		// key is text, always: the review's own keys are enter, the arrows,
+		// space (with nothing typed), esc and ctrl keys.
+		typed := p.in.Value() != ""
+		text := k.Type == tea.KeyRunes || k.Type == tea.KeySpace
+		switch {
+		case ks == "enter" && typed:
+			text := strings.TrimSpace(p.in.Value())
+			if text == "" {
+				p.in.SetValue("")
+				return m, nil
+			}
+			m.aiCard = nil
+			return m, m.aiSubmit(aiSend{text: text})
+		case ks == "esc" && typed:
+			p.in.SetValue("")
+			return m, nil
+		case text && (typed || ks != " "):
+			fc := p.in.Focus()
+			var cmd tea.Cmd
+			p.in, cmd = p.in.Update(k)
+			return m, tea.Batch(fc, cmd)
+		case ks == "ctrl+u", ks == "backspace", ks == "left", ks == "right", ks == "home", ks == "end", ks == "delete":
+			if typed {
+				var cmd tea.Cmd
+				p.in, cmd = p.in.Update(k)
+				return m, cmd
+			}
+		}
+	}
 	switch ks {
 	case "pgup":
 		rv.off = max(0, rv.off-5)
 	case "pgdown":
 		rv.off = min(rv.max, rv.off+5)
-	case "up", "k":
+	case "up":
 		rv.cur, rv.follow = max(0, rv.cur-1), true
-	case "down", "j":
+	case "down":
 		rv.cur, rv.follow = min(len(aiFields)-1, rv.cur+1), true
-	case "e", "enter":
+	case "enter":
 		if rv.phase == rvReview {
 			rv.edit.SetValue(printable(rv.field(aiFields[rv.cur].key)))
 			rv.edit.CursorEnd()
 			rv.editing, rv.err = true, ""
 			return m, rv.edit.Focus()
 		}
-	case "i":
+	case "ctrl+l":
+		if rv.phase == rvReview {
+			rv.showCLI = !rv.showCLI
+		}
+	case "ctrl+t":
 		if rv.phase == rvReview && rv.plan.SignIn != nil && len(rv.plan.SignIn.Change) > 0 {
 			m.modal = &modal{title: "How should the agent sign in?",
 				body: []string{"Your Claude subscription counts against your plan.", "An Anthropic API key is billed per use."},
@@ -694,7 +735,7 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if len(rv.plan.Warnings) > 0 && !rv.accepted {
-			rv.phase = rvAccept
+			rv.phase, rv.off, rv.seenEnd = rvAccept, 0, false
 			return m, nil
 		}
 		return m, m.aiExecute()

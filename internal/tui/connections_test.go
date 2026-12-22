@@ -90,7 +90,7 @@ func TestModulesListShowsTheModuleStore(t *testing.T) {
 	press(t, m, "S", "enter")
 	v := m.View()
 	wantIn(t, v, "Module", "Account", "Signed in with", "[x]", "★ prod", "zzzconn",
-		"A module that is off is never offered to the AI and gets no new roles.")
+		"A module that is off is never offered to the assistant and gets no new roles.")
 	for _, l := range strings.Split(v, "\n") {
 		if strings.Contains(l, "zzzconn") && !strings.Contains(l, "[x]") {
 			t.Fatalf("a configured module starts on: %q", l)
@@ -272,7 +272,7 @@ func TestDisconnectConfirmAndPinnedRefusal(t *testing.T) {
 
 func TestAIPanelHeaderShowsDefaults(t *testing.T) {
 	a, m := connSetup(t)
-	wantIn(t, m.View(), "● zzzconn prod", "ctrl+g", "modules")
+	wantIn(t, m.View(), "● zzzconn prod")
 	// no default: the module is still there, without an account
 	if err := a.ClearDefaultConnection("zzzconn"); err != nil {
 		t.Fatal(err)

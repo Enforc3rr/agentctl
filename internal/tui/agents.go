@@ -2,12 +2,14 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
@@ -213,6 +215,27 @@ func agentsSummary(m *Model) string {
 	return out
 }
 
+// agentsCount is the muted text after the list title: "4", or "4 · 1 alert".
+func (m *Model) agentsCount() string {
+	if m.st == nil {
+		return ""
+	}
+	out := fmt.Sprint(len(m.st.Agents))
+	run := 0
+	for _, a := range m.st.Agents {
+		if a.Status == model.StatusRunning {
+			run++
+		}
+	}
+	if len(m.st.Agents) > 0 {
+		out += fmt.Sprintf(" · %d running", run)
+	}
+	if k := m.markedAgents(); k > 0 {
+		out += " · " + plural(k, "alert", "alerts")
+	}
+	return out
+}
+
 // markedAgents counts the agents with an unseen warning or alert (not renewal trouble alone).
 func (m *Model) markedAgents() int {
 	n := 0
@@ -263,9 +286,6 @@ func (m *Model) ackAlerts(ag *model.Agent) tea.Cmd {
 
 func (m *Model) agentsView() (string, string) {
 	lay := m.aiLayout()
-	if lay.mode == aiOff {
-		return m.agentsList()
-	}
 	if m.aiViewing() {
 		var out []string
 		for _, l := range m.aiViewLines(m.width-2*gutter, m.bodyTotal()-2) {
@@ -273,23 +293,92 @@ func (m *Model) agentsView() (string, string) {
 		}
 		return strings.Join(out, "\n") + "\n", m.aiFooter()
 	}
-	if lay.mode == aiFull {
-		return m.aiCompose("", lay), m.aiFooter()
+	total := m.bodyTotal()
+	var top []string // the rows above both panes
+	if m.height >= 30 {
+		top = append(top, "")
 	}
-	saveW, saveCut := m.width, m.aiCut
-	if lay.mode == aiSide {
-		m.width = lay.listW
-	} else {
-		m.aiCut = lay.panelH
+	room := total - len(top) - 2 // the header row and its rule
+	var lines []string
+	foot := ""
+	switch lay.mode {
+	case aiSolo:
+		lines = append(lines, bleed+strings.Repeat(" ", gutter)+m.aiHead(lay.panelW), bleed+m.rule(m.width))
+		for _, l := range m.aiPanelLines(lay.panelW, room) {
+			lines = append(lines, bleed+strings.Repeat(" ", gutter)+l)
+		}
+		foot = m.aiSoloFooter()
+	case aiSide:
+		div := lipgloss.NewStyle().Foreground(lineCol).Render("│")
+		saveW := m.width
+		m.width, m.listRows, m.inPane = lay.listW, room-1, true
+		list, lfoot := m.agentsList()
+		m.width, m.listRows, m.inPane = saveW, 0, false
+		left := m.aiNormalize(list, lay.listW)
+		for len(left) < room {
+			left = append(left, "")
+		}
+		right := m.aiPanelLines(lay.panelW, room)
+		leftHead := strings.Repeat(" ", gutter) + paneHead("Agents", m.agentsCount(), "", lay.listW-gutter)
+		sp := strings.Repeat(" ", lay.panelX-lay.listW-2)
+		gap := " " + div + " "
+		_ = sp
+		lines = append(lines,
+			bleed+pad(leftHead, lay.listW)+gap+" "+m.aiHead(lay.panelW),
+			bleed+pad(strings.Repeat(" ", gutter)+hairline(lay.listW-gutter), lay.listW)+gap+" "+hairline(lay.panelW))
+		for i := 0; i < room; i++ {
+			l := ""
+			if i < len(left) {
+				l = left[i]
+			}
+			lines = append(lines, bleed+pad(l, lay.listW)+gap+" "+right[i])
+		}
+		if m.fx() {
+			if t := m.splitFade(); t < 1 {
+				for i := 2; i < len(lines); i++ { // the list comes in while the assistant stays
+					l := lines[i]
+					cut := lay.listW
+					pre, post := ansi.Truncate(l, cut+1, ""), ansi.TruncateLeft(l, cut+1, "")
+					lines[i] = fadeANSI(pre, t, fadeBG()) + post
+				}
+			}
+		}
+		foot = lfoot
+		if m.aiFocused() {
+			foot = m.aiFooter()
+		}
+	default: // the list alone: no assistant, or a narrow terminal showing the list
+		side := ""
+		if lay.mode == aiListOnly {
+			side = "tab  ask the assistant"
+		}
+		saveW := m.width
+		m.listRows = room - 1
+		list, lfoot := m.agentsList()
+		m.width, m.listRows = saveW, 0
+		count := m.agentsCount()
+		lines = append(lines, bleed+strings.Repeat(" ", gutter)+paneHead("Agents", count, side, m.width-2*gutter), bleed+m.rule(m.width))
+		lines = append(lines, m.aiNormalize(list, m.width)...)
+		foot = lfoot
 	}
-	list, foot := m.agentsList()
-	m.width, m.aiCut = saveW, saveCut
+	out := append(append([]string{}, top...), lines...)
+	for i := range out {
+		if !strings.HasPrefix(out[i], bleed) && out[i] != "" {
+			out[i] = bleed + out[i]
+		}
+	}
+	return strings.Join(out, "\n") + "\n", foot
+}
+
+// aiSoloFooter is the footer while the assistant has the whole screen.
+func (m *Model) aiSoloFooter() string {
 	if m.aiFocused() {
-		foot = m.aiFooter()
-	} else if lay.mode == aiSide {
-		foot += hintSep + hints("ctrl+←/→", "resize AI", "ctrl+o", "AI full width")
+		return m.aiFooter()
 	}
-	return m.aiCompose(list, lay), foot
+	if len(m.st.Agents) == 0 {
+		return hints("tab", "ask the assistant", "n", "new agent by form", "R", "roles", "a", "audit")
+	}
+	return hints("tab", "assistant ↔ list", "enter", "open", "n", "new agent")
 }
 
 // anySchedule reports whether some agent repeats its task.
@@ -337,8 +426,12 @@ func lastRunCompact(r transcript.Meta) string {
 }
 
 func (m *Model) agentsList() (string, string) {
-	foot := hints("enter", "open", "n", "new", "s", "start", "x", "stop", "t", "runs", "m", "clear mark", "d", "delete", "tab", "ask AI", "f", "filter")
+	foot := hints("enter", "open", "tab", "assistant", "n", "new agent", "s", "start", "x", "stop", "t", "runs", "m", "clear mark", "d", "delete", "f", "filter")
 	var b strings.Builder
+	tight := m.listRows > 0 && m.listRows < 8 // a very short window: no blank rows
+	if !tight {
+		b.WriteString("\n")
+	}
 	if m.filtering || m.filter.Value() != "" {
 		b.WriteString(m.filter.View() + "\n\n")
 	}
@@ -357,41 +450,30 @@ func (m *Model) agentsList() (string, string) {
 		b.WriteString(dimStyle.Render("No agent matches the filter. Press esc to clear it.") + "\n")
 		return b.String(), foot
 	}
-	header := []string{"Name", "Kind", "Status", "Activity", "Runtime", "Modules", "Roles", "Schedule", "Last run", "Last run", "Alerts"}
-	caps := []int{30, 14, 28, 20, 8, 30, 5, 22, 26, 22, 10}
-	// a narrow list (next to the AI panel) drops Activity first, then Runtime
-	keep := []int{0, 1, 2, 3, 4, 5, 6}
-	if m.width < 90 {
-		keep = []int{0, 1, 2, 4, 5, 6}
+	// Name, Status and Schedule; the last run and the alert mark join when
+	// there is room. Everything else is on the agent's page.
+	header := []string{"Name", "Status", "Schedule", "Last run", "Alerts"}
+	caps := []int{24, 22, 22, 22, 10}
+	cwid := m.width - gutter
+	hasMark := false
+	for _, mk := range m.marks {
+		hasMark = hasMark || mk.Count > 0 || mk.Hooks > 0
 	}
-	if m.width < 78 {
-		keep = []int{0, 1, 2, 5, 6}
+	keep := []int{0, 1, 2}
+	if cwid >= 60 && len(m.lastRuns) > 0 {
+		keep = append(keep, 3)
 	}
-	// Schedule and Last run appear when some agent has a schedule and there is room.
-	if m.anySchedule() {
-		if m.width >= 120 {
-			keep = []int{0, 1, 2, 7, 8, 10, 4, 5, 6}
-		} else {
-			// A narrow list (the default 120 columns with the AI panel open):
-			// Modules and Roles give way to one compact Last run column, and the
-			// alert mark stays.
-			keep = []int{0, 1, 2, 9, 10}
-			if m.width < 66 {
-				keep = []int{0, 2, 9, 10}
-			}
-			if m.width < 46 { // the list at 30% of 120 columns: the name and when it last ran
-				keep = []int{0, 9}
-			}
-		}
-	} else if len(m.marks) > 0 {
-		keep = append(keep, 10)
+	if hasMark && cwid >= 46 {
+		keep = append(keep, 4)
+	}
+	if cwid < 40 {
+		keep = []int{0, 1}
+	}
+	if cwid < 24 {
+		keep = []int{0}
 	}
 	var rows [][]string
 	for _, a := range agents {
-		mods := strings.Join(m.st.ModulesForAgent(a.ID), ",")
-		if mods == "" {
-			mods = "-"
-		}
 		mk := m.marks[a.ID]
 		st := statusText(a.Status)
 		if mk.Renewal != "" {
@@ -401,25 +483,24 @@ func (m *Model) agentsList() (string, string) {
 				st += " · " + mk.Renewal
 			}
 		}
-		full := []string{a.Name, a.Kind, st, m.activityCell(a.ID), a.Runtime.Type, mods, fmt.Sprint(len(m.st.BindingsForAgent(a.ID))), "–", "–", "—", alertCell(mk, m.width < 120)}
-		if a.Managed != nil && a.Managed.Schedule != nil {
-			full[7] = a.Managed.Schedule.Describe()
+		sched := "–"
+		if a.Managed != nil {
+			sched = "on demand"
+			if a.Managed.Schedule != nil {
+				sched = a.Managed.Schedule.Describe()
+			}
 		}
+		last := "–"
 		if lr, ok := m.lastRuns[a.ID]; ok {
-			full[8] = lastRunText(lr)
-			full[9] = lastRunCompact(lr)
+			last = lastRunCompact(lr)
 		}
 		if a.Managed != nil && a.Managed.Schedule != nil && a.Managed.Schedule.Paused {
-			full[9] = "paused"
+			last = "paused"
 		}
-		if m.width < 46 && m.anySchedule() {
-			if dot := []rune(st); len(dot) > 0 {
-				full[0] = string(dot[0]) + " " + a.Name // the status as a dot before the name
-			}
-			if c := full[10]; c != "—" && c != "" {
-				full[9] += " " + c // the alert mark stays visible
-			}
+		if mk.Count > 0 && !slices.Contains(keep, 4) { // no Alerts column: the mark rides on the status
+			st += fmt.Sprintf("  ● %d", mk.Count)
 		}
+		full := []string{a.Name, st, sched, last, alertCell(mk, true)}
 		var r []string
 		for _, k := range keep {
 			r = append(r, full[k])
@@ -431,9 +512,12 @@ func (m *Model) agentsList() (string, string) {
 	for _, k := range keep {
 		kh, kc = append(kh, header[k]), append(kc, caps[k])
 	}
-	visible := m.bodyHeight() - 1
+	visible := m.bodyHeight() - 2 // the header and the blank row under it
+	if tight {
+		visible++
+	}
 	if m.filtering || m.filter.Value() != "" {
-		visible -= 2
+		visible -= 3
 	}
 	strip := m.alertStrip(m.selectedAgent())
 	// In a short list the strip must not push the agents out of sight: it shows
@@ -445,21 +529,21 @@ func (m *Model) agentsList() (string, string) {
 		visible -= len(strip) + 1
 	}
 	b.WriteString(m.table(tableSpec{
-		id: "agents", head: kh, rows: rows, max: kc,
+		id: "agents", head: kh, rows: rows, max: kc, spaced: !tight,
 		sel: m.cursor, offset: &m.offset, visible: max(1, visible),
 		cell: func(r, c int, txt string, base lipgloss.Style) string {
 			switch keep[c] {
 			case 0:
 				return base.Render(txt)
-			case 2:
-				if rn := m.marks[agents[r].ID].Renewal; rn != "" {
+			case 1:
+				{
 					left := statusText(agents[r].Status)
-					if len(txt) > len(left) {
+					if len(txt) > len(left) && strings.TrimSpace(txt[len(left):]) != "" {
 						return m.statusCell(agents[r].Status, txt[:len(left)], base) + base.Foreground(warnCol).Render(txt[len(left):])
 					}
 				}
 				return m.statusCell(agents[r].Status, txt, base)
-			case 10:
+			case 4:
 				switch mk := m.marks[agents[r].ID]; {
 				case mk.Count > 0 && mk.Class == "alert":
 					return base.Foreground(badCol).Render(txt)
@@ -467,8 +551,8 @@ func (m *Model) agentsList() (string, string) {
 					return base.Foreground(warnCol).Render(txt)
 				}
 				return base.Foreground(faint).Render(txt)
-			case 8, 9:
-				if ag := agents[r]; keep[c] == 9 && ag.Managed != nil && ag.Managed.Schedule != nil && ag.Managed.Schedule.Paused {
+			case 3:
+				if ag := agents[r]; ag.Managed != nil && ag.Managed.Schedule != nil && ag.Managed.Schedule.Paused {
 					return base.Foreground(warnCol).Render(txt)
 				}
 				if lr, ok := m.lastRuns[agents[r].ID]; ok {
@@ -543,7 +627,7 @@ func (m *Model) alertStrip(ag *model.Agent) (out []string) {
 
 func init() {
 	register(ScreenFuncs{
-		Id: scrAgents, Name: "agents", SummaryFn: agentsSummary,
+		Id: scrAgents, Name: "agents", SummaryFn: agentsSummary, NoTitle: true,
 		KeyFn:  func(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) { return m.agentsKey(k) },
 		ViewFn: func(m *Model) (string, string) { return m.agentsView() },
 		TypeFn: func(m *Model) bool { return m.filtering || m.aiFocused() },

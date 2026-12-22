@@ -158,12 +158,12 @@ func (m *Model) serveBadge() string {
 // topBar is row 1. On narrow terminals it drops the user, then the crumb,
 // then the inactive tabs; the serve status stays.
 func (m *Model) topBar() string {
-	logo := strings.Repeat(" ", gutter) + lipgloss.NewStyle().Foreground(accent).Render("◆") + " " + titleStyle.Render("agentctl")
+	logo := strings.Repeat(" ", gutter) + lipgloss.NewStyle().Foreground(accent).Render("◆") + " " + keyStyle.Bold(true).Render("agentctl")
 	name, user := "", ""
 	if m.app != nil && m.app.WS != nil {
 		name, user = m.app.WS.Config.Name, m.app.Actor()
 	}
-	crumb := m.crumb()
+	crumb := "" // the header row of the screen says where you are, once
 	badge := m.serveBadge()
 	for level := 0; level <= 3; level++ {
 		left := logo

@@ -101,14 +101,35 @@ func (md *modal) footer() string {
 // view renders the modal as a card; height is the room available, used to
 // window a list.
 func (md *modal) view(width, height int) string {
+	title, body := md.content(width, height)
+	return renderCard(width, title, md.danger, nil, body)
+}
+
+// paneLines is the modal as lines of the assistant pane.
+func (md *modal) paneLines(w, h int) []string {
+	_, body := md.content(w+6, h)
+	head := titleStyle.Render(md.title)
+	if md.danger {
+		head = errStyle.Bold(true).Render(md.title)
+	}
+	return append([]string{head, ""}, strings.Split(body, "\n")...)
+}
+
+// content is the body of the card: the text and the options.
+func (md *modal) content(width, height int) (string, string) {
 	var body strings.Builder
+	w := max(26, min(cardMaxOuter, width-2)-6)
+	if width > cardMaxOuter+6 { // drawn in the assistant pane: the whole measure
+		w = min(width-6, measure)
+	}
 	for _, l := range md.body {
-		body.WriteString(l + "\n")
+		for _, x := range aiWrap(l, w) { // a sentence wraps at a word, never in the middle of one
+			body.WriteString(x + "\n")
+		}
 	}
 	if len(md.body) > 0 {
 		body.WriteString("\n")
 	}
-	w := max(26, min(cardMaxOuter, width-2)-6)
 	var opts []string
 	for i, o := range md.opts {
 		sel := i == md.cursor
@@ -168,7 +189,7 @@ func (md *modal) view(width, height int) string {
 	} else {
 		body.WriteString(strings.Join(opts, "   "))
 	}
-	return renderCard(width, md.title, md.danger, nil, body.String())
+	return md.title, body.String()
 }
 
 // planLines renders a plan the way the CLI does.
