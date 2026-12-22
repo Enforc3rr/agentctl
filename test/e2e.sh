@@ -1217,6 +1217,31 @@ s15_keep_running() {
 	trap - EXIT
 }
 
+s16_take_over() {
+	local llm lpid out
+	go build -o "$WORK/fakellm" ./test/fakellm
+	llm=$(freeport)
+	"$WORK/fakellm" "127.0.0.1:$llm" >"$LOGS/fakellm-to.log" 2>&1 &
+	lpid=$!
+	trap 'kill "$lpid" 2>/dev/null' EXIT
+	waitport "$llm" || fail "fakellm did not listen"
+	printf %s sk-e2e-not-a-real-key | ac provider set openai >/dev/null
+	ac agent create e2e-old --kind byok --provider openai --model fake --base-url "http://127.0.0.1:$llm" --runtime local --task "check things" >/dev/null || fail "create"
+	ac agent start e2e-old >/dev/null || fail "start old"
+	ac agent stop e2e-old >/dev/null || fail "stop old"
+	out=$(ac agent takeover e2e-old --yes 2>&1) || fail "takeover: $out"
+	has "$out" "e2e-old-2" "takeover names the new agent"
+	has "$(ac agent list)" "e2e-old-2" "the new agent is listed"
+	has "$(ac agent transcripts list e2e-old-2)" "e2e-old" "the new agent may read the old transcripts"
+	has "$(ac audit --json 2>/dev/null)" "transcripts.grant" "the grant is audited"
+	ac agent transcripts revoke e2e-old-2 e2e-old >/dev/null || fail "revoke"
+	has "$(ac agent transcripts list e2e-old-2)" "nobody" "revoked"
+	ac agent delete e2e-old-2 -y >/dev/null 2>&1 || true
+	ac agent delete e2e-old -y >/dev/null 2>&1 || true
+	kill "$lpid" 2>/dev/null || true
+	trap - EXIT
+}
+
 section "1. workspace and team" s1_team
 section "2. module config" s2_config
 section "3. agents" s3_agents
@@ -1232,6 +1257,7 @@ section "12. codex in docker with an AWS preset" s12_codex_aws_preset
 section "13. automatic credential renewal (local managed agent)" s13_renewal
 section "14. alerts (webhook secret, rules, test message)" s14_alerts
 section "15. keep running (killed agent returns, stopped one stays)" s15_keep_running
+section "16. take over from an old agent (note, grant, revoke)" s16_take_over
 
 echo
 echo "== summary"

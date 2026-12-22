@@ -25,13 +25,13 @@ Security first. The old agent may have been misled or compromised, so everything
 
 ## Items
 
-- [ ] 1. Model: readers in the state, format 9
-- [ ] 2. Readers: grant, revoke, audit, delete asks and archive
-- [ ] 3. Readable folders: Docker read-only mount, local copy, readers.json, claude read access
-- [ ] 4. The handover note (bounded, redacted) and its prompt in the supervisor, last start carried over
-- [ ] 5. TakeOver plan and TakeOverExecute with retry
-- [ ] 6. CLI
-- [ ] 7. TUI
+- [x] 1. Model: readers in the state, format 9
+- [x] 2. Readers: grant, revoke, audit, delete asks and archive
+- [x] 3. Readable folders: Docker read-only mount, local copy, readers.json, claude read access
+- [x] 4. The handover note (bounded, redacted) and its prompt in the supervisor, last start carried over
+- [x] 5. TakeOver plan and TakeOverExecute with retry
+- [x] 6. CLI
+- [x] 7. TUI
 - [ ] 8. Docs, e2e section, reference, codemap
 
 ## Out of scope
@@ -40,7 +40,13 @@ The AI panel word route ("start a new agent that takes over from X") is one hook
 
 ## Deviations
 
-(filled in as the work goes)
+- **Keep running is switched on just before the start, not after it.** The wish file is written by `agent start`, so setting the switch after the start would leave the new agent without a wish until its next start. The old agent's wish is already cleared at that point, so never both run.
+- **Docker binds the folder after a safefs check, not a copy.** `transcripts` is opened through `safefs.Open` (a linked folder is refused, nothing is mounted); entries inside it are only reachable as container paths. A FIFO in it could block a reading tool: documented, not prevented.
+- **Local gets a copy, not a path**, so the reader cannot write the source; it is still the same OS user, said plainly.
+- **Environment variables of the old agent are not copied** (they may hold keys); a warning says so.
+- **Unbinding the old agent's roles is not fatal**: a failure becomes a note ("still has access through ROLE") and the new agent starts; the old one is stopped.
+- **The panel's word route is not built** (planner hook after panel-fills merges), as briefed. The optional AI summary is a hook (`TakeOverOpts.Summarize`, 30 s) that no command wires yet: the plain note is always the base.
+- **Archived transcripts** (kept after a delete) stay in `.agentctl/archive/ID` until removed by hand.
 
 ## Review and fixes
 

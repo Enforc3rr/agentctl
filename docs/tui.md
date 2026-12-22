@@ -191,6 +191,7 @@ A header with the status and id, kind, runtime and who created it, plus the last
 | `a` | the agent's alert rules (see [alerts](alerts.md)) |
 | `c` | chat with the agent: history, a text input (`enter` sends, `esc` closes), replies appear live; needs `agentctl serve`, see [chat](chat.md) |
 | `s` / `x` | start / stop |
+| `T` | take over from a stopped or down agent: review, then ctrl+s creates the new agent |
 | `space` | keep running on or off for a managed agent: the row shows restarts, what is wrong and what to do |
 | `r` | reload permissions |
 | `esc` | back to agents |

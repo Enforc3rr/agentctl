@@ -102,6 +102,8 @@ func (m *Model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if a := m.selectedAgent(); a != nil {
 			return m, m.openRuns(a)
 		}
+	case "T":
+		return m, m.startTakeOver(m.selectedAgent())
 	case "m":
 		if a := m.selectedAgent(); a != nil {
 			return m, m.ackAlerts(a)
