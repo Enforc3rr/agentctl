@@ -1,7 +1,7 @@
 # 0053: The AI panel fills in schedule, commands and alerts
 
 - **PR:** #53 (branch `panel-fills`, based on `main`)
-- **Status:** in progress
+- **Status:** in progress (ready for review)
 - **Area:** `internal/module`, `internal/modules/gcp`, `internal/app`, `internal/tui` (data and minimal rendering only), `docs`
 
 ## Goal
@@ -24,12 +24,12 @@ The owner's request: "assign it to a agent, work of that agent would be to keep 
 
 ## Items
 
-- [ ] 1. Module words (`Words` on options and sets), GCP VM level and words
-- [ ] 2. Schedule reader and tests
-- [ ] 3. Planner: schedule question, commands question, access, alerts, start, task text
-- [ ] 4. Launch path, setup steps and "Same as" text from one spec
-- [ ] 5. Panel: review rows, multi defaults, repeated warning
-- [ ] 6. Docs, codemap, tests, real-binary drive
+- [x] 1. Module words (`Words` on options and sets), GCP VM level and words
+- [x] 2. Schedule reader and tests
+- [x] 3. Planner: schedule question, commands question, access, alerts, start, task text
+- [x] 4. Launch path, setup steps and "Same as" text from one spec
+- [x] 5. Panel: review rows, multi defaults, repeated warning
+- [x] 6. Docs, codemap, tests, real-binary drive
 
 ## Out of scope
 
@@ -37,8 +37,99 @@ Transcript readers (take over), changing existing agents, the restyle (new look 
 
 ## Review and fixes
 
+- Found by driving the real flow with the owner's request (2026-12-22): the VM level was missing, two near-identical new roles were offered, "Start" was off, the sandbox had no gcloud and a warning showed twice. Each is fixed above; the drive below shows the result.
+- Existing tests used "monitor my VMs" / "watch my vms" as requests, which now (correctly) start the agent by default and fail on a fake host. The docker planner tests now say "check my VMs".
+- One fitting role is not asked about when the request's words settled the module's questions (`agentCfg.wordsSettled`): the review shows it. Without that the owner's request would have asked a role question beside the sign-in. Existing flows (no words) still ask.
+- `ongoingRe` does not include bare "every"/"each": a schedule already starts the agent, and "review every file" is not ongoing work.
+
 ## Verification
+
+Gates on the final code: `gofmt -l .` empty; `go vet ./...` clean for GOOS linux, windows and darwin; `make lint` ok; `go run ./tools/codemap -check` up to date; `go run ./docs/gen docs/reference` no change (no command or flag changed); `go test -race ./...` all packages ok (app 261 s, cli 78 s, tui 147 s); one timing test in `internal/transcript` (`TestRecentReadsNothingWhenTheFolderDidNotChange`, 5.3 ms against its budget) failed once while three builders shared the CPU and passed when run alone; `make e2e` all 14 sections passed. After the last small change (the ongoing-work words) only `go test ./internal/app -run 'TestPanel|TestParse|TestTask'` and the quality gates were rerun, not the whole suite.
+
+New tests: `internal/app/request_schedule_test.go` (every phrase form, unclear ones, sessions), `internal/app/planner_fills_test.go` (a fake module with words and command sets: the owner's request end to end, unclear schedule asks, risky set asks with the default ticked, changes in words, checked edits, Execute stores the same spec, webhook named in the request, no schedule keeps the old behaviour, Docker offers only sets the sandbox can install), `internal/modules/gcp` (VM level and words, valid sets), `internal/tui/aiplan_fills_test.go` (review rows, a warning shown once).
+
+Real binary, `tmux -L test-52`, 220x60, temp identity, cache, config and HOME, fakecloud for GCP, two gcloud configurations, a fake `claude` that answers the planner and, as the managed agent, calls `run_command` through the agent's real MCP server, a fake `gcloud`, and a fake `docker` that answers the checks and starts the container command (`agentctl agent-run`) in a private mount namespace with the real mounts, env file and user (a test double, not a security boundary). The owner's exact request: "assign it to a agent, work of that agent would be to keep on monitor health of my VMs every 5 mins in prateek-devbox, use claude code cli for it." The only question was the Claude sign-in:
+
+```
+│ ai  I will set up an agent that checks your VMs.
+│ Agent  How should the agent sign in?
+│ ▌ ● With my Claude subscription  opens your browser once, to make a token for agents: claude setup-token
+│   ○ With an Anthropic API key  paste it here; billed per use
+```
+
+The review after the token was pasted (right pane, trimmed to the new parts):
+
+```
+Review: deploy vm-monitor
+Agent
+▌ name         vm-monitor
+  agent        Claude Code (CLI)
+  runs in      Docker container
+  instructions Check the health of every VM in prateek-devbox: state, status checks
+               and recent failed operations. Read only. Use the run_command tool to
+               run commands: it runs only the commands you were given.
+  schedule     every 5 min
+               fresh session each run, with the last result
+               the first run is when it starts
+  access       may run only the commands below, nothing else
+  sign-in      your Claude subscription (counts against your plan)
+GCP  prateek-devbox
+  signed in    your gcloud, configuration default
+Roles
+  + gcp-prateek-devbox-vm-viewer  new  GCP prateek-devbox · roles/compute.viewer
+      ! roles/compute.viewer: sensitive: viewer roles can read data as well as metadata
+Commands it may run
+  GCP: Read VM status
+    gcloud compute instances list  [--project --format --filter --limit --sort-by --zones]
+    gcloud compute instances describe ARG  [--project --format --zone]
+    gcloud compute operations list  [--project --format --filter --limit --sort-by --zones]
+Alerts
+  your defaults from Settings
+  ok           transcript only
+  warning      chat
+  alert        chat
+When you press ctrl+s
+  1  Connect GCP prateek-devbox with your gcloud
+  2  Set up the agent's sandbox: Claude Code, gcloud
+  3  Let containers on this machine reach agentctl (port 7443)
+  4  Create the gcp role gcp-prateek-devbox-vm-viewer
+  5  Create agent vm-monitor
+  6  Give vm-monitor the role gcp-prateek-devbox-vm-viewer
+  7  Start vm-monitor
+```
+
+The warning appears once. ctrl+s, the warning accepted, then the final card:
+
+```
+│  Created vm-monitor
+│    ✓ Connect GCP prateek-devbox with your gcloud
+│    ✓ Set up the agent's sandbox: Claude Code, gcloud
+│    ✓ Let containers on this machine reach agentctl (port 7443)
+│    ✓ Create the gcp role gcp-prateek-devbox-vm-viewer
+│    ✓ Create agent vm-monitor
+│    ✓ Give vm-monitor the role gcp-prateek-devbox-vm-viewer
+│    ✓ Start vm-monitor
+│  It was started: press enter on it to see it.
+```
+
+`agentctl agent show vm-monitor`: `Managed    access read, schedule every 5 min, session fresh, commands gcp:read-vms` and `Alerts     alert: chat; warning: chat; ok: transcript only; remind 6h`; the role grants `roles/compute.viewer`; the image build line was for `Claude Code, gcloud`. The agent list: `vm-monitor  claude-code  ● running  now · ok`, "Next run in 4 min".
+
+The first scheduled run happened at start, inside the fake container, by the real supervisor: `agentctl agent runs vm-monitor` printed `20261222T112707Z-0ad56f  schedule  12-22 11:27  ok  0s  -  Checked the VMs: [{"name":"web-1","status":"RUNNING"},...`. The transcript (`agent transcript`) holds the prompt (the task, then "End your reply with one line, exactly one of: LEVEL: ok, LEVEL: warning, LEVEL: alert." once), `tool mcp__agentctl__run_command  gcloud compute instances list --format=json` with its output, and the reply ending `LEVEL: ok`. The fake gcloud's own log, from inside the container: `compute instances list --format=json` and `run project=prateek-devbox token=ya29.fak` (the agent's own service-account token through `CLOUDSDK_AUTH_ACCESS_TOKEN_FILE`, not the operator's).
+
+Second pass in the same workspace (the role now exists), then a change in words on the review (esc back to the chat first): the role question offered `Use gcp-prateek-devbox-vm-viewer  existing` and `Create gcp-prateek-devbox-vm-viewer-2  new`, no near copy. "every 10 minutes instead, do not start it, and also let it read serial logs" gave `schedule every 10 min`, a second commands block `GCP: Read serial console logs  gcloud compute instances get-serial-port-output ARG ...`, the warning line `! GCP: Read serial console logs: can show secrets`, and `3  Start vm-monitor  (off · space to toggle)`. "alert me on slack too" added under Alerts: "You asked for slack alerts but no slack webhook is set up yet: add one in Settings, or run `agentctl alert webhook add NAME --kind slack`, then `agentctl agent alerts vm-monitor --alert chat,NAME`." and did not block. The two runs of the first drive that failed were a harness fault (the fake could not write its log as the container user) and are not part of the final record.
+
+Not verified: a real model (it may leave out the runtime, which asks the runtime question as before; and it may not copy the schedule phrase, which does not matter because the code reads the whole request), a real gcloud or Docker (the container was a mount-namespace double), a real Claude sign-in, macOS and Windows runs, a Slack webhook that exists (covered by a unit test only), the second request's "keep one session" in the real binary (unit test only).
 
 ## Deviations
 
+- **LEVEL is told once, by the supervisor.** The brief asks that the task tells the agent to end with the LEVEL line when it has a schedule. `agentrun.schedulePrompt` already appends exactly that to every scheduled run, so the planner drops a sentence of the drafted task that mentions `LEVEL:` and the review says nothing about it (the transcript shows it once). The task gets one sentence telling it to use `run_command`.
+- **No question for "monitor" without a frequency.** A request that only says "watch my machines" (no timetable words) gets no schedule and no schedule question: asking there changed too many existing flows and the brief names unclear timetables, not missing ones. "regularly", "periodically", "twice an hour", "daily" with no time and out-of-range values do ask.
+- **A single fitting role is not asked about** when the request's words settled the module's questions (see Review).
+- **Docker filter only for Docker.** A local agent is offered every set (its programs come from the machine); a Docker agent only sets whose tools have a sandbox recipe.
+- **Presets are not offered beside a built role**, which also removes the existing `gcp-viewer` preset from the role list when a role can be built from the answers.
+- **Alerts have no edit key**; the rows are shown, and a webhook is added from words only (`alert me on <kind or name>`). The CLI line for it is `agent alerts`, run after `launch --no-start`.
+- **First run at start** holds for interval schedules with no earlier run; a daily time waits for its time (the review says which).
+
 ## Follow-ups
+
+Take-over of an old agent's transcripts; editing an existing agent from the panel; an alert edit key on the review.

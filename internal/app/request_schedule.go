@@ -228,7 +228,7 @@ func scheduleFromChoice(v string) (*model.Schedule, bool) {
 	return nil, false
 }
 
-var ongoingRe = regexp.MustCompile(`\b(monitor\w*|watch\w*|keep (?:on |an eye|checking|watching)\w*|keep an eye|check on|look after|every|each|daily|hourly|nightly|weekly|regularly|continuously|periodically|schedule\w*)\b`)
+var ongoingRe = regexp.MustCompile(`\b(monitor\w*|watch\w*|keep (?:on |an eye|checking|watching)\w*|keep an eye|check on|look after|daily|hourly|nightly|weekly|regularly|continuously|periodically|schedule\w*)\b`)
 
 // AsksOngoingWork is whether the request wants work that goes on: the agent
 // starts by default then.
