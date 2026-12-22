@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -124,9 +125,28 @@ func ReadReadable(dir string) []Readable {
 		if len(out) >= 32 || r.Name == "" || len(r.Name) > 40 || r.Path == "" || len(r.Path) > 400 || strings.ContainsAny(r.Name+r.Path+r.Partial, "\x00\n\r<>") {
 			continue
 		}
+		// readable.json sits in a folder the agent can write: only paths of
+		// agentctl's own copy for this agent are accepted
+		if strings.ContainsAny(r.Name, "/\\") || !readablePathOK(dir, r) {
+			continue
+		}
 		out = append(out, r)
 	}
 	return out
+}
+
+// readablePathOK is whether r.Path is <copy root>/<name> for the agent whose
+// folder is dir: the container path, or .agentctl/readable/<agent id> beside
+// .agentctl/agents.
+func readablePathOK(dir string, r Readable) bool {
+	if filepath.Clean(r.Path) != r.Path || filepath.Base(r.Path) != r.Name {
+		return false
+	}
+	parent := filepath.Dir(r.Path)
+	if parent == "/agentctl/readable" {
+		return true
+	}
+	return parent == filepath.Join(filepath.Dir(filepath.Dir(dir)), "readable", filepath.Base(dir))
 }
 
 // neutralize makes text safe to sit inside a data tag: it cannot close the tag

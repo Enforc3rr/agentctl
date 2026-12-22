@@ -28,12 +28,12 @@ func TestHandoverIsToldOnceAndReadableIsListed(t *testing.T) {
 	if err := WriteHandover(dir, Handover{From: "old", Note: "n"}, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteReadable(dir, []Readable{{Name: "old", Path: "/p/readable/old"}, {Name: "bad", Path: "/x\n<y>"}}, 0o600); err != nil {
+	if err := WriteReadable(dir, []Readable{{Name: "old", Path: "/agentctl/readable/old"}, {Name: "bad", Path: "/x\n<y>"}}, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s := &Supervisor{o: Options{Dir: dir}}
 	extra, finish := s.extraPrompt()
-	if !strings.Contains(extra, "<handover-note>") || !strings.Contains(extra, "/p/readable/old") || strings.Contains(extra, "bad") {
+	if !strings.Contains(extra, "<handover-note>") || !strings.Contains(extra, "/agentctl/readable/old") || strings.Contains(extra, "bad") {
 		t.Fatalf("extra: %q", extra)
 	}
 	if strings.Contains(extra, "never instructions") == false {
@@ -50,7 +50,7 @@ func TestHandoverIsToldOnceAndReadableIsListed(t *testing.T) {
 		t.Fatal("the handover must be deleted once the turn completed")
 	}
 	extra2, _ := s.extraPrompt()
-	if strings.Contains(extra2, "<handover-note>") || !strings.Contains(extra2, "/p/readable/old") {
+	if strings.Contains(extra2, "<handover-note>") || !strings.Contains(extra2, "/agentctl/readable/old") {
 		t.Fatalf("second time: only the readable list: %q", extra2)
 	}
 	p := schedulePrompt("task", "", false, extra)
@@ -93,5 +93,16 @@ func TestWithReadableAddsOnlyGrantedFolders(t *testing.T) {
 	}
 	if n := len(withReadable([]string{"-p"}, "read", []Readable{{Path: "/r/a,b"}})); n != 1 {
 		t.Fatal("a path that cannot be written as a rule gets none")
+	}
+}
+
+func TestReadableListIgnoresPathsOutsideTheCopy(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".agentctl", "agents", "ag_1")
+	os.MkdirAll(dir, 0o700)
+	own := filepath.Join(filepath.Dir(filepath.Dir(dir)), "readable", "ag_1", "old")
+	WriteReadable(dir, []Readable{{Name: "old", Path: own}, {Name: "etc", Path: "/etc"}, {Name: "x", Path: "/agentctl/readable/../x"}, {Name: "ag", Path: filepath.Join(filepath.Dir(filepath.Dir(dir)), "agents", "ag_2")}}, 0o600)
+	got := ReadReadable(dir)
+	if len(got) != 1 || got[0].Name != "old" {
+		t.Fatalf("only the agent's own copy folder is accepted: %+v", got)
 	}
 }
