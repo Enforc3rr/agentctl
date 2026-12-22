@@ -29,6 +29,8 @@ type agentCfg struct {
 	phrase   string // the model's pointer at the schedule words (checked against the request)
 	startSet bool   // the user decided whether to start
 
+	wordsSettled map[string]bool // modules whose questions the request's words answered
+
 	cmd      map[string][]string // module -> ticked set ids; a key means decided
 	cmdCache map[string][]module.CommandSet
 }
@@ -132,6 +134,10 @@ func (p *planner) wordAnswers() {
 			}
 			if len(hit) == 1 {
 				p.answers[id], p.unverified[id] = hit[0], true
+				if p.cfg.wordsSettled == nil {
+					p.cfg.wordsSettled = map[string]bool{}
+				}
+				p.cfg.wordsSettled[mod] = true
 			}
 		}
 	}

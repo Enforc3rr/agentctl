@@ -283,6 +283,11 @@ func (p *planner) nextDef(ctx context.Context) (*qdef, error) {
 		}
 		if p.roleSel[mod] == nil {
 			d, sel := p.roleQ(ctx, mf, len(act)+1)
+			if d != nil && len(d.Q.Options) == 1 && p.cfg.wordsSettled[mod] {
+				// the request's words settled the questions and one role fits: no choice to ask, the review shows it
+				sel = d.cands[d.Q.Options[0].Value]
+				d = nil
+			}
 			if d != nil {
 				return d, nil
 			}
