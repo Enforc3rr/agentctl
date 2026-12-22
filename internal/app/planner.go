@@ -103,8 +103,8 @@ type planner struct {
 
 	acct        map[string]*acctChoice // the account decided per module
 	acctHint    map[string]string      // the model's word for the account the request names
-	setupDone   map[string]string // finished steps -> what each was for (a retry skips only a step whose purpose is unchanged)
-	setupSeen   map[string]bool   // setup steps the user has seen in a review
+	setupDone   map[string]string      // finished steps -> what each was for (a retry skips only a step whose purpose is unchanged)
+	setupSeen   map[string]bool        // setup steps the user has seen in a review
 	detailSeen  map[string]string
 	probeImage  string   // the agent image, once built: the listener probe runs in it
 	listenPort  int      // the port the listener step will use, for its title
