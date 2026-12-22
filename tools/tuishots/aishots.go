@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/tui"
@@ -10,8 +11,22 @@ import (
 
 // demoPlanner is a scripted app.Planner for the AI panel frames: no model.
 type demoPlanner struct {
-	plan *app.Plan
-	step int
+	plan   *app.Plan
+	step   int
+	signin bool // the first turn asks how the agent signs in (mockup 31)
+}
+
+// newSetupDemoPlanner is a Claude Code agent in Docker on a fresh machine: the
+// plan has setup steps (mockup 26).
+func newSetupDemoPlanner() *demoPlanner {
+	d := newDemoPlanner()
+	d.plan.Steps = []string{"Set up the agent's sandbox: Claude Code, gcloud", "Let containers on this machine reach agentctl (port 7443)",
+		"Create role aws-read-all-prod in AWS account prod (111111111111)", "Create agent aws-reader-1 (Claude Code, Docker)", "Give aws-reader-1 the role aws-read-all-prod"}
+	d.plan.Setup = []app.SetupStep{
+		{ID: app.SetupImage, Step: 0, Title: d.plan.Steps[0], Detail: "first time only, about 1.2 GB; built on this machine"},
+		{ID: app.SetupListener, Step: 1, Title: d.plan.Steps[1], Detail: "so the agent in the container can talk to this machine"},
+	}
+	return d
 }
 
 func newDemoPlanner() *demoPlanner {
@@ -25,6 +40,12 @@ func newDemoPlanner() *demoPlanner {
 }
 
 func (d *demoPlanner) Ask(context.Context, string) (*app.PlanTurn, error) {
+	if d.signin {
+		return &app.PlanTurn{Question: &app.PlanQuestion{ID: app.SignInQuestionID, Provider: "anthropic", Prompt: "How should the agent sign in?", Kind: "choice",
+			Hint: "a sandbox cannot use the login on your machine; it is stored encrypted in this workspace and asked only once",
+			Options: []app.PlanOption{{Value: app.SignInSubscription, Label: "With my Claude subscription", Hint: "opens your browser once, to make a token for agents: claude setup-token"},
+				{Value: app.SignInAPIKey, Label: "With an Anthropic API key", Hint: "paste it here; billed per use"}}}}, nil
+	}
 	// prod is the default on this machine, so the account question is
 	// answered and skipped, and the AI says so
 	return &app.PlanTurn{Message: "Got it: a new agent with AWS read access.\nI'll use your default AWS account, prod (111111111111). Say \"use dev\" to pick another.", Question: &app.PlanQuestion{
@@ -70,12 +91,52 @@ func aiShots() []shot {
 		m.PreviewKeyRun("enter") // create the role
 		m.PreviewSettle()
 	}
+	setupReview := func(m *tui.Model) {
+		m.PreviewAI(newSetupDemoPlanner(), "claude-sonnet")
+		typeInto(m, "Deploy an agent for me with AWS access that reads all the resources")
+		m.PreviewKeyRun("enter")
+		m.PreviewKeyRun("enter") // prod
+		m.PreviewKeyRun("enter") // create the role
+		m.PreviewSettle()
+	}
 	return []shot{
 		{"ai-empty", func(m *tui.Model) { m.PreviewAI(newDemoPlanner(), "claude-sonnet") }},
 		{"ai-question", ask},
 		{"ai-role-offer", func(m *tui.Model) { ask(m); m.PreviewKeyRun("enter") }},
 		{"ai-review", review},
 		{"ai-executing", func(m *tui.Model) { review(m); m.PreviewAIExecuting(1) }},
+		{"ai-signin", func(m *tui.Model) {
+			d := newSetupDemoPlanner()
+			d.signin = true
+			m.PreviewAI(d, "claude-sonnet")
+			typeInto(m, "Assign it to an agent: monitor my VMs every 5 mins, use claude code")
+			m.PreviewKeyRun("enter")
+		}},
+		{"ai-review-setup", func(m *tui.Model) { setupReview(m) }},
+		{"ai-setting-up", func(m *tui.Model) {
+			setupReview(m)
+			m.PreviewAISetupRunning(0, app.PlanProgress{Index: 0, Step: newSetupDemoPlanner().plan.Steps[0], State: app.StepRunning, Done: 4, Total: 9, Label: "installing gcloud", Elapsed: 64 * time.Second})
+		}},
+		{"ai-docker-missing", func(m *tui.Model) {
+			setupReview(m)
+			m.PreviewAIExecuting(0)
+			m.PreviewAIResult(&app.PlanResult{Agent: "aws-reader-1", Failed: newSetupDemoPlanner().plan.Steps[0], Err: errors.New("Docker is not installed."),
+				Issue: &app.SetupIssue{StepID: app.SetupImage, Docker: &app.DockerIssue{State: app.DockerNoBinary, Fix: app.DockerFix{
+					Problem: "Docker is not installed.", Title: "Install it", Argv: []string{"brew", "install", "--cask", "docker"},
+					Note: "Installs Docker Desktop with Homebrew. Open it once from Applications to finish, then agentctl carries on.", Wait: true}}}})
+		}},
+		{"ai-confirm-port", func(m *tui.Model) {
+			setupReview(m)
+			m.PreviewAIExecuting(1)
+			m.PreviewAIResult(&app.PlanResult{Agent: "aws-reader-1", Created: []string{newSetupDemoPlanner().plan.Steps[0]}, Failed: newSetupDemoPlanner().plan.Steps[1], Err: errors.New("this needs your yes"),
+				Issue: &app.SetupIssue{StepID: app.SetupListener, Confirm: "Containers can only reach this machine through every network interface here, so port 7443 is open to your network. Firewall it to what needs it. Agents still need their token and TLS."}})
+		}},
+		{"ai-setup-failed", func(m *tui.Model) {
+			setupReview(m)
+			m.PreviewAIExecuting(0)
+			m.PreviewAIResult(&app.PlanResult{Agent: "aws-reader-1", Failed: newSetupDemoPlanner().plan.Steps[0],
+				Err: errors.New("docker could not build the image: exit status 1\n#4 ERROR: curl: (6) Could not resolve host: dl.google.com")})
+		}},
 		{"ai-result", func(m *tui.Model) {
 			review(m)
 			p := newDemoPlanner().plan

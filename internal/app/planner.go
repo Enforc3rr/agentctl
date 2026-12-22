@@ -103,13 +103,13 @@ type planner struct {
 	setupDone   map[string]bool // setup steps that finished (a retry skips them)
 	setupSeen   map[string]bool // setup steps the user has seen in a review
 	detailSeen  map[string]string
-	probeImage  string          // the agent image, once built: the listener probe runs in it
-	listenerOK  bool            // the user agreed to open the port on every interface
-	resultNotes []string        // for the user after Execute
-	noDocker    bool            // the user chose to run without Docker: warn
-	finalDone   bool            // the model was asked for the final task after the extra questions
-	instrFinal  bool            // p.instr is that final task: the answers are already in it
-	finalizing  bool            // the next model call is the one that writes the final task
+	probeImage  string   // the agent image, once built: the listener probe runs in it
+	listenerOK  bool     // the user agreed to open the port on every interface
+	resultNotes []string // for the user after Execute
+	noDocker    bool     // the user chose to run without Docker: warn
+	finalDone   bool     // the model was asked for the final task after the extra questions
+	instrFinal  bool     // p.instr is that final task: the answers are already in it
+	finalizing  bool     // the next model call is the one that writes the final task
 }
 
 // NewPlanner starts a planner conversation on backend be. The first Ask is

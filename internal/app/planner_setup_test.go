@@ -55,7 +55,9 @@ esac
 	return w
 }
 
-func (w *dockerWorld) write(name, v string) { _ = os.WriteFile(filepath.Join(w.dir, name), []byte(v), 0o644) }
+func (w *dockerWorld) write(name, v string) {
+	_ = os.WriteFile(filepath.Join(w.dir, name), []byte(v), 0o644)
+}
 func (w *dockerWorld) builds() int {
 	b, _ := os.ReadFile(filepath.Join(w.dir, "calls"))
 	return strings.Count(string(b), "build --progress")

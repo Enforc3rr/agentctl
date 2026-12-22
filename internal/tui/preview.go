@@ -294,6 +294,19 @@ func (m *Model) PreviewAIExecuting(done int) {
 	m.busy = "creating…"
 }
 
+// PreviewAISetupRunning shows the running card with the first done steps
+// finished and sub the step in progress (an image build with N of M).
+func (m *Model) PreviewAISetupRunning(done int, sub app.PlanProgress) {
+	m.PreviewAIExecuting(0)
+	if rv := m.aiCard; rv != nil {
+		rv.states = nil
+		for i := 0; i < done && i < len(rv.plan.Steps); i++ {
+			rv.report(app.PlanProgress{Index: i, Step: rv.plan.Steps[i], State: app.StepDone})
+		}
+		rv.report(sub)
+	}
+}
+
 // PreviewAIResult finishes the running review card with res.
 func (m *Model) PreviewAIResult(res *app.PlanResult) {
 	m.busy = ""
