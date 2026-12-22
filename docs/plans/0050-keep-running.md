@@ -36,9 +36,9 @@ Parts, each one reviewable alone (see Items).
 - [x] 3. Wish file, owner check, exit marker, per-agent lock, stop and start integration
 - [x] 4. The restart step and the host process staying alive; `EnsureRenewals` covers a lost host
 - [x] 5. Alert source for "down", audit entries
-- [ ] 6. Reboot service: files, install, remove, status, watcher; fake systemctl, loginctl, launchctl
-- [ ] 7. CLI and TUI
-- [ ] 8. Docs, tests, reference
+- [x] 6. Reboot service: files, install, remove, status, watcher; fake systemctl, loginctl, launchctl
+- [x] 7. CLI and TUI
+- [x] 8. Docs, tests, reference
 
 ## Out of scope
 
@@ -46,7 +46,12 @@ Custom and remote agents (they have no supervisor; they keep today's behaviour).
 
 ## Deviations
 
-(filled as the work goes)
+- **The boot service is a long-lived watcher, not a one-shot.** `keep-running watch` runs every 30 s and the service manager restarts it, so a host process that died (with the agent) is also brought back. A one-shot at boot would not cover that.
+- **No state field for the wish.** It is a machine-local file, not a field in the encrypted state, so a shared workspace cannot make another machine start the agent, and no state format change is needed for the common case. Cost: an agent started by an older build, or on a machine whose `.agentctl` was wiped, is not restarted until the next `agent start`.
+- **Only the host process restarts.** Everything else (serve, TUI, bind, refresh, the watcher) only makes sure that process exists (`EnsureRenewal` now also spawns it for a dead agent that is wished), so there is one place that decides.
+- **Windows and macOS start at login, not at boot.** Said in the plan the install prints. Windows uses `schtasks` and was not run anywhere; macOS `launchctl bootstrap` was run only against a fake.
+- **A usage limit is read from the log tail** (`agent.log`, or `docker logs --tail`) with word matching. A log is written by the agent, so the text is used only to choose a class, never shown, and the wait is capped at 6 hours. A wrong match toward "sign-in refused" stops restarts (the safe direction).
+- **The supervisor writes `exit.json`** (`signal`, `error`, `done`). Today the supervisor never ends with `done`, so "exits by itself on purpose" is future-proofing and tested through the file.
 
 ## Review and fixes
 
