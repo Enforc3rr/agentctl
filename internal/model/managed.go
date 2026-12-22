@@ -64,6 +64,8 @@ type ManagedSpec struct {
 	// Commands are the module command sets the agent may run through its
 	// run_command tool (read and edit access; full has a shell anyway).
 	Commands []CommandRef `yaml:"commands,omitempty" json:"commands,omitempty"`
+	// Alerts overrides the workspace's alert defaults for this agent.
+	Alerts *AlertRules `yaml:"alerts,omitempty" json:"alerts,omitempty"`
 }
 
 // CommandRef names one command set of one module.
@@ -164,6 +166,9 @@ func ValidateManaged(kind, runtimeType string, hasCommand bool, m *ManagedSpec) 
 		if err := m.Schedule.Validate(); err != nil {
 			return err
 		}
+	}
+	if err := m.Alerts.Validate(nil); err != nil {
+		return fmt.Errorf("alerts: %w", err)
 	}
 	if len(m.Commands) > MaxCommandRefs {
 		return fmt.Errorf("at most %d command sets", MaxCommandRefs)

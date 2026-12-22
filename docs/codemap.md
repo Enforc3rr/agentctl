@@ -10,6 +10,7 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | command | file (function) |
 |---|---|
 | `agent` | `internal/cli/agents.go` (agentCmd) |
+| `agent alerts` | `internal/cli/alerts.go` (agentAlertsCmd) |
 | `agent commands` | `internal/cli/commands.go` (agentCommandsCmd) |
 | `agent create` | `internal/cli/agents.go` (agentCreateCmd) |
 | `agent delete` | `internal/cli/agents.go` (agentDeleteCmd) |
@@ -28,6 +29,9 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `agent-creds` | `internal/cli/managed.go` (agentCredsCmd) |
 | `agent-run` | `internal/cli/managed.go` (agentRunCmd) |
 | `agent-tools` | `internal/cli/managed.go` (agentToolsCmd) |
+| `alert` | `internal/cli/alerts.go` (alertCmd) |
+| `alert defaults` | `internal/cli/alerts.go` (alertDefaultsCmd) |
+| `alert webhook` | `internal/cli/alerts.go` (alertWebhookCmd) |
 | `assist` | `internal/cli/assist.go` (assistCmd) |
 | `audit` | `internal/cli/misc.go` (auditCmd) |
 | `bind` | `internal/cli/roles.go` (bindCmd) |
@@ -92,6 +96,10 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `unbind` | `internal/cli/roles.go` (unbindCmd) |
 | `unused` | `internal/cli/unused.go` (unusedCmd) |
 | `version` | `internal/cli/root.go` (versionCmd) |
+| `webhook add` | `internal/cli/alerts.go` (alertWebhookCmd) |
+| `webhook list` | `internal/cli/alerts.go` (alertWebhookCmd) |
+| `webhook remove` | `internal/cli/alerts.go` (alertWebhookCmd) |
+| `webhook test` | `internal/cli/alerts.go` (alertWebhookCmd) |
 | `who` | `internal/cli/misc.go` (whoCmd) |
 | `whoami` | `internal/cli/misc.go` (whoamiCmd) |
 
@@ -99,6 +107,7 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 
 | type | file (who, enclosing function) |
 |---|---|
+| `chat.alert` | `internal/control/chat.go` (operator, in (*Server).EnableChat) |
 | `chat.delta` | `internal/control/chat.go` (agent, in (*Server).EnableChat) |
 | `chat.history` | `internal/control/chat.go` (operator, in (*Server).EnableChat) |
 | `chat.send` | `internal/control/chat.go` (operator, in (*Server).EnableChat) |
@@ -130,9 +139,10 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 
 Package model holds the data agentctl keeps in its encrypted state file: State, Agent, Role, Binding, Orphan, AuditEntry and the managed-agent spec (managed.go).
 
+- `alerts.go`: LevelOK, LevelWarning, LevelAlert, LevelFailed, LevelUnknown, WebhookSlack, WebhookDiscord, WebhookGeneric, WebhookKinds, ValidWebhookKind, WebhookSecret, ReservedSecretPrefixes, IsReservedSecret, Webhook, AlertRoute, (AlertRoute).None, AlertRules, (*AlertRules).Empty, (*AlertRules).Route, (*AlertRules).SetRoute, AlertSettings, DefaultRemind, MinRemind, MaxRemind, AlertClass, BuiltinRoute, EffectiveRoute, ParseRemind, RemindEvery, (*AlertSettings).Webhook, (*AlertSettings).Empty, MaxWebhooks, MaxWebhookRefs, (*AlertRules).Validate, (*AlertSettings).Validate, (*State).AlertUsers
 - `managed.go`: AccessRead, AccessEdit, AccessFull, ProviderAnthropic, ProviderOpenAI, ProviderOpenRouter, Providers, ProviderSecret, ValidProvider, MaxTask, ManagedSpec, CommandRef, (CommandRef).String, ParseCommandRef, MaxCommandRefs, AddCommands, IsManagedKind, ProviderForKind, (*ManagedSpec).Normalize, ValidateManaged
 - `model.go`: KindClaudeCode, KindCodex, KindBYOK, KindCustom, KindProcess, StatusCreated, StatusRunning, StatusStopped, StatusExited, StatusUnknown, Agent, Runtime, Role, Binding, (*Binding).Expired, (*Binding).ExpiryText, Orphan, AuditEntry, State, StateVersion, (*State).FormatVersion, New, NewID, ValidName, (*State).Agent, (*State).AgentByID, (*State).Role, (*State).RoleByID, (*State).BindingsForAgent, (*State).BindingsForRole, (*State).Binding, (*State).RemoveBinding, (*State).RemoveAgent, (*State).RemoveRole, (*State).Orphan, (*State).RemoveOrphan, (*State).Log, (*State).SecretNames, (*State).ModulesForAgent, ParseKV, ValidID, (*State).Validate
-- `schedule.go`: SessionFresh, SessionSame, MinEvery, MaxEvery, Schedule, ParseEvery, ParseDays, (*Schedule).Normalize, (*Schedule).Validate, (*Schedule).Next, (*Schedule).NextAfter, (*Schedule).Describe
+- `schedule.go`: SessionFresh, SessionSame, MinEvery, MaxEvery, Schedule, ParseEvery, ParseDays, (*Schedule).Normalize, (*Schedule).Validate, (*Schedule).Next, (*Schedule).NextAfter, (*Schedule).LastDue, (*Schedule).Describe
 
 ### `github.com/Enforc3rr/agentctl/internal/module`
 
@@ -183,7 +193,7 @@ Package control is the clock-in channel between agents and `agentctl serve`: per
 
 Imports: `internal/runtime`
 
-- `chat.go`: MaxText, MaxWait, FromOperator, FromAgent, OperatorTokenFile, ErrTooLong, ErrEmpty, Message, CleanText, Chat, (*Chat).Append, (*Chat).AppendStream, (*Chat).Poll, LiveCursor, (*Chat).PollLive, (*Chat).After, (*Chat).Remove, NewOperatorToken, (*Server).EnableChat
+- `chat.go`: MaxText, MaxWait, FromOperator, FromAgent, OperatorTokenFile, ErrTooLong, ErrEmpty, Message, KindAlert, LabelAgentAlertText, CleanText, Chat, (*Chat).Append, (*Chat).AppendStream, (*Chat).AppendAlert, (*Chat).Poll, LiveCursor, (*Chat).PollLive, (*Chat).After, (*Chat).Remove, NewOperatorToken, (*Server).EnableChat
 - `client.go`: ErrRejected, ErrUnauthorized, Send, Do, DoPinned
 - `creds.go`: CredRole, Creds, ManifestFile, EnvFile, CredDirName, ErrRateLimited, ValidateCreds, SafeFileName, FetchCreds, PrepareDir, WriteCreds, RemoveCreds, SyncOpts, ErrRevoked, MinRefreshWait, RefreshAfter, SyncCreds, AWSCredentialProcess
 - `server.go`: MaxLine, Request, Response, Handler, OpHandler, Server, NewServer, (*Server).Listen, (*Server).Serve
@@ -201,7 +211,7 @@ Package transcript records what a managed agent does in each turn, as it happens
 Imports: `internal/safefs`
 
 - `redact.go`: Mask, Redactor, NewRedactor, (*Redactor).Redact, (*Redactor).RedactJSON, EnvSecrets
-- `transcript.go`: KindSchedule, KindChat, KindTask, StatusRunning, StatusCompleted, StatusFailed, StatusSkipped, StatusInterrupted, LevelOK, LevelWarning, LevelAlert, LevelUnknown, EvPrompt, EvText, EvTool, EvResult, EvDenied, EvReply, EvError, EvNote, MaxResult, MaxText, StaleAfter, Event, Meta, (Meta).Took, DirName, ValidID, Dir, Recorder, NewRecorder, (*Recorder).SetClock, (*Recorder).Begin, (*Recorder).Skipped, (*Recorder).SweepInterrupted, Run, (*Run).ID, (*Run).Redact, (*Run).RedactJSON, (*Run).Event, (*Run).Prompt, (*Run).Text, (*Run).Reply, (*Run).Error, (*Run).Note, (*Run).Tool, (*Run).Result, (*Run).Denied, (*Run).SetSession, (*Run).AddTokens, (*Run).End, WithRun, FromContext, ErrNoRun, MaxReadSize, List, Count, Latest, Resolve, Neighbour, Read, Delete, DeleteAll, LastReply, ParseLevel, Summarize, SafeText, (Meta).LevelOrStatus, FormatTokens
+- `transcript.go`: KindSchedule, KindChat, KindTask, StatusRunning, StatusCompleted, StatusFailed, StatusSkipped, StatusInterrupted, LevelOK, LevelWarning, LevelAlert, LevelUnknown, EvPrompt, EvText, EvTool, EvResult, EvDenied, EvReply, EvError, EvNote, MaxResult, MaxText, StaleAfter, Event, Meta, (Meta).Took, DirName, ValidID, Dir, Recorder, NewRecorder, (*Recorder).SetClock, (*Recorder).Begin, (*Recorder).Skipped, (*Recorder).SweepInterrupted, Run, (*Run).ID, (*Run).Redact, (*Run).RedactJSON, (*Run).Event, (*Run).Prompt, (*Run).Text, (*Run).Reply, (*Run).Error, (*Run).Note, (*Run).Tool, (*Run).Result, (*Run).Denied, (*Run).SetSession, (*Run).AddTokens, (*Run).End, WithRun, FromContext, ErrNoRun, MaxReadSize, List, Count, Latest, Resolve, Neighbour, Read, Delete, DeleteAll, LastReply, ParseLevel, Summarize, SafeText, (Meta).LevelOrStatus, FormatTokens, IDTime, Recent, IDsFresh, IDs, ReadMeta, CacheStats
 
 ### `github.com/Enforc3rr/agentctl/internal/agentrun`
 
@@ -218,6 +228,16 @@ Imports: `internal/agentcmd`, `internal/control`, `internal/model`, `internal/mo
 - `sched.go`: WriteScheduleFile, RequestRunNow, ClearControl, ReadScheduleFile, ReadLastStart, ReadLastOccurrence, Clock, Timer, ExpiryFile, CredWait
 - `stream.go`: StreamDriver, StreamInterval, Streamer, NewStreamer, (*Streamer).ID, (*Streamer).Add, (*Streamer).Reset, (*Streamer).Close
 - `supervisor.go`: Options, Supervisor, NewSupervisor, (*Supervisor).Run, FormatReply
+
+### `github.com/Enforc3rr/agentctl/internal/alerts`
+
+Package alerts holds the parts of alerting that need no workspace: when a message is due (Decide), how many may go out (Throttle), how untrusted text is made safe for each kind of webhook (Compose), and the delivery itself (Sender).
+
+Imports: `internal/model`
+
+- `compose.go`: MaxBody, Event, Clean, (Event).Title, (Event).Text, (Event).ChatText, (Event).Payload
+- `decide.go`: Action, ActNone, ActChange, ActRemind, ActRecover, Track, Decide, Throttle, MaxPerHour, Reserve, Per, Verdict, Send, Drop, Notice, (Throttle).Allow, (Throttle).Resume
+- `send.go`: Timeout, Tries, Target, DeliveryError, (*DeliveryError).Error, Refused, ValidateURL, BlockedAddr, Sender, (*Sender).Send
 
 ### `github.com/Enforc3rr/agentctl/internal/images`
 
@@ -237,10 +257,12 @@ Imports: `internal/model`
 
 Package app holds the operations shared by the CLI and the TUI.
 
-Imports: `internal/agentcmd`, `internal/agentrun`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/runtime`, `internal/safefs`, `internal/transcript`, `internal/workspace`
+Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/runtime`, `internal/safefs`, `internal/transcript`, `internal/workspace`
 
 - `agentlogs.go`: (*App).AgentLogs
 - `agentops.go`: (*App).WriteAgentCredentials
+- `alerthost.go`: SentNote, AlertStatus, (*App).AlertStatusOf, (*AlertStatus).WebhooksFailing
+- `alerts.go`: AlertSender, WebhookInfo, WebhookStatus, (*App).AddWebhook, WebhookInUse, (*WebhookInUse).Error, (*App).RemoveWebhook, (*App).Webhooks, (*App).WebhooksIn, (*App).TestWebhook, RuleChange, RouteText, (*App).SetAlertDefaults, (*App).SetAgentAlerts, AlertRulesView, AlertLevelView, RulesFor, AlertMark, (AlertMark).None, (*App).AckAlerts, (*App).AlertMarks, FormatRemind, ParseRoute
 - `app.go`: App, Open, (*App).Actor, (*App).Load, (*App).Modules, (*App).Module, (*App).Env, (*App).Catalog, CreateAgentOpts, (*App).CreateAgent, (*App).RefreshStatus, DeleteMode, ModeDelete, ModeKeep, (*App).PlanDeleteAgent, (*App).DeleteAgent, (*App).DeleteAgentWarn, (*App).CreateRole, (*App).UpdateRole, ErrNoChange, (*App).EditRolePermissions, (*App).DeleteRole, (*App).PlanBind, (*App).Bind, (*App).BindExpiring, (*App).PlanUnbind, (*App).Unbind, ExpiredBinding, (*App).ListExpired, (*App).Expire, (*App).PurgeOrphan, ModulePerms, (*App).Effective, Issued, IssuedRole, (*App).IssueCredentials, (*App).WriteCredentials, (*App).StartAgent, Executable, (*App).StopAgent, (*App).RefreshRunning
 - `assist.go`: AssistRunner, AssistMaxSteps, AssistSession, (*App).NewAssistSession, (*AssistSession).Preview, AssistProposal, AssistSecret, AssistTurn, (*AssistSession).Next, (*AssistSession).Note, (*AssistSession).Approved, (*AssistSession).Execute, (*AssistSession).SetSecret, (*AssistSession).Explain, (*AssistSession).SecretStored
 - `assist_allow.go`: AssistStep, (AssistStep).Line, AssistCobraParse, CheckAssistStep, AssistReference, AllowedAssistFlags, Printable
@@ -272,7 +294,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/control`, `internal
 - `providers.go`: ProviderKeyStatus, (*App).ProviderKeys, ProviderKeysIn, ValidateKey, (*App).SetProviderKey, (*App).RemoveProviderKey
 - `remotecreds.go`: CredsLimit, CredsWindow, (*App).RegisterCreds, (*App).IssueForControl
 - `renewal.go`: RenewalFixSignIn, RenewalOK, RenewalFailing, RenewalNeedsLogin, RenewalStopped, RenewalStatus, (*RenewalStatus).Short, (*App).RenewalRunIs, SpawnRenewer, (*App).EnsureRenewal, (*App).EnsureRenewals, (*App).Renewal, RenewOpts, (*App).RunRenewal
-- `schedule.go`: ScheduleChange, (*App).SetSchedule, ScheduleInfo, (*App).ScheduleInfo, (*App).ListRuns, RunView, (*App).ReadRun, (*App).CountRuns, (*App).DeleteRuns, (*App).RunNow, (*App).LatestRuns
+- `schedule.go`: ScheduleChange, (*App).SetSchedule, ScheduleInfo, (*App).ScheduleInfo, (*App).ListRuns, RunView, (*App).ReadRun, (*App).CountRuns, (*App).DeleteRuns, (*App).RunNow, (*App).LatestRuns, (*App).NextRuns
 - `secrets.go`: (*App).SecretNames, (*App).SetSecret, (*App).RemoveSecret
 - `serve.go`: BuiltinServe, (*App).StartBuiltinServe, (*App).HasBuiltinServe, (*BuiltinServe).Stop, ServeStatus, (*App).ServeState, HeldServeLock, (*App).HoldServeLock, (*HeldServeLock).ForServer, (*HeldServeLock).Release, (*App).ServeLockWait, (*App).HandOver, NetworkListener, (*App).StopBuiltinServe
 - `setup.go`: SetupInfo, DetectSetup, NewWorkspaceOpts, NewWorkspaceResult, CreateWorkspace, OpenAt
@@ -359,11 +381,11 @@ Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`
 
 - `anim.go`: (*Model).SetAnimations
 - `palette.go`: Action
-- `preview.go`: NewPreview, NewSetupPreview, (*Model).PreviewKey, (*Model).PreviewAdvance, (*Model).PreviewSettle, (*Model).PreviewMoving, (*Model).PreviewFlash, (*Model).PreviewDeleteConfirm, (*Model).PreviewDetail, (*Model).PreviewScreen, (*Model).PreviewRuns, (*Model).PreviewLastRuns, (*Model).PreviewSetCursor, SampleState, SamplePerms, (*Model).PreviewText, (*Model).PreviewStartup, (*Model).PreviewSettleKeepToast, (*Model).PreviewToastShown, (*Model).PreviewEmpty, (*Model).PreviewAI, (*Model).PreviewKeyRun, (*Model).PreviewAIExecuting, (*Model).PreviewAIResult, (*Model).PreviewAIOutput, (*Model).PreviewAIView, (*Model).PreviewModules, (*Model).PreviewModulePage, (*Model).PreviewConnect, SampleSchedule
+- `preview.go`: NewPreview, NewSetupPreview, (*Model).PreviewKey, (*Model).PreviewAdvance, (*Model).PreviewSettle, (*Model).PreviewMoving, (*Model).PreviewFlash, (*Model).PreviewDeleteConfirm, (*Model).PreviewDetail, (*Model).PreviewScreen, (*Model).PreviewRuns, (*Model).PreviewLastRuns, (*Model).PreviewAlerts, (*Model).PreviewSetCursor, SampleState, SamplePerms, (*Model).PreviewText, (*Model).PreviewStartup, (*Model).PreviewSettleKeepToast, (*Model).PreviewToastShown, (*Model).PreviewEmpty, (*Model).PreviewAI, (*Model).PreviewKeyRun, (*Model).PreviewAIExecuting, (*Model).PreviewAIResult, (*Model).PreviewAIOutput, (*Model).PreviewAIView, (*Model).PreviewModules, (*Model).PreviewModulePage, (*Model).PreviewConnect, SampleSchedule, SampleAlerts
 - `registry.go`: OpenKey, HelpRow, Screen, Typer, MsgHandler, Fallback, Rooted, ScreenFuncs, (ScreenFuncs).Summary, (ScreenFuncs).Headed, (ScreenFuncs).ID, (ScreenFuncs).Title, (ScreenFuncs).Keys, (ScreenFuncs).Help, (ScreenFuncs).Init, (ScreenFuncs).Update, (ScreenFuncs).View, (ScreenFuncs).Typing, (ScreenFuncs).Msg, (ScreenFuncs).Other
 - `rolebuilder_view.go`: (*Model).PreviewNewRole
 - `serve.go`: Run, RunSetup
-- `topbar.go`: Summarizer, Headed
+- `topbar.go`: RawTitler, Summarizer, Headed
 - `tui.go`: Model, New, (*Model).Init, (*Model).Update, Carded, (*Model).View
 - `wizard.go`: ChecklistItem, NewSetup
 

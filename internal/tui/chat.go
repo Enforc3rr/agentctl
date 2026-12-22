@@ -214,6 +214,9 @@ func (m *Model) chatView() (string, string) {
 		if x.From == control.FromAgent {
 			who, st = c.name, headStyle
 		}
+		if x.Kind == control.KindAlert { // agentctl's own alert, never the agent's words
+			who, st = "agentctl alert", warnStyle
+		}
 		head := st.Render(who) + dimStyle.Render("  "+x.Time.Local().Format("15:04"))
 		lines = append(lines, head)
 		for _, l := range wrapLines(x.Text, m.width-4) {

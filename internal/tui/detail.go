@@ -145,6 +145,8 @@ func (m *Model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.openChat(ag.Name, ag.ID)
 	case "t":
 		return m, m.openRuns(ag)
+	case "a":
+		return m, m.openAgentAlerts(ag)
 	case "r":
 		m.detail.loading = true
 		return m, tea.Batch(loadCmd(m.app), effCmd(m.app, ag.ID), m.spin.Tick)
@@ -318,6 +320,7 @@ func (m *Model) detailView() (string, string) {
 		mods := m.st.ModulesForAgent(ag.ID)
 		b.WriteString(dimStyle.Render("Access: ") + lipgloss.NewStyle().Render(plural(len(all), "role", "roles")) + dimStyle.Render(" in "+strings.Join(mods, ", ")) + "\n")
 	}
+	b.WriteString(m.alertsBlock(ag))
 	b.WriteString(m.commandsBlock(ag))
 	b.WriteString("\n")
 	var tabs []string
@@ -403,7 +406,7 @@ func (m *Model) detailView() (string, string) {
 	for _, l := range lines[m.detail.offset:end] {
 		b.WriteString(l + "\n")
 	}
-	return b.String(), hints("b", "give role", "u", "remove role", "s", "start", "x", "stop", "c", "chat", "t", "runs", "esc", "back")
+	return b.String(), hints("b", "give role", "u", "remove role", "s", "start", "x", "stop", "c", "chat", "t", "runs", "a", "alerts", "esc", "back")
 }
 
 func init() {
@@ -415,6 +418,7 @@ func init() {
 			{"Agent", "tab ←/→", "switch module tab"},
 			{"Agent", "c", "chat with the agent (needs agentctl serve)"},
 			{"Agent", "t", "runs and transcripts of a managed agent"},
+			{"Alerts", "a", "on the agent page: its alert rules, which level goes to chat and webhooks"},
 			{"Agent", "b", "give the agent a role (shows what changes first)"},
 			{"Agent", "u", "remove the selected role from the agent"},
 			{"Agent", "s / x / e", "start / stop / enroll the agent"},
@@ -465,6 +469,46 @@ func (m *Model) commandsBlock(ag *model.Agent) string {
 	b.WriteString("\n" + dimStyle.Render("Commands it may run (run_command, no shell; changes apply at the next start):") + "\n")
 	for _, l := range m.detail.cmdLines {
 		b.WriteString(dimStyle.Render(trunc(l, m.width-gutter)) + "\n")
+	}
+	return b.String()
+}
+
+// alertsBlock shows where a scheduled agent's alerts go, and what is wrong with
+// delivery. It reads only what the refresh cached.
+func (m *Model) alertsBlock(ag *model.Agent) string {
+	if ag.Managed == nil || ag.Managed.Schedule == nil {
+		return ""
+	}
+	v := app.RulesFor(m.st, ag)
+	var parts []string
+	for i := len(v.Levels) - 1; i >= 0; i-- {
+		parts = append(parts, v.Levels[i].Level+" "+v.Levels[i].Text)
+	}
+	line := "Alerts: " + strings.Join(parts, " · ") + " · remind " + v.Remind
+	var b strings.Builder
+	b.WriteString(dimStyle.Render(trunc(line, m.width-gutter)) + "\n")
+	if as := m.alertStat[ag.ID]; as != nil {
+		var names []string
+		for n := range as.Webhooks {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			b.WriteString(errStyle.Render(trunc("! webhook "+n+" is failing: "+as.Webhooks[n].Error, m.width-gutter)) + "\n")
+		}
+		if as.Muted {
+			t := "! alerts for this agent hit the limit of 10 an hour: the current state is held back"
+			if !as.Resume.IsZero() {
+				t += " and is sent from " + as.Resume.UTC().Format("15:04 UTC")
+			}
+			b.WriteString(warnStyle.Render(trunc(t, m.width-gutter)) + "\n")
+		}
+		if as.Queued > 0 && len(as.Webhooks) > 0 {
+			b.WriteString(dimStyle.Render(fmt.Sprintf("  %s waiting for a webhook; the newest state is retried for 24 hours", plural(as.Queued, "message", "messages"))) + "\n")
+		}
+	}
+	if mk := m.marks[ag.ID]; mk.Renewal != "" {
+		b.WriteString(warnStyle.Render("! cloud access: "+mk.Renewal) + dimStyle.Render(" (agentctl agent show "+ag.Name+")") + "\n")
 	}
 	return b.String()
 }

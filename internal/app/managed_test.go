@@ -77,7 +77,8 @@ func fakeSupervisor(t *testing.T, out string) {
 	}
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "agentctl")
-	script := "#!/bin/sh\nenv > '" + out + ".env'\necho \"$@\" > '" + out + ".args'\nexec sleep 30\n"
+	// written to a temp name and moved, so a reader never sees half of `env`
+	script := "#!/bin/sh\nenv > '" + out + ".env.tmp' && mv '" + out + ".env.tmp' '" + out + ".env'\necho \"$@\" > '" + out + ".args.tmp' && mv '" + out + ".args.tmp' '" + out + ".args'\nexec sleep 30\n"
 	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

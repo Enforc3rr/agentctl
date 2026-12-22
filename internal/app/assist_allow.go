@@ -52,7 +52,8 @@ func fl(vals ...string) map[string]assistFlag {
 // assistCmds is the allowlist. Not here, on purpose: agent commands, module
 // commands and --allow (they widen what an agent may run), agent schedule, agent runs,
 // agent run-now and agent transcript (a schedule costs tokens and a transcript
-// holds command output), agent-run, heartbeat,
+// holds command output), alert * and agent alerts (a webhook URL is a credential,
+// and a model that could change alert rules could silence them), agent-run, heartbeat,
 // join, serve, tui, assist, run, creds, launch, init, keygen, team add and
 // remove, secret * and provider * (secrets are typed by the user, never by a
 // model), module trust, agent enroll, agent revoke, agent rotate-token,

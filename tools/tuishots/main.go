@@ -175,6 +175,44 @@ func writeShots(out string, a *app.App, now time.Time, fresh func(size) *tui.Mod
 				return err
 			}
 		}
+		// the alert screens: the list with marks, Settings › Alerts, the agent's page and its rules
+		for _, sh := range []struct {
+			name string
+			keys []string
+			scr  string
+		}{{"agents-alerts", nil, ""}, {"settings-alerts", nil, "settings-alerts"}, {"agent-alerts-detail", nil, "detail"}, {"agent-alerts", []string{"a"}, "detail"}} {
+			st, last, _, _, _ := tui.SampleSchedule(now)
+			marks, hooks, stat, next := tui.SampleAlerts(time.Now(), st)
+			m := tui.NewPreview(a, st, s.w, s.h)
+			m.PreviewLastRuns(last)
+			m.PreviewAlerts(marks, hooks, stat, next)
+			switch sh.scr {
+			case "detail":
+				m.PreviewDetail("ag_4d8n1w", nil)
+			case "":
+			default:
+				m.PreviewScreen(sh.scr)
+			}
+			for _, k := range sh.keys {
+				m.PreviewKey(k)
+			}
+			m.PreviewSettleKeepToast()
+			if err := write(filepath.Join(out, fmt.Sprintf("%s-%dx%d.ansi", sh.name, s.w, s.h)), m.View()); err != nil {
+				return err
+			}
+		}
+		// the list on its own (the AI panel closed): every column, as in the approved mockup
+		if s.w == 160 {
+			st, last, _, _, _ := tui.SampleSchedule(now)
+			marks, hooks, stat, next := tui.SampleAlerts(time.Now(), st)
+			m := tui.NewPreview(nil, st, 120, 30)
+			m.PreviewLastRuns(last)
+			m.PreviewAlerts(marks, hooks, stat, next)
+			m.PreviewSettleKeepToast()
+			if err := write(filepath.Join(out, "agents-alerts-list-120x30.ansi"), m.View()); err != nil {
+				return err
+			}
+		}
 		// the narrower layout has no side panel: the list gets the Schedule and Last run columns
 		if s.w == 120 {
 			st, last, _, _, _ := tui.SampleSchedule(now)

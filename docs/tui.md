@@ -188,10 +188,15 @@ A header with the status and id, kind, runtime and who created it, plus the last
 | `b` | give a role: pick one of the roles the agent doesn't have, see the plan, then `y` to apply or `n` to cancel |
 | `u` | remove the selected role from the agent: `d` also delete its cloud resources, `k` keep them as orphans, `c` cancel |
 | `t` | runs and transcripts of a managed agent (see below) |
+| `a` | the agent's alert rules (see [alerts](alerts.md)) |
 | `c` | chat with the agent: history, a text input (`enter` sends, `esc` closes), replies appear live; needs `agentctl serve`, see [chat](chat.md) |
 | `s` / `x` | start / stop |
 | `r` | reload permissions |
 | `esc` | back to agents |
+
+## Alerts
+
+A scheduled agent that has something to report shows `● 2 new` in an `Alerts` column of the agents list (`●` and the count only in a narrow list) and `· N alerts` in the title. `m` clears the mark of the selected agent; opening its runs with `t` does too. Under the list, when at least 5 agents still fit, the selected agent's last run, where the message went and when it runs next. A failing webhook shows as `!` (`! webhook` when it is the only thing). An agent whose cloud access cannot be renewed shows `· needs sign-in` after its status (a `!` in a narrow list, with the words under the list). Settings › Alerts sets the defaults (`space` toggles chat, `←/→` picks a webhook or the reminder interval) and the webhooks (`a` add, `t` test, `d` remove, both after a confirmation; the URL is typed masked and never shown again). `a` on an agent's page opens its own rules, with a `From` column (agent, defaults or built-in) and `i` to follow the defaults again. See [alerts](alerts.md).
 
 ## Runs and transcripts
 

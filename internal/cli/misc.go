@@ -871,7 +871,12 @@ func secretCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			names := st.SecretNames()
+			var names []string
+			for _, n := range st.SecretNames() {
+				if !strings.HasPrefix(n, "webhook/") { // alert webhooks have `agentctl alert webhook list`
+					names = append(names, n)
+				}
+			}
 			if g.json {
 				if names == nil {
 					names = []string{}

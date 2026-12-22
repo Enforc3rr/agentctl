@@ -241,7 +241,7 @@ func (a *App) AssistContext(ctx context.Context, st *model.State) string {
 	}
 	var other []string
 	for _, n := range st.SecretNames() {
-		if !strings.HasPrefix(n, "provider/") {
+		if !model.IsReservedSecret(n) {
 			other = append(other, n)
 		}
 	}

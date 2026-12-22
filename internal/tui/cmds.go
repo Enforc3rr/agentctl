@@ -19,6 +19,11 @@ type (
 		act  map[string]control.Activity
 		last map[string]transcript.Meta
 		err  error
+		// alerts: read here, in the background, never while drawing
+		marks map[string]app.AlertMark
+		astat map[string]*app.AlertStatus
+		hooks []app.WebhookInfo
+		next  map[string]time.Time
 	}
 	tickMsg time.Time
 	opMsg   struct {
@@ -64,12 +69,23 @@ func loadCmd(a *app.App) tea.Cmd {
 		st, err := a.Load()
 		var act map[string]control.Activity
 		var last map[string]transcript.Meta
+		msg := stateMsg{err: err}
 		if err == nil {
 			a.RefreshStatus(st)
 			act = a.Activity(st)
 			last = a.LatestRuns(st)
+			msg.marks = a.AlertMarks(st)
+			msg.hooks = a.WebhooksIn(st)
+			msg.next = a.NextRuns(st)
+			msg.astat = map[string]*app.AlertStatus{}
+			for _, ag := range st.Agents {
+				if ag.Managed != nil && ag.Managed.Schedule != nil {
+					msg.astat[ag.ID] = a.AlertStatusOf(st, ag)
+				}
+			}
 		}
-		return stateMsg{st, act, last, err}
+		msg.st, msg.act, msg.last = st, act, last
+		return msg
 	}
 }
 

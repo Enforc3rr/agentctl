@@ -23,7 +23,7 @@ func agentsAlias() *cobra.Command {
 
 func agentCmd() *cobra.Command {
 	c := &cobra.Command{Use: "agent", Short: "Create, inspect, start, stop and delete agents"}
-	c.AddCommand(agentScheduleCmd(), agentCommandsCmd(), agentRunsCmd(), agentRunNowCmd(), agentTranscriptCmd(), agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentEnrollCmd(), agentRevokeCmd(), agentRotateTokenCmd(), agentLogsCmd())
+	c.AddCommand(agentScheduleCmd(), agentAlertsCmd(), agentCommandsCmd(), agentRunsCmd(), agentRunNowCmd(), agentTranscriptCmd(), agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentEnrollCmd(), agentRevokeCmd(), agentRotateTokenCmd(), agentLogsCmd())
 	return c
 }
 
@@ -204,7 +204,7 @@ func agentShowCmd() *cobra.Command {
 						roles = append(roles, map[string]any{"role": r.Name, "module": r.Module, "state": b.State, "bound_at": b.CreatedAt, "bound_by": b.CreatedBy, "expires_at": b.ExpiresAt})
 					}
 				}
-				return printJSON(cmd.OutOrStdout(), map[string]any{"agent": ag, "roles": roles, "permissions": perms, "activity": activity, "renewal": a.Renewal(st, ag)})
+				return printJSON(cmd.OutOrStdout(), map[string]any{"agent": ag, "roles": roles, "permissions": perms, "activity": activity, "renewal": a.Renewal(st, ag), "alerts": alertsJSON(a, st, ag)})
 			}
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "Agent      %s (%s)\nKind       %s\nStatus     %s\nRuntime    %s", ag.Name, ag.ID, ag.Kind, ag.Status, ag.Runtime.Type)
@@ -223,6 +223,9 @@ func agentShowCmd() *cobra.Command {
 			}
 			if ag.Managed != nil {
 				fmt.Fprintf(w, "Managed    %s\n", describeManaged(ag.Managed))
+			}
+			if ag.Managed != nil && ag.Managed.Schedule != nil {
+				fmt.Fprintf(w, "Alerts     %s\n", alertsLong(a, st, ag))
 			}
 			fmt.Fprintf(w, "Created    %s by %s\n", ag.CreatedAt.Format(time.RFC3339), ag.CreatedBy)
 			if ag.Description != "" {
@@ -257,6 +260,34 @@ func agentShowCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// alertsJSON is the "alerts" field of `agent show --json` (nil for agents that
+// are not managed).
+func alertsJSON(a *app.App, st *model.State, ag *model.Agent) any {
+	if ag.Managed == nil {
+		return nil
+	}
+	return map[string]any{"rules": app.RulesFor(st, ag), "status": a.AlertStatusOf(st, ag)}
+}
+
+// alertsLong is one line for `agent show`: where each level goes, and what is wrong.
+func alertsLong(a *app.App, st *model.State, ag *model.Agent) string {
+	v := app.RulesFor(st, ag)
+	var parts []string
+	for i := len(v.Levels) - 1; i >= 0; i-- {
+		parts = append(parts, v.Levels[i].Level+": "+v.Levels[i].Text)
+	}
+	out := strings.Join(parts, "; ") + "; remind " + v.Remind
+	if s := a.AlertStatusOf(st, ag); s != nil {
+		for n := range s.Webhooks {
+			out += fmt.Sprintf("\n           ! webhook %s is failing (agentctl alert webhook list)", n)
+		}
+		if s.Muted {
+			out += "\n           ! muted: more than 10 alerts in an hour"
+		}
+	}
+	return out
 }
 
 // renewalLong describes the automatic credential renewal in `agent show`.

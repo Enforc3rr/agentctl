@@ -4,6 +4,7 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
 
 - [`agentctl`](agentctl.md) Manage AI agents, their sandboxes and their cloud permissions
   - [`agentctl agent`](agentctl_agent.md) Create, inspect, start, stop and delete agents
+    - [`agentctl agent alerts`](agentctl_agent_alerts.md) Show or change where an agent's alerts go; --ack clears its mark
     - [`agentctl agent commands`](agentctl_agent_commands.md) Show or change the module command sets a managed agent may run
     - [`agentctl agent create`](agentctl_agent_create.md) Register a new agent
     - [`agentctl agent delete`](agentctl_agent_delete.md) Delete an agent; asks what to do with the cloud resources made for it
@@ -20,6 +21,13 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
     - [`agentctl agent stop`](agentctl_agent_stop.md) Stop the agent and wipe its local credential files
     - [`agentctl agent transcript`](agentctl_agent_transcript.md) Print the transcript of one run
   - [`agentctl agents`](agentctl_agents.md) List agents (same as `agent list`)
+  - [`agentctl alert`](agentctl_alert.md) Alerts for scheduled agents: webhooks and the workspace defaults
+    - [`agentctl alert defaults`](agentctl_alert_defaults.md) Show or change where each level goes, for agents that set nothing of their own
+    - [`agentctl alert webhook`](agentctl_alert_webhook.md) Webhooks that receive alerts (the URL is stored encrypted and never shown again)
+      - [`agentctl alert webhook add`](agentctl_alert_webhook_add.md) Add a webhook (the URL is read from a hidden prompt or stdin, never from arguments)
+      - [`agentctl alert webhook list`](agentctl_alert_webhook_list.md) List webhooks, who uses them and how the last delivery went (never the URL)
+      - [`agentctl alert webhook remove`](agentctl_alert_webhook_remove.md) Remove a webhook and its URL (asks first when agents use it)
+      - [`agentctl alert webhook test`](agentctl_alert_webhook_test.md) Send "agentctl test alert" to a webhook
   - [`agentctl assist`](agentctl_assist.md) Ask Claude Code, Codex or a model of your own to deploy an agent or set agentctl up
   - [`agentctl audit`](agentctl_audit.md) Show the audit log (who granted what to which agent, when)
   - [`agentctl bind`](agentctl_bind.md) Give an agent a role: shows the plan, then creates the cloud resources

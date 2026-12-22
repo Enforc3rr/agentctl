@@ -205,15 +205,15 @@ func TestRenewalHungAttemptIsAFailure(t *testing.T) {
 	freed := false
 	err := f.runUntil(t, 100*time.Minute, func(c *rclock) {
 		el := c.Now().Sub(f.start)
-		if el > 5*time.Minute && el < 80*time.Minute {
+		if el > 5*time.Minute && el < 46*time.Minute {
 			f.setFake(func() { fake.hangRole, fake.hang = "r1", hang })
 		}
-		if el > 70*time.Minute && mid == nil {
+		if el > 42*time.Minute && mid == nil {
 			st := loadRefreshed(t, f.a)
 			ag, _ := st.Agent("mon")
 			mid = f.a.Renewal(st, ag)
 		}
-		if el > 80*time.Minute && !freed {
+		if el > 46*time.Minute && !freed {
 			freed = true
 			f.setFake(func() { fake.hangRole = "" })
 			close(hang)
@@ -269,6 +269,105 @@ func TestRenewalEndsWhenAttemptsPileUpHung(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "hung") {
 		t.Fatalf("err = %v: a process with five stuck calls must exit to be started again", err)
+	}
+}
+
+// Follow-up from #46: the limit also works with one hung role. Without it a
+// single stuck call was skipped for ever and the process never restarted.
+func TestRenewalEndsWhenOneRoleStaysHung(t *testing.T) {
+	f := newRenewFix(t, time.Hour)
+	hang := make(chan struct{})
+	t.Cleanup(func() { close(hang) })
+	f.after = func(time.Duration) <-chan time.Time {
+		ch := make(chan time.Time, 1)
+		go func() { time.Sleep(300 * time.Millisecond); ch <- time.Now() }()
+		return ch
+	}
+	armed := false
+	err := f.runUntil(t, 5*time.Hour, func(c *rclock) {
+		if !armed && c.Now().Sub(f.start) > 5*time.Minute {
+			armed = true
+			f.setFake(func() { fake.hangRole, fake.hang = "r1", hang }) // r2 stays healthy
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "hung") {
+		t.Fatalf("err = %v: one role stuck for five rounds must end the process", err)
+	}
+	if f.a.readCrash(f.ag.ID).N != 1 {
+		t.Fatal("the exit was not noted as a crash")
+	}
+}
+
+// Follow-up from #46: a process that keeps ending with an error is not started
+// again every 20 seconds.
+func TestEnsureRenewalBacksOffAfterCrashes(t *testing.T) {
+	f := newRenewFix(t, time.Hour)
+	a, id := f.a, f.ag.ID
+	ag := agentNow(t, a, "mon")
+	f.resetSpawn()
+	_ = os.Chtimes(a.stampPath(id), time.Now().Add(-time.Minute), time.Now().Add(-time.Minute))
+	a.noteRenewCrash(id, a.now())
+	if w := a.renewCrashWait(id); w <= 0 || w > renewCrashBase {
+		t.Fatalf("first wait = %s", w)
+	}
+	if a.EnsureRenewal(ag) || len(f.spawned()) != 0 {
+		t.Fatal("started again at once after a crash")
+	}
+	for i := 0; i < 8; i++ {
+		a.noteRenewCrash(id, a.now())
+	}
+	if w := a.renewCrashWait(id); w < renewCrashMax-5*time.Second || w > renewCrashMax {
+		t.Fatalf("wait after many crashes = %s, want the cap %s", w, renewCrashMax)
+	}
+	// the pause is over
+	a.noteRenewCrash(id, a.now().Add(-time.Hour))
+	if !a.EnsureRenewal(ag) || len(f.spawned()) != 1 {
+		t.Fatal("not started again after the pause")
+	}
+	// an explicit start begins afresh
+	a.noteRenewCrash(id, a.now())
+	if _, err := a.beginRenewalRun(id); err != nil || a.renewCrashWait(id) != 0 {
+		t.Fatalf("start did not clear the crash record: %v", err)
+	}
+}
+
+// A process that lived for a while is not in a crash loop.
+func TestRenewalHealthyStretchClearsCrashRecord(t *testing.T) {
+	f := newRenewFix(t, time.Hour)
+	f.a.noteRenewCrash(f.ag.ID, f.a.now())
+	if err := f.runUntil(t, 10*time.Minute, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.a.readCrash(f.ag.ID).N != 0 {
+		t.Fatal("crash record not cleared after a healthy stretch")
+	}
+}
+
+// Follow-up from #46: the status is read again inside the lock, and an agent
+// whose runtime cannot answer is left alone (a stale "running" must not respawn).
+func TestEnsureRenewalSkipsWhenTheRuntimeCannotAnswer(t *testing.T) {
+	f := newRenewFix(t, time.Hour)
+	a, id := f.a, f.ag.ID
+	bin := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTCTL_DOCKER", bin)
+	_ = os.Chtimes(a.stampPath(id), time.Now().Add(-time.Minute), time.Now().Add(-time.Minute))
+	f.resetSpawn()
+	ag := *agentNow(t, a, "mon")
+	ag.Runtime.Type, ag.Runtime.Handle, ag.Status = "docker", "c1", model.StatusRunning // the caller's old answer
+	if a.EnsureRenewal(&ag) || len(f.spawned()) != 0 {
+		t.Fatal("respawned while the Docker daemon could not be asked")
+	}
+	// and an agent that has stopped meanwhile (the caller still sees running)
+	if err := a.StopAgent("mon"); err != nil {
+		t.Fatal(err)
+	}
+	stale := *agentNow(t, a, "mon")
+	stale.Status = model.StatusRunning
+	if a.EnsureRenewal(&stale) || len(f.spawned()) != 0 {
+		t.Fatal("respawned for an agent that stopped after the caller looked")
 	}
 }
 

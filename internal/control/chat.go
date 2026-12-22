@@ -49,6 +49,24 @@ type Message struct {
 	Time time.Time `json:"time"`
 	From string    `json:"from"`
 	Text string    `json:"text"`
+	// Kind is empty for ordinary messages and KindAlert for one that agentctl
+	// itself posted about a scheduled run (its text also starts "[alert]", so a
+	// reader that does not know the field still shows the mark).
+	Kind string `json:"kind,omitempty"`
+}
+
+// KindAlert marks a message posted by agentctl's alerts.
+const KindAlert = "alert"
+
+// LabelAgentAlertText keeps an agent from passing its own words off as an
+// alert: text that starts like one gets a label in front. (Readers show a
+// message by its Kind, which only agentctl can set; this keeps the text honest
+// for those that show only the text.)
+func LabelAgentAlertText(text string) string {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "[alert]") {
+		return "(the agent's own words) " + text
+	}
+	return text
 }
 
 // CleanText removes control characters except newline and tab (and invalid
@@ -201,6 +219,16 @@ func (c *Chat) Append(agent, from, text string) (Message, error) {
 // AppendStream is Append for the final message of a stream: it ends the
 // agent's in-progress reply (an agent message always does, whatever its id).
 func (c *Chat) AppendStream(agent, from, text, streamID string) (Message, error) {
+	return c.appendKind(agent, from, text, streamID, "")
+}
+
+// AppendAlert stores a message from agentctl's alerts: it appears as the agent's
+// own, marked as an alert, and does not end a reply in progress.
+func (c *Chat) AppendAlert(agent, text string) (Message, error) {
+	return c.appendKind(agent, FromAgent, text, "", KindAlert)
+}
+
+func (c *Chat) appendKind(agent, from, text, streamID, kind string) (Message, error) {
 	if from != FromOperator && from != FromAgent {
 		return Message{}, errors.New("bad sender")
 	}
@@ -208,6 +236,9 @@ func (c *Chat) AppendStream(agent, from, text, streamID string) (Message, error)
 		return Message{}, ErrTooLong
 	}
 	text = CleanText(text)
+	if kind == "" && from == FromAgent {
+		text = LabelAgentAlertText(text)
+	}
 	if text == "" {
 		return Message{}, ErrEmpty
 	}
@@ -237,7 +268,7 @@ func (c *Chat) AppendStream(agent, from, text, streamID string) (Message, error)
 			return Message{}, err
 		}
 	}
-	m := Message{ID: strconv.Itoa(cv.last + 1), Time: c.now(), From: from, Text: text}
+	m := Message{ID: strconv.Itoa(cv.last + 1), Time: c.now(), From: from, Text: text, Kind: kind}
 	line, err := marshalLine(m)
 	if err != nil {
 		return Message{}, err
@@ -256,7 +287,7 @@ func (c *Chat) AppendStream(agent, from, text, streamID string) (Message, error)
 	cv.last++
 	cv.size += int64(len(line))
 	cv.msgs = append(cv.msgs, m)
-	if from == FromAgent {
+	if from == FromAgent && kind == "" {
 		c.endStream(agent, streamID)
 	}
 	c.wake(agent)
@@ -536,6 +567,19 @@ func (s *Server) EnableChat(c *Chat, operatorHash string, resolve func(ref strin
 			return Response{Error: err.Error()}
 		}
 		m, err := c.Append(id, FromOperator, r.Text)
+		if err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{OK: true, ID: m.ID}
+	}
+	// chat.alert: agentctl's own alert about a scheduled run, posted by the
+	// host process of the agent (never by the agent).
+	s.OpHandlers["chat.alert"] = func(r *Request) Response {
+		id, err := res(r)
+		if err != nil {
+			return Response{Error: err.Error()}
+		}
+		m, err := c.AppendAlert(id, r.Text)
 		if err != nil {
 			return Response{Error: err.Error()}
 		}

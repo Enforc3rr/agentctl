@@ -115,7 +115,18 @@ func (m *Model) openRuns(ag *model.Agent) tea.Cmd {
 		s.from = scrAgents
 	}
 	m.screen = scrRuns
-	return tea.Batch(loadRunsCmd(m.app, ag.ID, ag.Name), runsTick(ag.ID))
+	// looking at the runs is what clears the mark
+	if m.marks != nil {
+		m.marks[ag.ID] = app.AlertMark{Renewal: m.marks[ag.ID].Renewal}
+	}
+	name, a := ag.Name, m.app
+	ack := func() tea.Msg {
+		if a != nil {
+			_ = a.AckAlerts(name)
+		}
+		return nil
+	}
+	return tea.Batch(loadRunsCmd(m.app, ag.ID, ag.Name), runsTick(ag.ID), ack)
 }
 
 func (m *Model) runsMsg(msg tea.Msg) (tea.Cmd, bool) {
