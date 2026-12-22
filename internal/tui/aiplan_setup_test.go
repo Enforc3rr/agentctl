@@ -40,7 +40,7 @@ func TestReviewShowsSetupStepsInsteadOfErrors(t *testing.T) {
 	m := toReview(t, fp, 120, 40)
 	v := m.View()
 	wantIn(t, v, "When you press ctrl+s", "Get Docker ready", "Set up the agent's sandbox: Claude Code, gcloud",
-		"first time only, about 1.2 GB", "Let containers on this machine reach agentctl (port 7443)", "agentctl sets up the rest itself")
+		"first time only, about 1.2 GB", "Let containers on this machine reach agentctl (port 7443)", "Nothing left for you to set up")
 	for _, bad := range []string{"Errors", "ctrl+s is off", "agentctl image build"} {
 		if strings.Contains(v, bad) {
 			t.Fatalf("%q in the review:\n%s", bad, v)

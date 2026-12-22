@@ -53,6 +53,7 @@ type aiReview struct {
 	cancel  context.CancelFunc // stops Execute (esc while it runs)
 	hidden  bool               // the card is put aside while it runs (tab); the panel stays usable
 	started time.Time
+	showCLI bool   // c: the command line that does the same
 	waiting string // "waiting for Docker…" while the daemon starts
 	notice  string // one line under the Docker screen after a check
 }
@@ -171,12 +172,11 @@ func (rv *aiReview) view(m *Model) string {
 	w := min(m.width-10, 96)
 	p := rv.plan
 	var b []string
-	sec := func(t string) { b = append(b, "", titleStyle.Render(t)) }
-	title := "Review: deploy " + p.Agent.Name
+	title := "Review"
 	var sub []string
 	switch rv.phase {
 	case rvReview:
-		sub = []string{"Everything below is created when you press ctrl+s. Nothing exists yet."}
+		sub = []string{"Nothing is created until you press ctrl+s."}
 	case rvRunning:
 		title = "Creating " + p.Agent.Name + "…"
 	case rvDone:
@@ -219,104 +219,9 @@ func (rv *aiReview) view(m *Model) string {
 		b = append(b, "")
 		b = append(b, wrapPrefixed(warnStyle, "", rv.err, w-8)...)
 	}
-	sec("Agent")
-	focusLine := 0
-	for i, f := range aiFields {
-		v := rv.field(f.key)
-		if v == "" {
-			if f.key == "model" {
-				continue
-			}
-			v = "-"
-		}
-		edge := "  "
-		if i == rv.cur {
-			edge = keyStyle.Render("▌") + " "
-			focusLine = len(b) - 1
-		}
-		if rv.editing && i == rv.cur {
-			rv.edit.Width = max(10, w-24)
-			v = rv.edit.View()
-		} else if f.key == "instructions" {
-			ls := wrapLines(printable(v), max(20, w-24))
-			b = append(b, edge+dimStyle.Render(pad(f.label, 13))+inkStyle.Render(ls[0]))
-			for _, l := range ls[1:] {
-				b = append(b, strings.Repeat(" ", 15)+inkStyle.Render(l))
-			}
-			continue
-		} else {
-			switch f.key {
-			case "kind":
-				v = kindLabel(v)
-			case "runtime":
-				v = runtimeLabel(v)
-			}
-			v = trunc(inkStyle.Render(v), w-24)
-		}
-		b = append(b, edge+dimStyle.Render(pad(f.label, 13))+v)
-	}
-	if sg := p.SignIn; sg != nil {
-		for i, l := range wrapLines(printable(sg.Text), max(20, w-24)) {
-			pre := strings.Repeat(" ", 15)
-			if i == 0 {
-				pre = "  " + dimStyle.Render(pad("sign-in", 13))
-			}
-			b = append(b, pre+inkStyle.Render(l))
-		}
-		if len(sg.Change) > 0 {
-			b = append(b, strings.Repeat(" ", 15)+faintStyle.Render("press i to change it"))
-		}
-	}
-	for _, ac := range p.Accounts {
-		sec(ac.Label + "  " + ac.Name)
-		if ac.Target != "" && ac.Target != ac.Name {
-			b = append(b, "  "+dimStyle.Render(pad("manages", 13))+inkStyle.Render(printable(ac.Target)))
-		}
-		who := printable(ac.Source)
-		if who == "" {
-			who = "already connected"
-		}
-		b = append(b, "  "+dimStyle.Render(pad("signed in", 13))+inkStyle.Render(trunc(who, w-24)))
-		var more []string
-		if ac.Identity != "" {
-			more = append(more, printable(ac.Identity))
-		}
-		if ac.Connect {
-			more = append(more, "found on this machine")
-		}
-		if ac.Select {
-			more = append(more, "selected from now on")
-		}
-		if len(more) > 0 {
-			b = append(b, strings.Repeat(" ", 15)+faintStyle.Render(trunc(strings.Join(more, " · "), w-24)))
-		}
-	}
-	if len(p.NewRoles) > 0 || len(p.Grants) > 0 {
-		sec("Roles")
-		for _, n := range p.Notes {
-			b = append(b, wrapPrefixed(dimStyle, "  ", n, w-8)...)
-		}
-		isNew := map[string]bool{}
-		for _, r := range p.NewRoles {
-			isNew[r.Name] = true
-			line := "  " + okStyle.Render("+") + " " + titleStyle.Render(r.Name) + "  " + okStyle.Render("new")
-			if r.Summary != "" {
-				line += "  " + dimStyle.Render(r.Summary)
-			}
-			b = append(b, trunc(line, w-8))
-			for _, x := range r.Warnings {
-				b = append(b, wrapPrefixed(warnStyle, "      ! ", x, w-8)...)
-			}
-			for _, x := range r.Errors {
-				b = append(b, wrapPrefixed(errStyle, "      ✕ ", x, w-8)...)
-			}
-		}
-		for _, g := range p.Grants {
-			if !isNew[g] {
-				b = append(b, "    "+inkStyle.Render(g)+"  "+faintStyle.Render("existing"))
-			}
-		}
-	}
+	rows, fl := rv.renderRows(rv.sections(), w-8)
+	focusLine := len(b) + fl
+	b = append(b, rows...)
 	for _, x := range p.Warnings {
 		if rv.shownUnderRole(x) {
 			continue
@@ -324,29 +229,7 @@ func (rv *aiReview) view(m *Model) string {
 		b = append(b, "")
 		b = append(b, wrapPrefixed(warnStyle, "! ", x, w-8)...)
 	}
-	sec("When you press ctrl+s")
-	detail := map[int]string{}
-	for _, st := range p.Setup {
-		detail[st.Step] = st.Detail
-	}
-	for i, s := range p.Steps {
-		b = append(b, wrapNumbered(i+1, s, w-8)...)
-		if d := detail[i]; d != "" {
-			for _, l := range wrapLines(printable(d), w-14) {
-				b = append(b, "     "+faintStyle.Render(l))
-			}
-		}
-	}
-	if !hasStartStep(p.Steps) {
-		state, st := "off", faintStyle
-		if p.Agent.Start {
-			state, st = "on", inkStyle
-		}
-		b = append(b, "  "+st.Render(fmt.Sprintf("%d  Start %s  (%s · space to toggle)", len(p.Steps)+1, p.Agent.Name, state)))
-	} else {
-		b = append(b, "  "+faintStyle.Render("space toggles starting the agent"))
-	}
-	if p.CLI != "" {
+	if rv.showCLI && p.CLI != "" {
 		b = append(b, "")
 		for i, l := range strings.Split(p.CLI, "\n") {
 			pre := "  "
@@ -356,20 +239,9 @@ func (rv *aiReview) view(m *Model) string {
 			b = append(b, trunc(faintStyle.Render(pre+l), w-8))
 		}
 	}
-	if len(p.Errors) > 0 {
-		sec("Errors")
-		for _, x := range p.Errors {
-			if rv.shownUnderRole(x) {
-				continue
-			}
-			b = append(b, wrapPrefixed(errStyle, "  ✕ ", x, w-8)...)
-		}
-		b = append(b, "  "+errStyle.Render("ctrl+s is off until these are fixed."))
-	}
 	if len(p.Errors) == 0 && len(p.Setup) > 0 {
-		b = append(b, "", "  "+okStyle.Render("Ready.")+" "+dimStyle.Render("agentctl sets up the rest itself."))
+		b = append(b, "", "  "+okStyle.Render("✓")+" "+inkStyle.Render("Ready. Nothing left for you to set up."))
 	}
-	b = b[min(1, len(b)):]
 	// a short terminal: the subtitle goes and the card scrolls; moving the
 	// focus keeps its row in view (pgup/pgdn scroll by hand)
 	room := m.bodyTotal() - 4
@@ -565,9 +437,9 @@ func (rv *aiReview) footer() string {
 	case rv.phase == rvDone:
 		return hints("esc", "close")
 	case rv.blocked():
-		return hints("e", "edit a field", "↑/↓", "field", "space", "toggle start", "i", "sign-in", "esc", "back to chat")
+		return hints("e", "edit", "↑/↓", "field", "space", "start or not", "c", "command line", "esc", "back")
 	}
-	return hints("ctrl+s", "create all", "e", "edit a field", "space", "toggle start", "esc", "back to chat")
+	return hints("ctrl+s", "create", "e", "edit", "space", "start or not", "c", "command line", "esc", "back")
 }
 
 // aiCardKey handles keys while the review card is open.
@@ -665,6 +537,10 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			rv.edit.CursorEnd()
 			rv.editing, rv.err = true, ""
 			return m, rv.edit.Focus()
+		}
+	case "c":
+		if rv.phase == rvReview {
+			rv.showCLI = !rv.showCLI
 		}
 	case "i":
 		if rv.phase == rvReview && rv.plan.SignIn != nil && len(rv.plan.SignIn.Change) > 0 {

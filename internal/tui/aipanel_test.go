@@ -160,7 +160,11 @@ func TestAIPanelFlowToReviewAndExecute(t *testing.T) {
 		t.Fatalf("answered %v", fp.answered)
 	}
 	v := m.View()
-	wantIn(t, v, "Review: deploy aws-reader-1", "aws-read-all-prod", "can read your data", "existing-role", "Same as: agentctl launch", "Start aws-reader-1  (off")
+	wantIn(t, v, "Review", "Nothing is created until you press ctrl+s", "aws-read-all-prod", "can read your data", "existing-role", "Start aws-reader-1  (off")
+	wantNotIn(t, v, "Same as:") // the command line is behind c
+	press(t, m, "c")
+	wantIn(t, m.View(), "Same as: agentctl launch")
+	press(t, m, "c")
 	// edit the name
 	press(t, m, "e")
 	m.aiCard.edit.SetValue("my-reader")
@@ -168,7 +172,7 @@ func TestAIPanelFlowToReviewAndExecute(t *testing.T) {
 	if len(fp.edits) != 1 || fp.edits[0] != [2]string{"name", "my-reader"} {
 		t.Fatalf("edits %v", fp.edits)
 	}
-	wantIn(t, m.View(), "Review: deploy my-reader")
+	wantIn(t, m.View(), "my-reader")
 	press(t, m, " ")
 	if fp.edits[1] != [2]string{"start", "true"} {
 		t.Fatalf("edits %v", fp.edits)
@@ -483,8 +487,8 @@ func TestReviewCardShowsLabels(t *testing.T) {
 	m := aiSetupWith(t, planFP(), 120, 36)
 	typeText(t, m, "go")
 	press(t, m, "enter", "enter", "enter")
-	wantIn(t, m.View(), "Claude Code (CLI)", "Docker container")
-	wantNotIn(t, m.View(), "agent        claude-code", "runs in      docker")
+	wantIn(t, m.View(), "Claude Code (CLI)", "in Docker")
+	wantNotIn(t, m.View(), "agent        claude-code", "runs in      docker", "Docker container")
 }
 
 func TestAgentListDropsColumnsNextToPanel(t *testing.T) {
@@ -523,7 +527,7 @@ func TestReviewExecuteRefusalReturnsToReview(t *testing.T) {
 	m := aiSetupWith(t, fp, 120, 36)
 	typeText(t, m, "go")
 	press(t, m, "enter", "enter", "enter", "ctrl+s")
-	wantIn(t, m.View(), "the plan changed; review it again", "Review: deploy")
+	wantIn(t, m.View(), "the plan changed; review it again", "Review")
 	if m.aiCard.phase != rvReview {
 		t.Fatal("not back at the review")
 	}
@@ -557,7 +561,7 @@ func TestReviewCardScrollsAt80x24(t *testing.T) {
 	press(t, m, "enter", "enter", "enter")
 	wantIn(t, m.View(), "name", "↓ more")
 	press(t, m, "down", "down", "down", "down")
-	wantIn(t, m.View(), "instructions")
+	wantIn(t, m.View(), "task")
 	press(t, m, "pgdown", "pgdown")
 	wantIn(t, m.View(), "Start aws-reader-1", "↑ more")
 }

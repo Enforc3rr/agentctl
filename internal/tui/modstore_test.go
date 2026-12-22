@@ -26,7 +26,7 @@ func TestReviewNamesTheAccountAndConnectsFirst(t *testing.T) {
 	fp.plan = accountPlan()
 	m := toReview(t, fp, 140, 50)
 	v := m.View()
-	wantIn(t, v, "GCP  prateek-devbox", "signed in", "your gcloud, configuration default", "you@example.com", "found on this machine",
+	wantIn(t, v, "GCP  prateek-devbox", "signed in", "your gcloud, configuration default", "you@example.com", "found on this",
 		"1  Connect GCP prateek-devbox with your gcloud")
 	if strings.Index(v, "Connect GCP prateek-devbox with your gcloud") > strings.Index(v, "Get Docker ready") {
 		t.Fatal("the account is connected after the sandbox")
