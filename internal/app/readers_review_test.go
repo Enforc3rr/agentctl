@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,9 @@ import (
 // A hard link named like a transcript, made by the old agent to a secret of its
 // own folder, is a "regular file" and is copied to the reader.
 func TestHardLinkedFileIsNotCopied(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("needs hard links or symlinks")
+	}
 	a, old, nw := readersFix(t)
 	secret := filepath.Join(a.WS.LocalPath("agents", old.ID), "control-token")
 	os.WriteFile(secret, []byte("SECRET-CONTROL-TOKEN"), 0o600)
@@ -88,6 +92,9 @@ func TestRefreshAddsNewFilesAndDropsARevokedGrant(t *testing.T) {
 // disk behaves the same) drops the source from the list and deletes the
 // reader's copy although the grant still stands.
 func TestFailedRefreshKeepsTheGrantedCopy(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("needs hard links or symlinks")
+	}
 	a, old, nw := readersFix(t)
 	a.GrantTranscripts("nw", "old")
 	dir, _ := a.WS.AgentDir(nw.ID)

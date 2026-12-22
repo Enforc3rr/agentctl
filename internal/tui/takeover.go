@@ -56,21 +56,64 @@ type takeState struct {
 	opts app.TakeOverOpts
 }
 
-// takeOverReview is the review of a take-over drawn by the generic review:
-// the plan's lines as rows, its steps, its warnings and errors.
+// takeOverReview is the review of a take-over drawn by the generic review,
+// with the same rows and words as a new agent: the plan's lines as rows, the
+// schedule, session, commands and alerts as the planner words them, then the
+// steps, warnings and errors.
 func takeOverReview(p *app.TakeOverPlan, o app.TakeOverOpts) *aiReview {
 	pl := &app.Plan{Agent: app.PlanAgent{Name: p.New}, Warnings: p.Warnings, Errors: p.Errors}
 	rv := newAIReview(pl)
 	rv.label, rv.side = "Review", "a new agent that takes over from "+p.Old
 	rv.take = &takeState{p, o}
-	var rows []rvRow
+	agent := rvSection{}
+	var roles rvSection
+	roles.title = "Roles"
 	for _, l := range p.Lines {
-		rows = append(rows, plain(l.Label, l.Value))
+		switch l.Label {
+		case "schedule":
+			if p.ScheduleWords != "" {
+				agent.rows = append(agent.rows, plain("schedule", p.ScheduleWords, "it does not run early: same as "+p.Old))
+				agent.rows = append(agent.rows, plain("session", p.SessionText))
+				continue
+			}
+			agent.rows = append(agent.rows, plain("schedule", "on demand · same"))
+		case "access":
+			if p.AccessText != "" {
+				agent.rows = append(agent.rows, plain("access", p.AccessText))
+			}
+		case "commands", "alerts":
+			// shown below with the planner's own rows
+		case "role", "roles":
+			roles.rows = append(roles.rows, plain(l.Label, l.Value))
+		default:
+			agent.rows = append(agent.rows, plain(l.Label, l.Value))
+		}
 	}
-	rv.custom = []rvSection{{rows: rows}}
+	rv.custom = []rvSection{agent}
+	if len(roles.rows) > 0 {
+		rv.custom = append(rv.custom, roles)
+	}
+	if len(p.Commands) > 0 {
+		s := rvSection{title: "Commands it may run"}
+		for _, cs := range p.Commands {
+			row := rvRow{label: cs.Label, parts: []rvPart{{text: cs.Title}}, more: cs.Commands}
+			if cs.Warning != "" {
+				row.warns = []string{cs.Warning}
+			}
+			s.rows = append(s.rows, row)
+		}
+		rv.custom = append(rv.custom, s)
+	}
+	if al := p.Alerts; al != nil {
+		s := rvSection{title: "Alerts", notes: []string{al.Source}}
+		for _, r := range al.Rows {
+			s.rows = append(s.rows, plain(r.Level, r.Text))
+		}
+		rv.custom = append(rv.custom, s)
+	}
 	var steps []rvStep
-	for _, s := range p.Steps {
-		steps = append(steps, rvStep{text: s})
+	for _, st := range p.Steps {
+		steps = append(steps, rvStep{text: st})
 	}
 	rv.custom = append(rv.custom, rvSection{title: "When you press ctrl+s", steps: steps})
 	if len(p.Errors) > 0 {
@@ -157,4 +200,46 @@ func (m *Model) onTakeOver(msg takeOverMsg) (tea.Model, tea.Cmd) {
 	}
 	m.aiCard = rv
 	return m, m.aiFocus()
+}
+
+// takeOverWords is the word route of the assistant panel: a request that
+// clearly asks for a take-over and names one agent opens the same review as
+// ctrl+t; one that asks for it without naming one agent gets a question that
+// lists the agents (stopped or down first). Anything else goes on to the AI.
+func (m *Model) takeOverWords(text string) (tea.Cmd, bool) {
+	if m.app == nil || m.st == nil {
+		return nil, false
+	}
+	in := app.ReadTakeOverIntent(m.st, text)
+	if !in.Asked {
+		return nil, false
+	}
+	m.aiLog("you", text)
+	if len(in.Agents) == 1 {
+		return m.startTakeOver(in.Agents[0]), true
+	}
+	var down, up []string
+	for _, ag := range m.st.Agents {
+		if !app.CanTakeOver(ag) {
+			continue
+		}
+		if m.canOfferTakeOver(ag) {
+			down = append(down, ag.Name)
+		} else {
+			up = append(up, ag.Name)
+		}
+	}
+	names := append(down, up...)
+	if len(names) == 0 {
+		m.aiLog("note", "There is no managed agent to take over from.")
+		return nil, true
+	}
+	if len(in.Agents) > 1 {
+		names = nil
+		for _, ag := range in.Agents {
+			names = append(names, ag.Name)
+		}
+	}
+	m.aiLog("note", "Which agent should the new one take over from? "+strings.Join(names, ", ")+". Say, for example: start a new agent that takes over from "+names[0]+".")
+	return nil, true
 }

@@ -71,9 +71,14 @@ type TakeOverPlan struct {
 	Transcripts      int      // transcripts the new agent may read
 	Note             string   // the plain note, as it will be written
 	Predecessors     []string
-	opts             TakeOverOpts
-	fp               string
-	roles            []takeRole
+	// What the generic review shows with its own rows and words (the same
+	// data the planner fills in for a new agent).
+	ScheduleWords, SessionText, AccessText string
+	Commands                               []PlanCommandSet
+	Alerts                                 *PlanAlerts
+	opts                                   TakeOverOpts
+	fp                                     string
+	roles                                  []takeRole
 }
 
 // takeRole is one role to bind again, with the old binding's expiry.
@@ -297,6 +302,32 @@ func (a *App) TakeOver(ctx context.Context, oldRef string, o TakeOverOpts) (*Tak
 	ai := kindLabel(p.NewKind)
 	if p.NewKind != old.Kind {
 		ai += " (was " + kindLabel(old.Kind) + ")"
+	}
+	if spec.Schedule != nil {
+		p.ScheduleWords, p.SessionText = ScheduleWords(spec.Schedule), SessionNote(spec.Schedule)
+	}
+	if spec.Access != "" {
+		p.AccessText = spec.Access
+		if len(spec.Commands) > 0 {
+			p.AccessText = accessText(p.NewKind)
+		}
+	}
+	for _, r := range spec.Commands {
+		if sets, err := a.ModuleCommandSets(r.Module); err == nil {
+			if cs, ok := setByID(sets, r.Set); ok {
+				p.Commands = append(p.Commands, PlanCommandSet{Module: r.Module, Label: ModuleLabel(r.Module), ID: cs.ID, Title: cs.Title, Warning: cs.Warning, Commands: setLines(cs)})
+			}
+		}
+	}
+	if spec.Schedule != nil {
+		pa := &PlanAlerts{Source: "your defaults from Settings"}
+		if spec.Alerts != nil && !spec.Alerts.Empty() {
+			pa.Source = "same as " + old.Name
+		}
+		for _, lv := range RulesFor(st, &model.Agent{Managed: &model.ManagedSpec{Alerts: spec.Alerts}}).Levels {
+			pa.Rows = append(pa.Rows, PlanAlertRow{Level: lv.Level, Text: lv.Text})
+		}
+		p.Alerts = pa
 	}
 	add := func(l, v string) { p.Lines = append(p.Lines, ReviewLine{l, v}) }
 	add("name", p.New)

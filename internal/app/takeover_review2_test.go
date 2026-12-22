@@ -5,6 +5,7 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/agentrun"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -185,6 +186,9 @@ func TestRevokeDeletesTheCopyAtOnce(t *testing.T) {
 }
 
 func TestFailingRefreshWritesOneLineThenOneWhenItRecovers(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("needs hard links or symlinks")
+	}
 	a, old, nw := readersFix(t)
 	a.GrantTranscripts("nw", "old")
 	dir, _ := a.WS.AgentDir(nw.ID)

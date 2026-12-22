@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"github.com/Enforc3rr/agentctl/internal/model"
 	"strings"
 	"testing"
 
@@ -30,5 +31,39 @@ func TestTakeOverReviewScrollsToItsWarningBeforeCreating(t *testing.T) {
 	press(t, m, "a")
 	if m.aiCard == nil || m.aiCard.take == nil {
 		t.Fatal("a letter must not act on the review")
+	}
+}
+
+func TestTakeOverWordRoute(t *testing.T) {
+	fp := planFP()
+	m := aiSetupWith(t, fp, 120, 40)
+	for _, n := range []string{"vm-monitor", "backups"} {
+		if _, err := m.app.CreateAgent(app.CreateAgentOpts{Name: n, Kind: "claude-code", Runtime: model.Runtime{Type: "local"}, Managed: &model.ManagedSpec{Task: "check things"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drain(t, m, loadCmd(m.app))
+	say := func(s string) {
+		typeText(t, m, s)
+		press(t, m, "enter")
+	}
+	say("start a new agent that takes over from vm-monitor")
+	if m.aiCard == nil || m.aiCard.take == nil || m.aiCard.take.plan.Old != "vm-monitor" {
+		t.Fatalf("the word route opens the take-over review:\n%s", stripANSI(m.View()))
+	}
+	press(t, m, "esc")
+	// no agent named: it asks, and opens nothing
+	say("start a new agent that takes over from the old one")
+	if m.aiCard != nil || !strings.Contains(stripANSI(m.View()), "Which agent should the new one take over from?") {
+		t.Fatalf("it must ask which one:\n%s", stripANSI(m.View()))
+	}
+	// a sentence that only mentions a restart or a replacement goes to the AI
+	asked := len(fp.asked)
+	say("monitor the VM and restart it if it crashed")
+	if m.aiCard != nil && m.aiCard.take != nil {
+		t.Fatal("a monitoring request is not a take-over")
+	}
+	if len(fp.asked) == asked && m.ai().pending == nil {
+		t.Fatal("it must have gone on to the AI")
 	}
 }

@@ -210,6 +210,9 @@ func TestOpenAppendChmodAndRemoveAll(t *testing.T) {
 }
 
 func TestHardLinkedFileIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the link count is not available on Windows")
+	}
 	dir := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "secret")
 	os.WriteFile(outside, []byte("SECRET"), 0o600)

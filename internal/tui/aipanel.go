@@ -990,6 +990,11 @@ func (m *Model) aiSubmit(s aiSend) tea.Cmd {
 	if s.answer && s.qid == app.SignInQuestionID && !s.signedIn {
 		return m.aiSignIn(s)
 	}
+	if !s.answer {
+		if cmd, ok := m.takeOverWords(s.text); ok {
+			return cmd
+		}
+	}
 	m.aiProbe()
 	if p.be == nil {
 		p.pending, p.phase = &s, aiSettingUp
