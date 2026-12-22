@@ -136,22 +136,18 @@ func (s *modStore) lines(w int) []string {
 		case r.Plugin:
 			via = "plugin"
 		}
-		edge := "  "
-		if i == s.cur && !s.inAcct {
-			edge = keyStyle.Render("▌") + " "
-		}
 		label := pad(r.Label, 14)
-		acctSt, viaSt := inkStyle, dimStyle
-		if r.Untrusted {
-			viaSt = warnStyle
-		}
-		if !r.On {
-			acctSt = dimStyle
-		}
-		line := edge + "  " + box + " " + inkStyle.Render(label) + acctSt.Render(pad(trunc(acct, 27), 28)) + viaSt.Render(trunc(via, max(10, w-52)))
-		if i == s.cur && !s.inAcct {
-			line = lipgloss.NewStyle().Background(selBg).Render(pad(line, w))
-		}
+		hot := i == s.cur && !s.inAcct
+		line := renderBar(w, hot, 1, func(base lipgloss.Style) string {
+			acctSt, viaSt := base, base.Foreground(muted)
+			if r.Untrusted {
+				viaSt = base.Foreground(warnCol)
+			}
+			if !r.On {
+				acctSt = base.Foreground(muted)
+			}
+			return base.Render(box+" ") + base.Render(label) + acctSt.Render(pad(trunc(acct, 27), 28)) + viaSt.Render(trunc(via, max(10, w-52)))
+		})
 		out = append(out, trunc(line, w))
 		if extra != "" { // the module's own words: what to run to get an account
 			out = append(out, wrapPrefixed(dimStyle, "        ", app.Printable(extra), w-2)...)
@@ -168,16 +164,19 @@ func (s *modStore) lines(w int) []string {
 			if a.Selected {
 				star = warnStyle.Render("★")
 			}
-			where := a.Source
-			if a.Identity != "" {
-				where = strings.TrimSpace(where + " · " + a.Identity)
+			var wp []string
+			for _, x := range []string{a.Source, a.Identity} {
+				if x != "" {
+					wp = append(wp, x)
+				}
 			}
 			if !a.Connected {
-				where += " · not connected yet"
+				wp = append(wp, "not connected yet")
 			}
 			if a.Warning != "" {
-				where += " · " + a.Warning
+				wp = append(wp, a.Warning)
 			}
+			where := strings.Join(wp, " · ")
 			out = append(out, trunc(edge+star+" "+inkStyle.Render(pad(app.Printable(a.Label()), 22))+dimStyle.Render(app.Printable(where)), w))
 		}
 	}
