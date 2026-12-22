@@ -44,7 +44,7 @@ func (a *App) LaunchModules() []ModuleChoice {
 			Plugin: in.External, Configured: len(a.WS.ModuleConfig(in.Name)) > 0,
 		}
 		if !mc.Configured {
-			mc.Found = len(a.FoundAccounts(in.Name))
+			mc.Found = a.CachedFound(in.Name) // never looks: a screen is open
 		}
 		out = append(out, mc)
 	}

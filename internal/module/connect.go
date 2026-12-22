@@ -27,6 +27,10 @@ type Connection struct {
 	Name   string `json:"name"`
 	Label  string `json:"label,omitempty"`  // one line: "prod  111111111111"
 	Detail string `json:"detail,omitempty"` // how it is managed: "profile prod-admin (SSO)"
+	// Unconfirmed is set on an implicit connection (a default that needs no
+	// config) when nothing on this machine shows credentials for it. It still
+	// resolves, but it is not listed as an account.
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
 }
 
 // ConnectCandidate is one thing a module found that could be connected,
@@ -70,6 +74,9 @@ type CandidateAsk struct {
 // ConnectStep is the module's own connect screen, described as data: what it
 // found on this machine, plus an optional form for one entered by hand.
 type ConnectStep struct {
+	// Empty is the module's own sentence for "found nothing on this machine":
+	// what to run to get an account. Shown in the module list.
+	Empty      string             `json:"empty,omitempty"`
 	Title      string             `json:"title"` // "Connect an AWS account"
 	Hint       string             `json:"hint,omitempty"`
 	Headers    []string           `json:"headers,omitempty"`

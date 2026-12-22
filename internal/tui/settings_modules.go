@@ -99,7 +99,7 @@ func (settingsModules) Init(m *Model) tea.Cmd {
 	s := modState(m)
 	s.cursor, s.loaded = 0, false
 	s.store = newModStore(m.app)
-	return modRowsCmd(m.app)
+	return tea.Batch(modRowsCmd(m.app), storeRefreshCmd(m.app))
 }
 func (settingsModules) Keys() []OpenKey { return nil }
 func (settingsModules) Help() []HelpRow {

@@ -58,6 +58,9 @@ func (a *App) Accounts(mod string) ([]Account, error) {
 	}
 	var out []Account
 	for _, c := range conns {
+		if c.Unconfirmed {
+			continue // a default with no credentials in sight is not an account
+		}
 		target := strings.TrimSpace(strings.TrimPrefix(c.Label, c.Name))
 		out = append(out, Account{Module: mod, Key: "conn:" + c.Name, Conn: c.Name, Name: Printable(c.Name), Target: Printable(target),
 			Source: Printable(strings.TrimSuffix(c.Detail, module.NotConnectedHere)), Connected: true, Selected: c.Default,
@@ -356,6 +359,7 @@ type ModuleRow struct {
 	More                     int    // other accounts
 	Found                    int    // found on this machine, not connected
 	Note                     string // "needs a kubeconfig", "turn on to use it"
+	None                     string // the module's own words when it found no account
 }
 
 // ModuleStore lists every module the AI could use: the built-ins and the

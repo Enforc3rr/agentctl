@@ -54,6 +54,8 @@ type App struct {
 	ContainerUser string
 	Fetcher       runtime.Fetcher
 
+	snap storeSnap // the last known module store (see StoreSnapshot)
+
 	silenceRetry time.Time     // CheckSilence does nothing before this
 	ensureLast   time.Time     // EnsureRenewals ran at this time
 	builtin      *BuiltinServe // the in-process serve, if the TUI started one

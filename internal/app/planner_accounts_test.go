@@ -58,7 +58,7 @@ func (acctCloud) ConnectionField() string                   { return "connection
 func (acctCloud) Connections(env *module.Env) ([]module.Connection, error) {
 	var out []module.Connection
 	for _, m := range module.Maps(env.Config, "accounts") {
-		c := module.Connection{Name: entryName(m), Label: entryName(m) + "  " + module.Str(m, "project"), Detail: "via " + module.Str(m, "via")}
+		c := module.Connection{Name: entryName(m), Label: entryName(m) + "  " + module.Str(m, "project"), Detail: "via " + module.Str(m, "via"), Unconfirmed: module.Str(m, "via") == "nothing"}
 		if !module.HasFingerprint(env.CacheDir, c.Name) {
 			c.Detail += module.NotConnectedHere
 		}
@@ -595,5 +595,18 @@ func TestAccountWithACautionIsNotOfferedFirstAndBlocksNewRoles(t *testing.T) {
 	turn, _ = p2.Answer(ctx, "acctcloud.role", "new")
 	if turn.Plan == nil || len(turn.Plan.Errors) == 0 || !strings.Contains(turn.Plan.Errors[0], "cannot create the new role") || !strings.Contains(turn.Plan.Errors[0], "gcloud auth login") && !strings.Contains(turn.Plan.Errors[0], "cannot create roles") {
 		t.Fatalf("%+v", turn.Plan)
+	}
+}
+
+func TestDefaultWithNoCredentialsInSightIsNotListedAsAnAccount(t *testing.T) {
+	a, _ := acctWorld(t)
+	configureModule(t, a, "acctcloud", map[string]any{"accounts": []any{map[string]any{"name": "dflt", "project": "x", "via": "nothing"}}})
+	as, err := a.Accounts("acctcloud")
+	if err != nil || len(as) != 0 {
+		t.Fatalf("%+v %v", as, err)
+	}
+	conns, _ := a.Connections("acctcloud")
+	if len(conns) != 1 {
+		t.Fatal("the connection must still resolve")
 	}
 }

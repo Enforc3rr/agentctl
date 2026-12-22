@@ -27,6 +27,8 @@ type modStore struct {
 	msg    string
 	ask    *textinput.Model // a found account that needs one more answer (a project)
 	askFor *app.Account
+	// loading: nothing has been looked for yet; busy: an account is being connected
+	loading, busy bool
 }
 
 func newModStore(a *app.App) *modStore {
@@ -35,18 +37,56 @@ func newModStore(a *app.App) *modStore {
 	return s
 }
 
+// reload reads the last known state. It never looks for accounts: that runs
+// in the background (storeRefreshCmd) and arrives as a storeLoadedMsg.
 func (s *modStore) reload() {
-	s.rows = s.app.ModuleStore()
-	s.accts = map[string][]app.Account{}
+	rows, accts, have, _ := s.app.StoreSnapshot()
+	s.rows, s.accts, s.loading = rows, accts, !have
 	if s.cur >= len(s.rows) {
 		s.cur = max(0, len(s.rows)-1)
 	}
-	if s.cur < len(s.rows) {
-		r := s.rows[s.cur]
-		if !r.Untrusted && r.HasAccounts {
-			s.accts[r.Name], _ = s.app.Accounts(r.Name)
+}
+
+// storeLoadedMsg says the background look for accounts finished.
+type storeLoadedMsg struct{}
+
+// storeRefreshCmd looks for accounts and modules in the background.
+func storeRefreshCmd(a *app.App) tea.Cmd {
+	if a == nil {
+		return nil
+	}
+	return func() tea.Msg { a.RefreshStore(); return storeLoadedMsg{} }
+}
+
+// storeUsedMsg is the result of connecting and selecting an account.
+type storeUsedMsg struct {
+	err error
+	mod string
+}
+
+func (s *modStore) useCmd(ac app.Account, ask string) tea.Cmd {
+	a := s.app
+	return func() tea.Msg {
+		err := a.UseAccount(ac, ask)
+		if err == nil && ac.Module != "" && a.ModuleOff(ac.Module) {
+			_ = a.SetModuleEnabled(ac.Module, true)
+		}
+		a.RefreshStore()
+		return storeUsedMsg{err, ac.Module}
+	}
+}
+
+// used shows how connecting an account ended.
+func (s *modStore) used(msg storeUsedMsg) {
+	s.busy = false
+	s.msg = ""
+	if msg.err != nil {
+		s.msg = clean(msg.err.Error())
+		if problem, cmd, ok := app.FixOf(msg.err); ok {
+			s.msg = clean(problem) + " Run " + strings.Join(cmd, " ") + " in a terminal, then try again."
 		}
 	}
+	s.reload()
 }
 
 func (s *modStore) accounts() []app.Account {
@@ -76,7 +116,7 @@ func (s *modStore) lines(w int) []string {
 		if r.On {
 			box = "[x]"
 		}
-		acct, via := "", ""
+		acct, via, extra := "", "", ""
 		switch {
 		case r.Untrusted:
 			via = "plugin, not trusted yet"
@@ -92,7 +132,7 @@ func (s *modStore) lines(w int) []string {
 				via = "enter on an account to use it"
 			}
 		case r.HasAccounts:
-			acct, via = "none found", "needs an account: Settings › Modules"
+			acct, via, extra = "none found", "", firstOr(r.None, "no account found on this machine")
 		case r.Plugin:
 			via = "plugin"
 		}
@@ -113,6 +153,9 @@ func (s *modStore) lines(w int) []string {
 			line = lipgloss.NewStyle().Background(selBg).Render(pad(line, w))
 		}
 		out = append(out, trunc(line, w))
+		if extra != "" { // the module's own words: what to run to get an account
+			out = append(out, wrapPrefixed(dimStyle, "        ", app.Printable(extra), w-2)...)
+		}
 	}
 	if as := s.accounts(); len(as) > 0 && s.cur < len(s.rows) {
 		out = append(out, "", keyStyle.Bold(true).Render(s.rows[s.cur].Label+" accounts on this machine"))
@@ -132,8 +175,22 @@ func (s *modStore) lines(w int) []string {
 			if !a.Connected {
 				where += " · not connected yet"
 			}
+			if a.Warning != "" {
+				where += " · " + a.Warning
+			}
 			out = append(out, trunc(edge+star+" "+inkStyle.Render(pad(app.Printable(a.Label()), 22))+dimStyle.Render(app.Printable(where)), w))
 		}
+	}
+	if as := s.accounts(); s.inAcct && len(as) > 0 {
+		if ac := as[min(s.acur, len(as)-1)]; !ac.Connected && ac.Source != "" {
+			out = append(out, "", faintStyle.Render("enter connects it: it signs in with "+strings.SplitN(app.Printable(ac.Source), ",", 2)[0]))
+		}
+	}
+	if s.loading && len(s.rows) > 0 {
+		out = append(out, "", faintStyle.Render("looking for accounts…"))
+	}
+	if s.busy {
+		out = append(out, "", faintStyle.Render("connecting…"))
 	}
 	if s.ask != nil && s.askFor != nil {
 		out = append(out, "", inkStyle.Render(s.askFor.Ask.Prompt)+"  "+s.ask.View())
@@ -161,13 +218,16 @@ func (s *modStore) key(m *Model, k tea.KeyMsg) (closed bool, cmd tea.Cmd) {
 			v := s.ask.Value()
 			ac := *s.askFor
 			s.ask, s.askFor = nil, nil
-			s.use(ac, v)
+			return false, s.use(ac, v)
 		default:
 			in, c := s.ask.Update(k)
 			*s.ask = in
 			return false, c
 		}
 		return false, nil
+	}
+	if s.busy { // connecting an account: only esc
+		return ks == "esc", nil
 	}
 	s.msg = ""
 	switch ks {
@@ -210,8 +270,14 @@ func (s *modStore) key(m *Model, k tea.KeyMsg) (closed bool, cmd tea.Cmd) {
 		}
 		if err := s.app.SetModuleEnabled(r.Name, !r.On); err != nil {
 			s.msg = err.Error()
+		} else {
+			s.app.PatchStoreOn(r.Name, !r.On)
 		}
 		s.reload()
+	case "r":
+		s.msg = ""
+		s.loading = true
+		return false, storeRefreshCmd(s.app)
 	case "enter":
 		if s.cur >= len(s.rows) {
 			return false, nil
@@ -237,9 +303,16 @@ func (s *modStore) key(m *Model, k tea.KeyMsg) (closed bool, cmd tea.Cmd) {
 			s.ask, s.askFor = &in, &ac
 			return false, nil
 		}
-		s.use(ac, "")
+		return false, s.use(ac, "")
 	}
 	return false, nil
+}
+
+func firstOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 func firstOf(l []string) string {
@@ -250,20 +323,11 @@ func firstOf(l []string) string {
 }
 
 // use makes the account the one the AI uses: connecting a found one runs the
-// module's own check, which is what the user asked for by pressing enter.
-func (s *modStore) use(ac app.Account, ask string) {
-	if err := s.app.UseAccount(ac, ask); err != nil {
-		s.msg = clean(err.Error())
-		if _, cmd, ok := app.FixOf(err); ok {
-			s.msg += " Run " + strings.Join(cmd, " ") + " yourself, then try again."
-		}
-	} else {
-		s.msg = ""
-		if ac.Module != "" && !s.rowOn(ac.Module) {
-			_ = s.app.SetModuleEnabled(ac.Module, true)
-		}
-	}
-	s.reload()
+// module's own check, which is what the user asked for by pressing enter. It
+// runs in the background.
+func (s *modStore) use(ac app.Account, ask string) tea.Cmd {
+	s.busy, s.msg = true, ""
+	return s.useCmd(ac, ask)
 }
 
 func (s *modStore) rowOn(name string) bool {

@@ -1373,13 +1373,15 @@ func (m *Model) aiViewLines(w, h int) []string {
 // usesCache remembers the modules the panel header shows: reading them asks
 // every module with connections, which is too much for every frame.
 type usesCache struct {
-	at    time.Time
-	items []modUse
+	at      time.Time
+	items   []modUse
+	looking bool // nothing has been looked for yet
 }
 
 type modUse struct {
 	label, account string
 	on             bool
+	pick, none     bool // on, with accounts but none selected / with no account at all
 }
 
 // aiStoreOpen opens the module store over the conversation and gives the
@@ -1391,25 +1393,51 @@ func (m *Model) aiStoreOpen() tea.Cmd {
 	p := m.ai()
 	p.store = newModStore(m.app)
 	p.focused = true
-	return p.in.Focus()
+	return tea.Batch(p.in.Focus(), storeRefreshCmd(m.app))
 }
 
-// aiModules lists the modules and the account each uses (refreshed at most
-// every 2 seconds). It is shown also when none is set up.
+// stores are the module lists that are open (in the AI pane, in Settings).
+func (m *Model) stores() []*modStore {
+	var out []*modStore
+	if p := m.ai(); p.store != nil {
+		out = append(out, p.store)
+	}
+	if s := modState(m); s.store != nil {
+		out = append(out, s.store)
+	}
+	return out
+}
+
+// storeChanged reads the new state into what is on screen.
+func (m *Model) storeChanged() {
+	for _, s := range m.stores() {
+		s.reload()
+	}
+	stateOf(m, scrAIUses, func() *usesCache { return &usesCache{} }).at = time.Time{}
+}
+
+// aiModules lists the modules and the account each uses, from the last known
+// state: drawing never looks for accounts (a module's Discover can take
+// seconds). Before the first look it says so quietly.
 func (m *Model) aiModules() []modUse {
 	c := stateOf(m, scrAIUses, func() *usesCache { return &usesCache{} })
-	if time.Since(c.at) < 2*time.Second && !c.at.IsZero() {
-		return c.items
-	}
-	c.at, c.items = time.Now(), nil
 	if m.app == nil {
 		return nil
 	}
-	for _, r := range m.app.ModuleStore() {
+	rows, _, have, at := m.app.StoreSnapshot()
+	if !c.at.IsZero() && c.at.Equal(at) && c.looking == !have {
+		return c.items
+	}
+	c.at, c.looking, c.items = at, !have, nil
+	for _, r := range rows {
 		if r.Untrusted {
 			continue
 		}
-		c.items = append(c.items, modUse{label: r.Label, account: r.Selected, on: r.On})
+		u := modUse{label: r.Label, account: r.Selected, on: r.On}
+		if r.On && r.Selected == "" && r.HasAccounts {
+			u.pick, u.none = r.Found+r.More > 0, r.Found+r.More == 0
+		}
+		c.items = append(c.items, u)
 	}
 	return c.items
 }
@@ -1420,6 +1448,9 @@ const scrAIUses screen = "ai-uses"
 // and the account each one uses, with the key that changes them.
 func (m *Model) aiUsesLines(cw int) []string {
 	items := m.aiModules()
+	if c := stateOf(m, scrAIUses, func() *usesCache { return &usesCache{} }); c.looking && len(items) == 0 {
+		return []string{faintStyle.Render("looking for accounts…") + "  " + keycap("ctrl+g") + " " + dimStyle.Render("modules")}
+	}
 	if len(items) == 0 || cw < 24 {
 		return nil
 	}
@@ -1431,6 +1462,10 @@ func (m *Model) aiUsesLines(cw int) []string {
 			parts = append(parts, faintStyle.Render("○ "+it.label))
 		case it.account != "":
 			parts = append(parts, on+" "+inkStyle.Render(it.label)+" "+dimStyle.Render(app.Printable(it.account)))
+		case it.pick:
+			parts = append(parts, on+" "+inkStyle.Render(it.label)+" "+warnStyle.Render("pick an account"))
+		case it.none:
+			parts = append(parts, on+" "+inkStyle.Render(it.label)+" "+warnStyle.Render("no account"))
 		default:
 			parts = append(parts, on+" "+inkStyle.Render(it.label))
 		}

@@ -347,6 +347,7 @@ func (g *GCP) Discover(env *module.Env) (*module.ConnectStep, error) {
 		}
 		step.Candidates = append(step.Candidates, vc)
 	}
+	step.Empty = "no gcloud configuration found on this machine: run `gcloud auth login`, then press r to look again"
 	return step, nil
 }
 

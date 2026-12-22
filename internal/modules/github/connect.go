@@ -174,6 +174,7 @@ func (g *GitHub) Discover(env *module.Env) (*module.ConnectStep, error) {
 			Hint: "the installation_id already configured", Connected: have,
 		})
 	}
+	step.Empty = "no GitHub organisation or user is connected: set modules.github in Settings, then press r to look again"
 	return step, nil
 }
 

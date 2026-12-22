@@ -182,6 +182,7 @@ func start(t *testing.T, a *app.App) *Model {
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	m.ai().pct = 50 // most tests are not about the panel width (the default is 70)
 	drain(t, m, loadCmd(a))
+	a.RefreshStore() // what the background look does at startup
 	return m
 }
 

@@ -196,6 +196,7 @@ func (k *Kube) Discover(env *module.Env) (*module.ConnectStep, error) {
 	if err != nil {
 		if os.IsNotExist(err) {
 			step.Hint = "no kubeconfig at " + path
+			step.Empty = "no kubeconfig found at " + path + ": set KUBECONFIG or log in to your cluster (for example `aws eks update-kubeconfig`), then press r to look again"
 			return step, nil
 		}
 		return nil, err
@@ -215,6 +216,7 @@ func (k *Kube) Discover(env *module.Env) (*module.ConnectStep, error) {
 		}
 		step.Candidates = append(step.Candidates, cand)
 	}
+	step.Empty = "no context found in " + path + ": log in to your cluster, then press r to look again"
 	return step, nil
 }
 
