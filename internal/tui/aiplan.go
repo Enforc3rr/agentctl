@@ -226,11 +226,11 @@ func (rv *aiReview) parts(m *Model, w int) cardParts {
 	case rvRunning:
 		return cardParts{title: title, body: rv.runLines(m, w), keys: rv.keys()}
 	case rvDocker:
-		return cardParts{title: rv.dockerTitle(), body: rv.dockerLines(w)}
+		return cardParts{title: rv.dockerTitle(), body: rv.dockerLines(w), keys: rv.keys()}
 	case rvFix:
 		return cardParts{title: "Creating " + p.Agent.Name, danger: true, body: rv.fixLines(w), keys: rv.keys()}
 	case rvConfirm:
-		return cardParts{title: "One thing needs your yes", body: rv.confirmLines(w)}
+		return cardParts{title: "One thing needs your yes", body: rv.confirmLines(w), keys: rv.keys()}
 	}
 	var b []string
 	if rv.err != "" { // why the review is shown again: first, where it is seen

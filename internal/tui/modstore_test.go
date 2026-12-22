@@ -41,7 +41,7 @@ func TestExpiredSignInScreenOffersTheFix(t *testing.T) {
 	m := finishWith(t, fp, res)
 	wantIn(t, m.View(), "Connect GCP prateek-devbox", "Your gcloud sign-in has expired", "Fix", "gcloud auth login",
 		"run it here, then carry on", "try again, if you ran it yourself", "Nothing was created")
-	wantIn(t, m.aiCard.footer(), "sign in", "retry", "back to review")
+	wantIn(t, m.aiCard.keys(), "sign in", "retry", "back to review")
 	press(t, m, "esc")
 	if m.aiCard.phase != rvReview {
 		t.Fatalf("phase %v", m.aiCard.phase)

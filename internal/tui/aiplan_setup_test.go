@@ -71,7 +71,7 @@ func TestRunningViewShowsMarksProgressAndElapsed(t *testing.T) {
 	rv.report(app.PlanProgress{Index: 1, Step: fp.plan.Steps[1], State: app.StepRunning, Done: 2, Total: 3, Label: "installing gcloud", Elapsed: 64e9})
 	v := m.View()
 	wantIn(t, v, "✓", "◐", "○", "2 of 3", "installing gcloud", "1m 04s", "Only the first agent waits for this", "keep using agentctl meanwhile")
-	wantIn(t, m.aiCard.footer(), "setup log", "stop")
+	wantIn(t, m.aiCard.keys(), "setup log", "stop")
 	// tab puts the card aside so the rest stays usable; esc stops
 	canceled := false
 	rv.cancel = func() { canceled = true }
@@ -103,7 +103,7 @@ func TestDockerMissingScreenOffersTheFixAndLocal(t *testing.T) {
 	m := finishWith(t, fp, res)
 	wantIn(t, m.View(), "Docker is not installed on this machine", "Install it", "brew install --cask docker", "run it here, then carry on",
 		"check again", "Or run without Docker", "run aws-reader-1 directly on this machine", "it can then read what you can read", "Nothing was created")
-	wantIn(t, m.aiCard.footer(), "run it", "check again", "without Docker", "back to review")
+	wantIn(t, m.aiCard.keys(), "run it", "check again", "without Docker", "back to review")
 	// enter runs the fixed command through the terminal (no shell)
 	if _, cmd := m.aiDockerKey(key("enter")); cmd == nil {
 		t.Fatal("enter did not start the fix")
@@ -156,7 +156,7 @@ func TestSetupFailureKeepsThePlanAndRetries(t *testing.T) {
 	if strings.Contains(v, "…") {
 		t.Fatalf("cut with an ellipsis:\n%s", v)
 	}
-	wantIn(t, m.aiCard.footer(), "try again", "setup log")
+	wantIn(t, m.aiCard.keys(), "try again", "setup log")
 	press(t, m, "r")
 	if fp.execs != 2 {
 		t.Fatalf("r did not run again (%d)", fp.execs)
@@ -218,7 +218,7 @@ func TestAnotherServeAsksToRestartAndOffersCheckAgain(t *testing.T) {
 		Issue: &app.SetupIssue{StepID: app.SetupListener, Restart: why}}
 	m := finishWith(t, fp, res)
 	wantIn(t, m.View(), "Another `agentctl serve` is running", "Already done and kept")
-	wantIn(t, m.aiCard.footer(), "check again")
+	wantIn(t, m.aiCard.keys(), "check again")
 	press(t, m, "r")
 	if fp.execs != 2 {
 		t.Fatalf("r did not check again (%d)", fp.execs)

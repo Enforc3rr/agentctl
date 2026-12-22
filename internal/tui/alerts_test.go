@@ -367,8 +367,8 @@ func TestAgentAlertsTitleAndTab(t *testing.T) {
 	if m.tabIndex() != 0 {
 		t.Fatalf("the agents tab should stay active, got %d", m.tabIndex())
 	}
-	if !strings.Contains(strings.Split(v, "\n")[0], "vm-monitor › Alerts") {
-		t.Fatalf("crumb: %s", strings.Split(v, "\n")[0])
+	if !strings.Contains(v, "vm-monitor › Alerts") || strings.Contains(strings.Split(v, "\n")[0], "›") {
+		t.Fatalf("the header row says it once, the top bar not at all: %s", strings.Split(v, "\n")[0])
 	}
 }
 
