@@ -56,3 +56,18 @@ Keep running and Restarts rows (PR #50), any change of keys or app logic.
 - Keep running and Restarts rows on the agent page (PR #50).
 - The take-over card itself.
 - The footer under a typed follow-up could say "enter send, esc clear".
+
+## Left to do (coordinator round 2, not started in code)
+
+Rebased on origin/main (86d1abc, #50); builds. Still to do:
+1. Fit Keep running and Restarts into the agent page as in ux/after/agent-keep-running-220x60.png (keepBlock in detail.go).
+2. Selection never moves text: one 2-column bar gutter inside the grid for examples (aiExampleRows), agent-page roles (detail.go, bleed row at width m.width, headings), and every list; headings at the text column.
+3. Modules: headings aligned with values, no stray dot in "not connected yet", full-row highlight.
+4. Breadcrumb only in the header row, not also in the top bar.
+5. The size label must be the real share (120x36 said 80%): show nothing when the minimum list width limits it.
+6. Progress: right-align elapsed time and "4 of 9".
+7. Card keys only in the card; footer shows what the card does not; wrap keys to a second line, never drop esc.
+8. Typing a follow-up: "enter send, esc clear" in both places.
+9. Plain words for "set modules.github in Settings".
+10. Tests: every list with each row selected keeps text columns; headings and values share columns.
+11. Re-render all sizes and counts incl. light and take-over, drive the real binary at 160x45 and 80x24 and the first-agent transition, then race tests and make e2e.
