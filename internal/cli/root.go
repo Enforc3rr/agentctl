@@ -81,7 +81,7 @@ Run with no arguments in a terminal to open the interactive TUI.`,
 		initCmd(), keygenCmd(), whoamiCmd(), teamCmd(),
 		agentCmd(), agentsAlias(), alertCmd(), roleCmd(), bindCmd(), unbindCmd(), expireCmd(), permsCmd(), whoCmd(), unusedCmd(),
 		catalogCmd(), credsCmd(), runCmd(), refreshCmd(), moduleCmd(), orphanCmd(),
-		secretCmd(), auditCmd(), configCmd(), syncCmd(), doctorCmd(), assistCmd(), tuiCmd(), serveCmd(), heartbeatCmd(), joinCmd(), agentRunCmd(), agentCredsCmd(), agentToolsCmd(), providerCmd(), claudeCmd(), launchCmd(), imageCmd(), chatCmd(), inboxCmd(), replyCmd(), versionCmd(),
+		secretCmd(), auditCmd(), configCmd(), syncCmd(), doctorCmd(), assistCmd(), tuiCmd(), serveCmd(), heartbeatCmd(), joinCmd(), agentRunCmd(), agentCredsCmd(), agentToolsCmd(), keepRunningCmd(), providerCmd(), claudeCmd(), launchCmd(), imageCmd(), chatCmd(), inboxCmd(), replyCmd(), versionCmd(),
 	)
 	return root
 }

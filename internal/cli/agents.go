@@ -23,7 +23,7 @@ func agentsAlias() *cobra.Command {
 
 func agentCmd() *cobra.Command {
 	c := &cobra.Command{Use: "agent", Short: "Create, inspect, start, stop and delete agents"}
-	c.AddCommand(agentScheduleCmd(), agentAlertsCmd(), agentCommandsCmd(), agentRunsCmd(), agentRunNowCmd(), agentTranscriptCmd(), agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentEnrollCmd(), agentRevokeCmd(), agentRotateTokenCmd(), agentLogsCmd())
+	c.AddCommand(agentScheduleCmd(), agentAlertsCmd(), agentCommandsCmd(), agentRunsCmd(), agentRunNowCmd(), agentKeepRunningCmd(), agentRestartsCmd(), agentTranscriptCmd(), agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentEnrollCmd(), agentRevokeCmd(), agentRotateTokenCmd(), agentLogsCmd())
 	return c
 }
 
@@ -50,10 +50,11 @@ func agentListCmd() *cobra.Command {
 					Modules  []string           `json:"modules"`
 					Activity *control.Activity  `json:"activity"`
 					Renewal  *app.RenewalStatus `json:"renewal"`
+					Keep     *app.KeepStatus    `json:"keep"`
 				}
 				var rows []row
 				for _, ag := range st.Agents {
-					r := row{Agent: ag, Modules: st.ModulesForAgent(ag.ID), Renewal: a.Renewal(st, ag)}
+					r := row{Agent: ag, Modules: st.ModulesForAgent(ag.ID), Renewal: a.Renewal(st, ag), Keep: a.Keep(st, ag)}
 					if x, ok := act[ag.ID]; ok {
 						r.Activity = &x
 					}
@@ -81,6 +82,14 @@ func agentListCmd() *cobra.Command {
 				status := ag.Status
 				if rn := a.Renewal(st, ag); rn != nil && rn.Short() != "" {
 					status += " (" + rn.Short() + ")"
+				}
+				if k := a.Keep(st, ag); k != nil && ag.Status != model.StatusRunning {
+					switch k.State {
+					case "down":
+						status += " (down: see agent show)"
+					case "waiting":
+						status += " (restarting)"
+					}
 				}
 				rows = append(rows, []string{ag.Name, ag.Kind, status, cell, ag.Runtime.Type, mods, fmt.Sprint(len(st.BindingsForAgent(ag.ID))), ag.ID})
 			}
@@ -204,7 +213,7 @@ func agentShowCmd() *cobra.Command {
 						roles = append(roles, map[string]any{"role": r.Name, "module": r.Module, "state": b.State, "bound_at": b.CreatedAt, "bound_by": b.CreatedBy, "expires_at": b.ExpiresAt})
 					}
 				}
-				return printJSON(cmd.OutOrStdout(), map[string]any{"agent": ag, "roles": roles, "permissions": perms, "activity": activity, "renewal": a.Renewal(st, ag), "alerts": alertsJSON(a, st, ag)})
+				return printJSON(cmd.OutOrStdout(), map[string]any{"agent": ag, "roles": roles, "permissions": perms, "activity": activity, "renewal": a.Renewal(st, ag), "keep": a.Keep(st, ag), "alerts": alertsJSON(a, st, ag)})
 			}
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "Agent      %s (%s)\nKind       %s\nStatus     %s\nRuntime    %s", ag.Name, ag.ID, ag.Kind, ag.Status, ag.Runtime.Type)
@@ -220,6 +229,12 @@ func agentShowCmd() *cobra.Command {
 			fmt.Fprintf(w, "\nActivity   %s\n", activityLong(activity))
 			if rn := a.Renewal(st, ag); rn != nil {
 				fmt.Fprintf(w, "Renewal    %s\n", renewalLong(rn))
+			}
+			if k := a.Keep(st, ag); k != nil {
+				fmt.Fprintf(w, "Keep running  %s\n", keepLong(k))
+				for _, l := range keepProblemLines(k) {
+					fmt.Fprintf(w, "           %s\n", l)
+				}
 			}
 			if ag.Managed != nil {
 				fmt.Fprintf(w, "Managed    %s\n", describeManaged(ag.Managed))
@@ -452,6 +467,9 @@ func agentStartCmd() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), ag)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Started %s (%s %s).\n", ag.Name, ag.Runtime.Type, strings.SplitN(ag.Runtime.Handle, ":", 2)[0])
+			if line := rebootOfferLine(a, ag); line != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), line)
+			}
 			return nil
 		},
 	}
