@@ -18,9 +18,10 @@ import (
 type acctCloud struct{ plainModule }
 
 var (
-	acctMu      sync.Mutex
-	acctFound   []module.ConnectCandidate
-	acctExpired bool
+	acctMu        sync.Mutex
+	acctFound     []module.ConnectCandidate
+	acctExpired   bool
+	acctFreshSeen bool
 	// acctEmptyCatalog makes the catalogue, once the account is connected, lack the role's permission.
 	acctEmptyCatalog bool
 )
@@ -69,6 +70,9 @@ func (acctCloud) Connections(env *module.Env) ([]module.Connection, error) {
 func (acctCloud) Discover(env *module.Env) (*module.ConnectStep, error) {
 	acctMu.Lock()
 	defer acctMu.Unlock()
+	if env.Fresh {
+		acctFreshSeen = true
+	}
 	have := map[string]bool{}
 	for _, m := range module.Maps(env.Config, "accounts") {
 		have[module.Str(m, "via")] = true
@@ -360,7 +364,7 @@ func TestModelHintOnlyOrdersNeverSelects(t *testing.T) {
 func TestRequestNamingNothingKnownSaysSoAndUsesTheOnlyOne(t *testing.T) {
 	a, be := acctWorld(t)
 	setAcct([]module.ConnectCandidate{cand("c1", "acme-prod", "a@x.com")}, false)
-	be.answers = []string{strings.Replace(acctReply, "%s", "", 1)}
+	be.answers = []string{strings.Replace(acctReply, "%s", `,"acctcloud.use_account":"prateek-devbox"`, 1)}
 	p := newPlanner(t, a, be)
 	turn, _ := p.Ask(context.Background(), "monitor VMs in prateek-devbox")
 	if !strings.Contains(turn.Message, "no acctcloud account or project called prateek-devbox here. Using acme-prod, the only one found.") && !strings.Contains(turn.Message, "called prateek-devbox here. Using acme-prod, the only one found.") {
@@ -371,7 +375,7 @@ func TestRequestNamingNothingKnownSaysSoAndUsesTheOnlyOne(t *testing.T) {
 func TestRequestNamingNothingKnownAsksWhenSeveralExist(t *testing.T) {
 	a, be := acctWorld(t)
 	setAcct([]module.ConnectCandidate{cand("c1", "acme-prod", "a@x.com"), cand("c2", "acme-dev", "b@x.com")}, false)
-	be.answers = []string{strings.Replace(acctReply, "%s", "", 1)}
+	be.answers = []string{strings.Replace(acctReply, "%s", `,"acctcloud.use_account":"prateek-devbox"`, 1)}
 	p := newPlanner(t, a, be)
 	turn, _ := p.Ask(context.Background(), "monitor VMs in prateek-devbox")
 	if turn.Question == nil || turn.Question.ID != "acctcloud.account" || !strings.Contains(turn.Message, "called prateek-devbox here") || !strings.Contains(turn.Message, "acme-prod, acme-dev") {
@@ -621,5 +625,71 @@ func TestSameProjectFromTwoPlacesIsToldApart(t *testing.T) {
 	q := turn.Question
 	if q == nil || len(q.Options) != 2 || q.Options[0].Label == q.Options[1].Label || !strings.Contains(q.Options[1].Label, "vm@acme.iam") {
 		t.Fatalf("%+v", q)
+	}
+}
+
+func TestNoSuchAccountOnlyWhenTheHintIsNextToAWordForTheThing(t *testing.T) {
+	for _, tc := range []struct {
+		req, hint string
+		says      bool
+	}{
+		{"use claude-code to check the e2e-tests VMs every 5 mins", "claude-code", false},
+		{"use claude-code to check the e2e-tests VMs every 5 mins", "e2e-tests", false},
+		{"watch my vm1 and gpt-4 hosts", "gpt-4", false},
+		{"watch my vm1 and gpt-4 hosts", "vm1", false},
+		{"monitor my VMs in us-central1-a", "us-central1-a", false},
+		{"monitor VMs in prateek-devbox", "prateek-devbox", true},
+		{"check the VMs in project acme-qa", "acme-qa", true},
+		{"check the VMs in project acme-qa", "", false},
+	} {
+		a, be := acctWorld(t)
+		setAcct([]module.ConnectCandidate{cand("c1", "acme-prod", "a@x.com")}, false)
+		extra := ""
+		if tc.hint != "" {
+			extra = `,"acctcloud.use_account":"` + tc.hint + `"`
+		}
+		be.answers = []string{strings.Replace(acctReply, "%s", extra, 1)}
+		p := newPlanner(t, a, be)
+		turn, _ := p.Ask(context.Background(), tc.req)
+		got := strings.Contains(turn.Message, "There is no") || strings.Contains(turn.Message, "no acctcloud")
+		if got != tc.says {
+			t.Fatalf("%q hint %q: says=%v want %v: %q", tc.req, tc.hint, got, tc.says, turn.Message)
+		}
+	}
+}
+
+func TestAccountIsLookedUpFreshAtCtrlS(t *testing.T) {
+	a, be := acctWorld(t)
+	setAcct([]module.ConnectCandidate{cand("default", "dev-1", "me@example.com")}, false)
+	be.answers = []string{strings.Replace(acctReply, "%s", "", 1)}
+	p := newPlanner(t, a, be)
+	ctx := context.Background()
+	p.Ask(ctx, "watch my machines")
+	p.Answer(ctx, "acctcloud.role", "new")
+	accept(t, p)
+	acctMu.Lock()
+	acctFreshSeen = false
+	acctMu.Unlock()
+	if _, err := p.Execute(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	acctMu.Lock()
+	defer acctMu.Unlock()
+	if !acctFreshSeen {
+		t.Fatal("the account was compared with what the module remembered, not with a fresh look")
+	}
+}
+
+func TestRefreshAskedWhileOneRunsIsQueued(t *testing.T) {
+	a, _ := acctWorld(t)
+	a.snap.mu.Lock()
+	a.snap.busy = true
+	a.snap.mu.Unlock()
+	a.RefreshStore() // returns at once, but is remembered
+	a.snap.mu.Lock()
+	again := a.snap.again
+	a.snap.mu.Unlock()
+	if !again {
+		t.Fatal("the second refresh was dropped")
 	}
 }

@@ -74,11 +74,13 @@ func (a *App) Accounts(mod string) ([]Account, error) {
 
 // FoundAccounts lists what the module's Discover found on this machine that
 // is not connected yet. A module that finds nothing, or fails, gives none.
-func (a *App) FoundAccounts(mod string) []Account {
+func (a *App) FoundAccounts(mod string) []Account { return a.foundAccounts(mod, false) }
+
+func (a *App) foundAccounts(mod string, fresh bool) []Account {
 	if !a.HasConnections(mod) {
 		return nil
 	}
-	step, err := a.ConnectStep(mod)
+	step, err := a.connectStep(mod, fresh)
 	if err != nil || step == nil {
 		return nil
 	}
@@ -213,24 +215,30 @@ func negatedWords(text string) map[string]bool {
 	return out
 }
 
-// unmatchedName finds the name the request gives to a project or account
-// ("in prateek-devbox", "project acme"): an identifier-like word after
-// project, account, profile or "in", or any word with a hyphen and a letter.
-func unmatchedName(text string) string {
+// notAName: what the model may call an account but is an agent kind, a model,
+// a region or zone, or a tool.
+var notAName = regexp.MustCompile(`^(claude|codex|gpt|gemini|llama|mistral|o[134])([-_.]|$)|^[a-z]{2,}-[a-z]+[0-9]+(-[a-z])?$|^(docker|gcloud|kubectl|aws|git|github|python|node)$`)
+
+// unmatchedName says which name the request gives to an account that matches
+// none. It is only the model's hint, and only when that word is literally in
+// the request right after "project", "account", "profile" or "in": nothing
+// is guessed from hyphens or digits.
+func unmatchedName(text, hint string) string {
+	hint = strings.ToLower(strings.Trim(strings.TrimSpace(hint), ".,;:'\"`"))
+	if len(hint) < 3 || notAName.MatchString(hint) {
+		return ""
+	}
 	toks := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		return !(r == '-' || r == '_' || r == '.' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z')
 	})
-	for i, t := range toks {
-		t = strings.Trim(t, ".-_")
-		if len(t) < 4 || !strings.ContainsAny(t, "-_0123456789") {
-			if i+1 < len(toks) && (t == "project" || t == "account" || t == "profile") {
-				if n := strings.Trim(toks[i+1], ".-_"); len(n) >= 3 && n != "called" && n != "named" {
-					return n
-				}
-			}
+	for i := 1; i < len(toks); i++ {
+		if strings.Trim(toks[i], ".-_") != hint {
 			continue
 		}
-		return t
+		switch strings.Trim(toks[i-1], ".-_") {
+		case "project", "account", "profile", "in":
+			return hint
+		}
 	}
 	return ""
 }

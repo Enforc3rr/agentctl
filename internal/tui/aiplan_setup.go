@@ -333,9 +333,11 @@ func (rv *aiReview) fixLines(w int) []string {
 	for _, l := range wrapLines(printable(f.Problem), w-6) {
 		out = append(out, "    "+inkStyle.Render(l))
 	}
-	out = append(out, "", "    "+keyStyle.Bold(true).Render("Fix"))
-	out = append(out, "    "+capStyle.Render(strings.Join(f.Command, " ")))
-	out = append(out, "    "+keycap("enter")+" "+dimStyle.Render("run it here, then carry on"))
+	if len(f.Command) > 0 {
+		out = append(out, "", "    "+keyStyle.Bold(true).Render("Fix"))
+		out = append(out, "    "+capStyle.Render(strings.Join(f.Command, " ")))
+		out = append(out, "    "+keycap("enter")+" "+dimStyle.Render("run it here, then carry on"))
+	}
 	out = append(out, "    "+keycap("r")+" "+dimStyle.Render("try again, if you ran it yourself"))
 	if rv.notice != "" {
 		out = append(out, "")
@@ -347,7 +349,7 @@ func (rv *aiReview) fixLines(w int) []string {
 	for _, s := range rv.plan.Steps[min(len(rv.res.Created)+1, len(rv.plan.Steps)):] {
 		out = append(out, wrapMark(faintStyle.Render("○"), dimStyle, s, w)...)
 	}
-	out = append(out, "", "  "+dimStyle.Render("Nothing was created. Your plan is kept."))
+	out = append(out, "", "  "+dimStyle.Render(rv.res.Left()))
 	return out
 }
 
@@ -356,7 +358,7 @@ func (m *Model) aiFixKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	f := rv.fixIssue()
 	switch k.String() {
 	case "enter":
-		if f == nil {
+		if f == nil || len(f.Command) == 0 {
 			return m, nil
 		}
 		c, err := m.app.FixCommand(f.Command)

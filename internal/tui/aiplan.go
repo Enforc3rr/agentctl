@@ -199,7 +199,8 @@ func (rv *aiReview) view(m *Model) string {
 				l = append(l, pre+warnStyle.Render(wl))
 			}
 		}
-		l = append(l, "", titleStyle.Render("Accept these warnings and create everything?"))
+		l = append(l, "", titleStyle.Render("Accept these warnings and create everything?"),
+			keycap("enter")+" "+dimStyle.Render("yes, create everything")+"   "+keycap("esc")+" "+dimStyle.Render("no, back to the review")+"   "+faintStyle.Render("(y / n also work)"))
 		return renderCardMax(m.width, w, "Warnings", false, nil, strings.Join(l, "\n"))
 	}
 	if rv.phase == rvRunning {
@@ -541,7 +542,7 @@ func (rv *aiReview) doneLines(w int) []string {
 func (rv *aiReview) footer() string {
 	switch {
 	case rv.phase == rvAccept:
-		return hints("enter", "yes, create everything", "esc", "no")
+		return hints("enter", "yes, create everything", "y", "yes", "esc", "no", "n", "no")
 	case rv.editing:
 		return hints("enter", "apply", "esc", "cancel")
 	case rv.phase == rvRunning:
@@ -610,7 +611,7 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if rv.phase == rvAccept {
 		switch ks {
-		case "enter":
+		case "enter", "y":
 			plan, err := p.planner.Edit("accept_warnings", "true")
 			if err != nil {
 				rv.phase, rv.err = rvReview, clean(err.Error())
@@ -621,7 +622,7 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			rv.accepted = true
 			return m, m.aiExecute()
-		case "esc":
+		case "esc", "n":
 			rv.phase = rvReview
 		}
 		return m, nil

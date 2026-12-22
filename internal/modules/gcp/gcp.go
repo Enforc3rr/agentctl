@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -121,6 +122,11 @@ func (g *GCP) client(env *module.Env) (*client, error) {
 		if conf != "" {
 			p, err := module.ResolveCommand("gcloud")
 			if err != nil {
+				var fx *module.FixError
+				if _, lerr := exec.LookPath("gcloud"); lerr != nil {
+					fx = &module.FixError{Problem: "gcloud is not installed on this machine, or it is not on the PATH, so there is nothing to sign in with. Install the Google Cloud CLI, then try again.", Err: err}
+					return nil, fx
+				}
 				return nil, fmt.Errorf("gcp: gcloud: %w", err)
 			}
 			gcloudPath = p

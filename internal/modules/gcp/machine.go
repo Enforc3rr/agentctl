@@ -87,13 +87,13 @@ var (
 
 // vmInfo returns the identity of this Google VM, or nil when this is not
 // one. The answer is kept for five minutes.
-func vmInfo(ctx context.Context) *vmIdentity {
+func vmInfo(ctx context.Context, fresh ...bool) *vmIdentity {
 	if !looksLikeGoogleVM() {
 		return nil
 	}
 	vmMu.Lock()
 	defer vmMu.Unlock()
-	if !vmAt.IsZero() && time.Since(vmAt) < 5*time.Minute {
+	if !vmAt.IsZero() && time.Since(vmAt) < 5*time.Minute && !(len(fresh) > 0 && fresh[0]) {
 		return vmCache
 	}
 	vmAt, vmCache = time.Now(), nil

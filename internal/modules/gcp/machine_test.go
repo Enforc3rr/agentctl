@@ -119,7 +119,7 @@ func TestExpiredSignInIsAFixableError(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	_, err := (&GCP{}).Connect(env, map[string]string{"prod": "prod"}, nil, []string{"prod"})
 	var fx *module.FixError
-	if !errors.As(err, &fx) || strings.Join(fx.Command, " ") != "gcloud auth login" || strings.Contains(err.Error(), "Reauth") {
+	if !errors.As(err, &fx) || !strings.HasPrefix(strings.Join(fx.Command, " "), "gcloud auth login") || strings.Contains(err.Error(), "Reauth") {
 		t.Fatalf("%v", err)
 	}
 }

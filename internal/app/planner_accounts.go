@@ -103,7 +103,7 @@ func (p *planner) accountDef(mod string) *qdef {
 	named := MatchAccount(text, accts)
 	negated := NegatedAccounts(text, accts)
 	if len(named) == 0 && len(negated) == 0 {
-		if miss := unmatchedName(text); miss != "" && len(accts) > 0 {
+		if miss := unmatchedName(text, p.acctHint[mod]); miss != "" && len(accts) > 0 {
 			note := fmt.Sprintf("There is no %s account or project called %s here.", label, Printable(truncate(miss, 40)))
 			if len(accts) == 1 {
 				p.defNotes = append(p.defNotes, note+fmt.Sprintf(" Using %s, the only one found.", accts[0].Label()))
@@ -447,7 +447,7 @@ var errAccountChanged = errors.New("the account changed since the review")
 // plain description of what differs ("" when it is the same).
 func (a *App) stillSame(shown Account) (Account, string) {
 	var now *Account
-	for _, f := range a.FoundAccounts(shown.Module) {
+	for _, f := range a.foundAccounts(shown.Module, true) {
 		if f.CandID == shown.CandID {
 			f := f
 			now = &f

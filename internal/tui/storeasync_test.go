@@ -11,6 +11,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/module"
 )
 
@@ -141,4 +142,34 @@ func TestChoosingAccountWhoseSignInFailsShowsTheSentenceAndTheFix(t *testing.T) 
 	wantIn(t, v, "Your test sign-in has expired", "testlogin now")
 	wantNotIn(t, v, "exit code", "failed (")
 	_ = errors.New
+}
+
+func TestWarningsCardHasItsKeysInsideAndAcceptsYAndN(t *testing.T) {
+	fp := planFP()
+	fp.plan = accountPlan()
+	fp.plan.Warnings = []string{"role x: roles/viewer: sensitive: viewer roles can read data as well as metadata"}
+	m := toReview(t, fp, 220, 60)
+	press(t, m, "ctrl+s")
+	if m.aiCard.phase != rvAccept {
+		t.Fatalf("phase %v", m.aiCard.phase)
+	}
+	wantIn(t, m.View(), "Accept these warnings", "enter", "yes, create everything", "esc", "no, back to the review", "y / n also work")
+	press(t, m, "n")
+	if m.aiCard.phase != rvReview {
+		t.Fatalf("n: phase %v", m.aiCard.phase)
+	}
+}
+
+func TestSignInFixScreenTellsWhatWasLeft(t *testing.T) {
+	fp := planFP()
+	fp.plan = accountPlan()
+	res := &app.PlanResult{Agent: "vm-monitor", Created: []string{"Connect AWS prod"}, Failed: fp.plan.Steps[0], Err: errors.New("x"),
+		Issue: &app.SetupIssue{StepID: "account:gcp", Fix: &app.FixIssue{Problem: "gcloud could not sign in with configuration default.", Command: []string{"gcloud", "auth", "login"}}}}
+	m := finishWith(t, fp, res)
+	v := strings.Join(strings.Fields(strings.ReplaceAll(m.View(), "│", " ")), " ")
+	wantIn(t, v, "gcloud could not sign in with configuration default.")
+	if strings.Contains(v, "Nothing was created") {
+		t.Fatalf("an account was already connected:\n%s", v)
+	}
+	wantIn(t, v, "Already done and kept: Connect AWS prod")
 }

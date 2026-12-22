@@ -250,14 +250,11 @@ func gcloudToken(ctx context.Context, gcloud, conf string) (string, error) {
 	cmd.Stderr = &stderr // read to tell an expired sign-in apart; never shown
 	if err := cmd.Run(); err != nil {
 		if signInExpired(stderr.String()) {
-			return "", expiredSignIn(err)
+			return "", expiredSignIn(err, conf)
 		}
-		code := -1
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			code = ee.ExitCode()
-		}
-		return "", fmt.Errorf("gcp: gcloud auth print-access-token for configuration %s failed (exit code %d)", conf, code)
+		// whatever the reason, gcloud's own words stay out: a plain sentence
+		// and the one command that signs in again
+		return "", &module.FixError{Problem: "gcloud could not sign in with configuration " + conf + ".", Command: loginCommand(conf), Err: err}
 	}
 	tok := strings.TrimSpace(out.String())
 	if tok == "" {
@@ -314,7 +311,7 @@ func (g *GCP) Discover(env *module.Env) (*module.ConnectStep, error) {
 			known = append(known, c.project)
 		}
 	}
-	vm := vmInfo(env.Ctx)
+	vm := vmInfo(env.Ctx, env.Fresh)
 	if vm != nil {
 		known = append(known, vm.Project)
 	}
@@ -432,7 +429,7 @@ func (g *GCP) Connect(env *module.Env, picks map[string]string, manual map[strin
 		if err != nil {
 			var ae *apiError
 			if errors.As(err, &ae) && ae.Status == 401 && module.Str(entry, "configuration") != "" {
-				return expiredSignIn(err)
+				return expiredSignIn(err, module.Str(entry, "configuration"))
 			}
 			return err
 		}
@@ -480,7 +477,7 @@ func (g *GCP) Connect(env *module.Env, picks map[string]string, manual map[strin
 		return patch, nil
 	}
 	if name, ok := picks["vm"]; ok && len(picks) == 1 {
-		vm := vmInfo(env.Ctx)
+		vm := vmInfo(env.Ctx, env.Fresh)
 		if vm == nil {
 			return nil, errors.New("this machine is not a Google VM (or its metadata server did not answer)")
 		}
@@ -556,6 +553,15 @@ func signInExpired(stderr string) bool {
 	return false
 }
 
-func expiredSignIn(cause error) error {
-	return &module.FixError{Problem: "Your gcloud sign-in has expired, so Google refused it.", Command: []string{"gcloud", "auth", "login"}, Err: cause}
+// loginCommand signs gcloud in again. The configuration is named when it is
+// not the active one (--configuration is a flag every gcloud command takes).
+func loginCommand(conf string) []string {
+	if conf != "" && conf != activeConfiguration() && confRe.MatchString(conf) {
+		return []string{"gcloud", "auth", "login", "--configuration", conf}
+	}
+	return []string{"gcloud", "auth", "login"}
+}
+
+func expiredSignIn(cause error, conf string) error {
+	return &module.FixError{Problem: "Your gcloud sign-in has expired, so Google refused it.", Command: loginCommand(conf), Err: cause}
 }

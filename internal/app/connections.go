@@ -277,11 +277,16 @@ func (a *App) pinConnection(name string, spec map[string]any) (map[string]any, e
 
 // ConnectStep returns the module's own connect screen.
 func (a *App) ConnectStep(name string) (*module.ConnectStep, error) {
+	return a.connectStep(name, false)
+}
+
+func (a *App) connectStep(name string, fresh bool) (*module.ConnectStep, error) {
 	_, c, ok := a.connector(name)
 	if !ok {
 		return nil, fmt.Errorf("module %s has no connections", name)
 	}
 	env := a.baseEnv(name, nil)
+	env.Fresh = fresh
 	ctx, cancel := context.WithTimeout(env.Ctx, ConnectTimeout)
 	defer cancel()
 	env.Ctx = ctx

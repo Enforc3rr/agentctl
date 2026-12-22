@@ -16,6 +16,7 @@ type storeSnap struct {
 	have  bool
 	at    time.Time
 	busy  bool
+	again bool // a refresh was asked for while one ran
 }
 
 // StoreSnapshot is the last known module store. have is false until the first
@@ -38,11 +39,27 @@ func (a *App) RefreshStore() {
 	s := &a.snap
 	s.mu.Lock()
 	if s.busy {
+		s.again = true // one more look when this one ends: what it read may be stale already
 		s.mu.Unlock()
 		return
 	}
 	s.busy = true
 	s.mu.Unlock()
+	for {
+		a.refreshOnce()
+		s.mu.Lock()
+		if !s.again {
+			s.busy = false
+			s.mu.Unlock()
+			return
+		}
+		s.again = false
+		s.mu.Unlock()
+	}
+}
+
+func (a *App) refreshOnce() {
+	s := &a.snap
 	rows := a.ModuleStore()
 	accts := map[string][]Account{}
 	for i, r := range rows {
@@ -58,7 +75,7 @@ func (a *App) RefreshStore() {
 		}
 	}
 	s.mu.Lock()
-	s.rows, s.accts, s.have, s.at, s.busy = rows, accts, true, time.Now(), false
+	s.rows, s.accts, s.have, s.at = rows, accts, true, time.Now()
 	s.mu.Unlock()
 }
 
