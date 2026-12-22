@@ -105,3 +105,9 @@ Not verified: a real claude or codex run (fake programs only; `--add-dir` and th
 - A failing refresh writes one audit line when it starts failing and one when it recovers (`transcripts.refresh-failed`, `transcripts.refresh-recovered`).
 - `T` on the agents list opens Team (a registered screen key that wins), so the list uses `ctrl+t`; the agent page keeps `T`.
 - Real binary at 80x24 (own tmux server): with the warning below the fold, the first ctrl+s scrolled to it ("↑ more · pgup", the warning and the key row visible, nothing created), the second created vm-monitor-3, which ran.
+
+## After #53 (2026-12-22)
+
+- The take-over review uses the generic rows and words (schedule, session, access, commands, alerts) filled from the old agent's spec; the old schedule, session, command sets, alerts and keep-running choice carry over.
+- Word route: `app.ReadTakeOverIntent` and `Model.takeOverWords` in the panel. "start a new agent that takes over from X", "replace X with a new agent", "X crashed, start a new one with its role and transcripts" open the review; no or several agents named: a question listing them (stopped or down first). Conditionals ("if", "when"...) and unrelated sentences never trigger it (tests include "monitor the VM and restart it if it crashed", "create an agent to replace old backups").
+- Not verified: Windows (vet passes for windows; tests that need hard links or symlinks are skipped there); `make e2e` beyond sections 1, 16, 17; the down headline with a live down agent in the real binary (only in the sample frame).

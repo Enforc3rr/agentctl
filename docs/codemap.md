@@ -337,6 +337,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `store_cache.go`: (*App).StoreSnapshot, (*App).RefreshStore, (*App).PatchStoreOn, (*App).CachedFound
 - `sync.go`: DriftInSync, DriftDrift, DriftExpired, DriftIncomplete, DriftError, DriftRow, HasRealChanges, (*App).CheckBinding, (*App).SyncCheck, PlanChangedError, (*PlanChangedError).Error, (*App).SyncApply
 - `takeover.go`: TakeOverLabel, NoteMax, SummaryWait, TakeOverOpts, ReviewLine, TakeOverPlan, DefaultTakeOverName, CanTakeOver, (*App).TakeOver, (*App).TakeOverExecute
+- `takeover_intent.go`: TakeOverIntent, ReadTakeOverIntent
 - `team.go`: (*App).TeamList, (*App).TeamAdd, (*App).IsSelf, (*App).TeamRemove
 - `trust.go`: (*App).TrustModule, (*App).TrustModuleHash, (*App).Plugins, IsUntrusted, PluginInfo, (*App).PluginInfos
 - `tuiprefs.go`: AIPanelPct, SaveAIPanelPct, (*App).LogDetail
