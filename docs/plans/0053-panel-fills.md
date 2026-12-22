@@ -59,7 +59,9 @@ Transcript readers (take over), changing existing agents, the restyle (new look 
 - **Readings added:** noon 12:00, midnight 00:00, nightly 22:00, "every half (an) hour" 30m, "every quarter hour" 15m, "hour and a half" and 1.5 hours 90m, a bare time ("every day 9pm"), day ranges ("monday to friday", "mon-fri").
 - **When it asks, the plain reading is the first choice** ("Every 5m, all the time"), then no schedule, then a typed answer.
 - **A follow-up that names a set with a warning** asks that set's question (unticked, warning shown) and says so. A follow-up that changes nothing says "I did not change anything", never "done". "do not run it now" and "not yet" turn start off.
-- Tests: the table has 160+ sentences.
+- **Third round:** more leftover words (from N to N, month, year, first/last day of, holiday, skip, pause, "when it is open", a bare am/pm); "each hour", "every single minute" and "5 min interval" read as plain intervals; "after 3 failures" and "timeout of 30 seconds" are harmless.
+- **The review shows the schedule first, in words** (second row, after the name): "every 5 minutes, all day, every day"; the edit box still holds the short form.
+- Tests: the table has 190+ sentences.
 
 ## Verification
 

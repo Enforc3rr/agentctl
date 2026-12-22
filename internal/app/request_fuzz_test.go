@@ -116,7 +116,7 @@ func TestRequestScheduleFuzz(t *testing.T) {
 		{"every quarter hour", "every:15m"},
 		{"every hour and a half", "every:90m"},
 		{"check vms every couple of minutes", "asks"},
-		{"check vms with 5 mins gap", "asks"},
+		{"check vms with 5 mins gap", "every:5m"},
 		{"har 5 minute me vms check karo", "asks"},
 		{"check vms twice daily", "asks"},
 		{"check vms after every 5 mins", "asks"},
@@ -172,6 +172,31 @@ func TestRequestScheduleFuzz(t *testing.T) {
 		{"check it all the time", "none"},
 		{"my cron runs every 5 minutes, check that it worked each morning", "asks"},
 		{"every 5 mins or so check vms", "every:5m"},
+		{"keep an eye on my gke cluster every 10 mins, use claude code", "every:10m"},
+		{"every 5 minutes check vm-15 and vm-30 in project prod-7", "every:5m"},
+		{"each hour look at disk usage above 80% and warn me", "every:1h"},
+		{"every 10 min check logs of last 10 min", "every:10m"},
+		{"every 15 minutes, weekends excluded, check my api", "asks"},
+		{"check every 5 mins till friday", "asks"},
+		{"check every 5 mins when market is open", "asks"},
+		{"check every 20 mins from 9 to 6", "asks"},
+		{"every 20 mins from 9 to 6", "asks"},
+		{"every 5 mins on alternate days check vms", "asks"},
+		{"every 5 mins check vms, skip holidays", "asks"},
+		{"every 5 mins check vms, pause after midnight", "asks"},
+		{"every 5 mins but slower after dinner", "asks"},
+		{"tue-sat at 6pm rotate logs", "at:18:00/tue,wed,thu,fri,sat"},
+		{"every 6 hours backup check", "every:6h"},
+		{"every day at 9 am and pm", "asks"},
+		{"daily 18:30 report on aws cost", "at:18:30"},
+		{"first day of month at 9am check billing", "asks"},
+		{"every month check billing", "asks"},
+		{"check vms every 5 mins and restart after 3 failures", "every:5m"},
+		{"check vms every 5 minutes with timeout of 30 seconds", "every:5m"},
+		{"every 2 days at 5am clean up", "asks"},
+		{"roz subah 9 baje vms check karo", "asks"},
+		{"use claude code cli, 5 min interval, monitor vms", "every:5m"},
+		{"every single minute check the api", "every:1m"},
 
 		{"check it every 5 minutes, and every day at 9am send a summary", "asks"},
 	}
@@ -321,5 +346,22 @@ func TestFollowUpThatChangesNothingSaysSo(t *testing.T) {
 	}
 	if !strings.Contains(turn.Message, "did not change anything") {
 		t.Fatalf("%q", turn.Message)
+	}
+}
+
+func TestScheduleWordsSaysItAll(t *testing.T) {
+	for _, c := range []struct {
+		in, want string
+	}{
+		{"every 5 minutes", "every 5 minutes, all day, every day"},
+		{"every hour", "every hour, all day, every day"},
+		{"every weekday at 9am", "every weekday at 09:00"},
+		{"every morning", "every day at 08:00"},
+		{"every 2 days", "every 2 days"},
+	} {
+		r := ParseRequestSchedule(c.in)
+		if r.Schedule == nil || ScheduleWords(r.Schedule) != c.want {
+			t.Errorf("%q: %v %q", c.in, r.Schedule, ScheduleWords(r.Schedule))
+		}
 	}
 }

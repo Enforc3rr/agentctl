@@ -25,7 +25,7 @@ type RequestSchedule struct {
 }
 
 var (
-	everyRe     = regexp.MustCompile(`\b(?:every|each)\s+(?:(\d+|one|two|three|four|five|six|ten|fifteen|twenty|thirty|forty|forty-five|sixty|ninety)\s*)?(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?)\b`)
+	everyRe     = regexp.MustCompile(`\b(?:every|each)\s+(?:single\s+)?(?:(\d+|one|two|three|four|five|six|ten|fifteen|twenty|thirty|forty|forty-five|sixty|ninety)\s*)?(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?)\b`)
 	hourlyRe    = regexp.MustCompile(`\bhourly\b`)
 	twicRe      = regexp.MustCompile(`\b(?:(?:twice|two times|three times|[0-9]+ times)\s+(?:an?|per|each|every)\s+(?:hour|day|minute)|(?:twice|thrice)\s+(?:daily|weekly|hourly))\b`)
 	dailyRe     = regexp.MustCompile(`\b(daily|every\s?day|once a day|everyday)\b`)
@@ -167,6 +167,11 @@ var (
 
 var decimalRe = regexp.MustCompile(`(\d)\.(\d)`)
 
+var (
+	rangeBeforeRe = regexp.MustCompile(`\b(?:for|of|in|per|every|over)\s*$`)
+	intervalRe    = regexp.MustCompile(`\b(\d+)\s*[- ]?(minutes?|mins?|hours?|hrs?)\s*[- ]?(?:interval|gap)\b`)
+)
+
 var dayOrder = []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
 
 // expandDays is the days from one to another, wrapping over the week end.
@@ -248,6 +253,8 @@ func clauseSchedule(c string, allDays []string, add func(model.Schedule, string)
 		interval   bool
 	}
 	var hits []hit
+	c = harmlessRe[len(harmlessRe)-2].ReplaceAllString(c, " ")
+	c = harmlessRe[len(harmlessRe)-1].ReplaceAllString(c, " ")
 	ask := func(f string, a ...any) { *asks = append(*asks, fmt.Sprintf(f, a...)) }
 	for _, m := range everyRe.FindAllStringSubmatchIndex(c, -1) {
 		sub := func(i int) string {
@@ -266,7 +273,7 @@ func clauseSchedule(c string, allDays []string, add func(model.Schedule, string)
 			}
 		}
 		unit := sub(2)
-		if sub(1) == "" && strings.HasPrefix(ph, "each") {
+		if sub(1) == "" && strings.HasPrefix(ph, "each") && rangeBeforeRe.MatchString(lastWords(c[:m[0]], 1)) {
 			continue // "for each hour" is a range, not a schedule
 		}
 		var d time.Duration
@@ -314,6 +321,17 @@ func clauseSchedule(c string, allDays []string, add func(model.Schedule, string)
 			}
 		}
 		hits = append(hits, hit{model.Schedule{Every: everyText(d)}, strings.TrimSpace(c[m[0]:m[1]]), m[0], m[1], true})
+	}
+	for _, m := range intervalRe.FindAllStringSubmatchIndex(c, -1) {
+		n, _ := strconv.Atoi(c[m[2]:m[3]])
+		unit := c[m[4]:m[5]]
+		d := time.Duration(n) * time.Minute
+		if strings.HasPrefix(unit, "h") {
+			d = time.Duration(n) * time.Hour
+		}
+		if d >= model.MinEvery && d <= model.MaxEvery {
+			hits = append(hits, hit{model.Schedule{Every: everyText(d)}, strings.TrimSpace(c[m[0]:m[1]]), m[0], m[1], true})
+		}
 	}
 	if m := hourlyRe.FindStringIndex(c); m != nil {
 		hits = append(hits, hit{model.Schedule{Every: "1h"}, "hourly", m[0], m[1], true})
@@ -583,9 +601,11 @@ var (
 		regexp.MustCompile(`\b(?:older|newer|more|less|longer|shorter) than\s+\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b`),
 		regexp.MustCompile(`\b(?:if|when|whenever|while|unless)\b[^,.;]*?\bfor\s+(?:\d+\s*)?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b`),
 		regexp.MustCompile(`\b(?:for each|per|a|an)\s+(?:minute|hour|day|week|second)\b`),
+		regexp.MustCompile(`\bafter\s+\d+\s+(?:failures?|errors?|retries|attempts?|tries|times|alerts?|misses)\b`),
+		regexp.MustCompile(`\btime ?-?outs?\s+(?:of\s+)?\d+\s*(?:seconds?|secs?|minutes?|mins?|s|m)\b`),
 	}
-	timeWordRe = regexp.MustCompile(`\b\d+(?:\.\d+)?\s*(?:-|to)?\s*(?:\d+\s*)?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?)\b|\b(?:morning|afternoon|evening|night|nights|noon|midnight|tonight|tomorrow|today|yesterday|weekdays?|weekends?|week days|working days|business days|office hours|business hours|working hours|lunch|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues?|wed|thurs?|fri|until|till|except|only|during|starting|start from|then stop|next|after|before|between|once|twice|thrice|daily|hourly|nightly|weekly|monthly|gap|interval|utc|gmt|ist|pst|est|cet|timezone|time zone|half|couple)\b|\bat\s+\d`)
-	looseRe    = regexp.MustCompile(`\bev(?:ry|ey|rey|erey|eyr)\s+\d|\bevery\d|\bper\s+\d|\b(?:kazda|kazdy|chaque|cada|ogni|jeden|jede[rsmn]?)\s+\d|\bin\s+\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)\b|\b\d+\s*(?:minutes?|mins?|hours?|hrs?|days?)\s+from now\b|\bwait\s+\d|\b(?:every|each|har)\s+(?:\S+\s+){0,1}?(?:\d|half|couple|few|other|alternate|second|third|hour|minute|min|day|week|month|morning|night|evening|afternoon|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|\b(?:gap|interval|hourly|daily|nightly|weekly|monthly|fortnightly|twice|thrice)\b|\b\d+\s*(?:mins?|minutes?|hours?|hrs?)\s+(?:gap|interval|apart)\b`)
+	timeWordRe = regexp.MustCompile(`\b\d+(?:\.\d+)?\s*(?:-|to)?\s*(?:\d+\s*)?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?)\b|\b(?:morning|afternoon|evening|night|nights|noon|midnight|tonight|tomorrow|today|yesterday|weekdays?|weekends?|week days|working days|business days|office hours|business hours|working hours|lunch|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues?|wed|thurs?|fri|until|till|except|only|during|starting|start from|then stop|next|after|before|between|once|twice|thrice|daily|hourly|nightly|weekly|monthly|gap|interval|utc|gmt|ist|pst|est|cet|timezone|time zone|half|couple|months?|years?|yearly|annually|first day|last day|first of|last of|holidays?|skip|skipping|excluded?|excluding|pause|paused|slower|faster|alternate|roz|rozana|subah|shaam|baje|raat)\b|\bfrom\s+\d|\b(?:and|or|&)\s+(?:am|pm)\b|\b(?:when|while|whenever)\b[^,.;]*?\b(?:open|closed|awake|working|busy|idle|online|offline|trading)\b|\bat\s+\d`)
+	looseRe    = regexp.MustCompile(`\b(?:roz|rozana|subah|shaam|baje|raat)\b|\bev(?:ry|ey|rey|erey|eyr)\s+\d|\bevery\d|\bper\s+\d|\b(?:kazda|kazdy|chaque|cada|ogni|jeden|jede[rsmn]?)\s+\d|\bin\s+\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)\b|\b\d+\s*(?:minutes?|mins?|hours?|hrs?|days?)\s+from now\b|\bwait\s+\d|\b(?:every|each|har)\s+(?:\S+\s+){0,1}?(?:\d|half|couple|few|other|alternate|second|third|hour|minute|min|day|week|month|morning|night|evening|afternoon|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|\b(?:gap|interval|hourly|daily|nightly|weekly|monthly|fortnightly|twice|thrice)\b|\b\d+\s*(?:mins?|minutes?|hours?|hrs?)\s+(?:gap|interval|apart)\b`)
 )
 
 func lastWords(s string, n int) string {
@@ -636,4 +656,50 @@ func realAsks(a []string) int {
 		}
 	}
 	return n
+}
+
+// ScheduleWords says a schedule in plain words, so nothing is left to guess:
+// "every 5 minutes, all day, every day", "every weekday at 08:00".
+func ScheduleWords(s *model.Schedule) string {
+	if s == nil {
+		return "on demand"
+	}
+	out := ""
+	if s.Every != "" {
+		d, err := model.ParseEvery(s.Every)
+		if err != nil {
+			return "every " + s.Every
+		}
+		n, unit := int(d/time.Minute), "minute"
+		switch {
+		case d%(24*time.Hour) == 0:
+			n, unit = int(d/(24*time.Hour)), "day"
+		case d%time.Hour == 0:
+			n, unit = int(d/time.Hour), "hour"
+		}
+		if n == 1 {
+			out = "every " + unit
+		} else {
+			out = fmt.Sprintf("every %d %ss", n, unit)
+		}
+		if unit != "day" {
+			out += ", all day, every day"
+		}
+	} else {
+		days := "every day"
+		switch strings.Join(s.Days, ",") {
+		case "":
+		case "mon,tue,wed,thu,fri":
+			days = "every weekday"
+		case "sat,sun":
+			days = "every weekend day"
+		default:
+			days = "every " + strings.Join(s.Days, ", ")
+		}
+		out = days + " at " + s.At
+	}
+	if s.Paused {
+		out += " (paused)"
+	}
+	return out
 }

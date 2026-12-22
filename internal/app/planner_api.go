@@ -184,14 +184,15 @@ type PlanAgent struct {
 	// Filled from the request (plan 0052). Schedule is nil for an agent that
 	// runs on demand. Access is "" (the default) or "read" when the agent only
 	// needs run_command; AccessText says so in plain words.
-	Schedule     *model.Schedule
-	ScheduleText string // "every 5 min"
-	SessionText  string // "fresh session each run, with the last result"
-	FirstRun     string // when the first run happens
-	Access       string
-	AccessText   string
-	Commands     []model.CommandRef
-	Alerts       *model.AlertRules // this agent's own rules; nil means the defaults
+	Schedule      *model.Schedule
+	ScheduleText  string // "every 5 min"
+	ScheduleWords string // "every 5 minutes, all day, every day": what the review shows
+	SessionText   string // "fresh session each run, with the last result"
+	FirstRun      string // when the first run happens
+	Access        string
+	AccessText    string
+	Commands      []model.CommandRef
+	Alerts        *model.AlertRules // this agent's own rules; nil means the defaults
 }
 
 // PlanCommandSet is a command set the agent may run, as the module words it.

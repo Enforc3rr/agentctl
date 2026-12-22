@@ -75,6 +75,7 @@ func cleanPlan(p *app.Plan) *app.Plan {
 	c.Grants, c.Steps, c.Warnings, c.Errors = cleanAll(p.Grants), cleanAll(p.Steps), cleanAll(p.Warnings), cleanAll(p.Errors)
 	a.ScheduleText, a.SessionText, a.FirstRun = printable(a.ScheduleText), printable(a.SessionText), printable(a.FirstRun)
 	a.AccessText = printable(a.AccessText)
+	a.ScheduleWords = printable(a.ScheduleWords)
 	c.Commands = make([]app.PlanCommandSet, len(p.Commands))
 	for i, cs := range p.Commands {
 		cs.Label, cs.Title, cs.Warning, cs.Commands = printable(cs.Label), printable(cs.Title), printable(cs.Warning), cleanAll(cs.Commands)

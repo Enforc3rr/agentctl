@@ -390,6 +390,7 @@ func (p *planner) agentCfgPlan(st *model.State, a *PlanAgent) ([]PlanCommandSet,
 	a.Schedule = p.effectiveSchedule()
 	if a.Schedule != nil {
 		a.ScheduleText = a.Schedule.Describe()
+		a.ScheduleWords = ScheduleWords(a.Schedule)
 		a.SessionText = SessionNote(a.Schedule)
 		if a.Schedule.Every != "" {
 			a.FirstRun = "the first run is when it starts"
