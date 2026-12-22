@@ -23,6 +23,7 @@ import (
 	"github.com/muesli/termenv"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/keep"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	_ "github.com/Enforc3rr/agentctl/internal/modules/all" // the modules the new-agent wizard lists
 	"github.com/Enforc3rr/agentctl/internal/tui"
@@ -151,6 +152,10 @@ func writeShots(out string, a *app.App, now time.Time, fresh func(size) *tui.Mod
 	shots := []shot{
 		{"agents", func(m *tui.Model) {}},
 		{"detail", func(m *tui.Model) { m.PreviewDetail("ag_7f3k2q", tui.SamplePerms()) }},
+		{"agent-keep-running", func(m *tui.Model) {
+			m.PreviewDetail("ag_7f3k2q", tui.SamplePerms())
+			m.PreviewKeep(&app.KeepStatus{On: true, Wished: true, State: "running", History: []keep.Record{{At: time.Now().Add(-26 * time.Hour), Reason: "server reboot", After: "40s", OK: true}}})
+		}},
 		{"roles", func(m *tui.Model) { m.PreviewKey("R") }},
 		{"audit", func(m *tui.Model) { m.PreviewKey("a") }},
 		{"settings", func(m *tui.Model) { m.PreviewKey("S") }},

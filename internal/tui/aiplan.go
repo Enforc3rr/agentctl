@@ -524,7 +524,7 @@ func (rv *aiReview) keys() string {
 	case rv.editing:
 		return hints("enter", "apply", "esc", "cancel")
 	case rv.phase == rvRunning:
-		return hints("l", "setup log", "tab", "assistant ↔ list", "esc", "stop")
+		return hints("l", "setup log", "esc", "stop")
 	case rv.phase == rvDocker:
 		d := rv.dockerIssue()
 		if d != nil && d.Fix.Display() != "" {
@@ -534,7 +534,7 @@ func (rv *aiReview) keys() string {
 	case rv.phase == rvConfirm:
 		return hints("enter", "yes", "esc", "no")
 	case rv.phase == rvFix:
-		return hints("enter", "sign in", "r", "retry", "tab", "assistant ↔ list", "esc", "back to review")
+		return hints("enter", "sign in", "r", "retry", "esc", "back to review")
 	case rv.phase == rvDone && rv.res != nil && rv.res.Failed != "" && rv.isSetup(rv.res.Failed):
 		if rv.res.Issue != nil && rv.res.Issue.Restart != "" {
 			return hints("r", "check again", "esc", "back to review")

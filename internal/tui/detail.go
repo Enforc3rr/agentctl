@@ -555,7 +555,7 @@ func (m *Model) keepBlock(ag *model.Agent) string {
 	if !k.On {
 		box, word = "[ ]", "off"
 	}
-	b.WriteString("\n" + bleed + strings.Repeat(" ", gutter) + renderBar(w, true, 1, func(base lipgloss.Style) string {
+	b.WriteString("\n" + bleed + strings.Repeat(" ", gutter) + renderBar(w, false, 0, func(base lipgloss.Style) string { // no bar: the one bar on this page is the selected role
 		return base.Bold(true).Render(pad("Keep running", 14)) + base.Render(box+" "+word) + base.Foreground(muted).Render("  restart after a crash or a reboot")
 	}) + "\n")
 	b.WriteString("  " + strings.Repeat(" ", 14) + dimStyle.Render(trunc("waits longer after each failed try; alerts you after 3", w-16)) + "\n")
@@ -584,7 +584,7 @@ func (m *Model) keepBlock(ag *model.Agent) string {
 		b.WriteString("  " + dimStyle.Render(trunc("After a reboot it stays stopped: the boot service is not set up (agentctl keep-running install).", w)) + "\n")
 	}
 	if len(k.History) > 0 {
-		b.WriteString("\n  " + headStyle.Render("Restarts") + "\n")
+		b.WriteString("\n  " + titleStyle.Render("Restarts") + "\n")
 		for i, r := range k.History {
 			if i == 5 {
 				b.WriteString("  " + faintStyle.Render(fmt.Sprintf("and %d older (agentctl agent restarts %s)", len(k.History)-5, ag.Name)) + "\n")

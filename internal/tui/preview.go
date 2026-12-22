@@ -453,3 +453,9 @@ func (m *Model) PreviewTakeOver(pl app.Planner, backend string) {
 	}
 	m.aiCard = rv
 }
+
+// PreviewKeep sets the keep-running status the agent page shows (it is read
+// from disk otherwise, at most every two seconds).
+func (m *Model) PreviewKeep(k *app.KeepStatus) {
+	m.detail.keep, m.detail.keepAt, m.detail.keepBoot = k, time.Now().Add(time.Hour), true
+}

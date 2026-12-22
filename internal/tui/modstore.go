@@ -138,7 +138,11 @@ func (s *modStore) lines(w int) []string {
 		}
 		label := pad(r.Label, 14)
 		hot := i == s.cur && !s.inAcct
-		line := renderBar(w, hot, 1, func(base lipgloss.Style) string {
+		a := 0.0
+		if hot {
+			a = 1
+		}
+		line := renderBar(w, hot, a, func(base lipgloss.Style) string {
 			acctSt, viaSt := base, base.Foreground(muted)
 			if r.Untrusted {
 				viaSt = base.Foreground(warnCol)
@@ -150,7 +154,7 @@ func (s *modStore) lines(w int) []string {
 		})
 		out = append(out, trunc(line, w))
 		if extra != "" { // the module's own words: what to run to get an account
-			out = append(out, wrapPrefixed(dimStyle, "        ", app.Printable(extra), w-2)...)
+			out = append(out, wrapPrefixed(dimStyle, "      ", app.Printable(extra), w-2)...)
 		}
 	}
 	if as := s.accounts(); len(as) > 0 && s.cur < len(s.rows) {
