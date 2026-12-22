@@ -103,6 +103,13 @@ func (p *planner) dockerSetup(ctx context.Context, kind string, spec model.Manag
 		steps = append(steps, SetupStep{ID: SetupListener, Title: p.listenerStepTitle(),
 			Detail: "so the agent in the container can talk to this machine"})
 	}
+	// A step the user has seen keeps the words they saw: a retry after a fix
+	// is the same plan (its fingerprint is unchanged).
+	for i, st := range steps {
+		if d, ok := p.detailSeen[st.ID]; ok && p.setupSeen[st.ID] {
+			steps[i].Detail = d
+		}
+	}
 	return steps, nil
 }
 
@@ -171,12 +178,13 @@ func (p *planner) runSetupSteps(ctx context.Context, pl *Plan, kind string, spec
 		}
 		start := time.Now()
 		progress(PlanProgress{Index: s.Step, Step: text, State: StepRunning})
-		last := time.Time{}
+		var lastD, lastT int
+		var lastL string
 		iss, err := p.runSetup(ctx, s, kind, spec, func(done, total int, label string) {
-			if time.Since(last) < 150*time.Millisecond && done < total {
-				return
+			if done == lastD && total == lastT && label == lastL {
+				return // nothing new
 			}
-			last = time.Now()
+			lastD, lastT, lastL = done, total, label
 			progress(PlanProgress{Index: s.Step, Step: text, State: StepRunning, Done: done, Total: total, Label: label, Elapsed: time.Since(start)})
 		})
 		if err != nil {

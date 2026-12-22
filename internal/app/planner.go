@@ -102,6 +102,7 @@ type planner struct {
 
 	setupDone   map[string]bool // setup steps that finished (a retry skips them)
 	setupSeen   map[string]bool // setup steps the user has seen in a review
+	detailSeen  map[string]string
 	probeImage  string          // the agent image, once built: the listener probe runs in it
 	listenerOK  bool            // the user agreed to open the port on every interface
 	resultNotes []string        // for the user after Execute
@@ -122,7 +123,7 @@ func (a *App) NewPlanner(be AssistBackend) (Planner, error) {
 		return nil, err
 	}
 	return &planner{a: a, be: be, secrets: a.secretValues(st), answers: map[string]string{}, unverified: map[string]bool{}, userGiven: map[string]bool{}, proposed: map[string]string{},
-		roleSel: map[string]*roleSel{}, flows: map[string]*modFlow{}, setupDone: map[string]bool{}, setupSeen: map[string]bool{}}, nil
+		roleSel: map[string]*roleSel{}, flows: map[string]*modFlow{}, setupDone: map[string]bool{}, setupSeen: map[string]bool{}, detailSeen: map[string]string{}}, nil
 }
 
 // ---------- model replies ----------
@@ -808,6 +809,9 @@ func (p *planner) show() *Plan {
 	}
 	p.shownFP = p.planFP(p.plan)
 	for _, s := range p.plan.Setup {
+		if !p.setupSeen[s.ID] {
+			p.detailSeen[s.ID] = s.Detail
+		}
 		p.setupSeen[s.ID] = true
 	}
 	return clonePlan(p.plan)
