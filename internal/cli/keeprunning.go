@@ -17,6 +17,14 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
 
+// nextTry is " (next try at 14:05, in 3m)" for a status that has one.
+func nextTry(k *app.KeepStatus) string {
+	if k.Next.IsZero() {
+		return ""
+	}
+	return " (next try at " + k.Next.Local().Format("15:04:05") + ", in " + time.Until(k.Next).Round(time.Second).String() + ")"
+}
+
 // keepLong is the one line of `agent show` for "Keep running".
 func keepLong(k *app.KeepStatus) string {
 	switch k.State {
@@ -27,17 +35,15 @@ func keepLong(k *app.KeepStatus) string {
 	case "running":
 		return "on, " + restartCount(k)
 	case "waiting":
-		out := "on, restarting"
-		if !k.Next.IsZero() {
-			out += " at " + k.Next.Local().Format("15:04:05")
-		}
-		return out
+		return "on, restarting" + nextTry(k)
 	case "down":
-		return "on, DOWN"
+		return "on, DOWN" + nextTry(k)
+	case "paused":
+		return "on, the container is paused and left alone"
+	case "unreachable":
+		return "on, UNREACHABLE: the Docker daemon cannot be asked" + nextTry(k)
 	case "other-machine":
 		return "on, but " + k.Message
-	case "ended":
-		return "on, the agent ended by itself"
 	}
 	return k.State
 }
@@ -61,7 +67,7 @@ func restartCount(k *app.KeepStatus) string {
 // keepProblemLines says what is wrong, in plain words, and what to do.
 func keepProblemLines(k *app.KeepStatus) []string {
 	var out []string
-	if k.State == "down" || k.State == "ended" || k.State == "waiting" {
+	if k.State == "down" || k.State == "waiting" || k.State == "paused" || k.State == "unreachable" {
 		if k.Message != "" {
 			out = append(out, "! "+k.Message)
 		}

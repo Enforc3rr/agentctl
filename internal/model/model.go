@@ -33,6 +33,7 @@ const (
 	StatusStopped = "stopped"
 	StatusExited  = "exited"
 	StatusUnknown = "unknown"
+	StatusPaused  = "paused" // a paused container: left alone, never restarted
 )
 
 // Agent is one AI agent or program that holds permissions.

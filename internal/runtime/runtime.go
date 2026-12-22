@@ -483,7 +483,7 @@ func (d Docker) Status(a *model.Agent) (string, error) {
 	}
 	out, err := d.run("inspect", "-f", "{{.State.Status}}", a.Runtime.Handle)
 	if err != nil {
-		if noSuch(err) {
+		if noSuchContainer(err) { // not "no such file" (a missing socket is an unreachable daemon)
 			if a.Status == model.StatusStopped {
 				return model.StatusStopped, nil
 			}
@@ -496,7 +496,11 @@ func (d Docker) Status(a *model.Agent) (string, error) {
 		return model.StatusRunning, nil
 	case "created":
 		return model.StatusCreated, nil
-	default:
+	case "paused":
+		return model.StatusPaused, nil // the owner paused it: not dead, not ours to remove
+	case "removing":
+		return model.StatusUnknown, nil // going away this moment: look again
+	default: // exited, dead
 		return model.StatusExited, nil
 	}
 }
@@ -509,22 +513,6 @@ func (d Docker) Logs(a *model.Agent, _ string, w io.Writer) error {
 	cmd.Stdout = w
 	cmd.Stderr = w
 	return cmd.Run()
-}
-
-// Tail returns the last n lines of the container's log (empty when it cannot
-// be read). It is for classifying why an agent stopped, never for display.
-func (d Docker) Tail(a *model.Agent, n int) string {
-	if a.Runtime.Handle == "" {
-		return ""
-	}
-	out, err := exec.Command(d.Bin, "logs", "--tail", strconv.Itoa(n), a.Runtime.Handle).CombinedOutput()
-	if err != nil && len(out) == 0 {
-		return ""
-	}
-	if len(out) > 8<<10 {
-		out = out[len(out)-8<<10:]
-	}
-	return string(out)
 }
 
 // ---------- none ----------
@@ -569,6 +557,11 @@ func (Remote) Logs(*model.Agent, string, io.Writer) error { return nil }
 var errRemoteStartStop = errors.New("this agent runs on another machine (runtime remote): agentctl cannot start or stop it. Use `agentctl agent enroll NAME` to let it join and `agentctl agent revoke NAME` to cut its access")
 
 // noSuch reports a docker "no such container/object" error (wording and case vary by version).
+func noSuchContainer(err error) bool {
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "no such object") || strings.Contains(m, "no such container")
+}
+
 func noSuch(err error) bool { return strings.Contains(strings.ToLower(err.Error()), "no such") }
 
 // AgentBaseEnv filters the operator's environment (KEY=VALUE pairs) down to an

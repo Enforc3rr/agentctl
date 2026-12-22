@@ -3,14 +3,18 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/agentrun"
@@ -18,38 +22,52 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/keep"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/runtime"
-	"github.com/Enforc3rr/agentctl/internal/safefs"
 )
 
 // Keep running: a managed local or Docker agent that was running comes back
 // after a crash or a reboot.
 //
 // The wish ("this machine should run this agent") is a file on this machine,
-// .agentctl/keep/ID.json, set by `agent start` and removed by `agent stop`
-// before anything else. It is local because the encrypted state is shared by
-// every machine that uses the workspace and a process or container exists on
-// one machine only: the file records the host, and only that host restarts the
-// agent. The switch ("keep running" off for one agent) is in the shared state
-// (model.ManagedSpec.NoRestart).
+// .agentctl/keep/ID.json, written by `agent start`. `agent stop` does not
+// delete it: it writes "do not run" with a new generation number, and every
+// restart checks that generation after it takes the agent's lock, right before
+// the sandbox starts and right after it started (and stops the sandbox again
+// if it lost). A restart never creates a wish; only `agent start` does.
+//
+// The wish is local because the encrypted state is shared by every machine
+// that uses the workspace and a process or container exists on one machine
+// only. The file records the machine (host name, machine id, workspace path)
+// and only that machine restarts the agent. The switch ("keep running" off for
+// one agent) is in the shared state (model.ManagedSpec.NoRestart).
 //
 // A restart is a normal start (StartAgent), so the provider key, the
 // credentials and the command rules are issued fresh; nothing is put on disk
 // to make Docker restart a container. The per-agent host process of renewal.go
 // calls KeepStep every few seconds. A per-agent lock (keep-ID.lock) is held by
-// a restart and by `agent start` and `agent stop`, so a stop and a restart
-// never interleave: stop clears the wish first, then waits for the lock, and a
-// restart checks the wish again just before the sandbox starts.
+// a restart and by `agent start` and `agent stop`.
+//
+// No cause ends the retries (see package keep). A failure the supervisor
+// reports (a signed class, never log text) only changes the wait and the words.
 const (
-	keepLook     = 10 * time.Second
-	keepFileMax  = 256 << 10
-	keepLogTail  = 4 << 10
-	keepLockWait = 2 * time.Minute
+	keepLook    = 10 * time.Second
+	keepFileMax = 256 << 10
+
+	keepUnreach = 3 * time.Minute // a runtime that cannot be asked for this long is shown, alerted and retried
 )
+
+// keepLockWait is how long stop, delete and start wait for a restart that holds
+// the agent's lock (a variable for tests).
+var keepLockWait = 30 * time.Second
 
 // Seams for tests.
 var (
-	// KeepHost names this machine in the wish file.
-	KeepHost = func() string { h, _ := os.Hostname(); return h }
+	// KeepHost names this machine: host name and machine id. The workspace's
+	// path is added to it (a cloned machine has both the same; a copied
+	// workspace folder has another path).
+	KeepHost = func() string {
+		h, _ := os.Hostname()
+		return h + "|" + machineID()
+	}
 	// KeepBoot identifies this boot of this machine ("" when unknown), so a
 	// restart can be called a reboot.
 	KeepBoot = func() string {
@@ -59,16 +77,67 @@ var (
 		}
 		return strings.TrimSpace(string(b))
 	}
+	machineIDOnce sync.Once
+	machineIDVal  string
 )
 
+// machineID is a stable id of this machine: /etc/machine-id, IOPlatformUUID
+// (macOS) or MachineGuid (Windows). "" when none can be read.
+func machineID() string {
+	machineIDOnce.Do(func() {
+		switch goruntime.GOOS {
+		case "linux":
+			for _, p := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
+				if b, err := os.ReadFile(p); err == nil && strings.TrimSpace(string(b)) != "" {
+					machineIDVal = strings.TrimSpace(string(b))
+					return
+				}
+			}
+		case "darwin":
+			if out, err := exec.Command("ioreg", "-rd1", "-c", "IOPlatformExpertDevice").Output(); err == nil {
+				for _, l := range strings.Split(string(out), "\n") {
+					if strings.Contains(l, "IOPlatformUUID") {
+						if f := strings.Split(l, "\""); len(f) >= 4 {
+							machineIDVal = f[3]
+						}
+					}
+				}
+			}
+		case "windows":
+			if out, err := exec.Command("reg", "query", `HKLM\SOFTWARE\Microsoft\Cryptography`, "/v", "MachineGuid").Output(); err == nil {
+				if f := strings.Fields(string(out)); len(f) > 0 {
+					machineIDVal = f[len(f)-1]
+				}
+			}
+		}
+	})
+	return machineIDVal
+}
+
+// keepIdent is who this machine is for the workspace at ws.
+func keepIdent(ws string) string { return KeepHost() + "|" + ws }
+
+// hostLabel is the host name part of an identity, for people.
+func hostLabel(ident string) string {
+	h, _, _ := strings.Cut(ident, "|")
+	return h
+}
+
 type keepFile struct {
-	Want    bool      `json:"want"`
-	Name    string    `json:"name,omitempty"`
-	Host    string    `json:"host"`
-	Boot    string    `json:"boot,omitempty"`
-	Gen     string    `json:"gen"` // changes at every start by the user
-	Since   time.Time `json:"since"`
-	Blocked string    `json:"blocked,omitempty"` // why this machine could not look at the agent (the workspace key)
+	Want       bool      `json:"want"`
+	Name       string    `json:"name,omitempty"`
+	Host       string    `json:"host"` // keepIdent
+	Boot       string    `json:"boot,omitempty"`
+	Gen        string    `json:"gen"` // new at every start and every stop
+	Since      time.Time `json:"since"`
+	Rt         string    `json:"rt,omitempty"`   // runtime and kind it was wished for
+	Kind       string    `json:"kind,omitempty"` // (a change of either drops the wish)
+	Key        string    `json:"key,omitempty"`  // signs the supervisor's failure reports (never in the agent's folder)
+	FP         string    `json:"fp,omitempty"`   // what a start uses, to notice a change
+	Blocked    string    `json:"blocked,omitempty"`
+	Paused     bool      `json:"paused,omitempty"`
+	Unreach    time.Time `json:"unreach,omitzero"` // since when the runtime could not be asked
+	UnreachMsg string    `json:"unreach_msg,omitempty"`
 	keep.State
 }
 
@@ -81,6 +150,28 @@ func keepFileLockName(id string) string { return "keepfile-" + id + ".lock" }
 
 // keepEligible: managed agents that run as a local process or a container.
 func keepEligible(ag *model.Agent) bool { return renewalWanted(ag) }
+
+var errLockBusy = errors.New("another start, stop or restart of the agent is still going on")
+
+// lockWait takes a lock on this machine, waiting at most wait. It uses the
+// non-blocking lock (flock, LockFileEx on Windows), so a crashed holder never
+// leaves a stale lock and nobody waits for ever.
+func (a *App) lockWait(name string, wait time.Duration) (func(), error) {
+	deadline := time.Now().Add(wait)
+	for {
+		u, ok, err := a.WS.TryLocalLock(name)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return u, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, errLockBusy
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
 
 func (a *App) readKeep(id string) *keepFile {
 	b, err := os.ReadFile(a.keepPath(id))
@@ -101,7 +192,7 @@ func (a *App) updateKeep(id string, fn func(*keepFile) *keepFile) error {
 	if err := os.MkdirAll(a.keepDir(), 0o700); err != nil {
 		return err
 	}
-	unlock, err := a.WS.LocalLock(keepFileLockName(id))
+	unlock, err := a.lockWait(keepFileLockName(id), keepLockWait)
 	if err != nil {
 		return err
 	}
@@ -117,11 +208,21 @@ func (a *App) updateKeep(id string, fn func(*keepFile) *keepFile) error {
 	return control.WriteFileAtomic(a.keepPath(id), b, 0o600)
 }
 
-func (a *App) keepClear(id string) {
-	if unlock, err := a.WS.LocalLock(keepFileLockName(id)); err == nil {
-		_ = os.Remove(a.keepPath(id))
-		unlock()
-	}
+// keepStop writes "do not run" with a new generation (kept as a file, so a
+// restart that already decided sees that it lost). With remove the file goes
+// (the agent is deleted).
+func (a *App) keepStop(id string, remove bool) {
+	_ = a.updateKeep(id, func(f *keepFile) *keepFile {
+		if remove {
+			_ = os.Remove(a.keepPath(id))
+			return nil
+		}
+		if f == nil {
+			return nil
+		}
+		f.Want, f.Gen = false, newGen()
+		return f
+	})
 }
 
 func newGen() string {
@@ -130,20 +231,19 @@ func newGen() string {
 	return hex.EncodeToString(b[:])
 }
 
-// keepBegin records the wish after a start that went through. A start by the
-// user forgets every failure and takes the agent over for this machine; a
-// restart keeps the memory and only notes the boot.
-func (a *App) keepBegin(ag *model.Agent, restart bool) {
+// keepBegin records the wish after a start by the owner. It forgets every
+// failure and takes the agent over for this machine. key signs the
+// supervisor's failure reports.
+func (a *App) keepBegin(ag *model.Agent, st *model.State, key string) {
 	if !keepEligible(ag) {
 		return
 	}
 	now := a.now()
 	err := a.updateKeep(ag.ID, func(f *keepFile) *keepFile {
-		if restart && f != nil && f.Want {
-			f.Boot = KeepBoot()
-			return f
+		n := &keepFile{Want: true, Name: ag.Name, Host: keepIdent(a.workspaceKey()), Boot: KeepBoot(), Gen: newGen(), Since: now, Rt: ag.Runtime.Type, Kind: ag.Kind, Key: key}
+		if st != nil {
+			n.FP = a.keepFingerprint(st, ag)
 		}
-		n := &keepFile{Want: true, Name: ag.Name, Host: KeepHost(), Boot: KeepBoot(), Gen: newGen(), Since: now}
 		if f != nil {
 			n.State = f.State
 		}
@@ -157,14 +257,62 @@ func (a *App) keepBegin(ag *model.Agent, restart bool) {
 	a.registerKeepWorkspace()
 }
 
+// keepStillWanted reports whether the wish is on and still the generation gen.
+func (a *App) keepStillWanted(id, gen string) bool {
+	f := a.readKeep(id)
+	return f != nil && f.Want && f.Gen == gen
+}
+
+// keepConfirm is the check right after a restart's sandbox started: the wish
+// must still be the one the restart began under. It never creates a wish.
+func (a *App) keepConfirm(id, gen, key string) (won bool) {
+	_ = a.updateKeep(id, func(f *keepFile) *keepFile {
+		if f == nil || !f.Want || f.Gen != gen {
+			return nil
+		}
+		won = true
+		f.Boot, f.Key = KeepBoot(), key
+		return f
+	})
+	return won
+}
+
 // keepWanted reports whether this machine restarts the agent if it dies: the
-// wish is here, the switch is on.
+// wish is here and on, the switch is on, and nothing about what it was wished
+// for has changed.
 func (a *App) keepWanted(ag *model.Agent) bool {
 	if !keepEligible(ag) || !ag.Managed.KeepsRunning() {
 		return false
 	}
 	f := a.readKeep(ag.ID)
-	return f != nil && f.Want && f.Host == KeepHost()
+	return f != nil && f.Want && f.Host == keepIdent(a.workspaceKey()) && f.Rt == ag.Runtime.Type && f.Kind == ag.Kind
+}
+
+// keepFingerprint is a short hash of what a start uses: the agent's settings,
+// the credentials it signs in with (their hash, never the value) and the
+// recorded sign-in choice. When it changes, a waiting agent is tried at once.
+func (a *App) keepFingerprint(st *model.State, ag *model.Agent) string {
+	h := sha256.New()
+	cp := *ag
+	cp.Runtime.Handle, cp.Status = "", ""
+	b, _ := json.Marshal(struct {
+		Rt      model.Runtime
+		Managed *model.ManagedSpec
+		Kind    string
+		Claude  string
+	}{cp.Runtime, cp.Managed, cp.Kind, st.ClaudeSignIn()})
+	h.Write(b)
+	var names []string
+	for n := range st.Secrets {
+		if n == model.ClaudeTokenSecret || strings.HasPrefix(n, "provider/") {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		h.Write([]byte("\x00" + n + "\x00" + st.Secrets[n]))
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 // ---------- the restart step ----------
@@ -175,10 +323,10 @@ type KeepResult string
 const (
 	KeepNone      KeepResult = ""          // nothing to look after
 	KeepUp        KeepResult = "running"   // the agent runs
+	KeepPaused    KeepResult = "paused"    // a paused container is left alone
 	KeepWaiting   KeepResult = "waiting"   // a restart is due later
 	KeepRestarted KeepResult = "restarted" // the agent was started again
 	KeepFailed    KeepResult = "failed"    // a try failed
-	KeepEnded     KeepResult = "ended"     // the agent ended on purpose; not restarted
 	KeepStopped   KeepResult = "stopped"   // a stop won the race
 	KeepBusy      KeepResult = "busy"      // another step or a start or stop is going on
 	KeepUnknown   KeepResult = "unknown"   // the runtime could not say
@@ -192,7 +340,7 @@ var errKeepStopped = errors.New("the agent was stopped while it was being restar
 // anywhere: one step at a time per agent (a second caller gets KeepBusy).
 func (a *App) KeepStep(id string) KeepResult {
 	f0 := a.readKeep(id)
-	if f0 == nil || !f0.Want || f0.Host != KeepHost() {
+	if f0 == nil || !f0.Want || f0.Host != keepIdent(a.workspaceKey()) {
 		return KeepNone
 	}
 	st, err := a.Load()
@@ -200,7 +348,7 @@ func (a *App) KeepStep(id string) KeepResult {
 		return KeepUnknown
 	}
 	ag, err := st.Agent(id)
-	if err != nil || !keepEligible(ag) || !ag.Managed.KeepsRunning() {
+	if err != nil || !keepEligible(ag) || !ag.Managed.KeepsRunning() || f0.Rt != ag.Runtime.Type || f0.Kind != ag.Kind {
 		return KeepNone
 	}
 	unlock, ok, err := a.WS.TryLocalLock(keepLockName(id))
@@ -224,20 +372,41 @@ func (a *App) keepStepLocked(st *model.State, ag *model.Agent) KeepResult {
 	if err != nil {
 		return KeepNone
 	}
-	s, err := rt.Status(ag)
-	if err != nil || s == model.StatusUnknown {
-		return KeepUnknown // the Docker daemon is down: not the same as a dead agent
-	}
+	s, serr := rt.Status(ag)
 	now := a.now()
 	var (
 		result KeepResult
 		audit  []keepAudit
+		gen    string
+		reason string
 	)
 	err = a.updateKeep(id, func(f *keepFile) *keepFile {
-		if f == nil || !f.Want || f.Host != KeepHost() {
+		if f == nil || !f.Want || f.Host != keepIdent(a.workspaceKey()) {
 			result = KeepNone
 			return nil
 		}
+		if serr != nil || s == model.StatusUnknown {
+			// The Docker daemon is down or cannot be reached, or docker is not
+			// on the service's PATH: not the same as a dead agent, and never
+			// "running". Shown and alerted once it lasts.
+			if f.Unreach.IsZero() || f.Unreach.After(now) {
+				f.Unreach, f.UnreachMsg = now, ""
+				if serr != nil {
+					f.UnreachMsg = oneLine(serr.Error(), 120)
+				}
+			}
+			result = KeepUnknown
+			return f
+		}
+		f.Unreach, f.UnreachMsg = time.Time{}, ""
+		f.Paused = s == model.StatusPaused
+		if f.Paused {
+			result = KeepPaused // the owner paused it: not ours to remove or restart
+			return f
+		}
+		fp := a.keepFingerprint(st, ag)
+		changed := f.FP != fp
+		f.FP = fp
 		if s == model.StatusRunning {
 			result = KeepUp
 			before := f.State
@@ -245,43 +414,47 @@ func (a *App) keepStepLocked(st *model.State, ag *model.Agent) KeepResult {
 				audit = append(audit, keepAudit{"agent.up", "running again and stable"})
 			}
 			f.Blocked = ""
-			if sameKeep(before, f.State) {
+			if !changed && sameKeep(before, f.State) {
 				return nil
 			}
 			return f
 		}
-		reason := keep.ReasonCrash
+		if changed && f.Next.After(now) {
+			f.Retrigger(now) // a credential, the sign-in choice or the settings changed: try at once
+		}
+		reason = keep.ReasonCrash
 		if b := KeepBoot(); b != "" && f.Boot != "" && f.Boot != b {
 			reason = keep.ReasonReboot
 		}
-		agentDir := a.agentDir(id)
 		if !f.Dead {
-			if agentrun.ReadExit(agentDir) == agentrun.ExitDone {
-				f.NoteDone(now)
-				f.Want = false
-				result = KeepEnded
-				audit = append(audit, keepAudit{"agent.ended", "ended by itself, not restarted"})
-				return f
+			// What the supervisor reported (signed), else a plain crash.
+			var fail *keep.Failure
+			rep := agentrun.ReadFailure(a.agentDir(id))
+			if !rep.At.IsZero() && !rep.At.Before(f.StartedAt.Add(-time.Minute)) && !rep.At.After(now.Add(time.Minute)) {
+				if x, ok := rep.Failure(f.Key); ok {
+					fail = &x
+				}
 			}
-			fail := keep.Classify(a.keepLogTail(ag, rt), now)
-			if f.NoteDead(now, reason, &fail) {
-				audit = append(audit, keepAudit{"agent.down", fail.Text})
+			if f.NoteDead(now, reason, fail) {
+				audit = append(audit, keepAudit{"agent.down", f.Failure.Text})
 			}
 		}
-		if f.Capped(now) && (f.Failure == nil || f.Failure.Kind != keep.KindCrashLoop) {
-			cf := keep.Failure{Kind: keep.KindCrashLoop, NoRetry: true,
-				Text: fmt.Sprintf("it was restarted %d times in 24 hours and keeps stopping; restarting is paused so it cannot keep using AI usage", keep.MaxPerDay),
-				Fix:  "look at `agentctl agent logs NAME`, fix the cause, then run `agentctl agent start NAME`"}
-			if f.NoteStartFailed(now, reason, cf) {
-				audit = append(audit, keepAudit{"agent.down", cf.Text})
+		if held, down := f.CheckCap(now, reason); held {
+			if down {
+				audit = append(audit, keepAudit{"agent.down", f.Failure.Text})
 			}
-			result = KeepFailed
+			result = KeepWaiting
+			if f.Due(now) {
+				// held: only the hourly look at the window, never a start
+				f.Next = now.Add(keep.SlowEvery)
+			}
 			return f
 		}
 		if !f.Due(now) {
 			result = KeepWaiting
 			return f
 		}
+		gen = f.Gen
 		result = KeepRestarted // decided; the start happens outside the file lock
 		return f
 	})
@@ -289,16 +462,7 @@ func (a *App) keepStepLocked(st *model.State, ag *model.Agent) KeepResult {
 	if err != nil || result != KeepRestarted {
 		return result
 	}
-	return a.keepRestart(ag, st, reason(a, id, now))
-}
-
-// reason is recomputed for the start (the file lock was released).
-func reason(a *App, id string, now time.Time) string {
-	f := a.readKeep(id)
-	if b := KeepBoot(); f != nil && b != "" && f.Boot != "" && f.Boot != b {
-		return keep.ReasonReboot
-	}
-	return keep.ReasonCrash
+	return a.keepRestart(ag, st, reason, gen)
 }
 
 type keepAudit struct{ action, detail string }
@@ -321,23 +485,33 @@ func sameKeep(a, b keep.State) bool {
 	return string(x) == string(y)
 }
 
-// keepRestart starts the agent through the normal path. The caller holds the
-// keep lock.
-func (a *App) keepRestart(ag *model.Agent, st *model.State, why string) KeepResult {
+// keepRestart starts the agent through the normal path, under generation gen.
+// The caller holds the keep lock. A stop that comes in cancels a build in
+// progress and wins.
+func (a *App) keepRestart(ag *model.Agent, st *model.State, why, gen string) KeepResult {
 	id := ag.ID
-	gen := ""
-	if f := a.readKeep(id); f != nil {
-		gen = f.Gen
-	}
-	guard := func() error {
-		if f := a.readKeep(id); f == nil || !f.Want || f.Gen != gen {
-			return errKeepStopped
+	ctx, cancel := context.WithCancel(a.ctxOrBackground())
+	defer cancel()
+	done := make(chan struct{})
+	defer close(done)
+	go func() { // the wish is looked at while the sandbox builds
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				if !a.keepStillWanted(id, gen) {
+					cancel()
+					return
+				}
+			}
 		}
-		return nil
-	}
-	_, err := a.startAgent(ag.ID, startOpts{restart: true, locked: true, guard: guard})
+	}()
+	_, err := a.startAgent(ag.ID, startOpts{restart: true, locked: true, gen: gen, ctx: ctx})
 	now := a.now()
-	if errors.Is(err, errKeepStopped) {
+	if errors.Is(err, errKeepStopped) || (err != nil && !a.keepStillWanted(id, gen)) {
 		return KeepStopped
 	}
 	var audit []keepAudit
@@ -350,14 +524,13 @@ func (a *App) keepRestart(ag *model.Agent, st *model.State, why string) KeepResu
 			return nil
 		}
 		if err != nil {
-			fail := keep.Classify(err.Error(), now)
+			fail := keep.Classify(err.Error(), now) // the host's own start error
 			var sn *SignInNeeded
 			if errors.As(err, &sn) {
-				fail = keep.Failure{Kind: keep.KindKey, NoRetry: true, Text: "a provider key or token this agent needs is not stored on this machine",
-					Fix: "store it (`agentctl claude token set` or `agentctl provider set PROVIDER`), then run `agentctl agent start NAME`"}
+				fail = keep.FailureFor(keep.ClassKey, 0)
 			}
 			if fail.Kind == keep.KindOther {
-				fail.Text = "it could not be started again: " + oneLine(a.redactHost(err.Error()), 160)
+				fail.Text = "it could not be started again: " + oneLine(err.Error(), 160)
 			}
 			if f.NoteStartFailed(now, why, fail) {
 				audit = append(audit, keepAudit{"agent.down", fail.Text})
@@ -372,32 +545,14 @@ func (a *App) keepRestart(ag *model.Agent, st *model.State, why string) KeepResu
 		return f
 	})
 	a.keepAuditAll(ag.Name, audit)
-	// A stop that came in between wins: the agent we just started is stopped.
-	if res == KeepRestarted {
-		if f := a.readKeep(id); f == nil || !f.Want || f.Gen != gen {
-			_ = a.stopAgent(id, true)
-			return KeepStopped
-		}
-	}
 	return res
 }
 
-// redactHost keeps secrets of the host process out of text it stores.
-func (a *App) redactHost(s string) string { return s }
-
-// keepLogTail is the end of what the agent said as it stopped, for reading
-// with keep.Classify only. It is never shown.
-func (a *App) keepLogTail(ag *model.Agent, rt runtime.Runtime) string {
-	if d, ok := rt.(runtime.Docker); ok {
-		return d.Tail(ag, 30)
+func (a *App) ctxOrBackground() context.Context {
+	if a.Ctx != nil {
+		return a.Ctx
 	}
-	dir, err := safefs.Open(a.agentDir(ag.ID))
-	if err != nil {
-		return ""
-	}
-	defer dir.Close()
-	b, _ := dir.ReadTail("agent.log", keepLogTail)
-	return string(b)
+	return context.Background()
 }
 
 // ---------- what is shown ----------
@@ -407,10 +562,10 @@ func (a *App) keepLogTail(ag *model.Agent, rt runtime.Runtime) string {
 type KeepStatus struct {
 	On      bool          `json:"on"`     // the switch
 	Wished  bool          `json:"wished"` // this machine should run it
-	State   string        `json:"state"`  // off, idle, running, waiting, down, other-machine, ended
+	State   string        `json:"state"`  // off, idle, running, waiting, down, paused, unreachable, other-machine
 	Message string        `json:"message,omitempty"`
 	Fix     string        `json:"fix,omitempty"`
-	Next    time.Time     `json:"next,omitzero"`
+	Next    time.Time     `json:"next,omitzero"` // the next try, always set while the agent is waiting or down
 	Tries   int           `json:"tries,omitempty"`
 	Blocked string        `json:"blocked,omitempty"`
 	History []keep.Record `json:"restarts,omitempty"` // newest first
@@ -433,20 +588,22 @@ func (a *App) Keep(st *model.State, ag *model.Agent) *KeepStatus {
 			k.History = append(k.History, f.History[i])
 		}
 	}
+	now := a.now()
 	switch {
 	case !k.On:
 		k.State = "off"
 		return k
-	case f == nil || (!f.Want && (f.Failure == nil || f.Failure.Kind != keep.KindDone)):
+	case f == nil || !f.Want:
 		return k
-	case f.Host != KeepHost():
-		k.State, k.Message = "other-machine", "it was started on "+f.Host+"; only that machine restarts it"
+	case f.Host != keepIdent(a.workspaceKey()):
+		k.State, k.Message = "other-machine", "it was started on "+hostLabel(f.Host)+" (or from another copy of the workspace); only that one restarts it"
 		return k
 	}
-	k.Wished, k.Tries, k.Next, k.Blocked = f.Want, f.Tries, f.Next, f.Blocked
+	k.Wished, k.Tries, k.Blocked = f.Want, f.Tries, f.Blocked
+	if !f.Next.IsZero() {
+		k.Next = f.State.NextAt(now)
+	}
 	switch {
-	case f.Failure != nil && f.Failure.Kind == keep.KindDone:
-		k.State, k.Message, k.Fix = "ended", f.Failure.Text, f.Failure.Fix
 	case f.Down:
 		k.State = "down"
 		if f.Failure != nil {
@@ -459,6 +616,17 @@ func (a *App) Keep(st *model.State, ag *model.Agent) *KeepStatus {
 		}
 	default:
 		k.State = "running"
+	}
+	if f.Paused {
+		k.State, k.Message, k.Fix = "paused", "the container is paused; it is left alone and not restarted", "unpause it with `docker unpause`, or run `agentctl agent stop NAME`"
+	}
+	if !f.Unreach.IsZero() && now.Sub(f.Unreach) >= keepUnreach {
+		rf := keep.RuntimeFailure()
+		k.State, k.Message, k.Fix = "unreachable", rf.Text, rf.Fix
+		if f.UnreachMsg != "" {
+			k.Message += " (" + f.UnreachMsg + ")"
+		}
+		k.Next = now.Add(keep.Wait(3))
 	}
 	if f.Blocked != "" {
 		k.State, k.Message = "down", f.Blocked
@@ -561,7 +729,7 @@ func keepWishes(wsDir string) map[string]string {
 			continue
 		}
 		var f keepFile
-		if json.Unmarshal(b, &f) == nil && f.Want && f.Host == KeepHost() {
+		if json.Unmarshal(b, &f) == nil && f.Want && f.Host == keepIdent(wsDir) {
 			out[strings.TrimSuffix(n, ".json")] = f.Name
 		}
 	}

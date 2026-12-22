@@ -553,16 +553,19 @@ func (m *Model) keepBlock(ag *model.Agent) string {
 	b.WriteString("\n" + headStyle.Render("Keep running") + "  " + box + " " + word + dimStyle.Render("  restart after a crash or a reboot") + "\n")
 	b.WriteString(dimStyle.Render(trunc("              waits longer after each failed try; alerts you after 3", w)) + "\n")
 	switch k.State {
-	case "down", "ended", "waiting":
+	case "down", "waiting", "paused", "unreachable":
 		if k.Message != "" {
 			st := errStyle
-			if k.State != "down" {
+			if k.State == "waiting" || k.State == "paused" {
 				st = warnStyle
 			}
 			b.WriteString(st.Render(trunc("! "+k.Message, w)) + "\n")
 		}
 		if k.Fix != "" && k.State != "waiting" {
 			b.WriteString(dimStyle.Render(trunc("  what to do: "+k.Fix, w)) + "\n")
+		}
+		if !k.Next.IsZero() {
+			b.WriteString(dimStyle.Render(trunc("  next try at "+k.Next.Local().Format("15:04")+" ("+time.Until(k.Next).Round(time.Second).String()+")", w)) + "\n")
 		}
 	case "other-machine":
 		b.WriteString(warnStyle.Render(trunc("! "+k.Message, w)) + "\n")

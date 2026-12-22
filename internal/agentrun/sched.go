@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Enforc3rr/agentctl/internal/keep"
 	"os"
 	"strings"
 	"time"
@@ -447,52 +448,45 @@ func (s *Supervisor) waitCredentials(ctx context.Context) {
 	}
 }
 
-// ExitFile is written by the supervisor when it ends. Its content comes from a
-// program that can write its own folder, so a reader uses it only to decide
-// not to restart, never as text to show.
-const ExitFile = "exit.json"
+// FailureFile holds the supervisor's report of why a turn or the start
+// failed (see keep.Report). The host reads it when the agent has died and uses
+// it only to choose a wait and some words: the folder is writable by the
+// agent's own tools, so it is a hint, signed with a key the tools should not
+// have (AGENTCTL_FAILURE_KEY: not passed to children, and the host keeps its
+// own copy outside this folder).
+const FailureFile = "failure.json"
 
-// Exit reasons: the supervisor ended because of a signal (a shutdown, a kill,
-// `docker stop`), after a failure, or by itself on purpose.
-const (
-	ExitSignal = "signal"
-	ExitError  = "error"
-	ExitDone   = "done"
-)
+// FailureKeyEnv carries the signing key to the supervisor.
+const FailureKeyEnv = "AGENTCTL_FAILURE_KEY"
 
-type exitRecord struct {
-	Reason string    `json:"reason"`
-	At     time.Time `json:"at"`
+// ReportFailure writes a signed report when text (the CLI's structured error,
+// or an agentctl start error) is one of the classes a retry may not fix. It
+// does nothing without a key or for any other text.
+func ReportFailure(dir, key, text string, now time.Time) {
+	if key == "" {
+		return
+	}
+	class, wait := keep.ClassOf(text, now)
+	if class == "" {
+		return
+	}
+	b, _ := json.Marshal(keep.NewReport(key, class, wait, now))
+	_ = writeControl(dir, FailureFile, b, 0o644) // 0644: in a container the writer is not the operator; nothing secret in it
 }
 
-// WriteExit records why the supervisor ended (mode 0644: in a container the
-// writer is not the operator, and the file holds nothing secret).
-func WriteExit(dir, reason string) error {
-	b, _ := json.Marshal(exitRecord{Reason: reason, At: time.Now().UTC()})
-	return writeControl(dir, ExitFile, b, 0o644)
+// ReadFailure returns the report in failure.json (zero when none or unreadable).
+func ReadFailure(dir string) keep.Report {
+	var r keep.Report
+	if b, err := readControl(dir, FailureFile); err == nil {
+		_ = json.Unmarshal(b, &r)
+	}
+	return r
 }
 
-// ReadExit returns the reason in exit.json, "" when there is none.
-func ReadExit(dir string) string {
-	b, err := readControl(dir, ExitFile)
-	if err != nil {
-		return ""
-	}
-	var r exitRecord
-	if json.Unmarshal(b, &r) != nil {
-		return ""
-	}
-	switch r.Reason {
-	case ExitSignal, ExitError, ExitDone:
-		return r.Reason
-	}
-	return ""
-}
-
-// ClearExit removes exit.json (a start begins with none).
-func ClearExit(dir string) {
+// ClearFailure removes failure.json (a start begins with none).
+func ClearFailure(dir string) {
 	if d, err := safefs.Open(dir); err == nil {
-		_ = d.Remove(ExitFile)
+		_ = d.Remove(FailureFile)
 		d.Close()
 	}
 }

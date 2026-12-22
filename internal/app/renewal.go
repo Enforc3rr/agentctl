@@ -654,6 +654,9 @@ func (r *renewer) clampSteps(now time.Time) {
 			s.due = now.Add(s.wait)
 		}
 	}
+	if r.nextKeep.Sub(now) > keepLook { // a clock that was ahead must not freeze the restarts
+		r.nextKeep = now.Add(keepLook)
+	}
 	if r.chkWait > 0 && r.nextChk.Sub(now) > r.chkWait {
 		r.nextChk = now.Add(r.chkWait)
 	}
