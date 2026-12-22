@@ -827,7 +827,10 @@ func (m *Model) aiQuestionLines(cw int) (out []string, focus, next int) {
 		if q.Kind == "multi" {
 			keys = hints("space", "tick", "enter", "answer", "↑/↓", "move", "esc", "back")
 		}
-		out = append(out, "", pad+keyRow(keys, cw-ind))
+		out = append(out, "")
+		for _, kr := range keyRows(keys, cw-ind) {
+			out = append(out, pad+kr)
+		}
 	}
 	if len(q.Next) > 0 || q.Steps > 1 {
 		next = len(out)
@@ -1398,10 +1401,10 @@ func (m *Model) aiFooter() string {
 		return hints("↑/↓", "choose", "enter", "use it", "esc", "list")
 	case p.other:
 		return hints("enter", "answer", "esc", "back to the choices")
-	case p.q != nil && p.q.Kind == "multi":
-		return hints(append([]string{"enter", "answer", "↑/↓", "move", "space", "tick"}, append(m.aiTabHint(), "esc", "back")...)...)
+	case p.q != nil && p.in.Value() != "":
+		return hints("enter", "send", "esc", "clear")
 	case p.q != nil:
-		return hints(append([]string{"enter", "choose", "↑/↓", "move", "1-9", "pick"}, append(m.aiTabHint(), "esc", "back")...)...)
+		return m.aiTabFooter() // the question lists its own keys
 	}
 	if m.aiEmptyBlock() {
 		return hints("enter", "send", "1-3", "pick an example", "?", "all keys", "esc", "more keys")
@@ -1645,4 +1648,13 @@ func (m *Model) aiTabHint() []string {
 		return []string{"tab", "assistant ↔ list"}
 	}
 	return nil
+}
+
+// aiTabFooter is the footer beside a card or a question: only tab, and only
+// when there is a list to go to ("? all keys" is added by the footer).
+func (m *Model) aiTabFooter() string {
+	if h := m.aiTabHint(); len(h) > 0 {
+		return hints(h...)
+	}
+	return ""
 }

@@ -208,7 +208,7 @@ func (rv *aiReview) parts(m *Model, w int) cardParts {
 	}
 	switch rv.phase {
 	case rvDone:
-		return cardParts{title: title, danger: rv.res != nil && rv.res.Failed != "", body: rv.doneLines(w), keys: rv.footer()}
+		return cardParts{title: title, danger: rv.res != nil && rv.res.Failed != "", body: rv.doneLines(w), keys: rv.keys()}
 	case rvAccept:
 		var l []string
 		for _, x := range p.Warnings {
@@ -224,11 +224,11 @@ func (rv *aiReview) parts(m *Model, w int) cardParts {
 			keycap("enter")+" "+dimStyle.Render("yes, create everything")+"   "+keycap("esc")+" "+dimStyle.Render("no, back to the review")+"   "+faintStyle.Render("(y / n also work)"))
 		return cardParts{title: "Warnings", body: l}
 	case rvRunning:
-		return cardParts{title: title, body: rv.runLines(m, w), keys: rv.footer()}
+		return cardParts{title: title, body: rv.runLines(m, w), keys: rv.keys()}
 	case rvDocker:
 		return cardParts{title: rv.dockerTitle(), body: rv.dockerLines(w)}
 	case rvFix:
-		return cardParts{title: "Creating " + p.Agent.Name, danger: true, body: rv.fixLines(w), keys: rv.footer()}
+		return cardParts{title: "Creating " + p.Agent.Name, danger: true, body: rv.fixLines(w), keys: rv.keys()}
 	case rvConfirm:
 		return cardParts{title: "One thing needs your yes", body: rv.confirmLines(w)}
 	}
@@ -268,7 +268,11 @@ func (rv *aiReview) parts(m *Model, w int) cardParts {
 	if rv.custom != nil {
 		title, side = rv.label, rv.side
 	}
-	return cardParts{title: title, side: side, body: b, focus: focus, keys: rv.footer()}
+	ck := rv.keys()
+	if m.ai().in.Value() != "" {
+		ck = hints("enter", "send", "esc", "clear")
+	}
+	return cardParts{title: title, side: side, body: b, focus: focus, keys: ck}
 }
 
 // paneLines is the card as lines of the assistant pane: its title, the body
@@ -295,13 +299,13 @@ func (rv *aiReview) paneLines(m *Model, w, h int) []string {
 		pre = append(pre, "  "+strings.Join(ks, "  "), "")
 		out = append(pre, out...)
 	}
-	keys := ""
+	var keys []string
 	if cp.keys != "" {
-		keys = keyRow(cp.keys, w)
+		keys = keyRows(cp.keys, w)
 	}
 	room := h - len(out)
-	if keys != "" {
-		room -= 2
+	if len(keys) > 0 {
+		room -= 1 + len(keys)
 	}
 	room = max(3, room)
 	b := cp.body
@@ -330,15 +334,41 @@ func (rv *aiReview) paneLines(m *Model, w, h int) []string {
 		rv.off, rv.max = 0, 0
 	}
 	out = append(out, b...)
-	if keys != "" {
-		out = append(out, "", keys)
+	if len(keys) > 0 {
+		out = append(out, "")
+		out = append(out, keys...)
 	}
 	return out
 }
 
 // keyRow draws hints as keycaps in a row of the pane, the way the footer does.
 func keyRow(foot string, w int) string {
-	return strings.TrimLeft(fitFooterRaw(foot, w, false), " ")
+	return strings.Join(keyRows(foot, w), "\n")
+}
+
+// keyRows is keyRow that wraps to more lines instead of dropping a key.
+func keyRows(foot string, w int) []string {
+	var rows, cur []string
+	used := 0
+	for _, seg := range strings.Split(foot, hintSep) {
+		k, l, _ := strings.Cut(seg, hintKV)
+		if k == "?" {
+			continue
+		}
+		hw := hintWidth(k, l)
+		if used > 0 && used+2+hw > w {
+			rows, cur, used = append(rows, strings.Join(cur, "  ")), nil, 0
+		}
+		if used > 0 {
+			used += 2
+		}
+		used += hw
+		cur = append(cur, keycap(k)+" "+footerStyle.Render(l))
+	}
+	if len(cur) > 0 {
+		rows = append(rows, strings.Join(cur, "  "))
+	}
+	return rows
 }
 
 func (rv *aiReview) runLines(m *Model, w int) []string {
@@ -482,7 +512,12 @@ func (rv *aiReview) doneLines(w int) []string {
 	return append(out, "", dimStyle.Render(next), faintStyle.Render("esc closes this."))
 }
 
-func (rv *aiReview) footer() string {
+// footer is what the key row of the card does not say: the keys that work
+// beside it (the footer adds "? all keys" itself).
+func (rv *aiReview) footer() string { return "" }
+
+// keys is the key row drawn inside the card.
+func (rv *aiReview) keys() string {
 	switch {
 	case rv.phase == rvAccept:
 		return hints("enter", "yes, create everything", "y", "yes", "esc", "no", "n", "no")

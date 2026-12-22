@@ -452,7 +452,10 @@ func (m *Model) View() string {
 	case m.form != nil:
 		card, foot = m.form.view(m.width, m.bodyTotal()), m.form.footer()
 	case m.aiCardShown() && !m.help:
-		foot = m.aiCard.footer()
+		foot = m.aiTabFooter() // the card says its own keys
+		if m.aiCard.phase == rvReview && m.ai().in.Value() != "" {
+			foot = hints("enter", "send", "esc", "clear")
+		}
 	case m.help:
 		card, foot = m.helpCard(), hints("↑/↓", "scroll", "esc", "close")
 	}
