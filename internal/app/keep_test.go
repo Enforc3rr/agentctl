@@ -8,7 +8,6 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -67,7 +66,7 @@ func (k *keepFix) pid(t *testing.T) int {
 func (k *keepFix) crash(t *testing.T) {
 	t.Helper()
 	p := k.pid(t)
-	_ = syscall.Kill(p, syscall.SIGKILL)
+	killProc(p)
 	for i := 0; i < 200; i++ {
 		st, _ := k.a.Load()
 		k.a.RefreshStatus(st)
