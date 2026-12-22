@@ -143,11 +143,11 @@ func TestFreshWorkspaceDockerReviewHasNoErrors(t *testing.T) {
 	if len(pl.Errors) != 0 {
 		t.Fatalf("errors in a fresh workspace: %v", pl.Errors)
 	}
-	// docker ready, no image, no listener, a sign-in stored: two setup steps, before the agent
+	// docker ready, no image, no listener, a sign-in stored: three setup steps (image, listener, reach), before the agent
 	if setupIDs(pl) != "image,listener,reach" {
 		t.Fatalf("setup %s steps %v", setupIDs(pl), pl.Steps)
 	}
-	if !strings.Contains(pl.Steps[0], "Set up the agent's sandbox: Claude Code") || !strings.Contains(pl.Steps[1], "reach agentctl") || !strings.HasPrefix(pl.Steps[2], "Create agent") {
+	if !strings.Contains(pl.Steps[0], "Set up the agent's sandbox: Claude Code") || !strings.Contains(pl.Steps[1], "reach agentctl") || !strings.Contains(pl.Steps[2], "Check that the agent can reach") || !strings.HasPrefix(pl.Steps[3], "Create agent") {
 		t.Fatalf("steps %v", pl.Steps)
 	}
 	if !strings.Contains(pl.Setup[0].Detail, "first time only") {
