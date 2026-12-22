@@ -685,21 +685,22 @@ func (m *Model) aiExampleRows(cw int, p *aiPanel) []string {
 	var out []string
 	for i, ex := range m.aiExamples() {
 		sel := p.focused && p.in.Value() == "" && i == p.ex
-		wrapped := aiWrap(ex, cw-5)
+		wrapped := aiWrap(ex, cw-6)
 		for j, w := range wrapped {
-			num := "  "
+			// the bar sits in a fixed two-column gutter; the number and the text never move
+			num := "   "
 			if j == 0 {
-				num = faintStyle.Render(fmt.Sprint(i+1)) + " "
+				num = faintStyle.Render(fmt.Sprint(i+1)) + "  "
 			}
-			line := num + " " + inkStyle.Render(w)
+			edge := "  "
+			if sel && j == 0 {
+				edge = keyStyle.Render("▌") + " "
+			}
 			if sel {
-				edge := "  "
-				if j == 0 {
-					edge = keyStyle.Render("▌") + " "
-				}
-				line = edge + barStyle.Render(pad(ansi.Strip(num)+" "+w, cw-2))
+				out = append(out, edge+barStyle.Render(pad(ansi.Strip(num)+w, cw-2)))
+			} else {
+				out = append(out, edge+num+inkStyle.Render(w))
 			}
-			out = append(out, line)
 		}
 	}
 	return out

@@ -299,7 +299,7 @@ func (m *Model) detailView() (string, string) {
 	}
 	var b strings.Builder
 	b.WriteString(dimStyle.Render("Agents › ") + titleStyle.Render(ag.Name) + "\n\n")
-	row := func(label, v string) { b.WriteString(dimStyle.Render(pad(label, 14)) + v + "\n") }
+	row := func(label, v string) { b.WriteString("  " + dimStyle.Render(pad(label, 14)) + v + "\n") }
 	row("Status", m.dotStyle(ag.Status).Render(statusGlyph(ag.Status))+statusStyle(ag.Status).Render(" "+ag.Status)+faintStyle.Render("   "+ag.ID))
 	ai := kindLabel(ag.Kind)
 	switch ag.Runtime.Type {
@@ -321,17 +321,17 @@ func (m *Model) detailView() (string, string) {
 			ai += " · " + mg.Model
 		}
 	}
-	row("AI", inkStyle.Render(trunc(ai, m.width-gutter-14)))
+	row("AI", inkStyle.Render(trunc(ai, m.width-2*gutter-16)))
 	row("Created", inkStyle.Render(ag.CreatedAt.Format("2006-01-02")+" by "+ag.CreatedBy))
 	if ag.Description != "" {
-		row("About", dimStyle.Render(trunc(ag.Description, m.width-gutter-14)))
+		row("About", dimStyle.Render(trunc(ag.Description, m.width-2*gutter-16)))
 	}
 	if x, ok := m.act[ag.ID]; ok {
 		line := "activity " + x.Short(time.Now())
 		if x.Task != "" {
 			line += " · " + x.Task
 		}
-		row("Activity", dimStyle.Render(trunc(line, m.width-gutter-14)))
+		row("Activity", dimStyle.Render(trunc(line, m.width-2*gutter-16)))
 	}
 	// The important line first: what the agent can do right now.
 	all := m.allBoundRoles()
@@ -375,7 +375,7 @@ func (m *Model) detailView() (string, string) {
 			if prev != "" {
 				lines = append(lines, "")
 			}
-			lines = append(lines, "  "+headStyle.Render(strings.ToUpper(br.role.Module)))
+			lines = append(lines, "  "+faintStyle.Render(strings.ToUpper(br.role.Module)))
 			prev = br.role.Module
 		}
 		starts[i] = len(lines)
@@ -395,15 +395,15 @@ func (m *Model) detailView() (string, string) {
 			grants = br.role.Description
 		}
 		exp := br.b.ExpiryText(time.Now())
-		lines = append(lines, bleed+m.selRow("detail", i, m.detail.cursor, m.width, func(base lipgloss.Style) string {
-			l := base.Bold(true).Render(br.role.Name) + base.Foreground(muted).Render("  "+trunc(grants, max(10, m.width-gutter-lipgloss.Width(br.role.Name)-4-len(exp))))
+		lines = append(lines, bleed+strings.Repeat(" ", gutter)+m.selRow("detail", i, m.detail.cursor, m.width-2*gutter, func(base lipgloss.Style) string {
+			l := base.Bold(true).Render(br.role.Name) + base.Foreground(muted).Render("  "+trunc(grants, max(10, m.width-2*gutter-lipgloss.Width(br.role.Name)-6-len(exp))))
 			if exp != "" {
 				l += base.Foreground(warnCol).Render("  " + exp)
 			}
 			return l
 		}))
 		if i == m.detail.cursor {
-			lines = append(lines, "    "+faintStyle.Render(fmt.Sprintf("given %s by %s", br.b.CreatedAt.Format("2006-01-02"), br.b.CreatedBy)))
+			lines = append(lines, "  "+faintStyle.Render(fmt.Sprintf("given %s by %s", br.b.CreatedAt.Format("2006-01-02"), br.b.CreatedBy)))
 		}
 	}
 	avail := m.bodyHeight() - strings.Count(b.String(), "\n")
@@ -490,9 +490,9 @@ func (m *Model) commandsBlock(ag *model.Agent) string {
 		m.detail.cmdKey, m.detail.cmdLines = key, lines
 	}
 	var b strings.Builder
-	b.WriteString("\n" + dimStyle.Render("Commands it may run (run_command, no shell; changes apply at the next start):") + "\n")
+	b.WriteString("\n  " + dimStyle.Render("Commands it may run (run_command, no shell; changes apply at the next start):") + "\n")
 	for _, l := range m.detail.cmdLines {
-		b.WriteString(dimStyle.Render(trunc(l, m.width-gutter)) + "\n")
+		b.WriteString("  " + dimStyle.Render(trunc(l, m.width-gutter)) + "\n")
 	}
 	return b.String()
 }
@@ -510,7 +510,7 @@ func (m *Model) alertsBlock(ag *model.Agent) string {
 	}
 	line := "Alerts: " + strings.Join(parts, " · ") + " · remind " + v.Remind
 	var b strings.Builder
-	b.WriteString(dimStyle.Render(trunc(line, m.width-gutter)) + "\n")
+	b.WriteString("  " + dimStyle.Render(trunc(line, m.width-gutter)) + "\n")
 	if as := m.alertStat[ag.ID]; as != nil {
 		var names []string
 		for n := range as.Webhooks {
@@ -518,21 +518,21 @@ func (m *Model) alertsBlock(ag *model.Agent) string {
 		}
 		sort.Strings(names)
 		for _, n := range names {
-			b.WriteString(errStyle.Render(trunc("! webhook "+n+" is failing: "+as.Webhooks[n].Error, m.width-gutter)) + "\n")
+			b.WriteString("  " + errStyle.Render(trunc("! webhook "+n+" is failing: "+as.Webhooks[n].Error, m.width-gutter)) + "\n")
 		}
 		if as.Muted {
 			t := "! alerts for this agent hit the limit of 10 an hour: the current state is held back"
 			if !as.Resume.IsZero() {
 				t += " and is sent from " + as.Resume.UTC().Format("15:04 UTC")
 			}
-			b.WriteString(warnStyle.Render(trunc(t, m.width-gutter)) + "\n")
+			b.WriteString("  " + warnStyle.Render(trunc(t, m.width-gutter)) + "\n")
 		}
 		if as.Queued > 0 && len(as.Webhooks) > 0 {
-			b.WriteString(dimStyle.Render(fmt.Sprintf("  %s waiting for a webhook; the newest state is retried for 24 hours", plural(as.Queued, "message", "messages"))) + "\n")
+			b.WriteString("  " + dimStyle.Render(fmt.Sprintf("  %s waiting for a webhook; the newest state is retried for 24 hours", plural(as.Queued, "message", "messages"))) + "\n")
 		}
 	}
 	if mk := m.marks[ag.ID]; mk.Renewal != "" {
-		b.WriteString(warnStyle.Render("! cloud access: "+mk.Renewal) + dimStyle.Render(" (agentctl agent show "+ag.Name+")") + "\n")
+		b.WriteString("  " + warnStyle.Render("! cloud access: "+mk.Renewal) + dimStyle.Render(" (agentctl agent show "+ag.Name+")") + "\n")
 	}
 	return b.String()
 }
@@ -549,14 +549,16 @@ func (m *Model) keepBlock(ag *model.Agent) string {
 	if k == nil {
 		return ""
 	}
-	w := m.width - gutter
+	w := m.width - 2*gutter
 	var b strings.Builder
 	box, word := "[x]", "on"
 	if !k.On {
 		box, word = "[ ]", "off"
 	}
-	b.WriteString("\n" + headStyle.Render("Keep running") + "  " + box + " " + word + dimStyle.Render("  restart after a crash or a reboot") + "\n")
-	b.WriteString(dimStyle.Render(trunc("              waits longer after each failed try; alerts you after 3", w)) + "\n")
+	b.WriteString("\n" + bleed + strings.Repeat(" ", gutter) + renderBar(w, true, 1, func(base lipgloss.Style) string {
+		return base.Bold(true).Render(pad("Keep running", 14)) + base.Render(box+" "+word) + base.Foreground(muted).Render("  restart after a crash or a reboot")
+	}) + "\n")
+	b.WriteString("  " + strings.Repeat(" ", 14) + dimStyle.Render(trunc("waits longer after each failed try; alerts you after 3", w-16)) + "\n")
 	switch k.State {
 	case "down", "waiting", "paused", "unreachable", "damaged", "moved":
 		if k.Message != "" {
@@ -564,28 +566,28 @@ func (m *Model) keepBlock(ag *model.Agent) string {
 			if k.State == "waiting" || k.State == "paused" {
 				st = warnStyle
 			}
-			b.WriteString(st.Render(trunc("! "+k.Message, w)) + "\n")
+			b.WriteString("  " + st.Render(trunc("! "+k.Message, w-2)) + "\n")
 		}
 		if k.Fix != "" && k.State != "waiting" {
-			b.WriteString(dimStyle.Render(trunc("  what to do: "+k.Fix, w)) + "\n")
+			b.WriteString("  " + dimStyle.Render(trunc("what to do: "+k.Fix, w)) + "\n")
 		}
 		if !k.Next.IsZero() {
-			b.WriteString(dimStyle.Render(trunc("  next try at "+k.Next.Local().Format("15:04")+" ("+time.Until(k.Next).Round(time.Second).String()+")", w)) + "\n")
+			b.WriteString("  " + dimStyle.Render(trunc("next try at "+k.Next.Local().Format("15:04")+" ("+time.Until(k.Next).Round(time.Second).String()+")", w)) + "\n")
 		}
 	case "other-machine":
-		b.WriteString(warnStyle.Render(trunc("! "+k.Message, w)) + "\n")
+		b.WriteString("  " + warnStyle.Render(trunc("! "+k.Message, w-2)) + "\n")
 	}
 	if k.Blocked != "" && k.Blocked != k.Message {
-		b.WriteString(errStyle.Render(trunc("! "+k.Blocked, w)) + "\n")
+		b.WriteString("  " + errStyle.Render(trunc("! "+k.Blocked, w)) + "\n")
 	}
 	if k.On && !m.detail.keepBoot && (ag.Runtime.Type == "local" || ag.Runtime.Type == "docker") {
-		b.WriteString(dimStyle.Render(trunc("After a reboot it stays stopped: the boot service is not set up (agentctl keep-running install).", w)) + "\n")
+		b.WriteString("  " + dimStyle.Render(trunc("After a reboot it stays stopped: the boot service is not set up (agentctl keep-running install).", w)) + "\n")
 	}
 	if len(k.History) > 0 {
-		b.WriteString("\n" + headStyle.Render("Restarts") + "\n")
+		b.WriteString("\n  " + headStyle.Render("Restarts") + "\n")
 		for i, r := range k.History {
 			if i == 5 {
-				b.WriteString(faintStyle.Render(fmt.Sprintf("  and %d older (agentctl agent restarts %s)", len(k.History)-5, ag.Name)) + "\n")
+				b.WriteString("  " + faintStyle.Render(fmt.Sprintf("and %d older (agentctl agent restarts %s)", len(k.History)-5, ag.Name)) + "\n")
 				break
 			}
 			res := "back after " + r.After
@@ -595,7 +597,7 @@ func (m *Model) keepBlock(ag *model.Agent) string {
 			case r.After == "":
 				res = "restarted"
 			}
-			b.WriteString(dimStyle.Render(trunc("  "+r.At.Local().Format("2 Jan 15:04")+"   "+r.Reason+"   "+res, w)) + "\n")
+			b.WriteString("  " + dimStyle.Render(trunc(pad(r.At.Local().Format("2 Jan 15:04"), 14)+pad(r.Reason, 16)+res, w-2)) + "\n")
 		}
 	}
 	return b.String()
