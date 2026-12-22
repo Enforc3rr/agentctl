@@ -706,9 +706,23 @@ func TestHardenProcessClearsDumpable(t *testing.T) {
 
 func TestClaudeTokenInContainer(t *testing.T) {
 	sec := map[string]string{model.ClaudeTokenSecret: "tok1", model.ProviderSecret(model.ProviderAnthropic): "key1"}
+	// both stored and no choice: neither silently wins
+	if k, err := DockerKey(model.KindClaudeCode, model.ManagedSpec{}, sec); err == nil || k != "" || !strings.Contains(err.Error(), "claude token use") {
+		t.Fatalf("both stored, no choice: %q %v", k, err)
+	}
+	sec[model.ClaudeSignInSecret] = SignInSubscription
 	k, err := DockerKey(model.KindClaudeCode, model.ManagedSpec{}, sec)
 	if err != nil || k != "tok1" || DockerKeyKind(model.KindClaudeCode, sec) != KeyKindOAuth {
-		t.Fatalf("token should win for claude-code: %q %v", k, err)
+		t.Fatalf("chosen subscription: %q %v", k, err)
+	}
+	sec[model.ClaudeSignInSecret] = SignInAPIKey
+	if k, err := DockerKey(model.KindClaudeCode, model.ManagedSpec{}, sec); err != nil || k != "key1" || DockerKeyKind(model.KindClaudeCode, sec) != "" {
+		t.Fatalf("chosen api key: %q %v", k, err)
+	}
+	// only a token stored: it is used, no choice needed
+	only := map[string]string{model.ClaudeTokenSecret: "tok1"}
+	if k, err := DockerKey(model.KindClaudeCode, model.ManagedSpec{}, only); err != nil || k != "tok1" {
+		t.Fatalf("token only: %q %v", k, err)
 	}
 	// codex and byok never use it
 	if k, _ := DockerKey(model.KindBYOK, model.ManagedSpec{Provider: "anthropic", Model: "m"}, sec); k != "key1" {
