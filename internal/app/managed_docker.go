@@ -193,6 +193,7 @@ func (a *App) StaleSecrets(st *model.State) []string {
 // startCleanup undoes what a failed start left: the token and the key file.
 func (a *App) startCleanup(agentID, agentDir string) {
 	a.revokeControl(agentID)
+	a.endRenewalRun(agentID)
 	_ = os.Remove(filepath.Join(agentDir, "credentials", control.TokenFile))
 	a.removeSecret(agentID)
 }

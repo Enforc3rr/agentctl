@@ -164,7 +164,7 @@ func TestRunnerRefusesAProgramInAForbiddenFolder(t *testing.T) {
 	if err := os.Rename(filepath.Join(e.bin, "gcloud"), filepath.Join(e.forbid, "gcloud")); err != nil {
 		t.Fatal(err)
 	}
-	e.r.Environ = []string{"PATH=" + e.forbid + ":/usr/bin"}
+	e.r.Environ = []string{"PATH=" + e.forbid} // not /usr/bin: CI machines have a real gcloud there
 	res := e.r.Run(context.Background(), []string{"gcloud", "compute", "instances", "list"})
 	if !res.IsError || e.ran() {
 		t.Fatalf("ran=%v %+v", e.ran(), res)
@@ -267,7 +267,7 @@ func TestRunnerAuthFailureNamesTheAgentAndRefresh(t *testing.T) {
 		e := newRunEnv(t, "echo '"+msg+"' >&2; exit 1")
 		e.r.Rules.Agent = "vm-monitor"
 		res := e.r.Run(context.Background(), []string{"gcloud", "compute", "instances", "list"})
-		if !res.IsError || !strings.Contains(res.Text, `"vm-monitor"`) || !strings.Contains(res.Text, "agentctl refresh") || !strings.Contains(res.Text, "not renewed automatically") {
+		if !res.IsError || !strings.Contains(res.Text, `"vm-monitor"`) || !strings.Contains(res.Text, "agentctl refresh") || !strings.Contains(res.Text, "renewed automatically") {
 			t.Errorf("%q: %+v", msg, res)
 		}
 	}
@@ -290,5 +290,27 @@ func TestRunnerErrorsShownToTheAgentHaveNoHostPaths(t *testing.T) {
 	res = e.r.Run(context.Background(), []string{"gcloud", "compute", "instances", "list"})
 	if !res.IsError || strings.Contains(res.Text, e.cred) {
 		t.Fatalf("%+v", res)
+	}
+}
+
+// The real gcloud exits 0 with "Listed 0 items" when its token is rejected or
+// lacks a permission. That must be an error, not an empty list. The same words
+// in the data (stdout) are not.
+func TestRunnerExitZeroWithRefusedRequestsIsAnError(t *testing.T) {
+	list := []string{"gcloud", "compute", "instances", "list"}
+	warn := func(m string) string {
+		return "echo 'WARNING: Some requests did not succeed.' >&2; echo ' - " + m + "' >&2; echo; echo 'Listed 0 items.' >&2"
+	}
+	e := newRunEnv(t, warn("Request had invalid authentication credentials. Expected OAuth 2 access token"))
+	if res := e.r.Run(context.Background(), list); !res.IsError || !strings.Contains(res.Text, "not complete") || !strings.Contains(res.Text, "agentctl refresh") {
+		t.Fatalf("rejected token: %+v", res)
+	}
+	e = newRunEnv(t, warn("Required compute.instances.list permission for projects/p"))
+	if res := e.r.Run(context.Background(), list); !res.IsError || !strings.Contains(res.Text, "not complete") || !strings.Contains(res.Text, "HINT") {
+		t.Fatalf("denied: %+v", res)
+	}
+	e = newRunEnv(t, "echo 'app log: 401 token expired, permission denied'")
+	if res := e.r.Run(context.Background(), list); res.IsError {
+		t.Fatalf("data that mentions an error: %+v", res)
 	}
 }

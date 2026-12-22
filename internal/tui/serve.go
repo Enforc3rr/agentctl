@@ -191,6 +191,9 @@ func runModel(m *Model) (err error) {
 			m.app.StopBuiltinServe()
 		}
 	}()
+	if m.app != nil {
+		go m.app.EnsureRenewals() // opening the TUI restarts renewal processes that died
+	}
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	sink = func(s string) { p.Send(warnMsg(s)) }
 	hookWarnings(m.app)

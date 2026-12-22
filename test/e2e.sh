@@ -1063,6 +1063,58 @@ FAKE
 	trap - EXIT
 }
 
+# ---------- 13. automatic credential renewal of a managed local agent ----------
+# A managed byok agent (the fake LLM from test/fakellm, never a real provider)
+# with a GCP role whose token lives 60 s: `agent start` leaves a renewal process
+# that writes a new token file before the old one runs out, with no serve and
+# no `refresh`. Then stop ends the process and wipes the folder.
+s13_renewal() {
+	local llm lpid key=sk-e2e-not-a-real-key out agid cred f1 f2 rpid i
+	go build -o "$WORK/fakellm" ./test/fakellm
+	llm=$(freeport)
+	"$WORK/fakellm" "127.0.0.1:$llm" >"$LOGS/fakellm-rn.log" 2>&1 &
+	lpid=$!
+	trap 'kill "$lpid" 2>/dev/null' EXIT
+	waitport "$llm" || fail "fakellm did not listen"
+	printf %s "$key" | ac provider set openai >/dev/null
+	ac role create gcp-short -m gcp --set 'roles=[roles/bigquery.dataViewer]' --set token_lifetime_seconds=60 >/dev/null || fail "role with a 60 s token"
+	ac agent create e2e-rn --kind byok --provider openai --model fake --base-url "http://127.0.0.1:$llm" --runtime local >/dev/null || fail "create the managed agent"
+	ac bind e2e-rn gcp-short -y >/dev/null || fail "bind"
+	ac agent start e2e-rn >/dev/null || fail "start"
+	agid=$(ac --json agent show e2e-rn | python3 -c 'import json,sys;print(json.load(sys.stdin)["agent"]["id"])')
+	cred="$WS/.agentctl/agents/$agid/credentials"
+	f1=$(cat "$cred"/gcp-gcloud-token-gcp-short 2>/dev/null) || fail "no token file after start"
+	[ -f "$cred/credentials-expiry" ] || fail "no credentials-expiry file"
+	ok "start wrote the token and its expiry"
+	for i in $(seq 1 50); do [ -f "$WS/.agentctl/renewal/$agid.json" ] && break; sleep 0.2; done
+	out=$(ac --json agent show e2e-rn)
+	jcheck "$out" 'd["renewal"]["state"]=="ok"' "agent show --json: renewal ok"
+	has "$(ac agent show e2e-rn)" "automatic, working" "agent show says renewal works"
+	rpid=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["pid"])' "$WS/.agentctl/renewal/$agid.json")
+	kill -0 "$rpid" || fail "the renewal process $rpid is not running"
+	if [ -r "/proc/$rpid/cmdline" ]; then
+		hasnt "$(tr '\0' ' ' <"/proc/$rpid/cmdline")" "$key" "no secret in the renewal process arguments"
+		has "$(tr '\0' ' ' <"/proc/$rpid/cmdline")" "agent-creds $agid" "the renewal process is agent-creds for this agent"
+	fi
+	for i in $(seq 1 90); do
+		f2=$(cat "$cred"/gcp-gcloud-token-gcp-short 2>/dev/null || true)
+		[ -n "$f2" ] && [ "$f2" != "$f1" ] && break
+		sleep 1
+	done
+	[ "$f2" != "$f1" ] || { cat "$WS/.agentctl/renewal/$agid.log" >&2; fail "the token was not renewed within 90 s (no refresh was run)"; }
+	ok "the token was renewed on its own"
+	hasnt "$(ac audit --json 2>/dev/null)" "agent.renewal" "no audit entry for working renewals"
+	ac agent stop e2e-rn >/dev/null
+	[ ! -d "$cred" ] || fail "credentials left after stop"
+	for i in $(seq 1 50); do kill -0 "$rpid" 2>/dev/null || break; sleep 0.2; done
+	if kill -0 "$rpid" 2>/dev/null; then fail "the renewal process outlived the stop"; fi
+	ok "stop wiped the folder and ended the renewal process"
+	ac agent delete e2e-rn --delete-resources -y >/dev/null
+	ac role delete gcp-short >/dev/null 2>&1 || true
+	kill "$lpid" 2>/dev/null || true
+	trap - EXIT
+}
+
 section "1. workspace and team" s1_team
 section "2. module config" s2_config
 section "3. agents" s3_agents
@@ -1075,6 +1127,7 @@ section "9. TUI" s9_tui
 section "10. network listener (docker agent over TLS)" s10_listener
 section "11. managed agent in docker (byok chat over TLS)" s11_managed_docker
 section "12. codex in docker with an AWS preset" s12_codex_aws_preset
+section "13. automatic credential renewal (local managed agent)" s13_renewal
 
 echo
 echo "== summary"

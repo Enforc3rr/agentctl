@@ -25,6 +25,7 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `agent start` | `internal/cli/agents.go` (agentStartCmd) |
 | `agent stop` | `internal/cli/agents.go` (agentStopCmd) |
 | `agent transcript` | `internal/cli/schedule.go` (agentTranscriptCmd) |
+| `agent-creds` | `internal/cli/managed.go` (agentCredsCmd) |
 | `agent-run` | `internal/cli/managed.go` (agentRunCmd) |
 | `agent-tools` | `internal/cli/managed.go` (agentToolsCmd) |
 | `assist` | `internal/cli/assist.go` (assistCmd) |
@@ -214,7 +215,7 @@ Imports: `internal/agentcmd`, `internal/control`, `internal/model`, `internal/mo
 - `driver.go`: Driver, WithFresh, Config, Factory, Register, New, Preflight, Launch, WriteLaunch, ReadLaunch, ChildEnv, Limit, Truncate, KeyFile, KeyFileEnv, DockerKey, KeyEnv, SecretMount, ReadKeyFile
 - `harden_linux.go`: HardenProcess, Dumpable
 - `harden_other.go`: HardenProcess, Dumpable
-- `sched.go`: WriteScheduleFile, RequestRunNow, ClearControl, ReadScheduleFile, ReadLastStart, ReadLastOccurrence, Clock, Timer
+- `sched.go`: WriteScheduleFile, RequestRunNow, ClearControl, ReadScheduleFile, ReadLastStart, ReadLastOccurrence, Clock, Timer, ExpiryFile, CredWait
 - `stream.go`: StreamDriver, StreamInterval, Streamer, NewStreamer, (*Streamer).ID, (*Streamer).Add, (*Streamer).Reset, (*Streamer).Close
 - `supervisor.go`: Options, Supervisor, NewSupervisor, (*Supervisor).Run, FormatReply
 
@@ -270,6 +271,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/control`, `internal
 - `presets.go`: Preset, Presets, PresetByID, (Preset).RoleName, (Preset).Resolve, (*App).PresetReady, (*App).EnsurePreset, (Preset).Spec
 - `providers.go`: ProviderKeyStatus, (*App).ProviderKeys, ProviderKeysIn, ValidateKey, (*App).SetProviderKey, (*App).RemoveProviderKey
 - `remotecreds.go`: CredsLimit, CredsWindow, (*App).RegisterCreds, (*App).IssueForControl
+- `renewal.go`: RenewalFixSignIn, RenewalOK, RenewalFailing, RenewalNeedsLogin, RenewalStopped, RenewalStatus, (*RenewalStatus).Short, (*App).RenewalRunIs, SpawnRenewer, (*App).EnsureRenewal, (*App).EnsureRenewals, (*App).Renewal, RenewOpts, (*App).RunRenewal
 - `schedule.go`: ScheduleChange, (*App).SetSchedule, ScheduleInfo, (*App).ScheduleInfo, (*App).ListRuns, RunView, (*App).ReadRun, (*App).CountRuns, (*App).DeleteRuns, (*App).RunNow, (*App).LatestRuns
 - `secrets.go`: (*App).SecretNames, (*App).SetSecret, (*App).RemoveSecret
 - `serve.go`: BuiltinServe, (*App).StartBuiltinServe, (*App).HasBuiltinServe, (*BuiltinServe).Stop, ServeStatus, (*App).ServeState, HeldServeLock, (*App).HoldServeLock, (*HeldServeLock).ForServer, (*HeldServeLock).Release, (*App).ServeLockWait, (*App).HandOver, NetworkListener, (*App).StopBuiltinServe

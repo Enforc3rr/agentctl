@@ -108,6 +108,7 @@ func (a *App) StartBuiltinServe(logf func(format string, args ...any)) (*Builtin
 			if err := a.CheckSilence(); err != nil {
 				logf("silence check failed (will retry): %v", err)
 			}
+			a.EnsureRenewals()
 			select {
 			case <-ctx.Done():
 				return

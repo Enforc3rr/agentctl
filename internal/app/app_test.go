@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 
@@ -26,6 +27,14 @@ type fakeModule struct {
 	onUnbind  func()          // called on a real (non-dry) unbind
 	credCalls int             // Credentials calls
 	failCreds bool            // Credentials fails
+	credErr   string          // Credentials fails with this text
+	ttl       time.Duration   // credentials expire this long after now()
+	now       func() time.Time
+	credHook  func() // called inside Credentials, before it answers
+	failRole  string // Credentials fails for this role only
+	hangRole  string // Credentials of this role waits for hang to be closed
+	hang      chan struct{}
+	roleCalls map[string]int
 }
 
 var fake = &fakeModule{resources: map[string]bool{}}
@@ -85,15 +94,43 @@ func (f *fakeModule) Unbind(_ *module.Env, t module.Target, dry bool) ([]module.
 func (f *fakeModule) Credentials(_ *module.Env, t module.Target) (*module.Credentials, error) {
 	f.mu.Lock()
 	f.credCalls++
-	fail := f.failCreds
+	if f.roleCalls == nil {
+		f.roleCalls = map[string]int{}
+	}
+	f.roleCalls[t.Role.Name]++
+	fail, cerr, ttl, now, hook := f.failCreds, f.credErr, f.ttl, f.now, f.credHook
+	if f.failRole == t.Role.Name && cerr == "" {
+		cerr = "the SSO session has expired: run aws sso login"
+	}
+	var hang chan struct{}
+	if strings.Contains(","+f.hangRole+",", ","+t.Role.Name+",") {
+		hang = f.hang
+	}
 	f.mu.Unlock()
+	if hang != nil {
+		<-hang
+	}
+	if hook != nil {
+		hook()
+	}
+	if cerr != "" {
+		return nil, fmt.Errorf("%s", cerr)
+	}
 	if fail {
 		return nil, fmt.Errorf("credentials unavailable")
 	}
-	return &module.Credentials{
+	c := &module.Credentials{
 		Env:   map[string]string{"FAKE_TOKEN": "tok-" + f.name(t), "FAKE_FILE": "${AGENTCTL_CREDENTIALS_DIR}/fake"},
-		Files: map[string]string{"fake": "secret"},
-	}, nil
+		Files: map[string]string{"fake": "secret", "fake-" + t.Role.Name: "secret-" + t.Role.Name},
+	}
+	if ttl > 0 {
+		if now == nil {
+			now = time.Now
+		}
+		e := now().Add(ttl)
+		c.Expires = &e
+	}
+	return c, nil
 }
 func (f *fakeModule) Effective(_ *module.Env, t module.Target) ([]string, error) {
 	return module.StrList(t.Role.Spec, "perms"), nil

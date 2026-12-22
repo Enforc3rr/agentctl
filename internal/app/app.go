@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"github.com/Enforc3rr/agentctl/internal/safefs"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -50,6 +51,7 @@ type App struct {
 	Fetcher       runtime.Fetcher
 
 	silenceRetry time.Time     // CheckSilence does nothing before this
+	ensureLast   time.Time     // EnsureRenewals ran at this time
 	builtin      *BuiltinServe // the in-process serve, if the TUI started one
 
 	fieldOpts fieldOptionCache // FieldOptions answers, for the session
@@ -369,6 +371,9 @@ func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
 	// must keep its credentials folder too.
 	if removed {
 		_ = os.RemoveAll(a.WS.LocalPath("agents", agentID))
+		_ = a.ControlTokens().Do(func(*control.Tx) error { a.endRenewalRun(agentID); return nil })
+		_ = os.Remove(a.WS.LocalPath(renewLockName(agentID)))
+		_ = os.Remove(a.renewLogPath(agentID))
 		a.revokeControl(agentID)
 		_ = a.ChatStore().Remove(agentID)
 	}
@@ -738,6 +743,7 @@ func (a *App) BindExpiring(agentRef, roleRef, adopt string, expires *time.Time) 
 	if err == nil {
 		err = failure
 	}
+	a.ensureRenewalOf(agentRef) // a running agent whose renewal process died gets one again
 	return changes, err
 }
 
@@ -1067,6 +1073,11 @@ type Issued struct {
 	// "module/role" of those that were not.
 	Roles       []IssuedRole
 	FailedRoles []string
+	// Incomplete: a role is missing (it failed and had no earlier credentials),
+	// so WriteCredentials must not prune files or rewrite credentials.env.
+	Incomplete bool
+
+	from, fileFrom map[string]string // env var or file -> the role that set it
 }
 
 // IssuedRole is one issued binding.
@@ -1085,76 +1096,105 @@ func (a *App) IssueCredentials(agentRef, onlyModule string) (*model.Agent, *Issu
 	if err != nil {
 		return nil, nil, err
 	}
-	is := &Issued{Env: map[string]string{
-		"AGENTCTL_AGENT_ID":        ag.ID,
-		"AGENTCTL_AGENT_NAME":      ag.Name,
-		"AGENTCTL_CREDENTIALS_DIR": runtime.CredDirVar,
-	}, Files: map[string]string{}}
+	is := newIssued(ag)
 	is.Partial = onlyModule != ""
-	from := map[string]string{} // env var -> role that set it
-	fileFrom := map[string]string{}
 	for _, b := range st.BindingsForAgent(ag.ID) {
 		r := st.RoleByID(b.RoleID)
 		if r == nil || (onlyModule != "" && r.Module != onlyModule) {
 			continue
 		}
 		if b.Expired(time.Now()) {
-			is.Warnings = append(is.Warnings, fmt.Sprintf("binding %s/%s expired at %s: no credentials issued (run `agentctl expire` to remove it, or bind again with --for)", r.Module, r.Name, b.ExpiresAt.Format(time.RFC3339)))
+			is.Warnings = append(is.Warnings, expiredWarning(r, b))
 			continue
 		}
 		is.Attempted++
-		m, err := a.Module(r.Module)
-		if err != nil {
-			is.Errors = append(is.Errors, err.Error())
-			is.Failed++
-			is.FailedRoles = append(is.FailedRoles, r.Module+"/"+r.Name)
-			continue
-		}
-		err = a.guardRoleConnection(r)
-		var c *module.Credentials
-		if err == nil {
-			c, err = m.Credentials(a.roleEnv(r, st), module.Target{Agent: ag, Role: r, State: b.State})
-		}
-		if err != nil {
-			is.Errors = append(is.Errors, fmt.Sprintf("%s/%s: %v", r.Module, r.Name, err))
-			is.Failed++
-			is.FailedRoles = append(is.FailedRoles, r.Module+"/"+r.Name)
-			continue
-		}
-		is.Roles = append(is.Roles, IssuedRole{Module: r.Module, Role: r.Name, Expires: c.Expires})
-		badKey := false
-		for k, v := range c.Env {
-			if !runtime.ValidEnvKey(k) {
-				if !badKey {
-					is.Failed++
-					is.FailedRoles = append(is.FailedRoles, r.Module+"/"+r.Name)
-					badKey = true
-				}
-				is.Errors = append(is.Errors, fmt.Sprintf("%s/%s: invalid environment variable name %q", r.Module, r.Name, k))
-				continue
-			}
-			if prev, ok := is.Env[k]; ok && prev != v && from[k] != "" {
-				is.Warnings = append(is.Warnings, fmt.Sprintf("%s is set by roles %s and %s; %s wins (use the per-role files in the credentials folder for the other)", k, from[k], r.Name, r.Name))
-			}
-			is.Env[k] = v
-			from[k] = r.Name
-		}
-		for k, v := range c.Files {
-			if old, ok := is.Files[k]; ok {
-				if k == "aws-credentials" {
-					v = old + "\n" + v // several AWS roles: one profile each
-				} else {
-					is.Warnings = append(is.Warnings, fmt.Sprintf("file %s is written by roles %s and %s; %s wins", k, fileFrom[k], r.Name, r.Name))
-				}
-			}
-			is.Files[k] = v
-			fileFrom[k] = r.Name
-		}
-		if c.Expires != nil && (is.Expires == nil || c.Expires.Before(*is.Expires)) {
-			is.Expires = c.Expires
-		}
+		c, err := a.issueOne(st, ag, b, r)
+		is.add(r, c, err)
 	}
 	return ag, is, nil
+}
+
+func expiredWarning(r *model.Role, b *model.Binding) string {
+	return fmt.Sprintf("binding %s/%s expired at %s: no credentials issued (run `agentctl expire` to remove it, or bind again with --for)", r.Module, r.Name, b.ExpiresAt.Format(time.RFC3339))
+}
+
+// issueOne asks the role's module for the binding's credentials. Errors name
+// the role ("module/role: ...").
+func (a *App) issueOne(st *model.State, ag *model.Agent, b *model.Binding, r *model.Role) (*module.Credentials, error) {
+	m, err := a.Module(r.Module)
+	if err != nil {
+		return nil, err
+	}
+	if err = a.guardRoleConnection(r); err == nil {
+		var c *module.Credentials
+		if c, err = m.Credentials(a.roleEnv(r, st), module.Target{Agent: ag, Role: r, State: b.State}); err == nil {
+			return c, nil
+		}
+	}
+	return nil, fmt.Errorf("%s/%s: %w", r.Module, r.Name, err)
+}
+
+func newIssued(ag *model.Agent) *Issued {
+	return &Issued{Env: map[string]string{
+		"AGENTCTL_AGENT_ID":        ag.ID,
+		"AGENTCTL_AGENT_NAME":      ag.Name,
+		"AGENTCTL_CREDENTIALS_DIR": runtime.CredDirVar,
+	}, Files: map[string]string{}, from: map[string]string{}, fileFrom: map[string]string{}}
+}
+
+// add records one role's outcome: its error (if any) and, when c is not nil,
+// its credentials merged into the whole. A role that failed may still bring
+// the credentials it had before (c and err both set): the renewal process
+// keeps a failed role's old files that way. A role with neither is missing
+// from the result (Incomplete).
+func (is *Issued) add(r *model.Role, c *module.Credentials, err error) {
+	if err != nil {
+		is.Errors = append(is.Errors, err.Error())
+		is.Failed++
+		is.FailedRoles = append(is.FailedRoles, r.Module+"/"+r.Name)
+		if c == nil {
+			is.Incomplete = true
+		}
+	}
+	if c == nil {
+		return
+	}
+	if err == nil {
+		is.Roles = append(is.Roles, IssuedRole{Module: r.Module, Role: r.Name, Expires: c.Expires})
+	}
+	badKey := false
+	for k, v := range c.Env {
+		if !runtime.ValidEnvKey(k) {
+			if !badKey && err == nil {
+				is.Failed++
+				is.FailedRoles = append(is.FailedRoles, r.Module+"/"+r.Name)
+				badKey = true
+			}
+			if err == nil {
+				is.Errors = append(is.Errors, fmt.Sprintf("%s/%s: invalid environment variable name %q", r.Module, r.Name, k))
+			}
+			continue
+		}
+		if prev, ok := is.Env[k]; ok && prev != v && is.from[k] != "" {
+			is.Warnings = append(is.Warnings, fmt.Sprintf("%s is set by roles %s and %s; %s wins (use the per-role files in the credentials folder for the other)", k, is.from[k], r.Name, r.Name))
+		}
+		is.Env[k] = v
+		is.from[k] = r.Name
+	}
+	for k, v := range c.Files {
+		if old, ok := is.Files[k]; ok {
+			if k == "aws-credentials" {
+				v = old + "\n" + v // several AWS roles: one profile each
+			} else {
+				is.Warnings = append(is.Warnings, fmt.Sprintf("file %s is written by roles %s and %s; %s wins", k, is.fileFrom[k], r.Name, r.Name))
+			}
+		}
+		is.Files[k] = v
+		is.fileFrom[k] = r.Name
+	}
+	if c.Expires != nil && (is.Expires == nil || c.Expires.Before(*is.Expires)) {
+		is.Expires = c.Expires
+	}
 }
 
 // WriteCredentials writes credential files and credentials.env into the
@@ -1193,7 +1233,7 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 		return "", err
 	}
 	for name, content := range is.Files {
-		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." || name == "credentials.env" || name == control.TokenFile || name == control.CAFile || name == agentrun.KeyFile {
+		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." || name == "credentials.env" || name == control.TokenFile || name == control.CAFile || name == agentrun.KeyFile || name == agentrun.ExpiryFile {
 			return "", fmt.Errorf("module returned unsafe file name %q", name)
 		}
 		if err := cd.WriteFile(name, []byte(content), fileMode); err != nil {
@@ -1202,13 +1242,13 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 	}
 	// Drop files from roles that were unbound, so a running agent does not
 	// keep old credentials (a PAT, a kubeconfig) on disk.
-	if !is.Partial {
+	if !is.Partial && !is.Incomplete {
 		names, _, err := cd.Names(100000)
 		if err != nil {
 			return "", err
 		}
 		for _, n := range names {
-			if _, keep := is.Files[n]; keep || n == "credentials.env" || n == control.TokenFile || n == control.CAFile || n == agentrun.KeyFile {
+			if _, keep := is.Files[n]; keep || n == "credentials.env" || n == control.TokenFile || n == control.CAFile || n == agentrun.KeyFile || n == agentrun.ExpiryFile {
 				continue
 			}
 			if err := cd.RemoveAll(n); err != nil {
@@ -1216,9 +1256,21 @@ func (a *App) WriteCredentials(ag *model.Agent, is *Issued) (string, error) {
 			}
 		}
 	}
+	if !is.Partial { // a one-module issue knows only its own expiry
+		if is.Expires != nil {
+			if err := cd.WriteFile(agentrun.ExpiryFile, []byte(is.Expires.UTC().Format(time.RFC3339)+"\n"), fileMode); err != nil {
+				return "", err
+			}
+		} else if err := cd.Remove(agentrun.ExpiryFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
 	rt, err := runtime.Get(ag.Runtime.Type)
 	if err != nil {
 		return "", err
+	}
+	if is.Incomplete {
+		return credDir, nil // the missing role's environment is still in credentials.env
 	}
 	env := runtime.ExpandEnv(is.Env, rt.CredDir(agentDir))
 	var b strings.Builder
@@ -1285,6 +1337,14 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 		return nil, fmt.Errorf("agent %s is already running", ag.Name)
 	}
 	a.removeSecret(ag.ID) // leftovers of a crash or reboot
+	// A new run number for the renewal process (after the "already running"
+	// check: a refused start must not end the running agent's renewal).
+	renewRun := ""
+	if renewalWanted(ag) {
+		if renewRun, err = a.beginRenewalRun(ag.ID); err != nil {
+			return nil, fmt.Errorf("prepare credential renewal: %w", err)
+		}
+	}
 	env := map[string]string{}
 	for k, v := range is.Env {
 		env[k] = v
@@ -1351,6 +1411,13 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 		ag = cur
 		return nil
 	})
+	if renewRun != "" {
+		if err != nil {
+			a.endRenewalRun(ag.ID)
+		} else {
+			a.startRenewal(ag, renewRun)
+		}
+	}
 	return ag, err
 }
 
@@ -1492,6 +1559,7 @@ func (a *App) RefreshRunning(rotate bool) (map[string]error, []string, error) {
 			}
 		}
 		out[ag.Name] = err
+		a.EnsureRenewal(ag)
 	}
 	if aerr := a.auditRotations(rotated, 0); aerr != nil {
 		fmt.Fprintf(os.Stderr, "warning: rotated %d token(s) but could not write the audit entry: %v\n", len(rotated), aerr)
