@@ -30,6 +30,10 @@ type detailState struct {
 	// once, not on every redraw).
 	cmdKey   string
 	cmdLines []string
+	// keep is the keep-running status, read from a file at most every 2 s.
+	keep     *app.KeepStatus
+	keepAt   time.Time
+	keepBoot bool // the boot service is installed
 }
 
 // picker chooses a role to bind.
@@ -147,6 +151,19 @@ func (m *Model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.openRuns(ag)
 	case "a":
 		return m, m.openAgentAlerts(ag)
+	case " ", "space":
+		if ag.Managed == nil || (ag.Runtime.Type != "local" && ag.Runtime.Type != "docker") {
+			m.setFlash(false, "only managed local and docker agents are kept running")
+			return m, nil
+		}
+		on := !ag.Managed.KeepsRunning()
+		name := ag.Name
+		word := "Keep running is off for "
+		if on {
+			word = "Keep running is on for "
+		}
+		m.detail.keepAt = time.Time{}
+		return m, opCmd(word+name+".", func() error { return m.app.SetKeepRunning(name, on) })
 	case "r":
 		m.detail.loading = true
 		return m, tea.Batch(loadCmd(m.app), effCmd(m.app, ag.ID), m.spin.Tick)
@@ -320,6 +337,7 @@ func (m *Model) detailView() (string, string) {
 		mods := m.st.ModulesForAgent(ag.ID)
 		b.WriteString(dimStyle.Render("Access: ") + lipgloss.NewStyle().Render(plural(len(all), "role", "roles")) + dimStyle.Render(" in "+strings.Join(mods, ", ")) + "\n")
 	}
+	b.WriteString(m.keepBlock(ag))
 	b.WriteString(m.alertsBlock(ag))
 	b.WriteString(m.commandsBlock(ag))
 	b.WriteString("\n")
@@ -406,7 +424,7 @@ func (m *Model) detailView() (string, string) {
 	for _, l := range lines[m.detail.offset:end] {
 		b.WriteString(l + "\n")
 	}
-	return b.String(), hints("b", "give role", "u", "remove role", "s", "start", "x", "stop", "c", "chat", "t", "runs", "a", "alerts", "esc", "back")
+	return b.String(), hints("b", "give role", "u", "remove role", "s", "start", "x", "stop", "c", "chat", "t", "runs", "a", "alerts", "space", "keep running", "esc", "back")
 }
 
 func init() {
@@ -423,6 +441,7 @@ func init() {
 			{"Agent", "u", "remove the selected role from the agent"},
 			{"Agent", "s / x / e", "start / stop / enroll the agent"},
 			{"Agent", "r", "refresh"},
+			{"Agent", "space", "keep running on or off (restart after a crash or a reboot)"},
 			{"Agent", "esc", "back"},
 		},
 		// The chat pane lives inside this screen (chat.go).
@@ -509,6 +528,67 @@ func (m *Model) alertsBlock(ag *model.Agent) string {
 	}
 	if mk := m.marks[ag.ID]; mk.Renewal != "" {
 		b.WriteString(warnStyle.Render("! cloud access: "+mk.Renewal) + dimStyle.Render(" (agentctl agent show "+ag.Name+")") + "\n")
+	}
+	return b.String()
+}
+
+// keepBlock is the "Keep running" row and the list of restarts. It reads one
+// small file, at most every 2 seconds, never on every redraw.
+func (m *Model) keepBlock(ag *model.Agent) string {
+	if time.Since(m.detail.keepAt) > 2*time.Second {
+		m.detail.keep = m.app.Keep(m.st, ag)
+		m.detail.keepBoot = app.RebootServiceInstalled()
+		m.detail.keepAt = time.Now()
+	}
+	k := m.detail.keep
+	if k == nil {
+		return ""
+	}
+	w := m.width - gutter
+	var b strings.Builder
+	box, word := "[x]", "on"
+	if !k.On {
+		box, word = "[ ]", "off"
+	}
+	b.WriteString("\n" + headStyle.Render("Keep running") + "  " + box + " " + word + dimStyle.Render("  restart after a crash or a reboot") + "\n")
+	b.WriteString(dimStyle.Render(trunc("              waits longer after each failed try; alerts you after 3", w)) + "\n")
+	switch k.State {
+	case "down", "ended", "waiting":
+		if k.Message != "" {
+			st := errStyle
+			if k.State != "down" {
+				st = warnStyle
+			}
+			b.WriteString(st.Render(trunc("! "+k.Message, w)) + "\n")
+		}
+		if k.Fix != "" && k.State != "waiting" {
+			b.WriteString(dimStyle.Render(trunc("  what to do: "+k.Fix, w)) + "\n")
+		}
+	case "other-machine":
+		b.WriteString(warnStyle.Render(trunc("! "+k.Message, w)) + "\n")
+	}
+	if k.Blocked != "" && k.Blocked != k.Message {
+		b.WriteString(errStyle.Render(trunc("! "+k.Blocked, w)) + "\n")
+	}
+	if k.On && !m.detail.keepBoot && (ag.Runtime.Type == "local" || ag.Runtime.Type == "docker") {
+		b.WriteString(dimStyle.Render(trunc("After a reboot it stays stopped: the boot service is not set up (agentctl keep-running install).", w)) + "\n")
+	}
+	if len(k.History) > 0 {
+		b.WriteString("\n" + headStyle.Render("Restarts") + "\n")
+		for i, r := range k.History {
+			if i == 5 {
+				b.WriteString(faintStyle.Render(fmt.Sprintf("  and %d older (agentctl agent restarts %s)", len(k.History)-5, ag.Name)) + "\n")
+				break
+			}
+			res := "back after " + r.After
+			switch {
+			case !r.OK:
+				res = "failed: " + r.Error
+			case r.After == "":
+				res = "restarted"
+			}
+			b.WriteString(dimStyle.Render(trunc("  "+r.At.Local().Format("2 Jan 15:04")+"   "+r.Reason+"   "+res, w)) + "\n")
+		}
 	}
 	return b.String()
 }
