@@ -27,7 +27,9 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `agent show` | `internal/cli/agents.go` (agentShowCmd) |
 | `agent start` | `internal/cli/agents.go` (agentStartCmd) |
 | `agent stop` | `internal/cli/agents.go` (agentStopCmd) |
+| `agent takeover` | `internal/cli/takeover.go` (agentTakeoverCmd) |
 | `agent transcript` | `internal/cli/schedule.go` (agentTranscriptCmd) |
+| `agent transcripts` | `internal/cli/takeover.go` (agentTranscriptsCmd) |
 | `agent-creds` | `internal/cli/managed.go` (agentCredsCmd) |
 | `agent-run` | `internal/cli/managed.go` (agentRunCmd) |
 | `agent-tools` | `internal/cli/managed.go` (agentToolsCmd) |
@@ -105,6 +107,9 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `team add` | `internal/cli/misc.go` (teamCmd) |
 | `team list` | `internal/cli/misc.go` (teamCmd) |
 | `team remove` | `internal/cli/misc.go` (teamCmd) |
+| `transcripts grant` | `internal/cli/takeover.go` (agentTranscriptsCmd) |
+| `transcripts list` | `internal/cli/takeover.go` (agentTranscriptsCmd) |
+| `transcripts revoke` | `internal/cli/takeover.go` (agentTranscriptsCmd) |
 | `tui` | `internal/cli/root.go` (tuiCmd) |
 | `unbind` | `internal/cli/roles.go` (unbindCmd) |
 | `unused` | `internal/cli/unused.go` (unusedCmd) |
@@ -154,7 +159,7 @@ Package model holds the data agentctl keeps in its encrypted state file: State, 
 
 - `alerts.go`: LevelOK, LevelWarning, LevelAlert, LevelFailed, LevelUnknown, WebhookSlack, WebhookDiscord, WebhookGeneric, WebhookKinds, ValidWebhookKind, WebhookSecret, ReservedSecretPrefixes, IsReservedSecret, Webhook, AlertRoute, (AlertRoute).None, AlertRules, (*AlertRules).Empty, (*AlertRules).Route, (*AlertRules).SetRoute, AlertSettings, DefaultRemind, MinRemind, MaxRemind, AlertClass, BuiltinRoute, EffectiveRoute, ParseRemind, RemindEvery, (*AlertSettings).Webhook, (*AlertSettings).Empty, MaxWebhooks, MaxWebhookRefs, (*AlertRules).Validate, (*AlertSettings).Validate, (*State).AlertUsers
 - `managed.go`: AccessRead, AccessEdit, AccessFull, ProviderAnthropic, ProviderOpenAI, ProviderOpenRouter, Providers, ProviderSecret, ClaudeTokenSecret, ValidProvider, MaxTask, ManagedSpec, (*ManagedSpec).KeepsRunning, CommandRef, (CommandRef).String, ParseCommandRef, MaxCommandRefs, AddCommands, IsManagedKind, ProviderForKind, (*ManagedSpec).Normalize, ValidateManaged
-- `model.go`: KindClaudeCode, KindCodex, KindBYOK, KindCustom, KindProcess, StatusCreated, StatusRunning, StatusStopped, StatusExited, StatusUnknown, StatusPaused, Agent, Runtime, Role, Binding, (*Binding).Expired, (*Binding).ExpiryText, Orphan, AuditEntry, State, ClaudeSettings, (*State).ClaudeSignIn, StateVersion, (*State).FormatVersion, New, NewID, ValidName, (*State).Agent, (*State).AgentByID, (*State).Role, (*State).RoleByID, (*State).BindingsForAgent, (*State).BindingsForRole, (*State).Binding, (*State).RemoveBinding, (*State).RemoveAgent, (*State).RemoveRole, (*State).Orphan, (*State).RemoveOrphan, (*State).Log, (*State).SecretNames, (*State).ModulesForAgent, ParseKV, ValidID, (*State).Validate
+- `model.go`: KindClaudeCode, KindCodex, KindBYOK, KindCustom, KindProcess, StatusCreated, StatusRunning, StatusStopped, StatusExited, StatusUnknown, StatusPaused, Agent, Runtime, Role, Binding, (*Binding).Expired, (*Binding).ExpiryText, Orphan, AuditEntry, State, TranscriptGrant, (*State).ReadersOf, (*State).SourcesOf, (*State).Grant, ClaudeSettings, (*State).ClaudeSignIn, StateVersion, (*State).FormatVersion, New, NewID, ValidName, (*State).Agent, (*State).AgentByID, (*State).Role, (*State).RoleByID, (*State).BindingsForAgent, (*State).BindingsForRole, (*State).Binding, (*State).RemoveBinding, (*State).RemoveAgent, (*State).RemoveRole, (*State).Orphan, (*State).RemoveOrphan, (*State).Log, (*State).SecretNames, (*State).ModulesForAgent, ParseKV, ValidID, (*State).Validate, (*State).AgentByIDName
 - `schedule.go`: SessionFresh, SessionSame, MinEvery, MaxEvery, Schedule, ParseEvery, ParseDays, (*Schedule).Normalize, (*Schedule).Validate, (*Schedule).Next, (*Schedule).NextAfter, (*Schedule).LastDue, (*Schedule).Describe
 
 ### `github.com/Enforc3rr/agentctl/internal/module`
@@ -198,7 +203,7 @@ Imports: `internal/model`, `internal/safefs`
 
 - `agentbin.go`: SourceOverride, SourceExecutable, SourceDownload, Fetcher, BinarySelector, (BinarySelector).Select, CheckLinuxBinary, ReleaseBase, GitHubFetcher, (GitHubFetcher).Fetch
 - `envfmt.go`: ValidEnvKey, SortedKeys, DotenvLine
-- `runtime.go`: ContainerCredDir, CredDirVar, Spec, ContainerBinary, ContainerWorkdir, StopTimeout, ContainerAgentDir, ManagedMounts, Runtime, Get, DockerBin, ExpandEnv, EnvList, Local, (Local).Name, (Local).Available, (Local).CredDir, (Local).Start, (Local).Stop, (Local).Status, (Local).Logs, Docker, (Docker).Name, (Docker).CredDir, (Docker).Available, (Docker).Start, (Docker).Stop, (Docker).ImageArch, (Docker).HasProgram, (Docker).Status, (Docker).Logs, None, (None).Name, (None).Available, (None).CredDir, (None).Start, (None).Stop, (None).Status, (None).Logs, Remote, (Remote).Name, (Remote).Available, (Remote).CredDir, (Remote).Start, (Remote).Stop, (Remote).Status, (Remote).Logs, AgentBaseEnv
+- `runtime.go`: ContainerCredDir, CredDirVar, Spec, ContainerBinary, ContainerWorkdir, StopTimeout, ContainerReadable, ReadableMount, ContainerAgentDir, ManagedMounts, Runtime, Get, DockerBin, ExpandEnv, EnvList, Local, (Local).Name, (Local).Available, (Local).CredDir, (Local).Start, (Local).Stop, (Local).Status, (Local).Logs, Docker, (Docker).Name, (Docker).CredDir, (Docker).Available, (Docker).Start, (Docker).Stop, (Docker).ImageArch, (Docker).HasProgram, (Docker).Status, (Docker).Logs, None, (None).Name, (None).Available, (None).CredDir, (None).Start, (None).Stop, (None).Status, (None).Logs, Remote, (Remote).Name, (Remote).Available, (Remote).CredDir, (Remote).Start, (Remote).Stop, (Remote).Status, (Remote).Logs, AgentBaseEnv
 
 ### `github.com/Enforc3rr/agentctl/internal/control`
 
@@ -242,6 +247,7 @@ Imports: `internal/agentcmd`, `internal/control`, `internal/keep`, `internal/mod
 - `byok_provider.go`: DefaultAnthropicModel, DefaultOpenAIModel, DefaultOpenRouterModel
 - `commands.go`: RulesFile, RulesHashEnv, WriteRules, HashRules, ClearRules, ReadRules
 - `driver.go`: Driver, WithFresh, Config, Factory, Register, New, Preflight, Launch, WriteLaunch, ReadLaunch, ChildEnv, Limit, Truncate, KeyFile, KeyFileEnv, DockerKey, KeyKindEnv, KeyKindOAuth, DockerKeyKind, SignInSubscription, SignInAPIKey, ClaudeSignIn, KeyEnv, SecretMount, ReadKeyFile
+- `handover.go`: Handover, Readable, WriteHandover, ReadHandover, HasHandover, ConsumeHandover, WriteReadable, ReadReadable, CarrySchedule
 - `harden_linux.go`: HardenProcess, Dumpable
 - `harden_other.go`: HardenProcess, Dumpable
 - `sched.go`: WriteScheduleFile, RequestRunNow, ClearControl, ReadScheduleFile, ReadLastStart, ReadLastOccurrence, Clock, Timer, ExpiryFile, CredWait, FailureFile, FailureKeyEnv, ReportFailure, ReadFailure, ClearFailure
@@ -283,7 +289,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `agentops.go`: (*App).WriteAgentCredentials
 - `alerthost.go`: SentNote, AlertStatus, (*App).AlertStatusOf, (*AlertStatus).WebhooksFailing
 - `alerts.go`: AlertSender, WebhookInfo, WebhookStatus, (*App).AddWebhook, WebhookInUse, (*WebhookInUse).Error, (*App).RemoveWebhook, (*App).Webhooks, (*App).WebhooksIn, (*App).TestWebhook, RuleChange, RouteText, (*App).SetAlertDefaults, (*App).SetAgentAlerts, AlertRulesView, AlertLevelView, RulesFor, AlertMark, (AlertMark).None, (*App).AckAlerts, (*App).AlertMarks, FormatRemind, ParseRoute
-- `app.go`: App, Open, (*App).Actor, (*App).Load, (*App).Modules, (*App).Module, (*App).Env, (*App).Catalog, (*App).CatalogIn, CreateAgentOpts, (*App).CreateAgent, (*App).RefreshStatus, DeleteMode, ModeDelete, ModeKeep, (*App).PlanDeleteAgent, (*App).DeleteAgent, (*App).DeleteAgentWarn, (*App).CreateRole, (*App).UpdateRole, ErrNoChange, (*App).EditRolePermissions, (*App).DeleteRole, (*App).PlanBind, (*App).Bind, (*App).BindExpiring, (*App).PlanUnbind, (*App).Unbind, ExpiredBinding, (*App).ListExpired, (*App).Expire, (*App).PurgeOrphan, ModulePerms, (*App).Effective, Issued, IssuedRole, (*App).IssueCredentials, (*App).WriteCredentials, (*App).StartAgent, Executable, (*App).StopAgent, (*App).RefreshRunning
+- `app.go`: App, Open, (*App).Actor, (*App).Load, (*App).Modules, (*App).Module, (*App).Env, (*App).Catalog, (*App).CatalogIn, CreateAgentOpts, (*App).CreateAgent, (*App).RefreshStatus, DeleteMode, ModeDelete, ModeKeep, (*App).PlanDeleteAgent, (*App).DeleteAgent, (*App).DeleteAgentWarn, (*App).DeleteAgentKeeping, (*App).CreateRole, (*App).UpdateRole, ErrNoChange, (*App).EditRolePermissions, (*App).DeleteRole, (*App).PlanBind, (*App).Bind, (*App).BindExpiring, (*App).PlanUnbind, (*App).Unbind, ExpiredBinding, (*App).ListExpired, (*App).Expire, (*App).PurgeOrphan, ModulePerms, (*App).Effective, Issued, IssuedRole, (*App).IssueCredentials, (*App).WriteCredentials, (*App).StartAgent, Executable, (*App).StopAgent, (*App).RefreshRunning
 - `assist.go`: AssistRunner, AssistMaxSteps, AssistSession, (*App).NewAssistSession, (*AssistSession).Preview, AssistProposal, AssistSecret, AssistTurn, (*AssistSession).Next, (*AssistSession).Note, (*AssistSession).Approved, (*AssistSession).Execute, (*AssistSession).SetSecret, (*AssistSession).Explain, (*AssistSession).SecretStored
 - `assist_allow.go`: AssistStep, (AssistStep).Line, AssistCobraParse, CheckAssistStep, AssistReference, AllowedAssistFlags, Printable
 - `assist_backend.go`: AssistBackend, BackendAuto, BackendClaude, BackendCodex, AssistBackendOpts, AssistCodexWarning, NewAssistBackend
@@ -317,7 +323,11 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `planner_flow.go`: SignInQuestionID, SignInSubscription, SignInAPIKey
 - `presets.go`: Preset, Presets, PresetByID, (Preset).RoleName, (Preset).Resolve, (*App).PresetReady, (*App).EnsurePreset, (Preset).Spec
 - `providers.go`: ProviderKeyStatus, (*App).ProviderKeys, ProviderKeysIn, ValidateKey, (*App).SetProviderKey, (*App).RemoveProviderKey, (*App).SetClaudeToken, (*App).RemoveClaudeToken, (*App).ClaudeTokenSet, ClaudeSignInStored, ClaudeCLIOnHost, (*App).SetClaudeSignIn, SignInNeeded, (*SignInNeeded).Error
+<<<<<<< HEAD
 - `reach.go`: ReachState, ReachOK, ReachBlocked, ReachNoServe, ReachUnknown, ReachProblem, ReachCheck, (ReachCheck).Blocked, ReachSkipNote, ResetReachCache, (*App).ClearReachBlocked, (*App).ReachClockedIn, (*App).CheckReach, (*App).CachedReach, ReachWarning, (*App).ProbeReach
+=======
+- `readers.go`: WarnTranscripts, GrantView, (*App).TranscriptGrants, (*App).GrantTranscripts, (*App).RevokeTranscripts, ReadersError, (*ReadersError).Error, ReaderNotes
+>>>>>>> 6735096 (Reference and codemap)
 - `rebootsvc.go`: SystemdUnit, LaunchdLabel, WinTask, PlanFile, RebootPlan, RebootOffer, (*App).OfferRebootService, PlanRebootService, RebootServiceInstalled, RebootInstallResult, InstallRebootService, RemoveRebootService, RebootStatus, RebootServiceStatus
 - `remotecreds.go`: CredsLimit, CredsWindow, (*App).RegisterCreds, (*App).IssueForControl
 - `renewal.go`: RenewalFixSignIn, RenewalOK, RenewalFailing, RenewalNeedsLogin, RenewalStopped, RenewalStatus, (*RenewalStatus).Short, (*App).RenewalRunIs, SpawnRenewer, (*App).EnsureRenewal, (*App).EnsureRenewals, (*App).Renewal, RenewOpts, (*App).RunRenewal
@@ -329,6 +339,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `spec.go`: ParseSpecValue, NormalizeSpec
 - `store_cache.go`: (*App).StoreSnapshot, (*App).RefreshStore, (*App).PatchStoreOn, (*App).CachedFound
 - `sync.go`: DriftInSync, DriftDrift, DriftExpired, DriftIncomplete, DriftError, DriftRow, HasRealChanges, (*App).CheckBinding, (*App).SyncCheck, PlanChangedError, (*PlanChangedError).Error, (*App).SyncApply
+- `takeover.go`: TakeOverLabel, NoteMax, SummaryWait, TakeOverOpts, ReviewLine, TakeOverPlan, DefaultTakeOverName, CanTakeOver, (*App).TakeOver, (*App).TakeOverExecute
 - `team.go`: (*App).TeamList, (*App).TeamAdd, (*App).IsSelf, (*App).TeamRemove
 - `trust.go`: (*App).TrustModule, (*App).TrustModuleHash, (*App).Plugins, IsUntrusted, PluginInfo, (*App).PluginInfos
 - `tuiprefs.go`: AIPanelPct, SaveAIPanelPct, (*App).LogDetail
