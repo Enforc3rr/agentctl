@@ -12,6 +12,7 @@ Create, inspect, start, stop and delete agents
 
 ## Subcommands
 
+- [`agentctl agent alerts`](agentctl_agent_alerts.md) Show or change where an agent's alerts go; --ack clears its mark
 - [`agentctl agent commands`](agentctl_agent_commands.md) Show or change the module command sets a managed agent may run
 - [`agentctl agent create`](agentctl_agent_create.md) Register a new agent
 - [`agentctl agent delete`](agentctl_agent_delete.md) Delete an agent; asks what to do with the cloud resources made for it

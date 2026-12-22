@@ -1115,6 +1115,68 @@ s13_renewal() {
 	trap - EXIT
 }
 
+# ---------- 14. alerts: webhook secret, rules, a test message to a local fake ----------
+# A fake webhook on loopback (python, no network). The real binary stores the
+# URL as a secret, sends the test message to it (http only to loopback with
+# --allow-private) and must never print the URL, put it in agentctl.yaml, the
+# audit log or the process arguments.
+s14_alerts() {
+	local port url hook out agid pid i
+	port=$(freeport)
+	url="http://127.0.0.1:$port/hooks/E2ESECRETTOKEN"
+	hook="$WORK/hook.jsonl"
+	: >"$hook"
+	python3 - "$port" "$hook" <<'PY' &
+import http.server, sys, json
+out = sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+        with open(out, "a") as f:
+            f.write(json.dumps({"path": self.path, "type": self.headers.get("Content-Type"), "body": body}) + "\n")
+        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+	pid=$!
+	trap 'kill "$pid" 2>/dev/null' EXIT
+	waitport "$port" || fail "fake webhook did not listen"
+	# the URL is refused when it is not https (and not an allowed private one)
+	must_fail "an http webhook without --allow-private" alert webhook add bad --kind generic --url-stdin <<<"$url"
+	hasnt "$LAST_OUT" "E2ESECRETTOKEN" "the refusal does not echo the URL"
+	out=$(printf %s "$url" | ac alert webhook add ops --kind generic --allow-private) || fail "add a webhook"
+	hasnt "$out" "E2ESECRETTOKEN" "add does not print the URL"
+	out=$(ac alert webhook list)
+	has "$out" "ops" "the webhook is listed"
+	hasnt "$out" "E2ESECRETTOKEN" "list does not show the URL"
+	hasnt "$(ac secret list)" "webhook" "the webhook is not in the secret list"
+	must_fail "secret set refuses a webhook name" secret set webhook/ops --stdin </dev/null
+	ac alert defaults --alert chat,ops --remind 2h >/dev/null || fail "set the defaults"
+	has "$(ac alert defaults)" "ops" "defaults name the webhook"
+	ac agent create e2e-al --kind byok --provider openai --model fake --base-url http://127.0.0.1:1 --task "check" --every 5m --runtime local >/dev/null || fail "create a scheduled agent"
+	ac agent alerts e2e-al --warning chat --alert chat >/dev/null || fail "set the agent's rules"
+	has "$(ac agent alerts e2e-al)" "chat" "agent alerts shows the rules"
+	jcheck "$(ac --json agent show e2e-al)" '"alerts" in d' "agent show --json has the alerts"
+	ac alert webhook test ops -y >/dev/null || fail "send a test message"
+	for i in $(seq 1 25); do [ -s "$hook" ] && break; sleep 0.2; done
+	[ -s "$hook" ] || fail "the fake webhook got nothing"
+	jcheck "$(cat "$hook")" 'd["path"].endswith("E2ESECRETTOKEN") and "agentctl test alert" in d["body"]' "the fake got the test message on the secret path"
+	hasnt "$(cat "$hook")" "e2e-al" "the test message names no agent"
+	# nowhere else
+	for f in "$WS/agentctl.yaml" "$WS/.agentctl/audit.log" "$WS"/audit*; do
+		[ -f "$f" ] && hasnt "$(cat "$f")" "E2ESECRETTOKEN" "no URL in $(basename "$f")"
+	done
+	hasnt "$(ac audit --json 2>/dev/null)" "E2ESECRETTOKEN" "no URL in the audit log"
+	has "$(ac audit --json 2>/dev/null)" "alert.webhook.add" "the add is audited"
+	# removing a webhook that the defaults use asks first
+	must_fail "remove a webhook in use, no -y" alert webhook remove ops
+	ac alert webhook remove ops -y >/dev/null || fail "remove with --force"
+	hasnt "$(ac alert webhook list)" "ops" "removed"
+	ac agent delete e2e-al -y >/dev/null 2>&1 || true
+	kill "$pid" 2>/dev/null || true
+	trap - EXIT
+}
+
 section "1. workspace and team" s1_team
 section "2. module config" s2_config
 section "3. agents" s3_agents
@@ -1128,6 +1190,7 @@ section "10. network listener (docker agent over TLS)" s10_listener
 section "11. managed agent in docker (byok chat over TLS)" s11_managed_docker
 section "12. codex in docker with an AWS preset" s12_codex_aws_preset
 section "13. automatic credential renewal (local managed agent)" s13_renewal
+section "14. alerts (webhook secret, rules, test message)" s14_alerts
 
 echo
 echo "== summary"

@@ -25,6 +25,7 @@ agentctl
 
 - [`agentctl agent`](agentctl_agent.md) Create, inspect, start, stop and delete agents
 - [`agentctl agents`](agentctl_agents.md) List agents (same as `agent list`)
+- [`agentctl alert`](agentctl_alert.md) Alerts for scheduled agents: webhooks and the workspace defaults
 - [`agentctl assist`](agentctl_assist.md) Ask Claude Code, Codex or a model of your own to deploy an agent or set agentctl up
 - [`agentctl audit`](agentctl_audit.md) Show the audit log (who granted what to which agent, when)
 - [`agentctl bind`](agentctl_bind.md) Give an agent a role: shows the plan, then creates the cloud resources

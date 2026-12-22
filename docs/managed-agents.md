@@ -229,6 +229,8 @@ agentctl agent run-now vm-monitor                               # one run now, e
 - A schedule needs the agent to be started (`agentctl agent start`). Stopped agents do not run.
 - Schedules raise the state format to 4 for workspaces that use them (see [State format](#state-format)).
 
+Who is told about a warning or an alert, and how often, is set with [alerts](alerts.md): chat and the agents list mark by default, webhooks on request.
+
 ## Transcripts
 
 Every turn an agent takes (the first task, a chat message, a scheduled run) is recorded as it happens in the agent's folder, `.agentctl/agents/<id>/transcripts/` for a local workspace: `<run id>.jsonl` (one event per line: prompt, text, tool call, tool result, denied call, reply, error) and `<run id>.meta.json` (the index entry: kind, start, end, status, level, tokens when the CLI reports them, a one-line summary).
