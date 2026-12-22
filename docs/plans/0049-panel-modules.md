@@ -1,7 +1,7 @@
 # 0049: Modules and accounts in the AI panel
 
-- **PR:** #49 (branch `panel-modules`, based on `sandbox-setup` = #48)
-- **Status:** in progress
+- **PR:** #49 (branch `panel-modules`, based on `main`)
+- **Status:** merged (2026-12-22)
 - **Area:** `internal/module`, `internal/modules/gcp`, `internal/app`, `internal/tui`, `docs`
 
 ## Goal
@@ -110,6 +110,8 @@ After ctrl+s, accepting the data-read warning (y, enter), the final card:
 ```
 
 `agentctl agent list` showed vm-monitor (docker), the role gcp-prateek-devbox-viewer with connection prateek-devbox, defaults.json selected prateek-devbox. gcloud was run only for `auth print-access-token --configuration default`, after ctrl+s.
+
+Last round: `make e2e` passed (all sections), plus the gates below rerun on the final code.
 
 Sign-in failure and retry, real binary (fake gcloud that exits 1 without a word until `gcloud auth login` has run): ctrl+s stopped on the first step with
 
