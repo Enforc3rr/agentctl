@@ -28,6 +28,11 @@ var Providers = []string{ProviderAnthropic, ProviderOpenAI, ProviderOpenRouter}
 // ProviderSecret is the State.Secrets name of a provider's API key.
 func ProviderSecret(provider string) string { return "provider/" + provider }
 
+// ClaudeTokenSecret is the State.Secrets name of a Claude subscription token
+// (made by `claude setup-token`). It is a secret like a provider key: encrypted
+// in the state, redacted everywhere, never in argv or logs.
+const ClaudeTokenSecret = "claude/oauth-token"
+
 // ValidProvider reports whether p is a supported provider name.
 func ValidProvider(p string) bool {
 	for _, x := range Providers {

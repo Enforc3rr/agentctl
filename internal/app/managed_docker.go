@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -22,47 +23,87 @@ import (
 // provider key file, the agentctl binary and the mounts.
 
 // ManagedImage is the image a managed agent of kind uses in docker: the one
-// given, else the workspace default (byok), else the local image built by
-// `agentctl image build` (claude-code and codex; see internal/images).
-func (a *App) ManagedImage(kind, image string) (string, error) {
-	if image != "" {
-		return image, nil
+// given (a custom image is never replaced), else the workspace default (byok),
+// else the image agentctl generates for the kind and the tools its command
+// sets need (see internal/images). The *images.Build is nil for an image
+// agentctl does not build. The legacy agentctl/<kind>:local tag counts as
+// "none given": that image is not trusted any more and a generated one takes
+// its place, built when the agent starts.
+func (a *App) ManagedImage(kind, image string, cmds []model.CommandRef) (string, *images.Build, error) {
+	if image != "" && !images.IsManagedTag(kind, image) {
+		return image, nil, nil
 	}
 	if kind == model.KindBYOK {
 		if d := a.WS.Config.Runtime.DockerImage; d != "" {
-			return d, nil
+			return d, nil, nil
 		}
-		return "", errors.New("no docker image: pass --image or set runtime.docker_image")
+		return "", nil, errors.New("no docker image: pass --image or set runtime.docker_image")
 	}
-	if tag := images.Tag(kind); tag != "" {
-		return tag, nil
+	if images.LegacyTag(kind) == "" {
+		return "", nil, fmt.Errorf("no docker image for %s agents", kind)
 	}
-	return "", fmt.Errorf("no docker image for %s agents", kind)
+	b, err := a.ImageBuild(kind, cmds)
+	if err != nil {
+		return "", nil, err
+	}
+	return b.Tag, b, nil
+}
+
+// ManagedNeeds is what a managed docker agent still needs before it can
+// start, which agentctl can set up itself.
+type ManagedNeeds struct {
+	Image    *images.Build // the image to build, nil when it is there or not agentctl's
+	Listener bool          // control.listen is not set
 }
 
 // PreflightManaged checks, before anything is created or issued, that a managed
 // agent could start: for a local one, the CLI on PATH and the key; for a docker
-// one, the image, the network listener and a stored key. It returns the
-// supervisor's environment (local) or the provider key to put in a file (docker).
+// one, the image (built here when it is missing, cancellable through a.Ctx,
+// with progress to a.ImageProgress), the network listener and a stored key. It
+// returns the supervisor's environment (local) or the provider key to put in a
+// file (docker).
 func (a *App) PreflightManaged(kind, runtimeType, image string, spec model.ManagedSpec, secrets map[string]string) (env map[string]string, key string, err error) {
+	env, key, _, err = a.preflightManaged(kind, runtimeType, image, spec, secrets, true)
+	return env, key, err
+}
+
+// preflightManaged is PreflightManaged; with ensure false it builds nothing
+// and reports a missing image and listener in the needs instead of failing,
+// which is what the planner shows as setup steps.
+func (a *App) preflightManaged(kind, runtimeType, image string, spec model.ManagedSpec, secrets map[string]string, ensure bool) (env map[string]string, key string, needs ManagedNeeds, err error) {
 	if runtimeType != "docker" {
 		env, err = agentrun.Preflight(kind, spec, secrets)
-		return env, "", err
+		return env, "", needs, err
 	}
-	img, err := a.ManagedImage(kind, image)
+	_, b, err := a.ManagedImage(kind, image, spec.Commands)
 	if err != nil {
-		return nil, "", err
+		return nil, "", needs, err
 	}
-	if tag := images.Tag(kind); tag != "" && img == tag {
-		if err := a.CheckImage(kind); err != nil {
-			return nil, "", err
+	if b != nil {
+		if ensure {
+			ctx := a.Ctx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			if _, err := a.EnsureImage(ctx, b, a.ImageProgress); err != nil {
+				return nil, "", needs, err
+			}
+		} else if err := a.CheckBuild(b); err != nil {
+			var nb *ImageNotBuilt
+			if !errors.As(err, &nb) {
+				return nil, "", needs, err
+			}
+			needs.Image = b
 		}
 	}
 	if control.ListenPort(a.WS.LiveControl().Listen) == 0 {
-		return nil, "", errors.New("managed agents in docker need the network listener, because the supervisor inside the container reaches `agentctl serve` over TLS: run `agentctl config set control.listen :7443` and `agentctl serve` (see docs/remote-agents.md)")
+		if ensure {
+			return nil, "", needs, errors.New("managed agents in docker need the network listener, because the supervisor inside the container reaches `agentctl serve` over TLS: run `agentctl config set control.listen :7443` and `agentctl serve` (see docs/remote-agents.md)")
+		}
+		needs.Listener = true
 	}
 	key, err = agentrun.DockerKey(kind, spec, secrets)
-	return nil, key, err
+	return nil, key, needs, err
 }
 
 // agentBinary picks the Linux agentctl for the container of ag.

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -125,7 +126,7 @@ func (launchScreen) View(m *Model) (string, string)                     { return
 func (launchScreen) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case buildLineMsg:
-		m.busy = "building: " + clip(msg.line, 70)
+		m.busy = "setting up the agent image: " + clip(msg.line, 70)
 		return waitBuild(msg.run, msg.f, msg.run.kind), true
 	case buildDoneMsg:
 		m.busy = ""
@@ -134,7 +135,7 @@ func (launchScreen) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 			msg.f.err = msg.err.Error()
 			return nil, true
 		}
-		m.setFlash(true, "Built %s.", images.Tag(msg.kind))
+		m.setFlash(true, "The agent image is ready.")
 		return msg.f.trySubmit(), true
 	case launchAskMsg:
 		m.askBind(msg)
@@ -463,11 +464,14 @@ func (m *Model) offerDockerListener(f *form) tea.Cmd {
 // stored, in a masked field, then carries on.
 func (m *Model) launchKey(f *form, o app.LaunchOpts) tea.Cmd {
 	if o.Runtime == "docker" {
-		if tag := images.Tag(o.Kind); tag != "" && (o.Image == "" || o.Image == tag) {
-			if err := m.app.CheckImage(o.Kind); err != nil {
+		if _, b, err := m.app.ManagedImage(o.Kind, o.Image, o.Spec.Commands); err != nil {
+			f.err = err.Error()
+			return nil
+		} else if b != nil {
+			if err := m.app.CheckBuild(b); err != nil {
 				var nb *app.ImageNotBuilt
 				if errors.As(err, &nb) {
-					return m.offerBuild(f, o.Kind, tag, nb.Untrusted)
+					return m.buildImage(f, b)
 				}
 				f.err = err.Error()
 				return nil
@@ -481,7 +485,7 @@ func (m *Model) launchKey(f *form, o app.LaunchOpts) tea.Cmd {
 	need := o.Kind == model.KindBYOK || o.Runtime == "docker"
 	if need && provider != "" && m.st != nil {
 		for _, p := range app.ProviderKeysIn(m.st) {
-			if p.Name == provider && !p.Set {
+			if p.Name == provider && !p.Set && !(o.Kind == model.KindClaudeCode && app.ClaudeSignInStored(m.st)) {
 				m.setKeyForm(provider, func(m *Model) tea.Cmd {
 					// Back to the launch form with the key in place, and go on.
 					if st, err := m.app.Load(); err == nil {
@@ -594,36 +598,25 @@ func clip(s string, n int) string {
 	return s
 }
 
-// offerBuild asks to build the default image for a kind when it is missing.
-func (m *Model) offerBuild(f *form, kind, tag string, untrusted bool) tea.Cmd {
-	title := "The " + kind + " image is not built"
-	if untrusted {
-		title = "The " + kind + " image was not built by agentctl"
-	}
-	m.modal = &modal{
-		title: title,
-		body: []string{tag + " is not on this machine. agentctl can build it now from its embedded Dockerfile",
-			"(a pinned node image plus the " + kind + " CLI; needs network, about a minute)."},
-		opts: []option{
-			{"b", "build it now", func() tea.Cmd {
-				run := &buildRun{kind: kind, lines: make(chan string, 256), done: make(chan error, 1)}
-				a := m.app
-				go func() {
-					_, err := a.BuildImage(kind, func(l string) {
-						select {
-						case run.lines <- l:
-						default: // progress only: drop lines when the UI is behind
-						}
-					})
-					run.done <- err
-				}()
-				f.busy = true
-				return tea.Batch(waitBuild(run, f, kind), m.startBusy("building "+tag+"…", nil))
-			}},
-			{"c", "cancel", nil},
-		},
-	}
-	return nil
+// buildImage sets the agent image up without asking: the user never has to
+// know about images. Progress shows in the busy line.
+func (m *Model) buildImage(f *form, b *images.Build) tea.Cmd {
+	run := &buildRun{kind: b.Spec.Kind, lines: make(chan string, 256), done: make(chan error, 1)}
+	a := m.app
+	ctx, cancel := context.WithCancel(context.Background())
+	f.onEsc = cancel
+	m.cancelBuild = cancel
+	go func() {
+		_, err := a.EnsureImage(ctx, b, func(p app.ImageProgress) {
+			select {
+			case run.lines <- p.Text():
+			default: // progress only: drop lines when the UI is behind
+			}
+		})
+		run.done <- err
+	}()
+	f.busy = true
+	return tea.Batch(waitBuild(run, f, b.Spec.Kind), m.startBusy("setting up the agent image…", nil))
 }
 
 // joinAnd lists names as "a", "a and b", "a, b and c".

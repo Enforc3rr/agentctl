@@ -218,6 +218,9 @@ func (p *planner) nextDef(ctx context.Context) (*qdef, error) {
 		}
 		p.agent.Runtime, p.runtimeSet = "local", true
 	}
+	if d := p.signinQ(); d != nil {
+		return d, nil
+	}
 	if !p.modulesSet {
 		return p.agentModulesQ(), nil
 	}
@@ -289,6 +292,10 @@ func (p *planner) lookup(ctx context.Context, id string) (*qdef, error) {
 		return p.agentRuntimeQ(), nil
 	case "agent.modules":
 		return p.agentModulesQ(), nil
+	case "agent.signin":
+		if d := p.signinQ(); d != nil {
+			return d, nil
+		}
 	}
 	for _, e := range p.extras {
 		if e.ID == id {
@@ -757,3 +764,78 @@ func (p *planner) changeDef(ctx context.Context, only string) *qdef {
 	}
 	return nil
 }
+
+// SignInQuestionID is the id of the question asked when a docker agent has no
+// way to sign in to its provider. The panel answers it after it has stored
+// the key or token (the secret never passes through the planner).
+const SignInQuestionID = "agent.signin"
+
+// signinQ asks how a docker agent signs in, only when it is a docker agent
+// that needs a key and none is stored. A container cannot use the login on
+// this machine. The answer is a choice only; the key or token is stored by the
+// caller (the TUI asks for it in a masked field, `agentctl provider set` and
+// `agentctl claude token set` do it from the command line).
+func (p *planner) signinQ() *qdef {
+	if p.agent.Runtime != "docker" || !p.kindSet {
+		return nil
+	}
+	l, ok := launchAgentByID(p.agent.Kind)
+	if !ok {
+		return nil
+	}
+	st, err := p.a.Load()
+	if err != nil {
+		return nil
+	}
+	provider := model.ProviderForKind(l.Kind)
+	if l.API() {
+		provider = l.Provider
+	}
+	if provider == "" || l.Kind == model.KindBYOK && p.a.WS.Config.Runtime.DockerImage == "" {
+		return nil
+	}
+	if l.Kind == model.KindClaudeCode {
+		if ClaudeSignInStored(st) {
+			return nil
+		}
+	} else if st.Secrets[model.ProviderSecret(provider)] != "" {
+		return nil
+	}
+	q := PlanQuestion{ID: SignInQuestionID, Provider: provider, Prompt: "How should the agent sign in?", Kind: module.QuestionChoice,
+		Hint: "a sandbox cannot use the login on your machine; it is stored encrypted in this workspace and asked only once"}
+	if l.Kind == model.KindClaudeCode {
+		if ClaudeCLIOnHost() {
+			q.Options = append(q.Options, PlanOption{Value: SignInSubscription, Label: "With my Claude subscription",
+				Hint: "opens your browser once, to make a token for agents: claude setup-token"})
+			q.Default = SignInSubscription
+		} else {
+			q.Hint += ". The claude command is not on this machine, so only an API key can be used here"
+		}
+	}
+	q.Options = append(q.Options, PlanOption{Value: SignInAPIKey, Label: "With " + signinName(provider) + " API key", Hint: "paste it here; billed per use"})
+	if q.Default == "" {
+		q.Default = SignInAPIKey
+	}
+	return &qdef{Q: q, kind: qAgent, local: "signin", required: true}
+}
+
+// Answers of the sign-in question.
+const (
+	SignInSubscription = "subscription"
+	SignInAPIKey       = "apikey"
+)
+
+func signinName(provider string) string {
+	switch provider {
+	case model.ProviderAnthropic:
+		return "an Anthropic"
+	case model.ProviderOpenAI:
+		return "an OpenAI"
+	case model.ProviderOpenRouter:
+		return "an OpenRouter"
+	}
+	return "a"
+}
+
+// signedIn is whether the pending docker agent now has a way to sign in.
+func (p *planner) signedIn() bool { return p.signinQ() == nil }

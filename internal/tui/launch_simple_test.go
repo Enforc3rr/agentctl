@@ -99,8 +99,9 @@ func TestSimpleLaunchDockerDefault(t *testing.T) {
 	got := capture(t)
 	m := start(t, a)
 	press(t, m, "n", "ctrl+s")
-	wantIn(t, m.View(), "agentctl/claude-code:local", "build it now")
-	press(t, m, "b")
+	if strings.Contains(m.View(), "build it now") {
+		t.Fatal("the user is asked about the image")
+	}
 	if got.Kind != model.KindClaudeCode || got.Runtime != "docker" || got.Image != "" {
 		t.Fatalf("opts %+v (flash %q)", *got, m.flash)
 	}

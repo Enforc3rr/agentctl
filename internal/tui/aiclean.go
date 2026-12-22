@@ -74,6 +74,11 @@ func cleanPlan(p *app.Plan) *app.Plan {
 	a.Instructions = printable(a.Instructions)
 	c.Grants, c.Steps, c.Warnings, c.Errors = cleanAll(p.Grants), cleanAll(p.Steps), cleanAll(p.Warnings), cleanAll(p.Errors)
 	c.CLI = clean(p.CLI)
+	c.Setup = make([]app.SetupStep, len(p.Setup))
+	for i, st := range p.Setup {
+		st.Title, st.Detail = printable(st.Title), printable(st.Detail)
+		c.Setup[i] = st
+	}
 	c.NewRoles = make([]app.PlanRole, len(p.NewRoles))
 	for i, r := range p.NewRoles {
 		r.Name, r.Module, r.Description, r.Summary = printable(r.Name), printable(r.Module), printable(r.Description), printable(r.Summary)
@@ -91,6 +96,17 @@ func cleanResult(r *app.PlanResult) *app.PlanResult {
 	c.Agent, c.Failed = printable(r.Agent), printable(r.Failed)
 	c.Created = cleanAll(r.Created)
 	c.Err = cleanErr(r.Err)
+	c.Notes = cleanAll(r.Notes)
+	if r.Issue != nil {
+		iss := *r.Issue
+		iss.Confirm = clean(iss.Confirm)
+		if iss.Docker != nil {
+			d := *iss.Docker
+			d.Detail = clean(d.Detail)
+			iss.Docker = &d
+		}
+		c.Issue = &iss
+	}
 	return &c
 }
 

@@ -1,6 +1,9 @@
 package app
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // The deploy planner behind the AI panel on the agents screen (plans 0038,
 // 0039). The user describes what they want ("deploy an agent with AWS
@@ -27,9 +30,12 @@ type Planner interface {
 	// non-empty and not accepted, and any other change resets it.
 	// It re-checks the plan and returns the updated one.
 	Edit(field, value string) (*Plan, error)
-	// Execute creates everything in the reviewed plan, in its Steps order.
-	// On a failure it stops and reports what was already created.
-	Execute(ctx context.Context, progress func(step string)) (*PlanResult, error)
+	// Execute creates everything in the reviewed plan, in its Steps order:
+	// the settings entries, then the setup steps (Plan.Setup), then roles and
+	// the agent. On a failure it stops and reports what was already created.
+	// Called again after a failure it carries on: setup steps that finished
+	// are not repeated. progress hears of every step as it starts and ends.
+	Execute(ctx context.Context, progress func(PlanProgress)) (*PlanResult, error)
 	// Preview is the exact system prompt and context sent to the model, for
 	// the "what is sent" view (as in AssistSession.Preview).
 	Preview(ctx context.Context) (system, user string)
@@ -59,6 +65,7 @@ type PlanQuestion struct {
 	Default    string   // option value pre-selected
 	Hint       string   // one line under the question
 	Extra      bool     // asked by the model, not defined by the module
+	Provider   string   // the sign-in question: the provider whose key or token it is for
 	Next       []string // prompts of the questions still to come, when known (the "Next: ..." line)
 }
 
@@ -73,12 +80,69 @@ type PlanOption struct {
 // Plan is the reviewed result. Nothing in it exists until Execute.
 type Plan struct {
 	Agent    PlanAgent
-	NewRoles []PlanRole // roles Execute creates
-	Grants   []string   // role names given to the agent, existing and new
-	Steps    []string   // human-readable steps, in order
-	CLI      string     // the equivalent agentctl command(s), for reference
+	NewRoles []PlanRole  // roles Execute creates
+	Grants   []string    // role names given to the agent, existing and new
+	Steps    []string    // human-readable steps, in order (setup steps included)
+	Setup    []SetupStep // what agentctl sets up itself before creating anything
+	CLI      string      // the equivalent agentctl command(s), for reference
 	Warnings []string
 	Errors   []string // non-empty blocks Execute
+}
+
+// SetupStep is something the plan sets up itself, so the review never shows
+// an error for it. Step is its index in Plan.Steps.
+type SetupStep struct {
+	ID     string // "docker", "image" or "listener"
+	Step   int
+	Title  string // the same text as Steps[Step]
+	Detail string // plain words under it: "first time only, about 1.2 GB"
+}
+
+// Setup step ids.
+const (
+	SetupDocker   = "docker"
+	SetupImage    = "image"
+	SetupListener = "listener"
+)
+
+// StepState is where one step of Execute is.
+type StepState int
+
+const (
+	StepRunning StepState = iota
+	StepDone
+	StepFailed
+)
+
+// PlanProgress is what Execute reports for each step: its index in
+// Plan.Steps, its text, its state, and for an image build "N of M" and a
+// plain label. Elapsed is the time the step has run.
+type PlanProgress struct {
+	Index       int
+	Step        string
+	State       StepState
+	Done, Total int    // sub-progress of the step, 0 when it has none
+	Label       string // what it is doing now: "installing gcloud"
+	Elapsed     time.Duration
+}
+
+// SetupIssue is why a setup step stopped, with what the user can do.
+type SetupIssue struct {
+	StepID string
+	// Docker is set when Docker is not usable: the state and the fix.
+	Docker *DockerIssue
+	// Confirm is set when the step needs a yes first (opening a port to the
+	// network); answer with Edit("accept_listener", "true") and Execute again.
+	Confirm string
+	// BuildLog is the file with the whole image build output, "" if none.
+	BuildLog string
+}
+
+// DockerIssue says which of the three Docker problems it is.
+type DockerIssue struct {
+	State  DockerState
+	Detail string
+	Fix    DockerFix
 }
 
 // PlanAgent is the agent part of a plan.
@@ -102,4 +166,6 @@ type PlanResult struct {
 	Created []string // steps that completed, in order
 	Failed  string   // the step that failed, "" when all passed
 	Err     error
+	Issue   *SetupIssue // set when a setup step stopped and the user can act
+	Notes   []string    // things to tell the user afterwards (serve must be restarted)
 }

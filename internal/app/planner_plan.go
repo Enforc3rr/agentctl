@@ -18,19 +18,59 @@ func (p *planner) finalInstructions() string {
 	if in == "" {
 		in = "Your task: " + Redact(p.request, p.secrets)
 	}
-	if p.instrExact {
+	if p.instrExact || p.instrFinal {
 		return truncate(in, model.MaxTask)
 	}
+	// No final text from the model: the answers go in as plain sentences,
+	// without the questions (a question pasted into the task reads as noise).
 	var notes []string
 	for _, e := range p.extras {
 		if v := p.answers[e.ID]; v != "" {
-			notes = append(notes, fmt.Sprintf("- %s %s", e.Prompt, v))
+			notes = append(notes, "The person who deployed you also said: "+strings.TrimRight(p.answerLabel(e, v), ".")+".")
 		}
 	}
 	if len(notes) > 0 {
-		in += "\n\nNotes from the person who deployed you:\n" + strings.Join(notes, "\n")
+		in += "\n\n" + strings.Join(notes, " ")
 	}
 	return truncate(in, model.MaxTask)
+}
+
+// answerLabel is the label of the option an answer picked, else the answer.
+func (p *planner) answerLabel(e extraQ, v string) string {
+	for _, o := range e.Options {
+		if o.Value == v && o.Label != "" {
+			return o.Label
+		}
+	}
+	return v
+}
+
+// finalizeTask asks the model once, as the questions end, for the final task
+// text with the answers to its extra questions worked in. The result is
+// checked like the first draft; without a usable one finalInstructions
+// appends the answers instead.
+func (p *planner) finalizeTask(ctx context.Context) {
+	if p.finalDone || p.instrExact || len(p.extras) == 0 {
+		return
+	}
+	any := false
+	for _, e := range p.extras {
+		any = any || p.answers[e.ID] != ""
+	}
+	if !any {
+		return
+	}
+	p.finalDone, p.finalizing = true, true
+	r, err := p.callModel(ctx, true)
+	p.finalizing = false
+	if err != nil {
+		return
+	}
+	in := strings.TrimSpace(r.Agent.Instructions)
+	if in == "" || cleanTask(in) != nil {
+		return
+	}
+	p.instr, p.instrFinal = truncate(in, model.MaxTask), true
 }
 
 func (p *planner) design() *Design {
@@ -99,8 +139,19 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 	probe.Normalize()
 	if err := model.ValidateManaged(l.Kind, pl.Agent.Runtime, false, &probe); err != nil {
 		fail("%v", err)
-	} else if _, _, err := p.a.PreflightManaged(l.Kind, pl.Agent.Runtime, "", probe, st.Secrets); err != nil {
-		fail("%v", err)
+	} else if pl.Agent.Runtime == "docker" {
+		// Docker, the image and the listener are set up by the plan's setup
+		// steps, never reported as errors.
+		if pl.Setup, err = p.dockerSetup(ctx, l.Kind, probe, st.Secrets); err != nil {
+			fail("%v", err)
+		}
+	} else {
+		if _, _, err := p.a.PreflightManaged(l.Kind, pl.Agent.Runtime, "", probe, st.Secrets); err != nil {
+			fail("%v", err)
+		}
+		if p.noDocker {
+			warn("Docker is not used for this agent, so it runs directly on this machine and can read what you can read.")
+		}
 	}
 
 	seen := map[string]bool{}
@@ -159,6 +210,9 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 		}
 	}
 	pl.Steps = planSteps(pl, pend)
+	for i := range pl.Setup {
+		pl.Setup[i].Step = len(pend) + i
+	}
 	pl.CLI = planCLI(pl, l)
 	return pl
 }
@@ -167,6 +221,9 @@ func planSteps(pl *Plan, pend []pendingEntry) []string {
 	var s []string
 	for _, e := range pend {
 		s = append(s, cfgStep(e))
+	}
+	for _, st := range pl.Setup {
+		s = append(s, st.Title)
 	}
 	for _, r := range pl.NewRoles {
 		s = append(s, fmt.Sprintf("Create the %s role %s", r.Module, r.Name))
@@ -238,8 +295,23 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 		}
 		return p.show(), nil
 	}
+	if field == "accept_listener" {
+		if value != "true" && value != "false" {
+			return nil, errors.New(`accept_listener is "true" or "false"`)
+		}
+		p.listenerOK = value == "true"
+		return p.show(), nil
+	}
 	p.accepted = false // any change to the plan must be accepted again
+	p.setupSeen = map[string]bool{}
 	switch field {
+	case "no_docker":
+		// The user chose to run on this machine because Docker cannot be set
+		// up: the review says what that means and its warning is accepted again.
+		if value != "true" {
+			return nil, errors.New(`no_docker is "true"`)
+		}
+		p.agent.Runtime, p.noDocker = "local", true
 	case "name":
 		if err := model.ValidName(value); err != nil {
 			return nil, err
@@ -265,7 +337,7 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 		if value != "local" && value != "docker" {
 			return nil, errors.New("runtime is local or docker")
 		}
-		p.agent.Runtime = value
+		p.agent.Runtime, p.noDocker = value, false
 	case "model":
 		if value != "" && !validModelName(value) {
 			return nil, fmt.Errorf("%q is not a valid model name", Printable(truncate(value, 40)))
@@ -279,7 +351,7 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 			return nil, errors.New(`start is "true" or "false"`)
 		}
 	default:
-		return nil, fmt.Errorf("cannot edit %q (name, instructions, kind, runtime, model, start, accept_warnings)", Printable(truncate(field, 30)))
+		return nil, fmt.Errorf("cannot edit %q (name, instructions, kind, runtime, model, start, accept_warnings, accept_listener, no_docker)", Printable(truncate(field, 30)))
 	}
 	ctx := p.a.Ctx
 	if ctx == nil {

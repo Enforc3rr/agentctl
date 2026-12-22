@@ -77,9 +77,34 @@ func plannerLoop(ctx context.Context, pl app.Planner, turn *app.PlanTurn, in *bu
 					return errors.New("not confirmed: nothing was created")
 				}
 			}
-			res, err := pl.Execute(ctx, func(s string) { fmt.Fprintf(ew, "  %s...\n", s) })
+			prog := func(pp app.PlanProgress) {
+				if pp.State == app.StepRunning && pp.Total == 0 {
+					fmt.Fprintf(ew, "  %s...\n", pp.Step)
+				}
+				if pp.State == app.StepRunning && pp.Total > 0 {
+					fmt.Fprintf(ew, "  %s: %s (%d of %d)\n", pp.Step, pp.Label, pp.Done, pp.Total)
+				}
+			}
+			res, err := pl.Execute(ctx, prog)
+			if err == nil && res.Issue != nil && res.Issue.Confirm != "" {
+				// opening a port to the network is never done without a yes
+				fmt.Fprintf(ew, "\n%s\nOpen it? [y/N] ", res.Issue.Confirm)
+				if yes(readLine(in)) {
+					if _, err := pl.Edit("accept_listener", "true"); err != nil {
+						return err
+					}
+					res, err = pl.Execute(ctx, prog)
+				}
+			}
 			if err != nil {
 				return err
+			}
+			if res.Issue != nil && res.Issue.Docker != nil {
+				f := res.Issue.Docker.Fix
+				fmt.Fprintf(ew, "\n%s %s\n", f.Problem, f.Note)
+				if f.Display() != "" {
+					fmt.Fprintf(ew, "Run: %s\nThen run this command again. Nothing was created.\n", f.Display())
+				}
 			}
 			if res.Failed != "" {
 				fmt.Fprintf(w, "\nStopped at: %s\nCreated so far: %s\n", res.Failed, strings.Join(res.Created, "; "))

@@ -57,7 +57,7 @@ func (g *GCP) CommandSets(*module.Env) ([]module.CommandSet, error) {
 	inst := []string{"compute", "instances"}
 	return []module.CommandSet{
 		{
-			ID: "read-vms", Title: "Read VM status", Default: true,
+			ID: "read-vms", Title: "Read VM status", Default: true, Tools: []string{"gcloud"},
 			Commands: []module.Command{
 				gc(append(append([]string{}, inst...), "list"), module.Positionals{}, fProject, fFormat, fFilter, fLimit, fSort, fZones),
 				gc(append(append([]string{}, inst...), "describe"), oneName(), fProject, fFormat, fZone),
@@ -65,14 +65,14 @@ func (g *GCP) CommandSets(*module.Env) ([]module.CommandSet, error) {
 			},
 		},
 		{
-			ID: "read-serial-logs", Title: "Read serial console logs", Warning: "can show secrets",
+			ID: "read-serial-logs", Title: "Read serial console logs", Tools: []string{"gcloud"}, Warning: "can show secrets",
 			Commands: []module.Command{
 				gc(append(append([]string{}, inst...), "get-serial-port-output"), oneName(), fProject, fZone,
 					fl("--port", `[1-4]`), fl("--start", `[0-9]{1,12}`)),
 			},
 		},
 		{
-			ID: "start-stop-vms", Title: "Start and stop VMs", Warning: "changes things",
+			ID: "start-stop-vms", Title: "Start and stop VMs", Tools: []string{"gcloud"}, Warning: "changes things",
 			Commands: []module.Command{
 				gc(append(append([]string{}, inst...), "start"), module.Positionals{Min: 1, Max: 5, Value: pat(instanceRe)}, fProject, fZone, module.Flag{Name: "--async", Switch: true}),
 				gc(append(append([]string{}, inst...), "stop"), module.Positionals{Min: 1, Max: 5, Value: pat(instanceRe)}, fProject, fZone, module.Flag{Name: "--async", Switch: true}),

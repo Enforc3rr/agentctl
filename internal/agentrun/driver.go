@@ -318,20 +318,47 @@ func DockerKey(kind string, spec model.ManagedSpec, secrets map[string]string) (
 		}
 		return "", fmt.Errorf("no %s key stored: run `agentctl provider set %s`", spec.Provider, spec.Provider)
 	case model.KindClaudeCode, model.KindCodex:
+		if kind == model.KindClaudeCode {
+			if k := secrets[model.ClaudeTokenSecret]; k != "" {
+				return k, nil
+			}
+		}
 		p := model.ProviderForKind(kind)
 		if k := secrets[model.ProviderSecret(p)]; k != "" {
 			return k, nil
 		}
-		return "", fmt.Errorf("%s agents in docker need a stored %s key (run `agentctl provider set %s`): your own login in ~/.%s is not available inside the container", kind, p, p, map[string]string{model.KindClaudeCode: "claude", model.KindCodex: "codex"}[kind])
+		return "", fmt.Errorf("%s agents in docker need a stored %s key (run `agentctl provider set %s`): your own login in ~/.%s is not available inside the container%s", kind, p, p, map[string]string{model.KindClaudeCode: "claude", model.KindCodex: "codex"}[kind], map[string]string{model.KindClaudeCode: ", or store a Claude subscription token with `agentctl claude token set`"}[kind])
 	}
 	return "", fmt.Errorf("no driver for kind %q", kind)
 }
 
+// KeyKindEnv names the variable that tells the supervisor in a container what
+// the key file holds: "oauth" for a Claude subscription token, else an API key.
+// It is not a secret.
+const KeyKindEnv = "AGENTCTL_LLM_KEY_KIND"
+
+// KeyKindOAuth is the KeyKindEnv value for a Claude subscription token.
+const KeyKindOAuth = "oauth"
+
+// DockerKeyKind is "oauth" when DockerKey would give a Claude subscription
+// token, else "".
+func DockerKeyKind(kind string, secrets map[string]string) string {
+	if kind == model.KindClaudeCode && secrets[model.ClaudeTokenSecret] != "" {
+		return KeyKindOAuth
+	}
+	return ""
+}
+
 // KeyEnv is the environment a CLI driver's child gets for a key read from the
-// key file (the same variables Preflight sets for a local agent).
-func KeyEnv(kind, key string) []string {
+// key file (the same variables Preflight sets for a local agent). A Claude
+// subscription token goes in CLAUDE_CODE_OAUTH_TOKEN and never also in
+// ANTHROPIC_API_KEY: with both, the CLI would not know which to use.
+func KeyEnv(kind, key, keyKind string) []string {
 	switch kind {
 	case model.KindClaudeCode:
+		if keyKind == KeyKindOAuth {
+			return []string{"CLAUDE_CODE_OAUTH_TOKEN=" + key}
+		}
 		return []string{"ANTHROPIC_API_KEY=" + key}
 	case model.KindCodex:
 		return []string{"OPENAI_API_KEY=" + key, "CODEX_API_KEY=" + key}

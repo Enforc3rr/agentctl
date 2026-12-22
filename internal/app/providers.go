@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -103,4 +104,53 @@ func (a *App) RemoveProviderKey(name string) error {
 		st.Log(a.Actor(), "provider.remove", name, "")
 		return nil
 	})
+}
+
+// SetClaudeToken stores (or replaces) the Claude subscription token that
+// claude-code agents in Docker sign in with. The audit entry holds no part of it.
+func (a *App) SetClaudeToken(token string) (replaced bool, err error) {
+	if token, err = ValidateKey(token); err != nil {
+		return false, err
+	}
+	err = a.WS.Update(func(st *model.State) error {
+		_, replaced = st.Secrets[model.ClaudeTokenSecret]
+		st.Secrets[model.ClaudeTokenSecret] = token
+		st.Log(a.Actor(), "claude.token.set", "claude", "")
+		return nil
+	})
+	return replaced, err
+}
+
+// RemoveClaudeToken deletes the stored token.
+func (a *App) RemoveClaudeToken() error {
+	return a.WS.Update(func(st *model.State) error {
+		if _, ok := st.Secrets[model.ClaudeTokenSecret]; !ok {
+			return errors.New("no Claude token is stored")
+		}
+		delete(st.Secrets, model.ClaudeTokenSecret)
+		st.Log(a.Actor(), "claude.token.remove", "claude", "")
+		return nil
+	})
+}
+
+// ClaudeTokenSet says whether a token is stored.
+func (a *App) ClaudeTokenSet() (bool, error) {
+	st, err := a.Load()
+	if err != nil {
+		return false, err
+	}
+	return st.Secrets[model.ClaudeTokenSecret] != "", nil
+}
+
+// ClaudeSignInStored is whether claude-code agents in Docker have a way to sign
+// in: a subscription token or an Anthropic API key.
+func ClaudeSignInStored(st *model.State) bool {
+	return st.Secrets[model.ClaudeTokenSecret] != "" || st.Secrets[model.ProviderSecret(model.ProviderAnthropic)] != ""
+}
+
+// ClaudeCLIOnHost is whether `claude` is on PATH, so `claude setup-token` can
+// be offered; without it only an API key is.
+func ClaudeCLIOnHost() bool {
+	_, err := exec.LookPath("claude")
+	return err == nil
 }

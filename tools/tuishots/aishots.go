@@ -45,7 +45,7 @@ func (d *demoPlanner) Answer(_ context.Context, id, v string) (*app.PlanTurn, er
 }
 
 func (d *demoPlanner) Edit(string, string) (*app.Plan, error) { return d.plan, nil }
-func (d *demoPlanner) Execute(context.Context, func(string)) (*app.PlanResult, error) {
+func (d *demoPlanner) Execute(context.Context, func(app.PlanProgress)) (*app.PlanResult, error) {
 	return nil, errors.New("not used in the preview")
 }
 func (d *demoPlanner) Preview(context.Context) (string, string) { return "", "" }

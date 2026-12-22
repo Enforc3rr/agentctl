@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
@@ -20,7 +21,7 @@ func (p *planner) audit(target, detail string) error {
 // Execute creates what the reviewed plan lists, in order, through the same
 // code as `agentctl role create`, `launch` and `bind`. It stops at the first
 // failure and says what was already created.
-func (p *planner) Execute(ctx context.Context, progress func(step string)) (*PlanResult, error) {
+func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*PlanResult, error) {
 	p.mu.Lock()
 	if err := p.busy(); err != nil {
 		p.mu.Unlock()
@@ -53,12 +54,11 @@ func (p *planner) Execute(ctx context.Context, progress func(step string)) (*Pla
 	defer func() { p.mu.Lock(); p.running = false; p.mu.Unlock() }()
 
 	if progress == nil {
-		progress = func(string) {}
+		progress = func(PlanProgress) {}
 	}
 	res := &PlanResult{Agent: pl.Agent.Name}
 	l, _ := launchAgentByID(pl.Agent.Kind)
 	step := func(text string) error {
-		progress(text)
 		if err := p.audit(pl.Agent.Name, "step="+text); err != nil {
 			return fmt.Errorf("cannot write the audit log, step not run: %w", err)
 		}
@@ -79,29 +79,64 @@ func (p *planner) Execute(ctx context.Context, progress func(step string)) (*Pla
 
 	pend := p.usedCfg()
 	steps := planSteps(pl, pend)
+	// every step is reported: running, then done (or failed)
+	report := func(i int, text string, st StepState, since time.Time) {
+		progress(PlanProgress{Index: i, Step: text, State: st, Elapsed: time.Since(since)})
+	}
 	n := 0
 	for _, e := range pend {
 		text := steps[n]
+		idx := n
 		n++
+		if p.setupDone["cfg:"+e.mod+":"+e.value] {
+			report(idx, text, StepDone, time.Now())
+			continue
+		}
 		if err := step(text); err != nil {
 			return failed(text, err)
 		}
+		start := time.Now()
+		report(idx, text, StepRunning, start)
 		if err := p.a.AddConfigEntry(e.mod, e.entry); err != nil {
+			report(idx, text, StepFailed, start)
 			return failed(text, err)
 		}
+		p.setupDone["cfg:"+e.mod+":"+e.value] = true
+		report(idx, text, StepDone, start)
 		if err := ok(text); err != nil {
 			return failed(text, err)
 		}
 	}
+	// what agentctl sets up itself (Docker, the image, the listener)
+	spec0 := model.ManagedSpec{Model: pl.Agent.Model, Task: pl.Agent.Instructions}
+	if l.API() {
+		spec0.Provider = l.Provider
+	}
+	if len(pl.Setup) > 0 {
+		if r, err, cont := p.runSetupSteps(ctx, pl, l.Kind, p.specCommands(spec0), progress, res, step, ok, failed); !cont {
+			return r, err
+		}
+		n += len(pl.Setup)
+	}
 	for _, r := range pl.NewRoles {
 		text := steps[n]
+		idx := n
 		n++
+		if p.setupDone["role:"+r.Name] {
+			report(idx, text, StepDone, time.Now())
+			continue
+		}
 		if err := step(text); err != nil {
 			return failed(text, err)
 		}
+		start := time.Now()
+		report(idx, text, StepRunning, start)
 		if _, err := p.a.CreateRole(r.Name, r.Module, r.Description, r.Spec); err != nil {
+			report(idx, text, StepFailed, start)
 			return failed(text, err)
 		}
+		p.setupDone["role:"+r.Name] = true
+		report(idx, text, StepDone, start)
 		if err := ok(text); err != nil {
 			return failed(text, err)
 		}
@@ -110,10 +145,13 @@ func (p *planner) Execute(ctx context.Context, progress func(step string)) (*Pla
 	// the agent and its grants: Launch checks everything before it creates
 	// anything, then creates the agent and binds each role
 	createText := steps[n]
+	createIdx := n
 	n++
 	if err := step(createText); err != nil {
 		return failed(createText, err)
 	}
+	createStart := time.Now()
+	report(createIdx, createText, StepRunning, createStart)
 	spec := model.ManagedSpec{Model: pl.Agent.Model, Task: pl.Agent.Instructions}
 	if l.API() {
 		spec.Provider = l.Provider
@@ -138,18 +176,22 @@ func (p *planner) Execute(ctx context.Context, progress func(step string)) (*Pla
 		if err == nil {
 			err = errors.New("the agent was not created")
 		}
+		report(createIdx, createText, StepFailed, createStart)
 		return failed(createText, err)
 	}
+	report(createIdx, createText, StepDone, createStart)
 	if err := ok(createText); err != nil {
 		return failed(createText, err)
 	}
 	for _, g := range pl.Grants {
 		text := steps[n]
+		idx := n
 		n++
 		if bound[g] {
 			if err := step(text); err != nil {
 				return failed(text, err)
 			}
+			report(idx, text, StepDone, time.Now())
 			if err := ok(text); err != nil {
 				return failed(text, err)
 			}
@@ -165,13 +207,23 @@ func (p *planner) Execute(ctx context.Context, progress func(step string)) (*Pla
 		if err := step(text); err != nil {
 			return failed(text, err)
 		}
+		start := time.Now()
+		report(n, text, StepRunning, start)
 		if _, err := p.a.StartAgent(pl.Agent.Name); err != nil {
+			report(n, text, StepFailed, start)
 			return failed(text, err)
 		}
+		report(n, text, StepDone, start)
 		if err := ok(text); err != nil {
 			return failed(text, err)
 		}
 	}
 	_ = p.audit(pl.Agent.Name, fmt.Sprintf("done steps=%d", len(res.Created)))
+	res.Notes = p.resultNotes
 	return res, nil
 }
+
+// specCommands is the managed spec the setup steps work from. The planner
+// gives no command sets yet (the panel fills them in a later plan), so it is
+// the spec as it stands.
+func (p *planner) specCommands(s model.ManagedSpec) model.ManagedSpec { return s }

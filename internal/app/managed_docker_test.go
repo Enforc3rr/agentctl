@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/Enforc3rr/agentctl/internal/images"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -204,10 +205,10 @@ func TestManagedDockerValidation(t *testing.T) {
 	mk("cc", model.KindClaudeCode, model.Runtime{Image: "i"}, &model.ManagedSpec{})
 	mk("cx", model.KindCodex, model.Runtime{Image: "i"}, &model.ManagedSpec{})
 
-	// claude-code and codex default to the image `agentctl image build` makes
+	// claude-code and codex default to the image agentctl generates (tag: kind and a content hash)
 	for _, k := range []string{model.KindClaudeCode, model.KindCodex} {
 		ag, err := a.CreateAgent(CreateAgentOpts{Name: "noimg" + k, Kind: k, Runtime: model.Runtime{Type: "docker"}, Managed: &model.ManagedSpec{}})
-		if err != nil || ag.Runtime.Image != "agentctl/"+k+":local" {
+		if err != nil || !images.IsManagedTag(k, ag.Runtime.Image) || ag.Runtime.Image == "agentctl/"+k+":local" {
 			t.Errorf("%s without image: %v %+v", k, err, ag)
 		}
 	}

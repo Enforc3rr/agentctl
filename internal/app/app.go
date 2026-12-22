@@ -32,9 +32,12 @@ import (
 
 // App is an opened workspace.
 type App struct {
-	WS    *workspace.Workspace
-	Ctx   context.Context
-	Clock func() time.Time // injectable clock for tokens and silence; nil means time.Now
+	WS  *workspace.Workspace
+	Ctx context.Context
+	// ImageProgress, when set, hears of the progress of an image build that
+	// starting or launching an agent needs (the CLI prints it to stderr).
+	ImageProgress func(ImageProgress)
+	Clock         func() time.Time // injectable clock for tokens and silence; nil means time.Now
 	// ServeStart is when `agentctl serve` started (zero elsewhere); silence is
 	// measured from no earlier than this.
 	ServeStart time.Time
@@ -219,7 +222,7 @@ func (a *App) CreateAgent(o CreateAgentOpts) (*model.Agent, error) {
 		case o.Runtime.Type != "docker" && o.Runtime.Image != "":
 			return nil, errors.New("--image only applies to the docker runtime")
 		case o.Runtime.Type == "docker":
-			img, err := a.ManagedImage(o.Kind, o.Runtime.Image)
+			img, _, err := a.ManagedImage(o.Kind, o.Runtime.Image, o.Managed.Commands)
 			if err != nil {
 				return nil, err
 			}
@@ -1292,15 +1295,33 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 func (a *App) StartAgent(ref string) (*model.Agent, error) {
 	// Managed agents: check what they need before anything is issued.
 	var mgdEnv map[string]string
-	var mgdKey string
+	var mgdKey, mgdKeyKind string
 	var mounts *runtime.ManagedMounts
 	if st0, err := a.Load(); err == nil {
 		if cur, err := st0.Agent(ref); err == nil && cur.Runtime.Type == "remote" {
 			_, err := runtime.Remote{}.Start(runtime.Spec{})
 			return nil, err // before anything is issued
 		} else if err == nil && cur.Managed != nil {
+			if cur.Runtime.Type == "docker" {
+				// An image agentctl made follows the agent's commands: the
+				// older :local tag, or one built before the commands changed,
+				// is replaced by the current generated image.
+				img, _, err := a.ManagedImage(cur.Kind, cur.Runtime.Image, cur.Managed.Commands)
+				if err != nil {
+					return nil, err
+				}
+				if img != cur.Runtime.Image {
+					if err := a.setAgentImage(cur.ID, img); err != nil {
+						return nil, err
+					}
+					cur.Runtime.Image = img
+				}
+			}
 			if mgdEnv, mgdKey, err = a.PreflightManaged(cur.Kind, cur.Runtime.Type, cur.Runtime.Image, *cur.Managed, st0.Secrets); err != nil {
 				return nil, err
+			}
+			if cur.Runtime.Type == "docker" {
+				mgdKeyKind = agentrun.DockerKeyKind(cur.Kind, st0.Secrets)
 			}
 			if cur.Runtime.Type == "docker" {
 				d := runtime.Docker{Bin: runtime.DockerBin()}
@@ -1392,6 +1413,9 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 				return nil, err
 			}
 			env[agentrun.KeyFileEnv] = agentrun.SecretMount + "/" + agentrun.KeyFile
+			if mgdKeyKind != "" {
+				env[agentrun.KeyKindEnv] = mgdKeyKind
+			}
 		}
 	}
 	handle, err := rt.Start(runtime.Spec{Agent: startAg, AgentDir: agentDir, Env: env, Managed: mounts,
@@ -1644,4 +1668,16 @@ func sortedKeys(m map[string]any) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// setAgentImage records the image an agent now uses.
+func (a *App) setAgentImage(id, image string) error {
+	return a.WS.Update(func(st *model.State) error {
+		ag, err := st.Agent(id)
+		if err != nil {
+			return err
+		}
+		ag.Runtime.Image = image
+		return nil
+	})
 }

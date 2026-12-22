@@ -37,6 +37,7 @@ const (
 // Limits on what a module may describe.
 const (
 	MaxCommandSets    = 16
+	maxSetTools       = 4
 	MaxSetCommands    = 40
 	MaxCommandFlags   = 40
 	MaxCommandPath    = 8
@@ -101,10 +102,14 @@ type Command struct {
 
 // CommandSet is a named group of commands the operator can allow as one.
 type CommandSet struct {
-	ID       string    `json:"id"`
-	Title    string    `json:"title"`
-	Warning  string    `json:"warning,omitempty"` // shown next to the title ("can show secrets")
-	Default  bool      `json:"default,omitempty"` // suggested when an agent is made for the module
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Warning string `json:"warning,omitempty"` // shown next to the title ("can show secrets")
+	Default bool   `json:"default,omitempty"` // suggested when an agent is made for the module
+	// Tools are the ids of the programs the commands need, for agents that
+	// run in Docker: agentctl puts those into the agent's image from its own
+	// recipes. A module never supplies install steps, only ids (gcloud).
+	Tools    []string  `json:"tools,omitempty"`
 	Commands []Command `json:"commands"`
 }
 
@@ -217,6 +222,7 @@ func (x extCommander) CommandEnv(env *Env, t Target) (*CommandEnv, error) {
 
 var (
 	setIDRe       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
+	toolIDRe      = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 	programRe     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]{0,39}$`)
 	wordRe        = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 	flagNameRe    = regexp.MustCompile(`^--[a-z][a-z0-9-]{0,39}$`)
@@ -357,6 +363,14 @@ func ValidateCommandSets(sets []CommandSet) error {
 		}
 		if len(s.Warning) > maxWarningLen || hasControl(s.Warning) {
 			return fmt.Errorf("command set %s: the warning must be on one line, at most %d characters", s.ID, maxWarningLen)
+		}
+		if len(s.Tools) > maxSetTools {
+			return fmt.Errorf("command set %s: more than %d tools", s.ID, maxSetTools)
+		}
+		for _, t := range s.Tools {
+			if !toolIDRe.MatchString(t) {
+				return fmt.Errorf("command set %s: tool id %q: use lowercase letters, digits and dashes, starting with a letter", s.ID, t)
+			}
 		}
 		if len(s.Commands) == 0 || len(s.Commands) > MaxSetCommands {
 			return fmt.Errorf("command set %s: needs 1 to %d commands", s.ID, MaxSetCommands)

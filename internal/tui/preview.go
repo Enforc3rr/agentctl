@@ -283,9 +283,13 @@ func (m *Model) PreviewAIExecuting(done int) {
 	}
 	rv := m.aiCard
 	rv.phase = rvRunning
-	rv.prog = nil
+	rv.states = nil
 	for i := 0; i <= done && i < len(rv.plan.Steps); i++ {
-		rv.prog = append(rv.prog, rv.plan.Steps[i])
+		st := app.StepDone
+		if i == done {
+			st = app.StepRunning
+		}
+		rv.report(app.PlanProgress{Index: i, Step: rv.plan.Steps[i], State: st})
 	}
 	m.busy = "creating…"
 }

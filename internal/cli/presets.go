@@ -61,25 +61,26 @@ binds it with the usual plan and confirmation.`,
 
 func imageCmd() *cobra.Command {
 	c := &cobra.Command{Use: "image", Short: "Docker images for managed agents"}
-	c.AddCommand(&cobra.Command{
+	var tools []string
+	b := &cobra.Command{
 		Use:   "build " + strings.Join(images.Kinds(), "|"),
-		Short: "Build the local Docker image for claude-code or codex agents",
-		Long: `Builds the embedded Dockerfile (a pinned node base image plus the agent's CLI,
-running as a non-root user) as ` + "`agentctl/<kind>:local`" + `. 'agentctl launch --runtime docker'
-uses that tag by default for these kinds. Needs the docker daemon and network.`,
-		Example: "  agentctl image build codex",
+		Short: "Build the Docker image for claude-code or codex agents now",
+		Long: `agentctl builds the image an agent needs by itself the first time the agent
+starts, so you rarely need this. It builds a small image (a pinned Debian base,
+git, the agent's CLI as a native binary, and the tools named with --tool) as
+` + "`agentctl/<kind>:<hash>`" + `, running as a non-root user. Images are built on your
+machine and never published. Needs the docker daemon and network.`,
+		Example: "  agentctl image build codex\n  agentctl image build claude-code --tool gcloud",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := openApp(cmd)
 			if err != nil {
 				return err
 			}
-			ew := cmd.ErrOrStderr()
-			tag, err := a.BuildImage(args[0], func(l string) {
-				if !g.json {
-					fmt.Fprintln(ew, l)
-				}
-			})
+			if g.json {
+				a.ImageProgress = nil
+			}
+			tag, err := a.BuildImage(a.Ctx, args[0], tools, a.ImageProgress)
 			if err != nil {
 				return err
 			}
@@ -89,6 +90,8 @@ uses that tag by default for these kinds. Needs the docker daemon and network.`,
 			fmt.Fprintf(cmd.OutOrStdout(), "Built %s. Launch with: agentctl launch NAME --kind %s --runtime docker\n", tag, args[0])
 			return nil
 		},
-	})
+	}
+	b.Flags().StringSliceVar(&tools, "tool", nil, "a program to include, by id (gcloud); repeat for more")
+	c.AddCommand(b)
 	return c
 }
