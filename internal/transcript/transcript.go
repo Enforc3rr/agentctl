@@ -754,3 +754,42 @@ func FormatTokens(n int) string {
 	}
 	return fmt.Sprintf("%.1fM", float64(n)/1e6)
 }
+
+// ListRange returns the runs whose id is after `after` and not after `upTo`
+// (either may be empty), newest first, at most limit (all if <= 0). It reads
+// the entries it returns and no others, so run records with absurd ids cannot
+// crowd real ones out of a reader that asks for the newest few.
+func ListRange(agentDir, after, upTo string, limit int) []Meta {
+	d, err := openDir(agentDir)
+	if d == nil || err != nil {
+		return nil
+	}
+	defer d.Close()
+	all := ids(d)
+	var out []Meta
+	for i := len(all) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
+		id := all[i]
+		if upTo != "" && id > upTo {
+			continue
+		}
+		if after != "" && id <= after {
+			break
+		}
+		if m, ok := readMeta(d, id); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// IDTime is the time an id was made at (ok false if it does not parse).
+func IDTime(id string) (time.Time, bool) {
+	if !ValidID(id) {
+		return time.Time{}, false
+	}
+	t, err := time.Parse("20060102T150405Z", id[:16])
+	return t, err == nil
+}
+
+// IDCeiling is the largest id a run started at t can have.
+func IDCeiling(t time.Time) string { return t.UTC().Format("20060102T150405Z") + "-ffffff" }

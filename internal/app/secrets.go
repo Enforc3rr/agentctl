@@ -13,7 +13,13 @@ func (a *App) SecretNames() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return st.SecretNames(), nil
+	var out []string
+	for _, n := range st.SecretNames() {
+		if !strings.HasPrefix(n, "webhook/") { // alert webhooks have their own commands
+			out = append(out, n)
+		}
+	}
+	return out, nil
 }
 
 // SetSecret stores or replaces a secret. LLM provider keys have their own
@@ -21,6 +27,9 @@ func (a *App) SecretNames() ([]string, error) {
 func (a *App) SetSecret(name, value string) (rotated bool, err error) {
 	if strings.HasPrefix(name, "provider/") {
 		return false, fmt.Errorf("%s is an LLM provider key: use `agentctl provider set %s`", name, strings.TrimPrefix(name, "provider/"))
+	}
+	if strings.HasPrefix(name, "webhook/") {
+		return false, fmt.Errorf("webhook URLs are set with `agentctl alert webhook add`, not as secrets")
 	}
 	value = strings.TrimRight(value, "\r\n")
 	if strings.TrimSpace(name) == "" {
@@ -44,6 +53,9 @@ func (a *App) SetSecret(name, value string) (rotated bool, err error) {
 
 // RemoveSecret deletes a secret.
 func (a *App) RemoveSecret(name string) error {
+	if strings.HasPrefix(name, "webhook/") {
+		return fmt.Errorf("webhook URLs are removed with `agentctl alert webhook remove`")
+	}
 	return a.WS.Update(func(st *model.State) error {
 		if _, ok := st.Secrets[name]; !ok {
 			return fmt.Errorf("no secret %q", name)

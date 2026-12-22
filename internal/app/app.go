@@ -148,8 +148,8 @@ func (a *App) baseEnv(name string, st *model.State) *module.Env {
 					return "", err
 				}
 			}
-			if strings.HasPrefix(n, "provider/") {
-				return "", fmt.Errorf("secret %q is an LLM provider key: modules cannot read it", n)
+			if model.IsReservedSecret(n) {
+				return "", fmt.Errorf("secret %q belongs to agentctl itself (an LLM provider key or an alert webhook): modules cannot read it", n)
 			}
 			v, ok := s.Secrets[n]
 			if !ok {

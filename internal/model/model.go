@@ -145,6 +145,9 @@ type State struct {
 	Orphans  []*Orphan         `yaml:"orphans" json:"orphans"`
 	Secrets  map[string]string `yaml:"secrets" json:"-"`
 	Audit    []AuditEntry      `yaml:"audit" json:"audit"`
+	// Alerts are the alert defaults and webhooks (format 6). The webhook URLs
+	// are in Secrets, never here.
+	Alerts *AlertSettings `yaml:"alerts,omitempty" json:"alerts,omitempty"`
 }
 
 // StateVersion is the state format this build writes. 2 added binding
@@ -160,14 +163,22 @@ type State struct {
 // 5 added ManagedSpec.Commands: an older build would drop the ticked command
 // sets and the agent would silently lose its commands (or, worse, an operator
 // would believe a set was removed that a newer build still honours).
-const StateVersion = 5
+//
+// 6 added State.Alerts and ManagedSpec.Alerts: an older build would drop the
+// webhooks and rules, and alerts would silently stop (or, with a webhook URL
+// secret left behind, an operator would think a webhook was gone).
+const StateVersion = 6
 
-// FormatVersion is the format version to write: 5 only when some agent has
+// FormatVersion is the format version to write: 6 only when alerts are set,
+// 5 only when some agent has
 // command sets, 4 when some agent has a schedule, 3 when some agent has a
 // managed spec (an older build would drop them), else 2, so workspaces that
 // use none of these still open in older builds.
 func (s *State) FormatVersion() int {
 	v := 2
+	if !s.Alerts.Empty() {
+		v = 6
+	}
 	for _, a := range s.Agents {
 		if a.Managed == nil {
 			continue
@@ -178,6 +189,9 @@ func (s *State) FormatVersion() int {
 		}
 		if len(a.Managed.Commands) > 0 {
 			v = max(v, 5)
+		}
+		if !a.Managed.Alerts.Empty() {
+			v = max(v, 6)
 		}
 	}
 	return v

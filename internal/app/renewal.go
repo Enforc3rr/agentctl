@@ -13,9 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/control"
@@ -470,6 +472,12 @@ type renewer struct {
 	mu     sync.Mutex // inflight flags
 	logf   func(string, ...any)
 	secret []string // values to keep out of every log and status
+
+	// alerts (alerthost.go)
+	alertIn   alertInput
+	alertNext time.Time
+	alertBusy atomic.Bool
+	alertWG   sync.WaitGroup
 }
 
 var errRenewStopped = errors.New("the agent was stopped")
@@ -524,6 +532,7 @@ func (a *App) RunRenewal(ctx context.Context, o RenewOpts) (err error) {
 	}
 	r.logf = func(format string, args ...any) { rawLog("%s", r.redact(fmt.Sprintf(format, args...))) }
 	r.loadOperatorSecrets()
+	defer r.alertWG.Wait() // a pass in flight ends with ctx, or finishes, before the process exits
 
 	// One process per agent. An older one that has not yet noticed the stop
 	// still holds the lock: wait for it, but give up if this run is replaced.
@@ -579,6 +588,7 @@ func (a *App) RunRenewal(ctx context.Context, o RenewOpts) (err error) {
 			}
 			r.nextChk, r.chkWait = now.Add(renewStateCheck), renewStateCheck
 		}
+		r.maybeAlert(ctx, now)
 		if r.roundDue(now) {
 			if err := r.round(ctx, now); err != nil {
 				if errors.Is(err, errRenewStopped) {
@@ -685,6 +695,12 @@ func (r *renewer) check(now time.Time) (string, error) {
 		return "the agent was deleted", nil
 	}
 	r.agent = ag
+	r.alertIn = r.a.alertInputFor(st, ag)
+	for _, u := range r.alertIn.URLs {
+		if !slices.Contains(r.secret, u) {
+			r.secret = append(r.secret, u) // no log line or status can carry a webhook URL
+		}
+	}
 	rt, err := runtime.Get(ag.Runtime.Type)
 	if err != nil {
 		return "unknown runtime", nil

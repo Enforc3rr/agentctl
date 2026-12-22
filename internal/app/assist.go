@@ -199,7 +199,7 @@ func (s *AssistSession) parse(raw string) *AssistTurn {
 			k, n := st.NeedsSecret.Kind, strings.ToLower(strings.TrimSpace(st.NeedsSecret.Name))
 			switch {
 			case k == "provider" && model.ValidProvider(n):
-			case k == "secret" && secretNameRe.MatchString(n) && !strings.HasPrefix(n, "provider/"):
+			case k == "secret" && secretNameRe.MatchString(n) && !model.IsReservedSecret(n):
 			default:
 				p.Refused = fmt.Sprintf("needs_secret %s %q is not valid", k, n)
 			}
@@ -313,7 +313,7 @@ func (s *AssistSession) SetSecret(sec AssistSecret, value string, replace bool) 
 		}
 		name = model.ProviderSecret(name)
 		action = "provider.set"
-	} else if !secretNameRe.MatchString(name) || strings.HasPrefix(name, "provider/") {
+	} else if !secretNameRe.MatchString(name) || model.IsReservedSecret(name) {
 		return fmt.Errorf("invalid secret name %q", name)
 	}
 	err := s.App.WS.Update(func(st *model.State) error {
