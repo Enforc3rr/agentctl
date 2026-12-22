@@ -11,6 +11,7 @@ A scheduled agent ([Schedules](managed-agents.md#schedules)) ends each run with 
 | `alert` | chat and the mark |
 | failed run | counts as `alert` (a broken monitor must not look healthy) |
 | run without a level | counts as `warning` |
+| an agent that is down and not coming back by itself ([keep running](managed-agents.md#keep-running)) | `alert` once, and once more when it is back |
 | credential renewal failing ([#46](plans/0046-credential-renewal.md)) | `alert` once, and once more when it is back |
 
 A route is "chat" (which includes the mark) and any number of webhooks. A level an agent does not set follows the workspace defaults; the defaults follow the built-in table above.
@@ -58,7 +59,7 @@ Only the agent name, the level, the time and the summary of the run, with markup
 
 ## Who sends
 
-A host process, never the agent. The per-agent process that keeps cloud access fresh ([#46](plans/0046-credential-renewal.md)) also watches the run records, so alerts work with the TUI and `agentctl serve` closed. It exists while the agent runs. Chat messages go through `agentctl serve` when it is up, are appended to the chat directly when it is down, and are queued until the next pass when that is not possible either. A message in chat starts with `[alert]`.
+A host process, never the agent. The per-agent process that keeps cloud access fresh ([#46](plans/0046-credential-renewal.md)) also watches the run records, so alerts work with the TUI and `agentctl serve` closed. It exists while the agent runs, and while it is down and being restarted. Chat messages go through `agentctl serve` when it is up, are appended to the chat directly when it is down, and are queued until the next pass when that is not possible either. A message in chat starts with `[alert]`.
 
 ## Limits
 
