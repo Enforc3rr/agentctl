@@ -12,6 +12,6 @@ Docker images for managed agents
 
 ## Subcommands
 
-- [`agentctl image build`](agentctl_image_build.md) Build the local Docker image for claude-code or codex agents
+- [`agentctl image build`](agentctl_image_build.md) Build the Docker image for claude-code or codex agents now
 
 See also: [`agentctl`](agentctl.md)
