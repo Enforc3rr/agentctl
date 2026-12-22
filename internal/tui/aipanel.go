@@ -398,6 +398,10 @@ func (m *Model) aiSizeLabel() string {
 	lay := m.aiLayout()
 	switch {
 	case lay.mode == aiSide:
+		// the saved percentage is only the real share while no minimum width limits it
+		if want := m.width * (100 - m.aiPct()) / 100; want < 34 || want > m.width-gutter-aiGap-gutter-40 {
+			return "ctrl+←/→ resize"
+		}
 		return fmt.Sprintf("%d%%  ctrl+←/→", m.aiPct())
 	case lay.mode == aiSolo && len(m.st.Agents) == 0:
 		return "agents: none yet"

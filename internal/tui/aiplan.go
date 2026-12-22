@@ -363,7 +363,8 @@ func (rv *aiReview) runLines(m *Model, w int) []string {
 				out[len(out)-1] += strings.Repeat(" ", gap) + faintStyle.Render(e)
 			}
 			if pp.Total > 0 {
-				out = append(out, "     "+progressBar(pp.Done, pp.Total, max(10, w-20))+"  "+dimStyle.Render(fmt.Sprintf("%d of %d", pp.Done, pp.Total)))
+				cnt := fmt.Sprintf("%d of %d", pp.Done, pp.Total)
+				out = append(out, "     "+progressBar(pp.Done, pp.Total, max(10, w-5-2-len(cnt)))+"  "+dimStyle.Render(cnt)) // ends at the column the time ends at
 			}
 			if pp.Label != "" {
 				out = append(out, "     "+dimStyle.Render(pp.Label))

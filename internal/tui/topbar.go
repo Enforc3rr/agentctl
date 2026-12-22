@@ -163,7 +163,7 @@ func (m *Model) topBar() string {
 	if m.app != nil && m.app.WS != nil {
 		name, user = m.app.WS.Config.Name, m.app.Actor()
 	}
-	crumb := m.crumb()
+	crumb := "" // the header row of the screen says where you are, once
 	badge := m.serveBadge()
 	for level := 0; level <= 3; level++ {
 		left := logo
