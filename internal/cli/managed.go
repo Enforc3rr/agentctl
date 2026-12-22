@@ -179,6 +179,15 @@ func agentRunCmd() *cobra.Command {
 			lg.Printf("managed agent %s (%s, access %s) started in %s", l.Name, l.Kind, l.Spec.Access, wd)
 			err = sup.Run(ctx)
 			lg.Printf("managed agent %s stopped", l.Name)
+			// Said for the host's restarter: a shutdown or a kill is not "on purpose".
+			switch {
+			case ctx.Err() != nil:
+				_ = agentrun.WriteExit(dir, agentrun.ExitSignal)
+			case err != nil:
+				_ = agentrun.WriteExit(dir, agentrun.ExitError)
+			default:
+				_ = agentrun.WriteExit(dir, agentrun.ExitDone)
+			}
 			return err
 		},
 	}

@@ -231,7 +231,11 @@ func (a *App) startRenewal(ag *model.Agent, run string) {
 // whole life, and a process spawned a moment ago is not spawned again.
 // ag.Status must be current (RefreshStatus). It reports whether it started one.
 func (a *App) EnsureRenewal(ag *model.Agent) bool {
-	if ag.Status != model.StatusRunning || !renewalWanted(ag) || a.renewerAlive(ag.ID) {
+	if !renewalWanted(ag) || a.renewerAlive(ag.ID) {
+		return false
+	}
+	kept := a.keepWanted(ag) // a dead agent that should come back needs its host process too
+	if ag.Status != model.StatusRunning && !kept {
 		return false
 	}
 	if err := os.MkdirAll(a.renewalDir(), 0o700); err != nil {
@@ -250,7 +254,7 @@ func (a *App) EnsureRenewal(ag *model.Agent) bool {
 	// that is down): a stale "running" must not respawn a process every 20 s.
 	if rt, err := runtime.Get(ag.Runtime.Type); err != nil {
 		return false
-	} else if s, err := rt.Status(ag); err != nil || s != model.StatusRunning {
+	} else if s, err := rt.Status(ag); err != nil || (s != model.StatusRunning && !kept) {
 		return false
 	}
 	// A process that keeps crashing is started again with growing pauses.
@@ -468,6 +472,8 @@ type renewer struct {
 	agent    *model.Agent
 	began    time.Time
 	crashOff bool // the crash record was cleared after a healthy stretch
+	down     bool // the agent is not running and is being kept (restarts)
+	nextKeep time.Time
 
 	mu     sync.Mutex // inflight flags
 	logf   func(string, ...any)
@@ -589,6 +595,17 @@ func (a *App) RunRenewal(ctx context.Context, o RenewOpts) (err error) {
 			r.nextChk, r.chkWait = now.Add(renewStateCheck), renewStateCheck
 		}
 		r.maybeAlert(ctx, now)
+		if !now.Before(r.nextKeep) {
+			r.nextKeep = now.Add(keepLook)
+			if r.a.KeepStep(r.o.AgentID) == KeepRestarted {
+				// a new run took over (StartAgent): this process ends on the next look
+				r.logf("the agent was restarted")
+			}
+		}
+		if r.down {
+			o.Sleep(ctx, o.Poll)
+			continue
+		}
 		if r.roundDue(now) {
 			if err := r.round(ctx, now); err != nil {
 				if errors.Is(err, errRenewStopped) {
@@ -706,8 +723,14 @@ func (r *renewer) check(now time.Time) (string, error) {
 		return "unknown runtime", nil
 	}
 	if s, _ := rt.Status(ag); s != model.StatusRunning {
+		if r.a.keepWanted(ag) {
+			r.down = true // kept alive to restart it (keep.go); no credentials are issued meanwhile
+			r.report(now)
+			return "", nil
+		}
 		return "the agent is not running", nil
 	}
+	r.down = false
 	// the bindings in force, by what would change the credentials
 	var parts []string
 	live := map[string]bool{}

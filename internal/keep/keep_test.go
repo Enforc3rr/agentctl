@@ -168,6 +168,9 @@ func TestHistoryIsBounded(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		s.NoteStarted(t0.Add(time.Duration(i)*time.Hour), ReasonCrash)
 	}
+	if len(s.Starts) > 25 {
+		t.Fatal(len(s.Starts))
+	}
 	if len(s.History) != MaxHistory {
 		t.Fatal(len(s.History))
 	}

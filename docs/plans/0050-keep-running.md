@@ -31,11 +31,11 @@ Parts, each one reviewable alone (see Items).
 
 ## Items
 
-- [ ] 1. Model: the switch, state format 8 only when off
-- [ ] 2. Pure restart policy (`internal/keep`): backoff, healthy reset, daily cap, failure classes
-- [ ] 3. Wish file, owner check, exit marker, per-agent lock, stop and start integration
-- [ ] 4. The restart step and the host process staying alive; `EnsureRenewals` covers a lost host
-- [ ] 5. Alert source for "down", audit entries
+- [x] 1. Model: the switch, state format 8 only when off
+- [x] 2. Pure restart policy (`internal/keep`): backoff, healthy reset, daily cap, failure classes
+- [x] 3. Wish file, owner check, exit marker, per-agent lock, stop and start integration
+- [x] 4. The restart step and the host process staying alive; `EnsureRenewals` covers a lost host
+- [x] 5. Alert source for "down", audit entries
 - [ ] 6. Reboot service: files, install, remove, status, watcher; fake systemctl, loginctl, launchctl
 - [ ] 7. CLI and TUI
 - [ ] 8. Docs, tests, reference

@@ -165,6 +165,21 @@ func (d *Dir) ReadFile(name string, max int64) (data []byte, cut bool, err error
 	return data, false, nil
 }
 
+// ReadTail reads the last n bytes (at most) of a regular file.
+func (d *Dir) ReadTail(name string, n int64) ([]byte, error) {
+	f, err := d.openRead(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err == nil && fi.Size() > n {
+		if _, err := f.Seek(fi.Size()-n, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	return io.ReadAll(io.LimitReader(f, n))
+}
+
 // Names lists up to max entry names (a hostile folder cannot make this grow
 // without bound); more says there were more entries.
 func (d *Dir) Names(max int) (names []string, more bool, err error) {

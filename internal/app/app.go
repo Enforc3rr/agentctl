@@ -389,6 +389,7 @@ func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
 	// Only after the state is saved: a failed save keeps the agent, and it
 	// must keep its credentials folder too.
 	if removed {
+		a.keepClear(agentID)
 		_ = os.RemoveAll(a.WS.LocalPath("agents", agentID))
 		_ = a.ControlTokens().Do(func(*control.Tx) error { a.endRenewalRun(agentID); return nil })
 		_ = os.Remove(a.WS.LocalPath(renewLockName(agentID)))
@@ -1312,6 +1313,30 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 
 // StartAgent issues credentials, writes them, and starts the agent's sandbox.
 func (a *App) StartAgent(ref string) (*model.Agent, error) {
+	return a.startAgent(ref, startOpts{})
+}
+
+// startOpts are for the restarter (keep.go). restart marks a start the
+// restarter makes; locked says the caller already holds the agent's keep lock;
+// guard is asked just before the sandbox starts and may refuse the start.
+type startOpts struct {
+	restart, locked bool
+	guard           func() error
+}
+
+func (a *App) startAgent(ref string, o startOpts) (*model.Agent, error) {
+	if !o.locked {
+		if st, err := a.Load(); err == nil {
+			if cur, err := st.Agent(ref); err == nil && keepEligible(cur) {
+				// One start or stop of an agent at a time, restarts included.
+				unlock, err := a.WS.LocalLock(keepLockName(cur.ID))
+				if err != nil {
+					return nil, err
+				}
+				defer unlock()
+			}
+		}
+	}
 	// Managed agents: check what they need before anything is issued.
 	var mgdEnv map[string]string
 	var mgdKey, mgdKeyKind string
@@ -1446,6 +1471,12 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 			}
 		}
 	}
+	if o.guard != nil {
+		if gerr := o.guard(); gerr != nil {
+			a.startCleanup(ag.ID, agentDir)
+			return nil, gerr
+		}
+	}
 	handle, err := rt.Start(runtime.Spec{Agent: startAg, AgentDir: agentDir, Env: env, Managed: mounts,
 		HostGateway: strings.HasPrefix(env["AGENTCTL_CONTROL_URL"], "tls://"+dockerHost+":")})
 	if err != nil {
@@ -1463,6 +1494,9 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 		ag = cur
 		return nil
 	})
+	if err == nil {
+		a.keepBegin(ag, o.restart)
+	}
 	if renewRun != "" {
 		if err != nil {
 			a.endRenewalRun(ag.ID)
@@ -1517,6 +1551,7 @@ func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]st
 		def = r
 	}
 	agentrun.ClearControl(agentDir) // the state says what the schedule is
+	agentrun.ClearExit(agentDir)    // a start begins with no record of how the last run ended
 	rulesHash, err := a.writeCommandRules(ag, agentDir, resolved, mounts != nil)
 	if err != nil {
 		return nil, err
@@ -1555,6 +1590,24 @@ func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]st
 // secret folder, also when stopping the sandbox fails (the error is returned
 // after the cleanup, and the agent stays marked as it was).
 func (a *App) StopAgent(ref string) error {
+	// The wish goes first, so a restart that is under way sees it and gives
+	// up; then wait for that restart to finish and stop what it started.
+	if st, err := a.Load(); err == nil {
+		if ag, err := st.Agent(ref); err == nil && keepEligible(ag) {
+			a.keepClear(ag.ID)
+			unlock, err := a.WS.LocalLock(keepLockName(ag.ID))
+			if err != nil {
+				return err
+			}
+			defer unlock()
+		}
+	}
+	return a.stopAgent(ref, true)
+}
+
+// stopAgent is StopAgent without the lock and the wish (the restarter holds
+// the lock, and a stop that came in has already cleared the wish).
+func (a *App) stopAgent(ref string, _ bool) error {
 	var stopErr error
 	err := a.WS.Update(func(st *model.State) error {
 		ag, err := st.Agent(ref)

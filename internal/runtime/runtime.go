@@ -511,6 +511,22 @@ func (d Docker) Logs(a *model.Agent, _ string, w io.Writer) error {
 	return cmd.Run()
 }
 
+// Tail returns the last n lines of the container's log (empty when it cannot
+// be read). It is for classifying why an agent stopped, never for display.
+func (d Docker) Tail(a *model.Agent, n int) string {
+	if a.Runtime.Handle == "" {
+		return ""
+	}
+	out, err := exec.Command(d.Bin, "logs", "--tail", strconv.Itoa(n), a.Runtime.Handle).CombinedOutput()
+	if err != nil && len(out) == 0 {
+		return ""
+	}
+	if len(out) > 8<<10 {
+		out = out[len(out)-8<<10:]
+	}
+	return string(out)
+}
+
 // ---------- none ----------
 
 // None is for agents agentctl does not run (they run elsewhere and only

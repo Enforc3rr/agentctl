@@ -184,16 +184,17 @@ type Record struct {
 
 // State is what one agent's restarts remember.
 type State struct {
-	Tries     int       `json:"tries,omitempty"` // failed tries in a row
-	Dead      bool      `json:"dead,omitempty"`  // the agent was found not running and has not been seen running since
-	DeadAt    time.Time `json:"dead_at,omitzero"`
-	Next      time.Time `json:"next,omitzero"` // not before
-	StartedAt time.Time `json:"started_at,omitzero"`
-	Restarted bool      `json:"restarted,omitempty"` // the last start was one of ours
-	Down      bool      `json:"down,omitempty"`
-	DownSince time.Time `json:"down_since,omitzero"`
-	Failure   *Failure  `json:"failure,omitempty"` // why, while it is down or waiting
-	History   []Record  `json:"history,omitempty"`
+	Tries     int         `json:"tries,omitempty"` // failed tries in a row
+	Dead      bool        `json:"dead,omitempty"`  // the agent was found not running and has not been seen running since
+	DeadAt    time.Time   `json:"dead_at,omitzero"`
+	Next      time.Time   `json:"next,omitzero"` // not before
+	StartedAt time.Time   `json:"started_at,omitzero"`
+	Restarted bool        `json:"restarted,omitempty"` // the last start was one of ours
+	Down      bool        `json:"down,omitempty"`
+	DownSince time.Time   `json:"down_since,omitzero"`
+	Failure   *Failure    `json:"failure,omitempty"` // why, while it is down or waiting
+	History   []Record    `json:"history,omitempty"`
+	Starts    []time.Time `json:"starts,omitempty"` // restarts of the last 24 hours, for the cap (History is shorter)
 }
 
 // Due says whether a try may be made now. A failure that a retry cannot fix
@@ -216,8 +217,8 @@ func (s *State) add(r Record) {
 // last 24 hours.
 func (s *State) Capped(now time.Time) bool {
 	n := 0
-	for _, r := range s.History {
-		if r.OK && now.Sub(r.At) < 24*time.Hour && !r.At.After(now.Add(time.Hour)) {
+	for _, t := range s.Starts {
+		if now.Sub(t) < 24*time.Hour && !t.After(now.Add(time.Hour)) {
 			n++
 		}
 	}
@@ -297,6 +298,13 @@ func (s *State) NoteStarted(now time.Time, reason string) {
 		after = now.Sub(s.DeadAt).Round(time.Second).String()
 	}
 	s.add(Record{At: now, Reason: reason, OK: true, After: after})
+	keepers := s.Starts[:0:0]
+	for _, t := range s.Starts {
+		if now.Sub(t) < 24*time.Hour {
+			keepers = append(keepers, t)
+		}
+	}
+	s.Starts = append(keepers, now)
 	s.Dead, s.StartedAt, s.Restarted, s.Next = false, now, true, time.Time{}
 }
 

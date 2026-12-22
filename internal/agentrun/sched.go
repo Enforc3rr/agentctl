@@ -446,3 +446,53 @@ func (s *Supervisor) waitCredentials(ctx context.Context) {
 		}
 	}
 }
+
+// ExitFile is written by the supervisor when it ends. Its content comes from a
+// program that can write its own folder, so a reader uses it only to decide
+// not to restart, never as text to show.
+const ExitFile = "exit.json"
+
+// Exit reasons: the supervisor ended because of a signal (a shutdown, a kill,
+// `docker stop`), after a failure, or by itself on purpose.
+const (
+	ExitSignal = "signal"
+	ExitError  = "error"
+	ExitDone   = "done"
+)
+
+type exitRecord struct {
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+}
+
+// WriteExit records why the supervisor ended (mode 0644: in a container the
+// writer is not the operator, and the file holds nothing secret).
+func WriteExit(dir, reason string) error {
+	b, _ := json.Marshal(exitRecord{Reason: reason, At: time.Now().UTC()})
+	return writeControl(dir, ExitFile, b, 0o644)
+}
+
+// ReadExit returns the reason in exit.json, "" when there is none.
+func ReadExit(dir string) string {
+	b, err := readControl(dir, ExitFile)
+	if err != nil {
+		return ""
+	}
+	var r exitRecord
+	if json.Unmarshal(b, &r) != nil {
+		return ""
+	}
+	switch r.Reason {
+	case ExitSignal, ExitError, ExitDone:
+		return r.Reason
+	}
+	return ""
+}
+
+// ClearExit removes exit.json (a start begins with none).
+func ClearExit(dir string) {
+	if d, err := safefs.Open(dir); err == nil {
+		_ = d.Remove(ExitFile)
+		d.Close()
+	}
+}
