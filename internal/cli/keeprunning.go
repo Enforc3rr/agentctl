@@ -42,6 +42,8 @@ func keepLong(k *app.KeepStatus) string {
 		return "on, the container is paused and left alone"
 	case "unreachable":
 		return "on, UNREACHABLE: the Docker daemon cannot be asked" + nextTry(k)
+	case "damaged", "moved":
+		return "on, but " + k.Message
 	case "other-machine":
 		return "on, but " + k.Message
 	}
@@ -67,7 +69,7 @@ func restartCount(k *app.KeepStatus) string {
 // keepProblemLines says what is wrong, in plain words, and what to do.
 func keepProblemLines(k *app.KeepStatus) []string {
 	var out []string
-	if k.State == "down" || k.State == "waiting" || k.State == "paused" || k.State == "unreachable" {
+	if k.State == "down" || k.State == "waiting" || k.State == "paused" || k.State == "unreachable" || k.State == "damaged" || k.State == "moved" {
 		if k.Message != "" {
 			out = append(out, "! "+k.Message)
 		}
@@ -250,6 +252,14 @@ func keepInstallCmd() *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), "Nothing was installed.")
 				return nil
 			}
+			// the workspace the service looks after: this one (a moved folder takes
+			// its wishes over) and every known one that still exists
+			if a, aerr := openApp(cmd); aerr == nil {
+				if n := a.AdoptKeepWishes(); n > 0 {
+					fmt.Fprintf(cmd.OutOrStdout(), "Took over the keep-running wishes of %d agent(s) of this moved workspace folder.\n", n)
+				}
+				a.RegisterKeepWorkspaces()
+			}
 			res, err := app.InstallRebootService(p)
 			if res != nil {
 				for _, f := range res.Wrote {
@@ -305,6 +315,9 @@ func keepStatusCmd() *cobra.Command {
 			w := cmd.OutOrStdout()
 			if s.Installed {
 				fmt.Fprintf(w, "Boot service: installed, active: %s.\n", s.Active)
+				if s.Problem != "" {
+					fmt.Fprintln(w, "! it found no program to run (it tries again every 5 minutes): "+s.Problem)
+				}
 				switch {
 				case s.Active == "no":
 					fmt.Fprintln(w, "! it is installed but not running: run `agentctl keep-running install` again")

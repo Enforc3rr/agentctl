@@ -211,7 +211,7 @@ func (a *App) alertInputFor(st *model.State, ag *model.Agent) alertInput {
 		cp := *ag.Managed.Schedule
 		in.Schedule = &cp
 	}
-	if k := a.Keep(st, ag); k != nil && (k.State == "down" || k.State == "unreachable") {
+	if k := a.Keep(st, ag); k != nil && (k.State == "down" || k.State == "unreachable" || k.State == "damaged") {
 		in.KeepDown, in.KeepMessage = true, k.Message
 	}
 	if st.Alerts != nil {

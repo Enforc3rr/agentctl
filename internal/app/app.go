@@ -1511,10 +1511,20 @@ func (a *App) startAgent(ref string, o startOpts) (*model.Agent, error) {
 			o.beforeStart()
 		}
 	}
+	if !o.restart {
+		// The wish is written BEFORE the sandbox starts, so a crash between the
+		// two cannot leave a running agent without one; it is undone below
+		// when the start fails.
+		st0, _ := a.Load()
+		a.keepBegin(ag, st0, failKey)
+	}
 	handle, err := rt.Start(runtime.Spec{Agent: startAg, AgentDir: agentDir, Env: env, Managed: mounts,
 		HostGateway: strings.HasPrefix(env["AGENTCTL_CONTROL_URL"], "tls://"+dockerHost+":")})
 	if err != nil {
 		a.startCleanup(ag.ID, agentDir)
+		if !o.restart {
+			a.keepStop(ag.ID, false)
+		}
 		return nil, err
 	}
 	if o.afterStart != nil {
@@ -1539,6 +1549,9 @@ func (a *App) startAgent(ref string, o startOpts) (*model.Agent, error) {
 		_ = rt.Stop(&cp)
 		a.startCleanup(ag.ID, agentDir)
 		a.removeSecret(ag.ID)
+		if !o.restart {
+			a.keepStop(ag.ID, false)
+		}
 	} else if o.restart {
 		// right after the start: a stop that came in meanwhile wins
 		if !a.keepConfirm(ag.ID, o.gen, failKey) {
@@ -1546,9 +1559,6 @@ func (a *App) startAgent(ref string, o startOpts) (*model.Agent, error) {
 			_ = a.stopAgent(ag.ID, true)
 			return nil, errKeepStopped
 		}
-	} else {
-		st1, _ := a.Load()
-		a.keepBegin(ag, st1, failKey)
 	}
 	if renewRun != "" {
 		if err != nil {

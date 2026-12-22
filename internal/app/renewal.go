@@ -285,6 +285,7 @@ func (a *App) EnsureRenewals() {
 	}
 	a.ensureLast = time.Now()
 	a.mu.Unlock()
+	a.AdoptKeepWishes() // a moved workspace folder takes its wishes over
 	st, err := a.Load()
 	if err != nil {
 		return

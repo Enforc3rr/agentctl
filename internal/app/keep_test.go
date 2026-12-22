@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -539,7 +541,7 @@ func TestKeepAnotherMachineWithTheSameNameOrACopiedWorkspace(t *testing.T) {
 	if r := k.a.KeepStep(k.ag.ID); r != KeepNone {
 		t.Fatalf("a clone restarted the agent: %s", r)
 	}
-	// the same machine, but the wish file came with a copied workspace folder
+	// the same machine, but the workspace folder is at another path: "moved"
 	KeepHost = func() string { return "box-a|id-a" }
 	f := k.a.readKeep(k.ag.ID)
 	f.Host = "box-a|id-a|/some/other/copy/of/the/workspace"
@@ -549,7 +551,7 @@ func TestKeepAnotherMachineWithTheSameNameOrACopiedWorkspace(t *testing.T) {
 		t.Fatalf("a copied workspace restarted the agent: %s", r)
 	}
 	st, _ := k.a.Load()
-	if s := k.a.Keep(st, k.ag); s.State != "other-machine" {
+	if s := k.a.Keep(st, k.ag); s.State != "moved" {
 		t.Fatalf("%+v", s)
 	}
 }
@@ -676,5 +678,142 @@ func TestKeepUnpausedContainerShowsRunningAgain(t *testing.T) {
 	}
 	if s := k.a.Keep(st, k.ag); s.State == "paused" || s.State == "unreachable" {
 		t.Fatalf("stale: %+v", s)
+	}
+}
+
+// A damaged wish file: the last good copy is used; with both damaged the page and
+// the list say so.
+func TestKeepDamagedWishUsesTheLastGoodCopy(t *testing.T) {
+	k := newKeepFix(t)
+	_ = os.WriteFile(k.a.keepPath(k.ag.ID), []byte("{garbage"), 0o600)
+	k.crash(t)
+	if !k.restartedWithin(t, time.Hour, 5) {
+		st, _ := k.a.Load()
+		t.Fatalf("never restarted; the page says %+v", k.a.Keep(st, k.ag))
+	}
+}
+
+func TestKeepBothCopiesDamagedIsShownAndAlerted(t *testing.T) {
+	k := newKeepFix(t)
+	_ = os.WriteFile(k.a.keepPath(k.ag.ID), []byte("{garbage"), 0o600)
+	_ = os.WriteFile(k.a.keepPath(k.ag.ID)+".bak", []byte("{garbage"), 0o600)
+	st, _ := k.a.Load()
+	s := k.a.Keep(st, k.ag)
+	if s.State != "damaged" || !strings.Contains(s.Fix, "agent start") {
+		t.Fatalf("%+v", s)
+	}
+	if in := k.a.alertInputFor(st, st.Agents[0]); !in.KeepDown {
+		t.Fatal("not alerted")
+	}
+	// agent start writes it again
+	k.a.StopAgent("mon")
+	if _, err := k.a.StartAgent("mon"); err != nil {
+		t.Fatal(err)
+	}
+	if s := k.a.Keep(st, k.ag); s.State == "damaged" {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// A start that fails after the wish was written undoes it.
+func TestKeepFailedStartUndoesTheWish(t *testing.T) {
+	k := newKeepFix(t)
+	k.a.StopAgent("mon")
+	old := Executable
+	Executable = func() (string, error) { return "/nonexistent/agentctl", nil }
+	t.Cleanup(func() { Executable = old })
+	if _, err := k.a.StartAgent("mon"); err == nil {
+		t.Fatal("start worked")
+	}
+	if f := k.a.readKeep(k.ag.ID); f != nil && f.Want {
+		t.Fatalf("a failed start left a wish: %+v", f)
+	}
+}
+
+// The wish exists before the sandbox does.
+func TestKeepWishIsWrittenBeforeTheSandboxStarts(t *testing.T) {
+	k := newKeepFix(t)
+	k.a.StopAgent("mon")
+	old := Executable
+	var seen bool
+	Executable = func() (string, error) {
+		if f := k.a.readKeep(k.ag.ID); f != nil && f.Want {
+			seen = true
+		}
+		return old()
+	}
+	t.Cleanup(func() { Executable = old })
+	_, _ = k.a.startAgent(k.ag.ID, startOpts{beforeStart: func() {
+		if f := k.a.readKeep(k.ag.ID); f == nil || !f.Want {
+			t.Error("no wish before the sandbox started")
+		}
+	}})
+	_ = seen
+}
+
+func TestKeepRegistrySurvivesUninstallAndInstallRebuildsIt(t *testing.T) {
+	k := newKeepFix(t) // its own workspace and config folder
+	svcGOOS0 := svcGOOS
+	svcGOOS = "linux"
+	t.Cleanup(func() { svcGOOS = svcGOOS0 })
+	fakeTools(t, nil, "systemctl", "loginctl")
+	ws1, ws2 := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(ws1, "agentctl.yaml"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(ws2, "agentctl.yaml"), []byte("x"), 0o644)
+	updateKeepRegistry(func(r *keepRegistry) { r.Workspaces = []string{ws1, ws2, "/gone/folder"} })
+	if _, err := RemoveRebootService(); err != nil {
+		t.Fatal(err)
+	}
+	if got := KeepWorkspaces(); len(got) < 3 {
+		t.Fatalf("uninstall dropped the list: %v", got)
+	}
+	k.a.RegisterKeepWorkspaces()
+	got := strings.Join(KeepWorkspaces(), ",")
+	if strings.Contains(got, "/gone/folder") || !strings.Contains(got, ws1) || !strings.Contains(got, ws2) || !strings.Contains(got, k.a.workspaceKey()) {
+		t.Fatalf("install must keep the known ones that exist, add the current one and drop the rest: %s", got)
+	}
+}
+
+func TestKeepRegistryUpdatesDoNotDropEntries(t *testing.T) {
+	t.Setenv("AGENTCTL_CONFIG_DIR", t.TempDir())
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			updateKeepRegistry(func(r *keepRegistry) { r.Workspaces = append(r.Workspaces, fmt.Sprintf("/w/%02d", i)) })
+		}(i)
+	}
+	wg.Wait()
+	if got := KeepWorkspaces(); len(got) != 20 {
+		t.Fatalf("%d of 20: %v", len(got), got)
+	}
+}
+
+// A moved workspace folder on the same machine: shown, then taken over.
+func TestKeepMovedWorkspaceIsShownThenAdopted(t *testing.T) {
+	k := newKeepFix(t)
+	f := k.a.readKeep(k.ag.ID)
+	f.Host = "box-a|id-a|/old/place/of/the/workspace"
+	b, _ := json.Marshal(f)
+	_ = os.WriteFile(k.a.keepPath(k.ag.ID), b, 0o600)
+	_ = os.Remove(k.a.keepPath(k.ag.ID) + ".bak")
+	st, _ := k.a.Load()
+	if s := k.a.Keep(st, k.ag); s.State != "moved" || !strings.Contains(s.Fix, "keep-running install") {
+		t.Fatalf("%+v", s)
+	}
+	if n := k.a.AdoptKeepWishes(); n != 1 {
+		t.Fatalf("adopted %d", n)
+	}
+	if s := k.a.Keep(st, k.ag); s.State == "moved" || s.State == "other-machine" {
+		t.Fatalf("%+v", s)
+	}
+	// another machine is never adopted
+	f = k.a.readKeep(k.ag.ID)
+	f.Host = "box-z|id-z|/x"
+	b, _ = json.Marshal(f)
+	_ = os.WriteFile(k.a.keepPath(k.ag.ID), b, 0o600)
+	if n := k.a.AdoptKeepWishes(); n != 0 {
+		t.Fatal("took over another machine's wish")
 	}
 }

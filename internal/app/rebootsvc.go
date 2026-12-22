@@ -100,7 +100,11 @@ const svcMarker = "managed by `agentctl keep-running install`: it is replaced wh
 // The program is found again at every start: first the path it was installed
 // with (a stable one, see stableExe), then the usual places. This is the script
 // the service runs ($0 is that path).
-const svcLauncher = `for p in "$0" "$HOME/.local/bin/agentctl" /usr/local/bin/agentctl /opt/homebrew/bin/agentctl /usr/bin/agentctl; do [ -x "$p" ] && exec "$p" keep-running watch; done; echo "agentctl was not found (it was installed at $0): run agentctl keep-running install again" >&2; exit 127`
+const svcLauncher = `for p in "$0" "$HOME/.local/bin/agentctl" /usr/local/bin/agentctl /opt/homebrew/bin/agentctl /usr/bin/agentctl; do if [ -f "$p" ] && [ -x "$p" ] && "$p" keep-running watch --help >/dev/null 2>&1; then rm -f "$1"; exec "$p" keep-running watch; fi; done; m="agentctl was not found (it was installed at $0), or the one found is too old: run agentctl keep-running install again"; echo "$m" >&2; echo "$m" > "$1"; sleep 300; exit 127`
+
+// problemFile is where the launcher says why it found no program; `keep-running
+// status` shows it and a working watcher removes it.
+func problemFile() string { return filepath.Join(filepath.Dir(DefaultsPath()), "keep-running.problem") }
 
 var svcLookPath = func(n string) (string, error) { return exec.LookPath(n) }
 
@@ -185,7 +189,7 @@ func PlanRebootService() *RebootPlan {
 		p.Supported = true
 		var b strings.Builder
 		b.WriteString("# " + svcMarker + "\n[Unit]\nDescription=agentctl: keep managed agents running (installed by `agentctl keep-running install`)\nAfter=network-online.target\n\n[Service]\nType=simple\n")
-		b.WriteString("ExecStart=/bin/sh -c " + quoteSingle(strings.ReplaceAll(svcLauncher, "$", "$$")) + " " + quoteExec(exe) + "\nRestart=always\nRestartSec=10\n")
+		b.WriteString("ExecStart=/bin/sh -c " + quoteSingle(strings.ReplaceAll(svcLauncher, "$", "$$")) + " " + quoteExec(exe) + " " + quoteExec(problemFile()) + "\nRestart=always\nRestartSec=10\n")
 		for _, kv := range svcEnv() {
 			b.WriteString("Environment=" + quoteEnv(kv[0]+"="+kv[1]) + "\n")
 		}
@@ -212,7 +216,7 @@ func PlanRebootService() *RebootPlan {
 <dict>
   <key>Label</key><string>` + LaunchdLabel + `</string>
   <key>ProgramArguments</key>
-  <array><string>/bin/sh</string><string>-c</string><string>` + xmlEsc(svcLauncher) + `</string><string>` + xmlEsc(exe) + `</string></array>
+  <array><string>/bin/sh</string><string>-c</string><string>` + xmlEsc(svcLauncher) + `</string><string>` + xmlEsc(exe) + `</string><string>` + xmlEsc(problemFile()) + `</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>EnvironmentVariables</key>
@@ -376,7 +380,7 @@ func RemoveRebootService() ([]string, error) {
 	default:
 		return nil, errors.New("no boot service for " + svcGOOS)
 	}
-	_ = os.Remove(keepRegistryPath())
+	// the list of workspaces stays: it holds paths only, and a later install uses it
 	return ran, nil
 }
 
@@ -390,6 +394,7 @@ type RebootStatus struct {
 	RunsFrom   string   `json:"runs_from,omitempty"` // where the service would find one now
 	Moved      bool     `json:"moved,omitempty"`     // the install path is gone but a program is elsewhere
 	Workspaces []string `json:"workspaces"`
+	Problem    string   `json:"problem,omitempty"` // why the launcher found no program, if it did not
 }
 
 var svcExeRe = regexp.MustCompile(`(?s)ExecStart=/bin/sh -c '.*' "((?:[^"\\]|\\.)*)"`)
@@ -423,6 +428,9 @@ func installedExe() string {
 // RebootServiceStatus reads, never changes.
 func RebootServiceStatus() RebootStatus {
 	s := RebootStatus{Installed: RebootServiceInstalled(), Workspaces: KeepWorkspaces(), Active: "unknown"}
+	if b, err := os.ReadFile(problemFile()); err == nil && len(b) < 2000 {
+		s.Problem = strings.TrimSpace(string(b))
+	}
 	if s.Installed {
 		var err error
 		switch svcGOOS {

@@ -681,6 +681,10 @@ func (w *Workspace) HeartbeatInterval() time.Duration {
 	return w.Config.ClockIn.IntervalDuration()
 }
 
+// LockFile takes an exclusive cross-process lock on the file at path (created
+// when missing), for files outside a workspace.
+func LockFile(path string) (func(), error) { return lockFile(path) }
+
 // LocalLock takes an exclusive cross-process lock on a file under .agentctl,
 // for per-machine files written by more than one process.
 func (w *Workspace) LocalLock(name string) (func(), error) {
