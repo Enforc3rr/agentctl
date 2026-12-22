@@ -31,7 +31,7 @@ Parts, each one reviewable alone (see Items).
 
 ## Items
 
-- [ ] 1. Model: the switch, state format 7 only when off
+- [ ] 1. Model: the switch, state format 8 only when off
 - [ ] 2. Pure restart policy (`internal/keep`): backoff, healthy reset, daily cap, failure classes
 - [ ] 3. Wish file, owner check, exit marker, per-agent lock, stop and start integration
 - [ ] 4. The restart step and the host process staying alive; `EnsureRenewals` covers a lost host

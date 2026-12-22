@@ -71,7 +71,13 @@ type ManagedSpec struct {
 	Commands []CommandRef `yaml:"commands,omitempty" json:"commands,omitempty"`
 	// Alerts overrides the workspace's alert defaults for this agent.
 	Alerts *AlertRules `yaml:"alerts,omitempty" json:"alerts,omitempty"`
+	// NoRestart turns "keep running" off for this agent (format 7). Keeping an
+	// agent running is the default, so the switch is stored only when it is off.
+	NoRestart bool `yaml:"no_restart,omitempty" json:"no_restart,omitempty"`
 }
+
+// KeepsRunning reports whether the agent is restarted after a crash or a reboot.
+func (m *ManagedSpec) KeepsRunning() bool { return m != nil && !m.NoRestart }
 
 // CommandRef names one command set of one module.
 type CommandRef struct {
