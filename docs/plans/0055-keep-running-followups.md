@@ -1,7 +1,7 @@
 # 0055: Keep running: follow-ups from the second review
 
 - **PR:** #55 (branch `keep-followups`)
-- **Status:** in progress
+- **Status:** merged (2026-12-22)
 - **Area:** `internal/app` (keep.go, rebootsvc.go, app.go, renewal.go, alerthost.go), `internal/cli`, `internal/tui/detail.go`, `internal/workspace`, `docs/managed-agents.md`
 
 ## Goal
@@ -36,7 +36,6 @@ Tests: `TestKeepDamagedWishUsesTheLastGoodCopy`, `TestKeepBothCopiesDamagedIsSho
 
 None open.
 
-## Left to do
+Also fixed here: `TestAnotherProgramOnThePortIsNamedAsSuch` assumed port 7443 was free (it uses the port the plan chose).
 
-- The full `go test -race ./...` (started, result not read), `make e2e`, and the real-binary drive were not finished.
-- Mark the PR ready after the gates pass.
+Gates: `go vet` clean for linux, windows and darwin; codemap and reference up to date; `go test -race ./...` rc=0; `make e2e` all 15 sections passed. Real binary (temp workspace, fake claude): a damaged wish file with its copy good shows no problem; with both damaged the list says "keep-running record damaged: see agent show" and the page says what to do; `agent stop` then `agent start` writes it again; a wish with another workspace path shows "workspace moved" and `agent start` takes it over. Not run: `keep-running install` (it would write to the service manager).

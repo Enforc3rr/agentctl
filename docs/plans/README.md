@@ -65,4 +65,4 @@ Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a
 | [#48](https://github.com/Enforc3rr/agentctl/pull/48) | [The panel sets up the sandbox itself](0048-sandbox-setup.md) | merged (2026-12-22) |
 | [#49](https://github.com/Enforc3rr/agentctl/pull/49) | [Modules and accounts in the AI panel](0049-panel-modules.md) | merged (2026-12-22) |
 | [#50](https://github.com/Enforc3rr/agentctl/pull/50) | [Keep running: managed agents come back after a crash or a reboot](0050-keep-running.md) | merged (2026-12-22) |
-| [#55](https://github.com/Enforc3rr/agentctl/pull/55) | [Keep running: follow-ups from the second review](0055-keep-running-followups.md) | in progress |
+| [#55](https://github.com/Enforc3rr/agentctl/pull/55) | [Keep running: follow-ups from the second review](0055-keep-running-followups.md) | merged (2026-12-22) |
