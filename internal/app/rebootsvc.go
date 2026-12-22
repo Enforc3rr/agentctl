@@ -1,0 +1,318 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+
+	"github.com/Enforc3rr/agentctl/internal/workspace"
+)
+
+// The reboot service: one small user-level service, installed once and with a
+// yes, that runs `agentctl keep-running watch` after a reboot. The watch
+// starts the host process of every agent that should run, and that process
+// restarts the agent (keep.go). Without it, agents survive a crash but not a
+// reboot until someone opens the TUI or runs `agentctl serve`.
+//
+// Nothing here runs sudo. Linux needs "linger" for a user service to run
+// without a login session; `loginctl enable-linger` for your own user usually
+// needs no password, and when it does, the line to run by hand is returned.
+
+// Names of the service on each system.
+const (
+	SystemdUnit  = "agentctl-keep-running.service"
+	LaunchdLabel = "online.agentctl.keep-running"
+	WinTask      = "agentctl-keep-running"
+)
+
+// Seams for tests: the OS, the home folder, the program, and how commands run
+// (by default through PATH, so a fake systemctl on PATH is used).
+var (
+	svcGOOS = goruntime.GOOS
+	svcHome = func() string { h, _ := os.UserHomeDir(); return h }
+	svcExe  = func() (string, error) { return Executable() }
+	svcUser = func() string {
+		if u, err := user.Current(); err == nil && u.Username != "" {
+			return u.Username
+		}
+		return os.Getenv("USER")
+	}
+	svcUID = func() string { return fmt.Sprint(os.Getuid()) }
+	svcRun = func(name string, args ...string) (string, error) {
+		out, err := exec.Command(name, args...).CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+)
+
+// PlanFile is a file the install writes, with its exact content.
+type PlanFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+// RebootPlan is everything the install will do, to show before asking.
+type RebootPlan struct {
+	OS        string     `json:"os"`
+	Supported bool       `json:"supported"`
+	Why       string     `json:"why,omitempty"` // when not supported
+	Files     []PlanFile `json:"files,omitempty"`
+	Commands  [][]string `json:"commands,omitempty"` // run in this order; none is sudo
+	Removal   string     `json:"removal"`            // how to take it away again
+	Note      string     `json:"note,omitempty"`     // for example "starts when you log in"
+	Warnings  []string   `json:"warnings,omitempty"`
+	linger    bool       // a linger step is part of the plan (Linux)
+	unit      string
+}
+
+// RebootOffer is what a setup step (the AI panel, `agent start`) shows.
+type RebootOffer struct {
+	Plan      *RebootPlan `json:"plan"`
+	Installed bool        `json:"installed"`
+}
+
+// OfferRebootService says whether to offer the service, and what installing it
+// does. A later PR wires it into the plan's setup steps.
+func (a *App) OfferRebootService() RebootOffer {
+	p := PlanRebootService()
+	return RebootOffer{Plan: p, Installed: p.Supported && RebootServiceInstalled()}
+}
+
+func systemdEscape(s string) string { return strings.ReplaceAll(s, "%", "%%") }
+
+func quoteArg(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(systemdEscape(s)) + `"`
+}
+
+func (p *RebootPlan) unitPath() string {
+	base := os.Getenv("XDG_CONFIG_HOME")
+	if base == "" {
+		base = filepath.Join(svcHome(), ".config")
+	}
+	return filepath.Join(base, "systemd", "user", SystemdUnit)
+}
+
+func plistPath() string {
+	return filepath.Join(svcHome(), "Library", "LaunchAgents", LaunchdLabel+".plist")
+}
+
+// svcEnv are the variables the service gets: where to find programs (docker,
+// claude) and where this user's folders are. Only paths: never a key.
+func svcEnv() [][2]string {
+	var out [][2]string
+	if p := os.Getenv("PATH"); p != "" {
+		out = append(out, [2]string{"PATH", p})
+	}
+	for _, k := range []string{"AGENTCTL_IDENTITY_FILE", "AGENTCTL_CONFIG_DIR", "AGENTCTL_CACHE_DIR", "AGENTCTL_DOCKER"} {
+		if v := os.Getenv(k); v != "" {
+			out = append(out, [2]string{k, v})
+		}
+	}
+	return out
+}
+
+func xmlEsc(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+}
+
+// PlanRebootService works out what installing would write and run.
+func PlanRebootService() *RebootPlan {
+	p := &RebootPlan{OS: svcGOOS, unit: SystemdUnit}
+	exe, err := svcExe()
+	if err != nil || exe == "" {
+		p.Why = "cannot find the agentctl program to run"
+		return p
+	}
+	if os.Getenv("AGENTCTL_IDENTITY") != "" {
+		if ip, err := workspace.IdentityPath(); err != nil {
+			p.Warnings = append(p.Warnings, "your workspace key is only in AGENTCTL_IDENTITY, which a service does not have")
+		} else if _, err := os.Stat(ip); err != nil {
+			p.Warnings = append(p.Warnings, "your workspace key is only in the AGENTCTL_IDENTITY environment variable, which the service will not have after a reboot: agents cannot be restarted until the key is in a file (agentctl keygen)")
+		}
+	}
+	switch svcGOOS {
+	case "linux":
+		p.Supported = true
+		var b strings.Builder
+		b.WriteString("[Unit]\nDescription=agentctl: keep managed agents running (installed by `agentctl keep-running install`)\nAfter=network-online.target\n\n[Service]\nType=simple\n")
+		b.WriteString("ExecStart=" + quoteArg(exe) + " keep-running watch\nRestart=always\nRestartSec=10\n")
+		for _, kv := range svcEnv() {
+			b.WriteString("Environment=" + quoteArg(kv[0]+"="+kv[1]) + "\n")
+		}
+		b.WriteString("\n[Install]\nWantedBy=default.target\n")
+		p.Files = []PlanFile{{Path: p.unitPath(), Content: b.String()}}
+		p.Commands = [][]string{
+			{"systemctl", "--user", "daemon-reload"},
+			{"systemctl", "--user", "enable", "--now", SystemdUnit},
+			{"loginctl", "enable-linger", svcUser()},
+		}
+		p.linger = true
+		p.Removal = "agentctl keep-running uninstall   (stops and disables the unit and deletes the file; linger is left as it is)"
+		p.Note = "Starts at boot (with linger), without anyone logged in, and is restarted by systemd if it ever stops."
+	case "darwin":
+		p.Supported = true
+		var env strings.Builder
+		for _, kv := range svcEnv() {
+			env.WriteString("    <key>" + xmlEsc(kv[0]) + "</key><string>" + xmlEsc(kv[1]) + "</string>\n")
+		}
+		content := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>` + LaunchdLabel + `</string>
+  <key>ProgramArguments</key>
+  <array><string>` + xmlEsc(exe) + `</string><string>keep-running</string><string>watch</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>EnvironmentVariables</key>
+  <dict>
+` + env.String() + `  </dict>
+</dict>
+</plist>
+`
+		p.Files = []PlanFile{{Path: plistPath(), Content: content}}
+		p.Commands = [][]string{{"launchctl", "bootstrap", "gui/" + svcUID(), plistPath()}}
+		p.Removal = "agentctl keep-running uninstall   (launchctl bootout and deletes the file)"
+		p.Note = "Starts when you log in (a Mac has no user service before login), and launchd restarts it if it stops."
+	case "windows":
+		p.Supported = true
+		p.Commands = [][]string{{"schtasks", "/Create", "/TN", WinTask, "/SC", "ONLOGON", "/TR", `"` + exe + `" keep-running watch`, "/F"}}
+		p.Removal = "agentctl keep-running uninstall   (schtasks /Delete)"
+		p.Note = "Starts when you log in, as a scheduled task of your own user."
+	default:
+		p.Why = "no boot service for " + svcGOOS + " yet"
+	}
+	return p
+}
+
+// RebootServiceInstalled reports whether the service's file (or task) exists.
+func RebootServiceInstalled() bool {
+	switch svcGOOS {
+	case "linux":
+		_, err := os.Stat((&RebootPlan{}).unitPath())
+		return err == nil
+	case "darwin":
+		_, err := os.Stat(plistPath())
+		return err == nil
+	case "windows":
+		_, err := svcRun("schtasks", "/Query", "/TN", WinTask)
+		return err == nil
+	}
+	return false
+}
+
+// RebootInstallResult is what the install did.
+type RebootInstallResult struct {
+	Wrote  []string `json:"wrote"`
+	Ran    []string `json:"ran"`
+	Manual []string `json:"manual,omitempty"` // lines for the user to run themselves (never sudo run by us)
+}
+
+// InstallRebootService does what plan says. The caller has shown the plan and
+// got a yes. A file that exists with other content is not overwritten.
+func InstallRebootService(plan *RebootPlan) (*RebootInstallResult, error) {
+	if plan == nil || !plan.Supported {
+		why := "not supported here"
+		if plan != nil && plan.Why != "" {
+			why = plan.Why
+		}
+		return nil, errors.New("cannot set up the boot service: " + why)
+	}
+	res := &RebootInstallResult{}
+	for _, f := range plan.Files {
+		if old, err := os.ReadFile(f.Path); err == nil && string(old) != f.Content {
+			return res, fmt.Errorf("%s exists and is not ours (or was edited): move it away or remove it, then run this again", f.Path)
+		}
+		if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
+			return res, err
+		}
+		if err := os.WriteFile(f.Path, []byte(f.Content), 0o644); err != nil {
+			return res, err
+		}
+		res.Wrote = append(res.Wrote, f.Path)
+	}
+	for _, c := range plan.Commands {
+		line := strings.Join(c, " ")
+		if c[0] == "loginctl" {
+			if linger(c[len(c)-1]) {
+				continue // already on
+			}
+			if out, err := svcRun(c[0], c[1:]...); err != nil {
+				res.Manual = append(res.Manual, "sudo loginctl enable-linger "+c[len(c)-1]+"   (needed so the service runs after a reboot with nobody logged in; "+oneLine(out, 100)+")")
+				continue
+			}
+			res.Ran = append(res.Ran, line)
+			continue
+		}
+		if out, err := svcRun(c[0], c[1:]...); err != nil {
+			return res, fmt.Errorf("`%s` failed: %v: %s", line, err, oneLine(out, 200))
+		}
+		res.Ran = append(res.Ran, line)
+	}
+	return res, nil
+}
+
+func linger(user string) bool {
+	out, err := svcRun("loginctl", "show-user", user, "-p", "Linger")
+	return err == nil && strings.Contains(out, "Linger=yes")
+}
+
+// RemoveRebootService takes the service away again (the one command).
+func RemoveRebootService() ([]string, error) {
+	var ran []string
+	do := func(name string, args ...string) {
+		if _, err := svcRun(name, args...); err == nil {
+			ran = append(ran, name+" "+strings.Join(args, " "))
+		}
+	}
+	switch svcGOOS {
+	case "linux":
+		p := (&RebootPlan{}).unitPath()
+		do("systemctl", "--user", "disable", "--now", SystemdUnit)
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return ran, err
+		}
+		ran = append(ran, "removed "+p)
+		do("systemctl", "--user", "daemon-reload")
+	case "darwin":
+		do("launchctl", "bootout", "gui/"+svcUID()+"/"+LaunchdLabel)
+		if err := os.Remove(plistPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return ran, err
+		}
+		ran = append(ran, "removed "+plistPath())
+	case "windows":
+		do("schtasks", "/Delete", "/TN", WinTask, "/F")
+	default:
+		return nil, errors.New("no boot service for " + svcGOOS)
+	}
+	_ = os.Remove(keepRegistryPath())
+	return ran, nil
+}
+
+// RebootStatus is for `keep-running status`.
+type RebootStatus struct {
+	Installed  bool     `json:"installed"`
+	Linger     string   `json:"linger,omitempty"` // linux: yes, no or unknown
+	Workspaces []string `json:"workspaces"`
+}
+
+// RebootServiceStatus reads, never changes.
+func RebootServiceStatus() RebootStatus {
+	s := RebootStatus{Installed: RebootServiceInstalled(), Workspaces: KeepWorkspaces()}
+	if svcGOOS == "linux" {
+		out, err := svcRun("loginctl", "show-user", svcUser(), "-p", "Linger")
+		switch {
+		case err != nil:
+			s.Linger = "unknown"
+		case strings.Contains(out, "Linger=yes"):
+			s.Linger = "yes"
+		default:
+			s.Linger = "no"
+		}
+	}
+	return s
+}

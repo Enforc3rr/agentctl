@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -344,5 +346,31 @@ func TestKeepHostProcessEndsWhenSwitchIsOff(t *testing.T) {
 	}
 	if f.clk.Now().Sub(f.start) > 90*time.Second {
 		t.Fatal("the process should have ended at its first look at the state")
+	}
+}
+
+func TestKeepWatchWithoutTheWorkspaceKey(t *testing.T) {
+	k := newKeepFix(t)
+	k.crash(t)
+	if ws := KeepWorkspaces(); len(ws) != 1 {
+		t.Fatalf("the workspace must be registered by the start: %v", ws)
+	}
+	probs := KeepWatch(context.Background(), func(string) (*App, error) {
+		return nil, errors.New("no identity at /mnt/keys/id.txt: run `agentctl init` or `agentctl keygen`")
+	})
+	if len(probs) != 1 || !strings.Contains(probs[0], "workspace key is not available") {
+		t.Fatalf("%v", probs)
+	}
+	st, _ := k.a.Load()
+	s := k.a.Keep(st, k.ag)
+	if s.State != "down" || !strings.Contains(s.Message, "workspace key not available at boot") || !strings.Contains(s.Message, "agentctl agent start mon") {
+		t.Fatalf("%+v", s)
+	}
+	// the key shows up: the next round clears it and makes sure a host process looks after the agent
+	if probs := KeepWatch(context.Background(), func(string) (*App, error) { return k.a, nil }); len(probs) != 0 {
+		t.Fatal(probs)
+	}
+	if s := k.a.Keep(st, k.ag); s.Blocked != "" {
+		t.Fatalf("%+v", s)
 	}
 }
