@@ -630,3 +630,32 @@ func FormatRemind(d time.Duration) string {
 	}
 	return d.String()
 }
+
+// ParseRoute reads a route as typed: "chat", "chat,slack-ops", "slack-ops",
+// "none" (the transcript only). "inherit" (or "default") returns clear true:
+// the setting is removed so the level falls back to the defaults.
+func ParseRoute(s string) (rt *model.AlertRoute, clear bool, err error) {
+	s = strings.TrimSpace(s)
+	switch strings.ToLower(s) {
+	case "inherit", "default", "defaults":
+		return nil, true, nil
+	case "none", "-", "off", "transcript":
+		return &model.AlertRoute{}, false, nil
+	case "":
+		return nil, false, errors.New("give a route: chat, a webhook name, both separated by a comma, none, or inherit")
+	}
+	rt = &model.AlertRoute{}
+	for _, p := range strings.Split(s, ",") {
+		p = strings.TrimSpace(p)
+		switch {
+		case p == "chat":
+			rt.Chat = true
+		case p == "":
+		case webhookNameErr(p) != nil:
+			return nil, false, fmt.Errorf("route %q: use chat, webhook names, none or inherit", s)
+		default:
+			rt.Webhooks = append(rt.Webhooks, p)
+		}
+	}
+	return rt, false, nil
+}
