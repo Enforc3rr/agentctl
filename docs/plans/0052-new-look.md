@@ -1,7 +1,7 @@
 # 0052: The new look of the TUI
 
 - **PR:** #52 (branch `new-look`)
-- **Status:** in progress
+- **Status:** built, waiting for review
 - **Area:** `internal/tui` (styles, panel, list, cards, footer), `tools/tuishots`
 
 ## Goal
@@ -10,7 +10,7 @@ The owner said the TUI "looks weird" on a 220x60 terminal and asked for the assi
 
 ## Design
 
-- Tokens: faint text #747780 dark and #6B6E76 light (4.5:1), tested.
+- Tokens: faint text #797C85 dark (#747780 is only 4.23:1 on the real canvas #0D1117) and #6B6E76 light, tested.
 - Grid: the list gets 30%, the assistant 70% (min list 34 columns); below 100 columns one pane at a time, `tab` switches. With no agents the assistant takes the full width. Both panes start with the same header row and hairline; body from row 6.
 - Text measure 96 columns; nothing centred.
 - List shows Name, Status, Schedule (fewer at narrow widths); the rest lives on the agent page.
@@ -23,15 +23,15 @@ The owner said the TUI "looks weird" on a 220x60 terminal and asked for the assi
 
 ## Items
 
-- [ ] 1. Tokens and contrast test
-- [ ] 2. Grid helpers and pane header
-- [ ] 3. 30/70 split, one pane below 100 columns
-- [ ] 4. Pane headers and module dots, "Assistant" title
-- [ ] 5. List columns
-- [ ] 6. Empty state: the assistant takes the full width
-- [ ] 7. Cards inside the pane, keys beside questions
-- [ ] 8. Footer
-- [ ] 9. Measure, single-pane screens, agent page, sign-in card
+- [x] 1. Tokens and contrast test
+- [x] 2. Grid helpers and pane header
+- [x] 3. 30/70 split, one pane below 100 columns
+- [x] 4. Pane headers and module dots, "Assistant" title
+- [x] 5. List columns
+- [x] 6. Empty state: the assistant takes the full width
+- [x] 7. Cards inside the pane, keys beside questions
+- [x] 8. Footer
+- [x] 9. Measure, single-pane screens, agent page, sign-in card
 
 ## Out of scope
 
@@ -39,12 +39,20 @@ Keep running and Restarts rows (PR #50), any change of keys or app logic.
 
 ## Review and fixes
 
-Nothing yet.
+- Driving the real binary found that fast typing reaches Bubble Tea as one multi-rune key message; the typed-change check at the review first ignored it. Fixed (a multi-rune message starts typing), and the input is focused before it takes the key.
+- The sign-in failure (`claude setup-token` exits 1) returns to the question with the error under it.
+- Examples come from the modules that are on: `module.Flow.Example` (one optional field, `{account}` for the selected account), generic sentences fill the rest. GCP offers one.
+- The review can show a take-over (a red headline with its reason and keys, sections, steps): `PreviewTakeOver` and the `take-over` tuishots frame prove it from sample data. The card itself is a later PR.
+- Empty states are left-aligned, not centred.
 
 ## Verification
 
-Nothing yet.
+- Frames at 220x60, 160x45, 120x36 and 80x24 for 0, 3 and 25 agents with `tools/tuishots -sizes ... -agents N`, a light background with `-light`; the approved-size set is in the scratchpad `ux/built/`.
+- Real binary in tmux at 220x60 and 120x36 with a fake `claude` and `gcloud`: first request, sign-in question, token card, failure and success, questions, review, a typed follow-up, agent page, roles, settings.
+- gofmt, `go vet ./...` for linux, windows and darwin, codemap check: clean. `go test ./internal/tui`: pass. `go test -race ./...`: everything passes except `internal/app` TestAnotherProgramOnThePortIsNamedAsSuch, which fails the same way on origin/main (not touched here). `make e2e`: see the PR.
 
 ## Follow-ups
 
-None yet.
+- Keep running and Restarts rows on the agent page (PR #50).
+- The take-over card itself.
+- The footer under a typed follow-up could say "enter send, esc clear".
