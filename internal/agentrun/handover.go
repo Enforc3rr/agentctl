@@ -141,7 +141,7 @@ func ReadReadable(dir string) []Readable {
 // folder is dir: the container path, or .agentctl/readable/<agent id> beside
 // .agentctl/agents.
 func readablePathOK(dir string, r Readable) bool {
-	if strings.HasPrefix(r.Path, "/") && !strings.Contains(r.Path, `\`) { // a container path
+	if strings.HasPrefix(r.Path, "/agentctl/") { // a container path
 		return path.Clean(r.Path) == r.Path && path.Dir(r.Path) == "/agentctl/readable" && path.Base(r.Path) == r.Name
 	}
 	if filepath.Clean(r.Path) != r.Path || filepath.Base(r.Path) != r.Name {

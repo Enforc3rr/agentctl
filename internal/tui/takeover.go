@@ -215,6 +215,7 @@ func (m *Model) takeOverWords(text string) (tea.Cmd, bool) {
 		return nil, false
 	}
 	m.aiLog("you", text)
+	m.ai().in.SetValue("")
 	if len(in.Agents) == 1 {
 		return m.startTakeOver(in.Agents[0]), true
 	}
