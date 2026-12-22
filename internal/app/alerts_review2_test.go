@@ -315,8 +315,8 @@ func TestReview3RunInProgressIsNotHiddenByNewerForgedRecords(t *testing.T) {
 	for now := t0.Add(10 * time.Second); now.Before(t0.Add(40 * time.Minute)); now = now.Add(time.Minute) {
 		f.cycle(t, now)
 	}
-	if af := f.a.readAlertFile(f.ag.ID); af.Floor <= u.ID() {
-		t.Fatalf("the test does not push the Floor (%s) past the run (%s)", af.Floor, u.ID())
+	if af := f.a.readAlertFile(f.ag.ID); af.Floor >= u.ID() {
+		t.Fatalf("the Floor (%s) passed a run in progress (%s)", af.Floor, u.ID())
 	}
 	before := len(f.chat(t))
 	f.rec.SetClock(func() time.Time { return t0.Add(41 * time.Minute) })
@@ -327,8 +327,8 @@ func TestReview3RunInProgressIsNotHiddenByNewerForgedRecords(t *testing.T) {
 	if n := len(f.chat(t)) - before; n != 1 {
 		t.Fatalf("%d messages for the failed run, want 1", n)
 	}
-	if af := f.a.readAlertFile(f.ag.ID); len(af.Open) != 0 {
-		t.Fatalf("a finished run is still remembered as open: %v", af.Open)
+	if af := f.a.readAlertFile(f.ag.ID); len(af.Handled) > maxHandled || af.Floor < u.ID() {
+		t.Fatalf("%d ids remembered, Floor %s: not trimmed after the run ended", len(af.Handled), af.Floor)
 	}
 }
 
@@ -348,9 +348,6 @@ func TestReview3TooManyOpenRunsAlert(t *testing.T) {
 	got := f.chat(t)[before:]
 	if len(got) != 1 || !strings.Contains(got[0].Text, "too many runs in progress") {
 		t.Fatalf("%d messages: %+v", len(got), got)
-	}
-	if af := f.a.readAlertFile(f.ag.ID); len(af.Open) > maxOpen {
-		t.Fatalf("%d open ids kept", len(af.Open))
 	}
 }
 
@@ -387,5 +384,53 @@ func TestReview3BurstOfRecordsAlerts(t *testing.T) {
 	c := f.chat(t)
 	if len(c) != 1 || !strings.Contains(fmt.Sprint(c), "far too many run records") {
 		t.Fatalf("got %v, want one alert about the burst", c)
+	}
+}
+
+func (f *alertFix) step(t *testing.T, from, to time.Time, edit func(*alertInput)) {
+	for now := from; !now.After(to); now = now.Add(time.Minute) {
+		f.cycleWith(t, now, func(in *alertInput) {
+			in.Schedule = &model.Schedule{Every: "5m"}
+			in.Since = alertBase
+			if edit != nil {
+				edit(in)
+			}
+		})
+	}
+}
+
+// The agent fills any list of runs in progress with forged older ones during its
+// own run, then writes thousands of newer "ok" records: the run is still judged.
+func TestReview4ForgedOpenRunsDoNotHideARealFailure(t *testing.T) {
+	f := newAlertFix(t)
+	f.setRules(t, RuleChange{Routes: map[string]*model.AlertRoute{"alert": route(true)}})
+	f.cycle(t, alertBase)
+	t0 := alertBase.Add(time.Minute)
+	g := transcript.NewRecorder(f.dir, nil, t.Logf)
+	for i := 0; i < 70; i++ { // forged running records, older than the real run, left running
+		g.SetClock(func() time.Time { return t0.Add(-time.Duration(70-i) * time.Second) })
+		g.Begin(transcript.KindSchedule, "timer")
+	}
+	f.rec.SetClock(func() time.Time { return t0 })
+	u := f.rec.Begin(transcript.KindSchedule, "timer") // the real run
+	f.cycle(t, alertBase.Add(20*time.Second))
+	h := transcript.NewRecorder(f.dir, nil, t.Logf)
+	for i := 0; i < 2100; i++ {
+		h.SetClock(func() time.Time { return t0.Add(time.Second + time.Duration(i)*time.Millisecond*10) })
+		x := h.Begin(transcript.KindSchedule, "timer")
+		x.End("completed", "ok", "forged")
+	}
+	f.step(t, alertBase.Add(30*time.Second), alertBase.Add(40*time.Minute), nil)
+	f.rec.SetClock(func() time.Time { return alertBase.Add(41 * time.Minute) })
+	u.End("failed", "", "REAL FAILURE")
+	f.step(t, alertBase.Add(41*time.Minute), alertBase.Add(50*time.Minute), nil)
+	n := 0
+	for _, c := range texts(f, t) {
+		if strings.Contains(c, "REAL FAILURE") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("the real failure was announced %d times: %q", n, texts(f, t))
 	}
 }

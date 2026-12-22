@@ -1,7 +1,7 @@
 # 0047: Alerts for scheduled agents
 
 - **PR:** #47 (branch `alerts`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-22)
 - **Area:** `internal/model`, `internal/app`, `internal/cli`, `internal/tui`, `docs/alerts.md`
 
 ## Goal
@@ -87,9 +87,9 @@ Nits (first review): `BlockedAddr` refuses Teredo (2001::/32) and the local-use 
 
 An agent can write into its own run folder, so its records may be forged; they must never hide or delay a real failure.
 
-1. **A run in progress keeps its place.** Newer forged ids could push the Floor past it before it ended. Runs seen in progress are remembered by id (64 at most) and looked at when they end, even under the Floor; more than 64 at once raise one alert.
-2. **Only ids the Floor can cover are forgotten.** With more than 2,000 records in the last 10 minutes, ids were forgotten above the Floor and looked at again on every pass, which delayed a real failure by about 20 minutes. The set may now grow for those minutes and is trimmed as soon as the Floor can cover it.
-3. **Burst.** More than 10,000 records in the last minutes raise one alert of their own. A pass handles 500 runs (was 25); messages keep their own limit.
+1. **The Floor never passes a run that is not handled** (in progress, or waiting its turn), nor the last 10 minutes. Newer forged ids could push it past a run before it ended. A first fix remembered runs in progress in a list of 64; forged older runs could push the real one out of it, so the list was replaced by this rule. More than 64 runs in progress raise one alert.
+2. **Only ids under the Floor are forgotten.** With more than 2,000 records in the last 10 minutes, newer ids were forgotten and looked at again on every pass, which delayed a real failure by about 20 minutes. The set may now grow, and is trimmed as soon as the Floor can move.
+3. **Burst.** More than 10,000 records above the Floor raise one alert of their own. A pass handles 500 runs (was 25); messages keep their own limit.
 4. **A flaky test from #44.** `TestScheduledRuns` advanced its clock after a run's record said completed but before the supervisor was idle, so the tick was recorded as skipped. It now waits for idle (proved with an injected 50 ms delay).
 
 ## Verification
