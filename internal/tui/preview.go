@@ -459,3 +459,15 @@ func (m *Model) PreviewTakeOver(pl app.Planner, backend string) {
 func (m *Model) PreviewKeep(k *app.KeepStatus) {
 	m.detail.keep, m.detail.keepAt, m.detail.keepBoot = k, time.Now().Add(time.Hour), true
 }
+
+// PreviewTakeOverPlan shows the review of a real take-over plan, with the
+// down headline when the agent is down.
+func (m *Model) PreviewTakeOverPlan(pl app.Planner, backend string, p *app.TakeOverPlan, down string) {
+	m.PreviewAI(pl, backend)
+	m.aiFocus()
+	rv := takeOverReview(p, app.TakeOverOpts{})
+	if down != "" {
+		rv.headline = &rvHeadline{title: p.Old + " is down", reason: "restarted 3 times since 14:02, last error:", detail: []string{down}}
+	}
+	m.aiCard = rv
+}

@@ -62,8 +62,9 @@ type aiReview struct {
 	// failure) hands the renderer its own sections and a headline.
 	custom   []rvSection
 	headline *rvHeadline
-	label    string // the card title when custom is set ("Review")
-	side     string // faint text after it
+	take     *takeState // set for a take-over review: its keys and what it does
+	label    string     // the card title when custom is set ("Review")
+	side     string     // faint text after it
 }
 
 // rvHeadline is a red line with its reason above a review, and the keys that
@@ -547,6 +548,9 @@ func (rv *aiReview) footer() string { return "" }
 
 // keys is the key row drawn inside the card.
 func (rv *aiReview) keys() string {
+	if rv.take != nil && rv.phase == rvReview {
+		return rv.takeKeys()
+	}
 	switch {
 	case rv.phase == rvAccept:
 		if !rv.seenEnd {
@@ -586,6 +590,9 @@ func (rv *aiReview) keys() string {
 // aiCardKey handles keys while the review card is open.
 func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	rv, p := m.aiCard, m.ai()
+	if rv.take != nil {
+		return m.takeKey(k)
+	}
 	ks := k.String()
 	switch rv.phase {
 	case rvRunning:

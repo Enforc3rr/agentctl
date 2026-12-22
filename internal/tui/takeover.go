@@ -50,60 +50,107 @@ func (m *Model) startTakeOver(ag *model.Agent) tea.Cmd {
 	return m.startBusy("checking what a new agent needs to take over from "+ag.Name+"…", takeOverCmd(m.app, ag.Name, app.TakeOverOpts{}))
 }
 
+// takeState is what a take-over review needs besides its rows.
+type takeState struct {
+	plan *app.TakeOverPlan
+	opts app.TakeOverOpts
+}
+
+// takeOverReview is the review of a take-over drawn by the generic review:
+// the plan's lines as rows, its steps, its warnings and errors.
+func takeOverReview(p *app.TakeOverPlan, o app.TakeOverOpts) *aiReview {
+	pl := &app.Plan{Agent: app.PlanAgent{Name: p.New}, Warnings: p.Warnings, Errors: p.Errors}
+	rv := newAIReview(pl)
+	rv.label, rv.side = "Review", "a new agent that takes over from "+p.Old
+	rv.take = &takeState{p, o}
+	var rows []rvRow
+	for _, l := range p.Lines {
+		rows = append(rows, plain(l.Label, l.Value))
+	}
+	rv.custom = []rvSection{{rows: rows}}
+	var steps []rvStep
+	for _, s := range p.Steps {
+		steps = append(steps, rvStep{text: s})
+	}
+	rv.custom = append(rv.custom, rvSection{title: "When you press ctrl+s", steps: steps})
+	if len(p.Errors) > 0 {
+		e := rvSection{title: "Errors"}
+		for _, x := range p.Errors {
+			e.lines = append(e.lines, wrapPrefixed(errStyle, "  ✕ ", x, 200)...)
+		}
+		e.lines = append(e.lines, "  "+errStyle.Render("ctrl+s is off until these are fixed."))
+		rv.custom = append(rv.custom, e)
+	}
+	return rv
+}
+
+func (rv *aiReview) takeKeys() string {
+	t := rv.take
+	other := "Codex"
+	if t.plan.NewKind == model.KindCodex {
+		other = "Claude Code"
+	}
+	if len(t.plan.Errors) > 0 {
+		return hints("ctrl+a", "use "+other, "ctrl+p", "older transcripts", "esc", "cancel")
+	}
+	return hints("ctrl+s", "create "+t.plan.New, "ctrl+a", "use "+other, "ctrl+p", "older transcripts", "esc", "cancel")
+}
+
+// takeKey handles the keys of a take-over review. No input bar shows, and
+// the keys are ctrl keys anyway, so a typed letter never changes the plan.
+func (m *Model) takeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	rv := m.aiCard
+	t := rv.take
+	p, o, old := t.plan, t.opts, t.plan.Old
+	switch k.String() {
+	case "esc":
+		m.aiCard = nil
+	case "ctrl+a":
+		o.Kind = model.KindCodex
+		if p.NewKind == model.KindCodex {
+			o.Kind = model.KindClaudeCode
+		}
+		m.aiCard = nil
+		return m, m.startBusy("checking…", takeOverCmd(m.app, old, o))
+	case "ctrl+p":
+		o.WithPredecessors = !o.WithPredecessors
+		o.Kind = p.NewKind
+		m.aiCard = nil
+		return m, m.startBusy("checking…", takeOverCmd(m.app, old, o))
+	case "up", "pgup":
+		rv.off = max(0, rv.off-5)
+	case "down", "pgdown":
+		rv.off = min(rv.max, rv.off+5)
+	case "ctrl+s":
+		if len(p.Errors) > 0 {
+			return m, nil
+		}
+		m.aiCard = nil
+		return m, m.startBusy("taking over from "+old+"…", func() tea.Msg {
+			res, err := m.app.TakeOverExecute(context.Background(), p, nil)
+			text := "Took over from " + old + ": " + p.New + " is running."
+			if res != nil && len(res.Notes) > 0 && err == nil {
+				text += " " + strings.Join(res.Notes, " ")
+			}
+			return opMsg{text, err}
+		})
+	}
+	return m, nil
+}
+
 func (m *Model) onTakeOver(msg takeOverMsg) (tea.Model, tea.Cmd) {
 	m.busy = ""
 	if msg.err != nil {
 		m.setFlash(false, "%v", msg.err)
 		return m, nil
 	}
-	p, o := msg.plan, msg.opts
-	md := &modal{title: "Review: a new agent that takes over from " + p.Old}
-	body := []string{}
-	for _, l := range p.Lines {
-		body = append(body, fmt.Sprintf("%s  %s", dimStyle.Render(fmt.Sprintf("%-13s", l.Label)), l.Value))
+	m.screen = scrAgents
+	rv := takeOverReview(msg.plan, msg.opts)
+	if ag, err := m.st.Agent(msg.plan.Old); err == nil && m.app != nil {
+		if k := m.app.Keep(m.st, ag); k != nil && k.State == "down" {
+			rv.headline = &rvHeadline{title: ag.Name + " is down", reason: fmt.Sprintf("tried %d times", k.Tries), detail: []string{k.Message}}
+		}
 	}
-	body = append(body, "", headStyle.Render("When you press ctrl+s"))
-	for i, s := range p.Steps {
-		body = append(body, fmt.Sprintf("  %d  %s", i+1, s))
-	}
-	if len(p.Warnings) > 0 {
-		body = append(body, "")
-	}
-	for _, w := range p.Warnings {
-		body = append(body, warnStyle.Render("! "+w))
-	}
-	for _, e := range p.Errors {
-		body = append(body, errStyle.Render("x "+e))
-	}
-	md.body = body
-	other := app.TakeOverOpts{Name: o.Name, Kind: model.KindCodex, WithPredecessors: o.WithPredecessors, Summarize: o.Summarize}
-	word := "use Codex"
-	if p.NewKind == model.KindCodex {
-		other.Kind, word = model.KindClaudeCode, "use Claude Code"
-	}
-	old := p.Old
-	if len(p.Errors) == 0 {
-		md.opts = append(md.opts, option{"ctrl+s", "create " + p.New, func() tea.Cmd {
-			return m.startBusy("taking over from "+old+"…", func() tea.Msg {
-				res, err := m.app.TakeOverExecute(context.Background(), p, nil)
-				text := "Took over from " + old + ": " + p.New + " is running."
-				if res != nil && len(res.Notes) > 0 && err == nil {
-					text += " " + strings.Join(res.Notes, " ")
-				}
-				return opMsg{text, err}
-			})
-		}})
-	}
-	md.opts = append(md.opts,
-		option{"a", word, func() tea.Cmd { return m.startBusy("checking…", takeOverCmd(m.app, old, other)) }},
-		option{"p", "toggle: also read the earlier agents' transcripts", func() tea.Cmd {
-			o2 := o
-			o2.WithPredecessors = !o.WithPredecessors
-			return m.startBusy("checking…", takeOverCmd(m.app, old, o2))
-		}},
-		option{"esc", "cancel", nil})
-	md.list = true
-	md.cursor = 0
-	m.modal = md
-	return m, nil
+	m.aiCard = rv
+	return m, m.aiFocus()
 }

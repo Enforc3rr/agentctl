@@ -1689,7 +1689,7 @@ func (m *Model) aiNormalize(body string, w int) []string {
 
 // aiReviewTyping is whether the review is open and takes a typed change.
 func (m *Model) aiReviewTyping() bool {
-	return m.aiCardShown() && m.aiCard.phase == rvReview && !m.aiCard.editing && m.modal == nil
+	return m.aiCardShown() && m.aiCard.phase == rvReview && !m.aiCard.editing && m.modal == nil && m.aiCard.take == nil
 }
 
 // aiTabHint is the footer hint for tab, only when there is a list to go to.
