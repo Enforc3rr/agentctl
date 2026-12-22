@@ -300,14 +300,14 @@ func (m *Model) emptyState(title, sub, key, action string) string {
 	lines := []string{titleStyle.Render(title)}
 	if sub != "" {
 		// Long hints wrap instead of running off a narrow terminal.
-		for _, l := range strings.Split(lipgloss.NewStyle().Width(max(20, min(64, m.width-gutter-4))).Render(sub), "\n") {
+		for _, l := range strings.Split(lipgloss.NewStyle().Width(max(20, min(measure, m.width-2*gutter))).Render(sub), "\n") {
 			lines = append(lines, dimStyle.Render(strings.TrimRight(l, " ")))
 		}
 	}
 	if key != "" {
 		lines = append(lines, "", keycap(key)+" "+footerStyle.Render(action))
 	}
-	return m.centered(lines)
+	return "\n" + strings.Join(lines, "\n") + "\n" // left-aligned, as the rest of the screen
 }
 
 // centered centres lines in the body, horizontally and a little above the

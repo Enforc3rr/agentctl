@@ -408,8 +408,8 @@ Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`
 
 - `anim.go`: (*Model).SetAnimations
 - `palette.go`: Action
-- `preview.go`: NewPreview, NewSetupPreview, (*Model).PreviewKey, (*Model).PreviewAdvance, (*Model).PreviewSettle, (*Model).PreviewMoving, (*Model).PreviewFlash, (*Model).PreviewDeleteConfirm, (*Model).PreviewDetail, (*Model).PreviewScreen, (*Model).PreviewRuns, (*Model).PreviewLastRuns, (*Model).PreviewAlerts, (*Model).PreviewSetCursor, SampleState, SamplePerms, (*Model).PreviewText, (*Model).PreviewStartup, (*Model).PreviewSettleKeepToast, (*Model).PreviewToastShown, (*Model).PreviewEmpty, (*Model).PreviewAI, (*Model).PreviewKeyRun, (*Model).PreviewAIExecuting, (*Model).PreviewAISetupRunning, (*Model).PreviewAIResult, (*Model).PreviewAIOutput, (*Model).PreviewAIView, (*Model).PreviewModules, (*Model).PreviewModulePage, (*Model).PreviewConnect, SampleSchedule, SampleAlerts
-- `registry.go`: OpenKey, HelpRow, Screen, Typer, MsgHandler, Fallback, Rooted, ScreenFuncs, (ScreenFuncs).Summary, (ScreenFuncs).Headed, (ScreenFuncs).ID, (ScreenFuncs).Title, (ScreenFuncs).Keys, (ScreenFuncs).Help, (ScreenFuncs).Init, (ScreenFuncs).Update, (ScreenFuncs).View, (ScreenFuncs).Typing, (ScreenFuncs).Msg, (ScreenFuncs).Other
+- `preview.go`: NewPreview, NewSetupPreview, (*Model).PreviewKey, (*Model).PreviewAdvance, (*Model).PreviewSettle, (*Model).PreviewMoving, (*Model).PreviewFlash, (*Model).PreviewDeleteConfirm, (*Model).PreviewDetail, (*Model).PreviewScreen, (*Model).PreviewRuns, (*Model).PreviewLastRuns, (*Model).PreviewAlerts, (*Model).PreviewSetCursor, SampleState, SamplePerms, (*Model).PreviewText, (*Model).PreviewStartup, (*Model).PreviewSettleKeepToast, (*Model).PreviewToastShown, (*Model).PreviewEmpty, (*Model).PreviewAI, (*Model).PreviewKeyRun, (*Model).PreviewAIExecuting, (*Model).PreviewAISetupRunning, (*Model).PreviewAIResult, (*Model).PreviewAIOutput, (*Model).PreviewAIView, (*Model).PreviewModules, (*Model).PreviewModulePage, (*Model).PreviewConnect, SampleSchedule, SampleAlerts, (*Model).PreviewTakeOver
+- `registry.go`: OpenKey, HelpRow, Screen, Typer, MsgHandler, Fallback, Rooted, ScreenFuncs, (ScreenFuncs).Summary, LeadHeaded, (ScreenFuncs).LeadHead, (ScreenFuncs).Headed, (ScreenFuncs).ID, (ScreenFuncs).Title, (ScreenFuncs).Keys, (ScreenFuncs).Help, (ScreenFuncs).Init, (ScreenFuncs).Update, (ScreenFuncs).View, (ScreenFuncs).Typing, (ScreenFuncs).Msg, (ScreenFuncs).Other
 - `rolebuilder_view.go`: (*Model).PreviewNewRole
 - `serve.go`: Run, RunSetup
 - `topbar.go`: RawTitler, Summarizer, Headed
@@ -455,5 +455,5 @@ Command newmodule scaffolds a new agentctl module.
 
 Command tuishots writes the screens and animations of the TUI to files, from in-memory sample data, so the look can be judged without a terminal:
 
-Imports: `internal/app`, `internal/modules/all`, `internal/tui`
+Imports: `internal/app`, `internal/model`, `internal/modules/all`, `internal/tui`
 

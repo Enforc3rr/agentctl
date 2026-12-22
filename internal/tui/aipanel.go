@@ -78,14 +78,22 @@ func (m *Model) aiExamples() []string {
 		if err != nil {
 			continue
 		}
-		acct := it.account
-		if acct == "" {
-			acct = "my account"
+		ex := f.Example
+		if it.account == "" {
+			ex = strings.ReplaceAll(ex, " in {account}", "")
 		}
-		add(clean(strings.ReplaceAll(f.Example, "{account}", app.Printable(acct))))
+		add(clean(strings.ReplaceAll(ex, "{account}", app.Printable(it.account))))
 	}
 	for _, g := range aiGenericExamples {
-		add(g)
+		dup := false
+		for _, o := range out { // a module's own sentence replaces the generic one on the same subject
+			if strings.Join(strings.Fields(o)[:min(5, len(strings.Fields(o)))], " ") == strings.Join(strings.Fields(g)[:5], " ") {
+				dup = true
+			}
+		}
+		if !dup {
+			add(g)
+		}
 	}
 	return out
 }
@@ -1386,9 +1394,9 @@ func (m *Model) aiFooter() string {
 	case p.other:
 		return hints("enter", "answer", "esc", "back to the choices")
 	case p.q != nil && p.q.Kind == "multi":
-		return hints("enter", "answer", "↑/↓", "move", "space", "tick", "tab", "assistant ↔ list", "esc", "back")
+		return hints(append([]string{"enter", "answer", "↑/↓", "move", "space", "tick"}, append(m.aiTabHint(), "esc", "back")...)...)
 	case p.q != nil:
-		return hints("enter", "choose", "↑/↓", "move", "1-9", "pick", "tab", "assistant ↔ list", "esc", "back")
+		return hints(append([]string{"enter", "choose", "↑/↓", "move", "1-9", "pick"}, append(m.aiTabHint(), "esc", "back")...)...)
 	}
 	if m.aiEmptyBlock() {
 		return hints("enter", "send", "1-3", "pick an example", "?", "all keys", "esc", "more keys")
@@ -1624,4 +1632,12 @@ func (m *Model) aiNormalize(body string, w int) []string {
 // aiReviewTyping is whether the review is open and takes a typed change.
 func (m *Model) aiReviewTyping() bool {
 	return m.aiCardShown() && m.aiCard.phase == rvReview && !m.aiCard.editing && m.modal == nil
+}
+
+// aiTabHint is the footer hint for tab, only when there is a list to go to.
+func (m *Model) aiTabHint() []string {
+	if m.st != nil && len(m.st.Agents) > 0 {
+		return []string{"tab", "assistant ↔ list"}
+	}
+	return nil
 }

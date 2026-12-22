@@ -598,6 +598,9 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		typed := p.in.Value() != ""
 		rs := []rune(ks)
 		starts := len(rs) == 1 && rs[0] > ' ' && !strings.ContainsRune("ecijk", rs[0])
+		if k.Type == tea.KeyRunes && len(k.Runes) > 1 { // fast typing or a paste arrives as one message
+			starts = true
+		}
 		if typed || starts {
 			switch {
 			case typed && ks == "esc":
@@ -611,9 +614,10 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, m.aiSubmit(aiSend{text: text})
 			case ks == "ctrl+s", ks == "pgup", ks == "pgdown", ks == "up", ks == "down":
 			default:
+				fc := p.in.Focus()
 				var cmd tea.Cmd
 				p.in, cmd = p.in.Update(k)
-				return m, cmd
+				return m, tea.Batch(fc, cmd)
 			}
 			if ks == "esc" {
 				return m, nil
