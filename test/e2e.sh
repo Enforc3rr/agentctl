@@ -800,6 +800,8 @@ s10_listener() {
 	spid=$!
 	trap 'kill "$spid" 2>/dev/null; docker rm -f "$(docker ps -aq --filter label=agentctl.name=agent-tls)" >/dev/null 2>&1' EXIT
 	waitport "$port" || { cat "$LOGS/serve-tls.log"; fail "serve did not listen on $port"; }
+	# the port opens a moment before the line is written
+	for _ in $(seq 100); do grep -q "TLS 1.3" "$LOGS/serve-tls.log" && break; sleep 0.1; done
 	has "$(cat "$LOGS/serve-tls.log")" "TLS 1.3" "serve announces the TLS listener"
 	ac agent start agent-tls >/dev/null
 	cid=$(docker ps -q --filter label=agentctl.name=agent-tls)
