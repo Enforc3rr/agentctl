@@ -42,6 +42,29 @@ type ConnectCandidate struct {
 	// first and passes the yes in Connect's consent list.
 	Consent   bool `json:"consent,omitempty"`
 	Connected bool `json:"connected,omitempty"` // already in the config: shown ticked and disabled
+	// Target is what the account manages, in the module's words (a project,
+	// a cluster, an organisation); Identity is who it signs in as; Source says
+	// where it was found ("your gcloud, configuration default"). The host only
+	// shows them and matches the request against Name and Target.
+	Target   string `json:"target,omitempty"`
+	Identity string `json:"identity,omitempty"`
+	Source   string `json:"source,omitempty"`
+	// Ask is set when the candidate lacks something only the user knows (a
+	// project for an account that has none). The host asks, then connects the
+	// manual entry Base plus the answer under Ask.Field.
+	Ask  *CandidateAsk  `json:"ask,omitempty"`
+	Base map[string]any `json:"base,omitempty"`
+	// Selected marks the one the module itself prefers (gcloud's active
+	// configuration).
+	Selected bool `json:"selected,omitempty"`
+}
+
+// CandidateAsk is a question a candidate needs answered before it can be
+// connected.
+type CandidateAsk struct {
+	Field       string   `json:"field"` // key of the manual entry the answer goes into
+	Prompt      string   `json:"prompt"`
+	Suggestions []string `json:"suggestions,omitempty"`
 }
 
 // ConnectStep is the module's own connect screen, described as data: what it

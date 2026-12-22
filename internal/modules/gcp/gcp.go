@@ -115,6 +115,9 @@ func (g *GCP) client(env *module.Env) (*client, error) {
 	if connName != "" {
 		fp := module.Fingerprint{"project": module.Str(env.Config, "project"), "iam_endpoint": c.iam, "crm_endpoint": c.crm, "iamcredentials_endpoint": c.iamcreds,
 			"configuration": conf, "access_token_env": module.Str(env.Config, "access_token_env")}
+		if v := module.Str(env.Config, credentialsKey); v != "" {
+			fp["credentials"] = v
+		}
 		if conf != "" {
 			p, err := module.ResolveCommand("gcloud")
 			if err != nil {
@@ -145,6 +148,8 @@ func (g *GCP) client(env *module.Env) (*client, error) {
 			return nil, fmt.Errorf("gcp: env var %s (access_token_env) is empty", name)
 		}
 		ts = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: tok, TokenType: "Bearer"})
+	} else if module.Str(env.Config, credentialsKey) == "vm" {
+		ts = google.ComputeTokenSource("", cloudPlatform)
 	} else {
 		creds, err := google.FindDefaultCredentials(context.WithValue(ctx, oauth2.HTTPClient, base), cloudPlatform)
 		if err != nil {

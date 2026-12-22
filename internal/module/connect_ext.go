@@ -130,3 +130,16 @@ func (e *FriendlyError) Detail() string {
 	}
 	return e.Err.Error()
 }
+
+// FixError is a failure the user can fix by running one command (an expired
+// sign-in). The module words Problem and picks Command; the host shows them,
+// and runs the command only when the user says so. Command is an argument
+// list run directly, never through a shell.
+type FixError struct {
+	Problem string
+	Command []string
+	Err     error
+}
+
+func (e *FixError) Error() string { return e.Problem }
+func (e *FixError) Unwrap() error { return e.Err }

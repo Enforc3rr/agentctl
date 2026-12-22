@@ -31,6 +31,7 @@ const (
 	// configuration connection. A user-written key of that name is ignored.
 	configurationKey = "\x00configuration"
 	connNameKey      = "\x00connection"
+	credentialsKey   = "\x00credentials"
 	grantedKey       = "\x00granted"
 )
 
@@ -58,7 +59,7 @@ func scoped(env *module.Env, spec map[string]any) (*module.Env, error) {
 	list := projectList(env.Config)
 	cfg := make(map[string]any, len(env.Config)+2)
 	for k, v := range env.Config {
-		if k != configurationKey && k != connNameKey && k != grantedKey {
+		if k != configurationKey && k != connNameKey && k != grantedKey && k != credentialsKey {
 			cfg[k] = v
 		}
 	}
@@ -97,6 +98,8 @@ func scoped(env *module.Env, spec map[string]any) (*module.Env, error) {
 		cfg[configurationKey] = conf
 	} else if v := module.Str(e, "access_token_env"); v != "" {
 		cfg["access_token_env"] = v
+	} else if module.Str(e, "credentials") == "vm" {
+		cfg[credentialsKey] = "vm"
 	}
 	return &out, nil
 }
@@ -111,6 +114,8 @@ func (g *GCP) Connections(env *module.Env) ([]module.Connection, error) {
 			c.Detail = "gcloud configuration " + conf
 		} else if v := module.Str(e, "access_token_env"); v != "" {
 			c.Detail = "access token in $" + v
+		} else if module.Str(e, "credentials") == "vm" {
+			c.Detail = "this server's own service account"
 		} else {
 			c.Detail = "Application Default Credentials"
 		}
@@ -240,9 +245,13 @@ func gcloudToken(ctx context.Context, gcloud, conf string) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, gcloud, "auth", "print-access-token", "--configuration", conf)
 	cmd.Env = gcloudEnv()
-	var out bytes.Buffer
+	var out, stderr bytes.Buffer
 	cmd.Stdout = &out
+	cmd.Stderr = &stderr // read to tell an expired sign-in apart; never shown
 	if err := cmd.Run(); err != nil {
+		if signInExpired(stderr.String()) {
+			return "", expiredSignIn(err)
+		}
 		code := -1
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -259,6 +268,18 @@ func gcloudToken(ctx context.Context, gcloud, conf string) (string, error) {
 
 // ---------- discover and connect ----------
 
+// activeConfiguration is the name gcloud uses when no configuration is named.
+func activeConfiguration() string {
+	if d := gcloudDir(); d != "" {
+		if b, err := os.ReadFile(filepath.Join(d, "active_config")); err == nil {
+			if n := strings.TrimSpace(string(b)); confRe.MatchString(n) {
+				return n
+			}
+		}
+	}
+	return "default"
+}
+
 func (g *GCP) Discover(env *module.Env) (*module.ConnectStep, error) {
 	step := &module.ConnectStep{
 		Title:       "Connect a Google Cloud project",
@@ -273,27 +294,68 @@ func (g *GCP) Discover(env *module.Env) (*module.ConnectStep, error) {
 		},
 	}
 	connected := map[string]bool{}
+	connectedProject := map[string]bool{}
 	for _, e := range projectList(env.Config) {
 		if c := module.Str(e, "configuration"); c != "" {
 			connected[c] = true
+		}
+		if module.Str(e, "credentials") == "vm" {
+			connectedProject["vm"] = true
 		}
 	}
 	confs, err := readConfigurations()
 	if err != nil {
 		return nil, err
 	}
+	active := activeConfiguration()
+	var known []string
+	for _, c := range confs {
+		if c.project != "" {
+			known = append(known, c.project)
+		}
+	}
+	vm := vmInfo(env.Ctx)
+	if vm != nil {
+		known = append(known, vm.Project)
+	}
+	known = dedupe(known)
 	for _, c := range confs {
 		cand := module.ConnectCandidate{
-			ID: c.name, Name: c.name, Connected: connected[c.name], Consent: true,
-			Columns: []string{c.name, c.project, c.account},
-			Hint:    "runs gcloud to get a token",
+			ID: c.name, Name: c.project, Target: c.project, Identity: c.account, Connected: connected[c.name], Consent: true,
+			Source:   "your gcloud, configuration " + c.name,
+			Columns:  []string{c.name, c.project, c.account},
+			Hint:     "runs gcloud to get a token",
+			Selected: c.name == active,
 		}
 		if c.project == "" {
+			cand.Name = c.name
 			cand.Warning = "no project set in this configuration"
+			cand.Ask = &module.CandidateAsk{Field: "project", Prompt: "Which project?", Suggestions: known}
+			cand.Base = map[string]any{"configuration": c.name}
 		}
 		step.Candidates = append(step.Candidates, cand)
 	}
+	if vm != nil {
+		step.Candidates = append(step.Candidates, module.ConnectCandidate{
+			ID: "vm", Name: vm.Project, Target: vm.Project, Identity: vm.Account, Connected: connectedProject["vm"],
+			Source:  "this server's own service account",
+			Columns: []string{"this server", vm.Project, vm.Account},
+			Hint:    "uses the Google VM's own identity",
+		})
+	}
 	return step, nil
+}
+
+func dedupe(l []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range l {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // neededPermissions are what binding does: create a service account and
@@ -363,6 +425,10 @@ func (g *GCP) Connect(env *module.Env, picks map[string]string, manual map[strin
 		scopedEnv.Config[grantedKey] = true // the user just agreed
 		line, fp, err := g.verifyProject(scopedEnv, name, module.Str(entry, "project"))
 		if err != nil {
+			var ae *apiError
+			if errors.As(err, &ae) && ae.Status == 401 && module.Str(entry, "configuration") != "" {
+				return expiredSignIn(err)
+			}
 			return err
 		}
 		if err := module.RecordFingerprint(env.CacheDir, name, fp); err != nil {
@@ -371,6 +437,22 @@ func (g *GCP) Connect(env *module.Env, picks map[string]string, manual map[strin
 		patch.Add = append(patch.Add, entry)
 		patch.Checked = append(patch.Checked, line)
 		return nil
+	}
+	if len(picks) == 0 && module.Str(manual, "configuration") != "" {
+		name, conf, project := module.Str(manual, "name"), module.Str(manual, "configuration"), module.Str(manual, "project")
+		if err := check(name); err != nil {
+			return nil, err
+		}
+		if !confRe.MatchString(conf) || project == "" {
+			return nil, errors.New("a gcloud configuration and a project are needed")
+		}
+		if !contains(consent, conf) {
+			return nil, fmt.Errorf("%s: connecting configuration %q runs gcloud to get a token and needs your consent", name, conf)
+		}
+		if err := try(map[string]any{"name": name, "project": project, "configuration": conf}); err != nil {
+			return nil, err
+		}
+		return patch, nil
 	}
 	if len(picks) == 0 {
 		name := module.Str(manual, "name")
@@ -388,6 +470,22 @@ func (g *GCP) Connect(env *module.Env, picks map[string]string, manual map[strin
 			return nil, err
 		}
 		if err := try(map[string]any{"name": name, "project": project, "access_token_env": envName}); err != nil {
+			return nil, err
+		}
+		return patch, nil
+	}
+	if name, ok := picks["vm"]; ok && len(picks) == 1 {
+		vm := vmInfo(env.Ctx)
+		if vm == nil {
+			return nil, errors.New("this machine is not a Google VM (or its metadata server did not answer)")
+		}
+		if !vm.canManageIAM() {
+			return nil, &module.FriendlyError{Short: scopeProblem}
+		}
+		if err := check(name); err != nil {
+			return nil, err
+		}
+		if err := try(map[string]any{"name": name, "project": vm.Project, "credentials": "vm"}); err != nil {
 			return nil, err
 		}
 		return patch, nil
@@ -430,4 +528,29 @@ func (g *GCP) Connect(env *module.Env, picks map[string]string, manual map[strin
 		}
 	}
 	return patch, nil
+}
+
+func contains(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// signInExpired recognises gcloud's words for a sign-in that is gone or too
+// old. The text itself is never shown or stored.
+func signInExpired(stderr string) bool {
+	l := strings.ToLower(stderr)
+	for _, k := range []string{"reauthentication", "invalid_grant", "gcloud auth login", "you do not currently have an active account", "token has been expired"} {
+		if strings.Contains(l, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func expiredSignIn(cause error) error {
+	return &module.FixError{Problem: "Your gcloud sign-in has expired, so Google refused it.", Command: []string{"gcloud", "auth", "login"}, Err: cause}
 }
