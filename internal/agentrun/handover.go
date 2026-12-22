@@ -179,28 +179,38 @@ func readableSection(l []Readable) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// extraPrompt is what is added to the task of a run: the handover (once) and
-// the readable transcripts. consume deletes the handover file.
-func (s *Supervisor) extraPrompt(consume bool) (extra string, h Handover, had bool) {
+// extraPrompt is what is added to the task of a run: the handover and the
+// readable transcripts. finish deletes the handover; the caller calls it only
+// when the turn completed, so a first turn that failed or was cut short does
+// not lose the note (it is told again at the next run).
+func (s *Supervisor) extraPrompt() (extra string, finish func()) {
 	var parts []string
-	h, had = ReadHandover(s.o.Dir)
+	h, had := ReadHandover(s.o.Dir)
 	if had {
 		parts = append(parts, handoverSection(h))
-		if consume {
-			ConsumeHandover(s.o.Dir) // before the turn: at most once, like the first task
-		}
 	}
 	if r := readableSection(ReadReadable(s.o.Dir)); r != "" {
 		parts = append(parts, r)
 	}
-	return strings.Join(parts, "\n\n"), h, had
+	finish = func() {}
+	if had {
+		finish = func() { ConsumeHandover(s.o.Dir) }
+	}
+	return strings.Join(parts, "\n\n"), finish
 }
 
 // CarrySchedule copies when the old agent last ran (and the last time of day
-// that ran) into dir, so a take-over does not make a schedule run early.
+// that ran) into dir, so a take-over does not make a schedule run early. It
+// happens once: the same write marks it done, and it never overwrites a last
+// start the new agent has (a retry after it ran would rewind it and make a
+// double run).
 func CarrySchedule(dir string, lastStart, lastOcc time.Time) error {
 	if lastStart.IsZero() {
 		return nil
 	}
-	return writeState(dir, schedState{LastStart: lastStart, LastOcc: lastOcc})
+	cur := readState(dir)
+	if cur.Carried || !cur.LastStart.IsZero() {
+		return nil
+	}
+	return writeState(dir, schedState{LastStart: lastStart, LastOcc: lastOcc, Carried: true})
 }

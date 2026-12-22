@@ -428,6 +428,7 @@ func (a *App) DeleteAgentKeeping(ref string, mode DeleteMode, keepTranscripts, f
 	if removed {
 		a.keepStop(agentID, true)
 		_ = os.RemoveAll(a.WS.LocalPath("agents", agentID))
+		_ = os.RemoveAll(a.readableRoot(agentID)) // the copies it was given
 		_ = a.ControlTokens().Do(func(*control.Tx) error { a.endRenewalRun(agentID); return nil })
 		_ = os.Remove(a.WS.LocalPath(renewLockName(agentID)))
 		_ = os.Remove(a.renewLogPath(agentID))

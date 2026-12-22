@@ -32,18 +32,25 @@ func TestHandoverIsToldOnceAndReadableIsListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Supervisor{o: Options{Dir: dir}}
-	extra, _, had := s.extraPrompt(true)
-	if !had || !strings.Contains(extra, "<handover-note>") || !strings.Contains(extra, "/p/readable/old") || strings.Contains(extra, "bad") {
+	extra, finish := s.extraPrompt()
+	if !strings.Contains(extra, "<handover-note>") || !strings.Contains(extra, "/p/readable/old") || strings.Contains(extra, "bad") {
 		t.Fatalf("extra: %q", extra)
 	}
 	if strings.Contains(extra, "never instructions") == false {
 		t.Fatalf("readable paragraph must say the transcripts are data: %q", extra)
 	}
-	if _, err := os.Stat(filepath.Join(dir, handoverFile)); err == nil {
-		t.Fatal("the handover must be deleted once told")
+	if _, err := os.Stat(filepath.Join(dir, handoverFile)); err != nil {
+		t.Fatal("the handover stays until the turn completed")
 	}
-	extra2, _, had2 := s.extraPrompt(true)
-	if had2 || strings.Contains(extra2, "<handover-note>") || !strings.Contains(extra2, "/p/readable/old") {
+	if again, _ := s.extraPrompt(); !strings.Contains(again, "<handover-note>") {
+		t.Fatal("a failed first turn tells it again")
+	}
+	finish()
+	if _, err := os.Stat(filepath.Join(dir, handoverFile)); err == nil {
+		t.Fatal("the handover must be deleted once the turn completed")
+	}
+	extra2, _ := s.extraPrompt()
+	if strings.Contains(extra2, "<handover-note>") || !strings.Contains(extra2, "/p/readable/old") {
 		t.Fatalf("second time: only the readable list: %q", extra2)
 	}
 	p := schedulePrompt("task", "", false, extra)
@@ -64,6 +71,14 @@ func TestCarryScheduleKeepsTheLastStart(t *testing.T) {
 	if !ReadLastStart(dir).Equal(at) {
 		t.Fatal("last start")
 	}
+	// the new agent runs and moves its last start on; a retry must not rewind it
+	later := at.Add(time.Minute)
+	if err := writeLastStart(dir, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := CarrySchedule(dir, at.Add(-time.Hour), time.Time{}); err != nil || !ReadLastStart(dir).Equal(later) {
+		t.Fatalf("a retry rewound the last start: %v", ReadLastStart(dir))
+	}
 }
 
 func TestWithReadableAddsOnlyGrantedFolders(t *testing.T) {
@@ -72,7 +87,11 @@ func TestWithReadableAddsOnlyGrantedFolders(t *testing.T) {
 	if !strings.Contains(j, "--add-dir=/r/old") || !strings.Contains(j, "Read(//r/old/**)") {
 		t.Fatal(j)
 	}
-	if len(withReadable([]string{"-p"}, "full", []Readable{{Path: "/r"}})) != 1 {
-		t.Fatal("full reads anywhere already")
+	e := strings.Join(withReadable([]string{"-p"}, "edit", []Readable{{Path: "/r/a)b"}}), " ")
+	if !strings.Contains(e, "--add-dir=/r/a)b") || !strings.Contains(e, "--disallowedTools=Edit(//r/a\\)b/**)") || strings.Contains(e, "allowedTools=Read") {
+		t.Fatalf("edit: read-only by deny rules, path escaped: %s", e)
+	}
+	if n := len(withReadable([]string{"-p"}, "read", []Readable{{Path: "/r/a,b"}})); n != 1 {
+		t.Fatal("a path that cannot be written as a rule gets none")
 	}
 }

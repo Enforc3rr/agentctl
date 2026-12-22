@@ -1,6 +1,8 @@
 package app
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -219,13 +221,28 @@ func (a *App) archiveTranscripts(st *model.State, ag *model.Agent) error {
 // ---------- what a starting agent gets ----------
 
 type readSrc struct {
-	Name string
-	Dir  string // the folder that holds "transcripts"
+	Name   string // the source agent's name
+	Folder string // the folder name the reader sees: Name, or Name-ID when two sources share a name
+	ID     string
+	Dir    string // the folder that holds "transcripts"
 }
 
-// readableFor resolves the reader's grants: only sources that still exist.
+// shortID is the part of an agent id that tells two agents apart in a path.
+func shortID(id string) string {
+	id = strings.TrimPrefix(id, "ag_")
+	if len(id) > 6 {
+		id = id[:6]
+	}
+	return id
+}
+
+// readableFor resolves the reader's grants: only sources that still exist. Two
+// sources with the same name (a deleted agent whose transcripts were kept, and
+// a new agent with its name) both get NAME-<short id>, so they never share a
+// mount point or a copy folder.
 func (a *App) readableFor(st *model.State, reader *model.Agent) []readSrc {
 	var out []readSrc
+	count := map[string]int{}
 	for _, g := range st.SourcesOf(reader.ID) {
 		name := g.SourceName
 		if ag := st.AgentByID(g.Source); ag != nil && !g.Archived {
@@ -236,19 +253,99 @@ func (a *App) readableFor(st *model.State, reader *model.Agent) []readSrc {
 		if model.ValidName(name) != nil {
 			continue
 		}
-		out = append(out, readSrc{Name: name, Dir: a.sourceDir(g)})
+		out = append(out, readSrc{Name: name, Folder: name, ID: g.Source, Dir: a.sourceDir(g)})
+		count[name]++
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	for i := range out {
+		if count[out[i].Name] > 1 {
+			out[i].Folder = out[i].Name + "-" + shortID(out[i].ID)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Folder < out[j].Folder })
 	return out
 }
 
 var transcriptFileRe = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}\.(jsonl|meta\.json)$`)
 
+// readableRoot is where agentctl keeps the read-only copies for one reader:
+// outside every agent's own folder, which an agent can write.
+func (a *App) readableRoot(readerID string) string {
+	return a.WS.LocalPath("readable", readerID)
+}
+
+// selectTranscripts picks the files of a source's transcripts folder that are
+// shared: names the recorder makes, plain files, newest first, within the
+// count and size limits. skipped counts the files left out.
+func selectTranscripts(src *safefs.Dir) (keep []string, skipped int, more bool) {
+	names, more, err := src.Names(readableMaxFiles * 2)
+	if err != nil {
+		return nil, 0, false
+	}
+	var all []string
+	for _, n := range names {
+		if transcriptFileRe.MatchString(n) {
+			all = append(all, n)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(all)))
+	var total int64
+	for _, n := range all {
+		fi, err := src.Lstat(n)
+		if err != nil || !fi.Mode().IsRegular() {
+			skipped++
+			continue
+		}
+		sz := min(fi.Size(), readableMaxFile)
+		if len(keep) >= readableMaxFiles || total+sz > readableMaxBytes {
+			skipped++
+			continue
+		}
+		total += sz
+		keep = append(keep, n)
+	}
+	return keep, skipped, more
+}
+
+// SharedTranscripts says how many of a source's transcripts a reader gets and
+// how many there are (the review shows both).
+func (a *App) SharedTranscripts(sourceDir string) (shared, total int) {
+	d, err := safefs.Open(sourceDir, transcript.DirName)
+	if err != nil {
+		return 0, 0
+	}
+	defer d.Close()
+	keep, _, _ := selectTranscripts(d)
+	return len(keep), transcript.Count(sourceDir)
+}
+
+// validTranscriptFile checks the content of a file before it is copied: a
+// metadata file is a JSON object with the run id of its name, a transcript is
+// JSON lines (the last line may be unfinished).
+func validTranscriptFile(name string, data []byte) bool {
+	if strings.HasSuffix(name, ".meta.json") {
+		var m map[string]any
+		return json.Unmarshal(data, &m) == nil && m["id"] == strings.TrimSuffix(name, ".meta.json")
+	}
+	lines := bytes.Split(data, []byte("\n"))
+	for i, l := range lines {
+		if len(bytes.TrimSpace(l)) == 0 {
+			continue
+		}
+		var m map[string]any
+		if json.Unmarshal(l, &m) != nil && i < len(lines)-1 {
+			return false
+		}
+	}
+	return true
+}
+
 // prepareReadable makes the granted transcripts available to a starting agent
-// and tells its supervisor where they are (readable.json). Docker: a verified
-// folder is bound read-only (mounts.Readable). Local: a read-only copy in the
-// agent's own folder. A grant that was revoked leaves nothing: the copy is
-// removed and the file lists only what is granted now. Returns notes to show.
+// and tells its supervisor where they are (readable.json). Both runtimes get a
+// read-only copy that agentctl makes outside any agent's folder, so nothing the
+// source agent can write is ever bound or opened by the reader (a hard link or
+// a swapped folder in the source cannot leak anything): Docker binds the copy
+// read-only, a local agent is given its path. A grant that was revoked leaves
+// nothing: its copy is removed and the file lists only what is granted now.
 func (a *App) prepareReadable(st *model.State, ag *model.Agent, agentDir string, mounts *runtime.ManagedMounts) ([]string, error) {
 	srcs := a.readableFor(st, ag)
 	mode := os.FileMode(0o600)
@@ -267,20 +364,20 @@ func (a *App) prepareReadable(st *model.State, ag *model.Agent, agentDir string,
 			continue
 		}
 		d.Close()
-		if mounts != nil {
-			mounts.Readable = append(mounts.Readable, runtime.ReadableMount{Host: filepath.Join(s.Dir, transcript.DirName), Name: s.Name})
-			list = append(list, agentrun.Readable{Name: s.Name, Path: runtime.ContainerReadable + "/" + s.Name})
-			continue
-		}
-		path, partial, err := a.syncReadable(agentDir, s)
+		path, partial, err := a.syncReadable(ag.ID, s, mounts != nil)
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("the transcripts of %s could not be copied: %v", s.Name, err))
 			continue
 		}
-		want[s.Name] = true
-		list = append(list, agentrun.Readable{Name: s.Name, Path: path, Partial: partial})
+		want[s.Folder] = true
+		r := agentrun.Readable{Name: s.Folder, Path: path, Partial: partial}
+		if mounts != nil {
+			mounts.Readable = append(mounts.Readable, runtime.ReadableMount{Host: path, Name: s.Folder})
+			r.Path = runtime.ContainerReadable + "/" + s.Folder
+		}
+		list = append(list, r)
 	}
-	a.pruneReadable(agentDir, want)
+	a.pruneReadable(ag.ID, want)
 	if err := agentrun.WriteReadable(agentDir, list, mode); err != nil {
 		return notes, err
 	}
@@ -288,8 +385,8 @@ func (a *App) prepareReadable(st *model.State, ag *model.Agent, agentDir string,
 }
 
 // pruneReadable deletes copies of sources that are no longer granted.
-func (a *App) pruneReadable(agentDir string, keep map[string]bool) {
-	d, err := safefs.Open(agentDir, "readable")
+func (a *App) pruneReadable(readerID string, keep map[string]bool) {
+	d, err := safefs.Open(a.readableRoot(readerID))
 	if err != nil {
 		return
 	}
@@ -305,63 +402,57 @@ func (a *App) pruneReadable(agentDir string, keep map[string]bool) {
 	}
 }
 
-// syncReadable copies the transcripts of s (regular files with the names the
-// recorder makes, newest first, at most readableMaxFiles and readableMaxBytes,
-// each at most readableMaxFile) into agentDir/readable/NAME, mode 0400. Files
-// already copied with the same size are kept. The source is the old agent's
-// folder, which is hostile: every access goes through safefs.
-func (a *App) syncReadable(agentDir string, s readSrc) (path, partial string, err error) {
+// syncReadable copies the shared transcripts of s into the reader's copy
+// folder and returns its host path. Every file is opened without following a
+// link, checked on the open descriptor (a plain file, one link, the folder's
+// owner), read from that descriptor, checked for content, and written as a
+// new file: 0444 for Docker (the container user is not the owner; the bind is
+// read-only), 0400 for a local agent. Files already copied with the same size
+// are kept; what is gone from the source is removed. Newest first, within the
+// count and size limits.
+func (a *App) syncReadable(readerID string, s readSrc, docker bool) (path, partial string, err error) {
 	src, err := safefs.Open(s.Dir, transcript.DirName)
 	if err != nil {
 		return "", "", err
 	}
 	defer src.Close()
-	dst, err := safefs.OpenCreate(agentDir, "readable", s.Name)
+	if err := os.MkdirAll(a.readableRoot(readerID), 0o700); err != nil {
+		return "", "", err
+	}
+	dst, err := safefs.OpenCreate(a.WS.LocalPath(), "readable", readerID, s.Folder)
 	if err != nil {
 		return "", "", err
 	}
 	defer dst.Close()
-	names, more, err := src.Names(readableMaxFiles * 2)
-	if err != nil {
+	fmode, dmode := os.FileMode(0o400), os.FileMode(0o700)
+	if docker {
+		fmode, dmode = 0o444, 0o755 // read by the container user, which is not the owner
+	}
+	if err := dst.Chmod(".", dmode); err != nil {
 		return "", "", err
 	}
-	var keep []string
-	for _, n := range names {
-		if transcriptFileRe.MatchString(n) {
-			keep = append(keep, n)
-		}
-	}
-	sort.Sort(sort.Reverse(sort.StringSlice(keep)))
+	keep, skipped, more := selectTranscripts(src)
 	want := map[string]bool{}
-	var total int64
-	skipped := 0
-	for i, n := range keep {
+	for _, n := range keep {
 		fi, e := src.Lstat(n)
-		if e != nil || !fi.Mode().IsRegular() {
-			skipped++
-			continue
-		}
-		if i >= readableMaxFiles || total+min(fi.Size(), readableMaxFile) > readableMaxBytes {
-			skipped++
-			continue
-		}
-		want[n] = true
-		if old, e := dst.Lstat(n); e == nil && old.Mode().IsRegular() && old.Size() == min(fi.Size(), readableMaxFile) {
-			total += old.Size()
-			continue
-		}
-		b, _, e := src.ReadFile(n, readableMaxFile)
 		if e != nil {
 			skipped++
-			delete(want, n)
 			continue
 		}
-		if e := dst.WriteFile(n, b, 0o400); e != nil {
+		if old, e := dst.Lstat(n); e == nil && old.Mode().IsRegular() && old.Size() == min(fi.Size(), readableMaxFile) {
+			want[n] = true
+			continue
+		}
+		b, _, e := src.ReadOwned(n, readableMaxFile)
+		if e != nil || !validTranscriptFile(n, b) {
+			skipped++
+			continue
+		}
+		if e := dst.WriteFile(n, b, fmode); e != nil {
 			return "", "", e
 		}
-		total += int64(len(b))
+		want[n] = true
 	}
-	// what is no longer in the source (or was never valid) goes
 	have, _, _ := dst.Names(readableMaxFiles * 2)
 	for _, n := range have {
 		if !want[n] {
@@ -369,16 +460,63 @@ func (a *App) syncReadable(agentDir string, s readSrc) (path, partial string, er
 		}
 	}
 	if skipped > 0 || more {
-		partial = fmt.Sprintf("%d files left out (too many, too large, or not plain files)", skipped)
+		partial = fmt.Sprintf("%d files left out (too many or too large, not plain files, or not transcripts)", skipped)
 	}
-	return filepath.Join(agentDir, "readable", s.Name), partial, nil
+	return filepath.Join(a.readableRoot(readerID), s.Folder), partial, nil
+}
+
+// RefreshReadable brings the copies a running agent was told about up to date
+// (the host process calls it every few minutes) and removes the copy of a grant
+// that was revoked, also from the list the agent reads. A new grant is not
+// added: it takes effect at the next start, as said when it is made.
+func (a *App) RefreshReadable(agentID string) {
+	st, err := a.Load()
+	if err != nil {
+		return
+	}
+	ag := st.AgentByID(agentID)
+	if ag == nil || ag.Managed == nil {
+		return
+	}
+	agentDir := a.WS.LocalPath("agents", ag.ID)
+	told := agentrun.ReadReadable(agentDir)
+	if len(told) == 0 {
+		a.pruneReadable(ag.ID, nil)
+		return
+	}
+	docker := ag.Runtime.Type == "docker"
+	granted := map[string]readSrc{}
+	for _, s := range a.readableFor(st, ag) {
+		granted[s.Folder] = s
+	}
+	var keepList []agentrun.Readable
+	want := map[string]bool{}
+	for _, r := range told {
+		s, ok := granted[r.Name]
+		if !ok {
+			continue
+		}
+		if _, partial, err := a.syncReadable(ag.ID, s, docker); err == nil {
+			r.Partial = partial
+			want[r.Name] = true
+			keepList = append(keepList, r)
+		}
+	}
+	a.pruneReadable(ag.ID, want)
+	if len(keepList) != len(told) || len(told) > 0 {
+		mode := os.FileMode(0o600)
+		if docker {
+			mode = 0o644
+		}
+		_ = agentrun.WriteReadable(agentDir, keepList, mode)
+	}
 }
 
 // ReaderNotes describes, for the review and the agent page, how the reader
 // sees the transcripts (honest about the local case).
 func ReaderNotes(runtimeType string) string {
 	if runtimeType == "docker" {
-		return "read-only: the transcripts folder is mounted read-only in the container"
+		return "read-only: a copy made by agentctl, bound read-only in the container"
 	}
-	return "a read-only copy in the agent's own folder; a local agent runs as you and could open the originals, so this is not a barrier"
+	return "a read-only copy made by agentctl; a local agent runs as you and could open the originals, so this is not a barrier"
 }

@@ -436,19 +436,44 @@ func argvLine(l []any, redact func(string) string) (string, bool) {
 	return strings.Join(parts, " "), true
 }
 
-// withReadable lets the file tools of a read or edit agent read the transcript
-// folders it was granted (and nothing else outside the workdir): --add-dir,
-// and for read access a Read allow rule per folder, in the same form as the
-// workdir's. Full access reads anywhere already.
-func withReadable(args []string, access string, l []Readable) []string {
-	if access == model.AccessFull {
-		return args
+// ruleEscape escapes a path for a Claude permission rule: the characters that
+// have a meaning in a rule pattern. ok is false for a path with a comma or a
+// control character, which cannot be written safely in --allowedTools (a comma
+// separates rules): that path gets no rule.
+func ruleEscape(p string) (string, bool) {
+	var b strings.Builder
+	for _, r := range p {
+		switch {
+		case r == ',' || r < 0x20 || r == 0x7f:
+			return "", false
+		case strings.ContainsRune(`\()[]{}*?!#`, r):
+			b.WriteRune('\\')
+		}
+		b.WriteRune(r)
 	}
+	return b.String(), true
+}
+
+// withReadable lets the file tools of an agent read the transcript folders it
+// was granted, and only read them. --add-dir opens the folder to the tools; at
+// read access one Read allow rule per folder is the only way in. At edit and
+// full access deny rules for Edit, Write and NotebookEdit on the folder are
+// added as well. Claude may not honour a deny rule under
+// --dangerously-skip-permissions (unverified), so the folder is also a copy
+// that agentctl made (the source is never touched) with read-only files:
+// that, not the rule, is what protects the source at full access.
+func withReadable(args []string, access string, l []Readable) []string {
 	for _, r := range l {
+		esc, ok := ruleEscape(r.Path)
+		if !ok {
+			continue
+		}
 		args = append(args, "--add-dir="+r.Path)
 		if access == model.AccessRead {
-			args = append(args, "--allowedTools=Read(/"+r.Path+"/**)")
+			args = append(args, "--allowedTools=Read(/"+esc+"/**)")
+			continue
 		}
+		args = append(args, "--disallowedTools=Edit(/"+esc+"/**)", "--disallowedTools=Write(/"+esc+"/**)", "--disallowedTools=NotebookEdit(/"+esc+"/**)")
 	}
 	return args
 }

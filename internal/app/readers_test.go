@@ -107,7 +107,7 @@ func TestLocalCopyIsPlainReadOnlyAndRevocable(t *testing.T) {
 	if _, err := a.prepareReadable(st, nw, agentDir, nil); err != nil {
 		t.Fatal(err)
 	}
-	dst := filepath.Join(agentDir, "readable", "old")
+	dst := filepath.Join(a.WS.LocalPath("readable", nw.ID), "old")
 	ents, _ := os.ReadDir(dst)
 	var names []string
 	for _, e := range ents {
@@ -157,12 +157,12 @@ func TestLinkedTranscriptsFolderIsNotRead(t *testing.T) {
 	}
 	st, _ = a.Load()
 	a.prepareReadable(st, nw, agentDir, nil)
-	if _, err := os.Stat(filepath.Join(agentDir, "readable", "old")); err == nil {
+	if _, err := os.Stat(filepath.Join(a.WS.LocalPath("readable", nw.ID), "old")); err == nil {
 		t.Fatal("a linked folder must not be copied")
 	}
 }
 
-func TestDockerMountsOnlyTheTranscriptsFolder(t *testing.T) {
+func TestDockerMountsACopyOfTheTranscripts(t *testing.T) {
 	a, old, nw := readersFix(t)
 	a.GrantTranscripts("nw", "old")
 	agentDir, _ := a.WS.AgentDir(nw.ID)
@@ -171,7 +171,10 @@ func TestDockerMountsOnlyTheTranscriptsFolder(t *testing.T) {
 	if _, err := a.prepareReadable(st, nw, agentDir, m); err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(a.WS.LocalPath("agents", old.ID), "transcripts")
+	want := filepath.Join(a.WS.LocalPath("readable", nw.ID), "old")
+	if strings.Contains(want, old.ID) {
+		t.Fatal("the mounted folder is a copy outside the source's folder")
+	}
 	if len(m.Readable) != 1 || m.Readable[0].Host != want || m.Readable[0].Name != "old" {
 		t.Fatalf("%+v", m.Readable)
 	}
@@ -205,7 +208,7 @@ func TestDeleteAsksWhenOthersReadAndCanKeep(t *testing.T) {
 	if _, err := a.prepareReadable(st, nw, agentDir, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(agentDir, "readable", "old", tid1+".jsonl")); err != nil {
+	if _, err := os.Stat(filepath.Join(a.WS.LocalPath("readable", nw.ID), "old", tid1+".jsonl")); err != nil {
 		t.Fatal("an archived source is still readable")
 	}
 }
