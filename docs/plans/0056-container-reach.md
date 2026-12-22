@@ -29,6 +29,13 @@ A host firewall (ufw on Ubuntu, firewalld) drops container-to-host traffic: the 
 - Undo commands next to the fix and in the docs; interface name checked (`^[A-Za-z0-9_.-]{1,15}$`, else no command); covers the default bridge network only (the one agents run on); rootless Docker, Docker Desktop and Podman get no firewall command.
 - Tests: the three review tests (renamed), exit-code mapping against a fake docker script, start-path test (a probe that never returns, start still returns, no probe ran), file sharing, undo/iface, flavor.
 
+## Re-check of #56: changes
+
+- `reach.json` holds only the outcome, a cause code, time, fail count, listen address and port (an agent on the host can edit the file). Command, Problem, Iface and Skip are never written or read back; a reader refuses unknown states and causes, future or older than an hour timestamps, fail counts outside 0..20, and a listen or port that is not the live `control.listen`. Words are rebuilt in the reading process (`reachFromRec`); a start, list, show or page says to run `agentctl doctor` for the command, because the real command needs Docker (bridge name). The doctor and the AI panel run the check themselves and keep the full text in memory.
+- "Blocked" is kept 1 minute; a heartbeat of a Docker agent (`Server.OnHeartbeat` in `serve` and the built-in serve) clears it in memory and in the file.
+- The file is written under `LocalLock("reach.lock")` (the workspace's existing cross-process lock).
+- Tests: planted command, tampered fields (state, cause, fails, timestamps, port, listen), clock-in clears (docker yes, local no), blocked TTL, start warning makes no Docker call.
+
 ## Verification
 
 - Unit tests: `reach_test.go` (ok and cache, blocked with ufw, firewalld and no tool, no serve, other program, no curl, no listener, the plan stops on a firewall and goes on after the fix or `no_chat`, `no contact` with and without a heartbeat and with the firewall named); TUI test for the fix card and `c`. Existing planner tests now expect the extra `reach` step.

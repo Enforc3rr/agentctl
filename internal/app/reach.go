@@ -50,7 +50,28 @@ type ReachCheck struct {
 	Fix *FixIssue
 	// Detail is why the check could not tell (ReachUnknown).
 	Detail string
+	// Cause is what a result that is not OK or Unknown was about; the only
+	// reason besides the state that is ever kept in the file.
+	Cause reachCause
 }
+
+// reachCause is the kind of a problem, kept in the result file instead of any
+// text: whoever reads the file builds the words from it.
+type reachCause int
+
+const (
+	causeNone reachCause = iota
+	causeNoImage
+	causeName
+	causeTLS
+	causeListener
+	causeRootless
+	causeDesktop
+	causePodman
+	causeNoServe
+	causeOtherServe
+	causeLast = causeOtherServe
+)
 
 // Blocked is whether a firewall keeps containers out.
 func (r ReachCheck) Blocked() bool { return r.State == ReachBlocked }
@@ -208,7 +229,9 @@ var (
 
 func (e reachEntry) fresh(now time.Time) bool {
 	ttl := reachTTL
-	if e.r.State == ReachUnknown {
+	if e.r.State == ReachBlocked {
+		ttl = reachBlockedTTL
+	} else if e.r.State == ReachUnknown {
 		ttl = reachUnknownTTL << min(e.fails-1, 3)
 		if ttl > reachTTL {
 			ttl = reachTTL
@@ -226,30 +249,102 @@ func ResetReachCache() {
 
 func (a *App) reachKey(listen, image string) string { return listen + "|" + image + "|" + a.WS.Dir }
 
-// reachRec is a result as kept in the small file <workspace>/.agentctl/reach.json
-// on this machine: every process of this workspace (the agent's host process,
-// the CLI, serve, the TUI) reads what another one found.
-type reachRec struct {
-	At      time.Time `json:"at"`
-	Fails   int       `json:"fails,omitempty"`
-	State   int       `json:"state"`
-	Listen  string    `json:"listen"`
-	Port    int       `json:"port"`
-	Iface   string    `json:"iface,omitempty"`
-	Problem string    `json:"problem,omitempty"`
-	Detail  string    `json:"detail,omitempty"`
-	Command []string  `json:"command,omitempty"`
-	Skip    string    `json:"skip,omitempty"`
+func flavorCause(f string) reachCause {
+	switch f {
+	case "rootless Docker":
+		return causeRootless
+	case "Podman":
+		return causePodman
+	}
+	return causeDesktop
 }
+
+// reachRec is a result as kept in the small file <workspace>/.agentctl/reach.json
+// on this machine, so the agent's host process, the CLI, serve and the TUI see
+// what another one found. An agent running on this machine can write the file,
+// so it holds numbers only: no command, no sentence, no interface name. A reader
+// checks every field and builds all words itself, from live values.
+type reachRec struct {
+	At     time.Time `json:"at"`
+	Fails  int       `json:"fails,omitempty"`
+	State  int       `json:"state"`
+	Cause  int       `json:"cause,omitempty"`
+	Listen string    `json:"listen"`
+	Port   int       `json:"port"`
+}
+
+const (
+	reachFileMaxAge = time.Hour // older records are dropped
+	reachMaxFails   = 20
+	// reachBlockedTTL is short: a rule the user just added should show at
+	// once, and the background check is cheap.
+	reachBlockedTTL = time.Minute
+)
 
 func (a *App) reachFile() string { return a.WS.LocalPath("reach.json") }
 
+// readReachFile returns the records that pass every check for the live
+// listener; the rest are dropped.
 func (a *App) readReachFile() map[string]reachRec {
 	m := map[string]reachRec{}
-	if b, err := os.ReadFile(a.reachFile()); err == nil {
-		_ = json.Unmarshal(b, &m)
+	b, err := os.ReadFile(a.reachFile())
+	if err != nil || len(b) > 1<<20 {
+		return m
+	}
+	var raw map[string]reachRec
+	if json.Unmarshal(b, &raw) != nil {
+		return m
+	}
+	listen := a.WS.LiveControl().Listen
+	port := control.ListenPort(listen)
+	now := time.Now()
+	for k, v := range raw {
+		switch {
+		case port == 0 || v.Listen != listen || v.Port != port,
+			!strings.HasPrefix(k, listen+"|"),
+			v.State < int(ReachOK) || v.State > int(ReachProblem),
+			v.Cause < int(causeNone) || v.Cause > int(causeLast),
+			v.Fails < 0 || v.Fails > reachMaxFails,
+			v.At.After(now.Add(time.Minute)) || now.Sub(v.At) > reachFileMaxAge:
+			continue
+		}
+		m[k] = v
 	}
 	return m
+}
+
+// reachFromRec builds a result from a record: the words come from here and
+// from live values, never from the file. There is no command: the one for this
+// machine needs Docker (the bridge interface), which a start does not wait for,
+// so the words point to `agentctl doctor`.
+func reachFromRec(rec reachRec) ReachCheck {
+	r := ReachCheck{State: ReachState(rec.State), Cause: reachCause(rec.Cause), Listen: rec.Listen, Port: rec.Port}
+	switch r.State {
+	case ReachBlocked:
+		r.Problem = "This machine's firewall blocks containers from reaching agentctl, so the agent could not chat with you or report in. Run `agentctl doctor` for the command that fixes it."
+	case ReachNoServe:
+		if r.Cause == causeOtherServe {
+			r.Problem = fmt.Sprintf("Another program, not agentctl serve, answers on %s.", r.Listen)
+		} else {
+			r.Problem = fmt.Sprintf("agentctl serve is not answering on %s: start it with `agentctl serve`, or the TUI does it for you.", r.Listen)
+		}
+	case ReachProblem:
+		switch r.Cause {
+		case causeNoImage:
+			r.Problem = "The agent's sandbox image is not on this machine, so the check could not run: run `agentctl image build claude-code` (or codex), then check again."
+		case causeName:
+			r.Problem = "A container cannot find " + dockerHostName + " (it needs Docker 20.10 or newer on Linux): update Docker, then check again."
+		case causeTLS:
+			r.Problem = fmt.Sprintf("A container reaches %s but its certificate is not accepted for the name %s: add that name to control.tls_hosts, restart serve, then check again.", r.Listen, dockerHostName)
+		case causeListener:
+			r.Problem = fmt.Sprintf("agentctl serve listens on %s, which a container cannot reach: see `agentctl doctor`.", r.Listen)
+		case causeRootless, causeDesktop, causePodman:
+			r.Problem = fmt.Sprintf("A container cannot reach agentctl serve on %s although this machine can, and agentctl cannot name a firewall rule for this kind of Docker: see `agentctl doctor`.", r.Listen)
+		default:
+			r.Problem = "A container cannot reach agentctl serve: see `agentctl doctor`."
+		}
+	}
+	return r
 }
 
 // reachGet is the kept result for key: this process's, else the file's.
@@ -264,31 +359,92 @@ func (a *App) reachGet(key string) (reachEntry, bool) {
 	if !ok {
 		return reachEntry{}, false
 	}
-	r := ReachCheck{State: ReachState(rec.State), Listen: rec.Listen, Port: rec.Port, Iface: rec.Iface, Problem: rec.Problem, Detail: rec.Detail}
-	if len(rec.Command) > 0 || rec.Skip != "" {
-		r.Fix = &FixIssue{Problem: rec.Problem, Command: rec.Command, Skip: rec.Skip}
+	return reachEntry{at: rec.At, fails: rec.Fails, r: reachFromRec(rec)}, true
+}
+
+func (a *App) writeReachFile(m map[string]reachRec) {
+	if b, err := json.Marshal(m); err == nil {
+		_ = control.WriteFileAtomic(a.reachFile(), b, 0o600) // best effort: the result is only a cache
 	}
-	return reachEntry{at: rec.At, fails: rec.Fails, r: r}, true
 }
 
 func (a *App) reachPut(key string, e reachEntry) {
 	reachMu.Lock()
 	reachCache[key] = e
 	reachMu.Unlock()
-	rec := reachRec{At: e.at, Fails: e.fails, State: int(e.r.State), Listen: e.r.Listen, Port: e.r.Port, Iface: e.r.Iface, Problem: e.r.Problem, Detail: e.r.Detail}
-	if e.r.Fix != nil {
-		rec.Command, rec.Skip = e.r.Fix.Command, e.r.Fix.Skip
+	unlock, err := a.WS.LocalLock("reach.lock")
+	if err != nil {
+		return
 	}
+	defer unlock()
 	m := a.readReachFile()
-	for k, v := range m { // forget what is long stale
-		if time.Since(v.At) > time.Hour {
-			delete(m, k)
+	m[key] = reachRec{At: e.at, Fails: e.fails, State: int(e.r.State), Cause: int(e.r.Cause), Listen: e.r.Listen, Port: e.r.Port}
+	a.writeReachFile(m)
+}
+
+// ClearReachBlocked forgets a "blocked" result for the live listener, here and
+// in the file: it is called when a Docker agent clocked in, which proves a
+// container reaches serve now.
+func (a *App) ClearReachBlocked() {
+	listen := a.WS.LiveControl().Listen
+	reachMu.Lock()
+	for k, e := range reachCache {
+		if e.r.State == ReachBlocked && strings.HasPrefix(k, listen+"|") {
+			delete(reachCache, k)
 		}
 	}
-	m[key] = rec
-	if b, err := json.Marshal(m); err == nil {
-		_ = control.WriteFileAtomic(a.reachFile(), b, 0o600) // best effort: the result is only a cache
+	reachMu.Unlock()
+	if _, err := os.Stat(a.reachFile()); err != nil {
+		return
 	}
+	unlock, err := a.WS.LocalLock("reach.lock")
+	if err != nil {
+		return
+	}
+	defer unlock()
+	m, changed := a.readReachFile(), false
+	for k, v := range m {
+		if v.State == int(ReachBlocked) {
+			delete(m, k)
+			changed = true
+		}
+	}
+	if changed {
+		a.writeReachFile(m)
+	}
+}
+
+// ReachClockedIn is called for every heartbeat: when a Docker agent clocks in
+// while a "blocked" result is kept, the result is cleared.
+func (a *App) ReachClockedIn(agentID string) {
+	if !a.reachBlockedKept() {
+		return
+	}
+	st, err := a.Load()
+	if err != nil {
+		return
+	}
+	if ag, err := st.Agent(agentID); err == nil && ag.Runtime.Type == "docker" {
+		a.ClearReachBlocked()
+	}
+}
+
+func (a *App) reachBlockedKept() bool {
+	listen := a.WS.LiveControl().Listen
+	reachMu.Lock()
+	for k, e := range reachCache {
+		if e.r.State == ReachBlocked && strings.HasPrefix(k, listen+"|") {
+			reachMu.Unlock()
+			return true
+		}
+	}
+	reachMu.Unlock()
+	for _, v := range a.readReachFile() {
+		if v.State == int(ReachBlocked) {
+			return true
+		}
+	}
+	return false
 }
 
 // CheckReach checks, with a throwaway container from image, that a container
@@ -400,15 +556,18 @@ func (a *App) checkReach(ctx context.Context, image, listen string, port int) Re
 		return r
 	case reachClassDocker:
 		if strings.Contains(stderr, "Unable to find image") || strings.Contains(stderr, "No such image") {
+			r.Cause = causeNoImage
 			r.State, r.Problem = ReachProblem, "The agent's sandbox image is not on this machine, so the check could not run: run `agentctl image build claude-code` (or codex), then check again."
 			return r
 		}
 		r.Detail = "docker could not start the check container: " + oneLine(strings.TrimSpace(stderr), 120)
 		return r
 	case reachClassName:
+		r.Cause = causeName
 		r.State, r.Problem = ReachProblem, "A container cannot find "+dockerHostName+" (it needs Docker 20.10 or newer on Linux): update Docker, then check again."
 		return r
 	case reachClassTLS:
+		r.Cause = causeTLS
 		r.State, r.Problem = ReachProblem, fmt.Sprintf("A container reaches %s but its certificate is not accepted for the name %s: add that name to control.tls_hosts (agentctl config set control.tls_hosts ...), restart serve, then check again.", listen, dockerHostName)
 		return r
 	case reachClassOther:
@@ -418,12 +577,14 @@ func (a *App) checkReach(ctx context.Context, image, listen string, port int) Re
 	// A connect timeout or a refusal. A firewall only when serve is up, bound to
 	// an address a container can reach, and the host itself reaches it.
 	if why := listenProblem(listen); why != "" {
+		r.Cause = causeListener
 		r.State, r.Problem = ReachProblem, why
 		return r
 	}
 	switch probeServe(a, listen) {
 	case serveOurs:
 		if f := dockerFlavor(); f != "" {
+			r.Cause = flavorCause(f)
 			r.State, r.Problem = ReachProblem, fmt.Sprintf("A container on %s cannot reach agentctl serve on %s although this machine can. %s does not connect containers through docker0, so agentctl cannot name a firewall rule: look at what filters traffic to %s port %d, then check again.", f, listen, f, dockerHostName, port)
 			return r
 		}
@@ -436,8 +597,10 @@ func (a *App) checkReach(ctx context.Context, image, listen string, port int) Re
 			r.Fix.Skip = ReachSkipNote
 		}
 	case serveOther:
+		r.Cause = causeOtherServe
 		r.State, r.Problem = ReachNoServe, fmt.Sprintf("Another program, not agentctl serve, answers on %s.", listen)
 	default:
+		r.Cause = causeNoServe
 		r.State, r.Problem = ReachNoServe, fmt.Sprintf("agentctl serve is not answering on %s: start it with `agentctl serve`, or the TUI does it for you.", listen)
 	}
 	return r

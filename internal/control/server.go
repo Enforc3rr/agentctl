@@ -136,6 +136,9 @@ type Server struct {
 	// Logf, if set, receives one summary line when an IP is blocked. It never
 	// gets tokens or request contents.
 	Logf func(format string, args ...any)
+	// OnHeartbeat, if set, is called after every recorded heartbeat, in its own
+	// goroutine.
+	OnHeartbeat func(agentID string)
 	// Now is the clock of the throttle (for tests).
 	Now func() time.Time
 	// Limits of the network listener; zero means the defaults (maxRemoteConns,
@@ -168,6 +171,12 @@ func NewServer(sock string, tokens *Tokens, store *Store, onFirst func(agentID s
 		need, err := store.Record(id, r.State, CleanTask(r.Task))
 		if err != nil {
 			return Response{Error: "could not record heartbeat"}
+		}
+		if s.OnHeartbeat != nil {
+			go func() {
+				defer func() { _ = recover() }()
+				s.OnHeartbeat(id)
+			}()
 		}
 		if need && onFirst != nil {
 			if _, busy := inflight.LoadOrStore(id, true); !busy {

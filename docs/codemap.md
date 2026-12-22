@@ -317,7 +317,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `planner_flow.go`: SignInQuestionID, SignInSubscription, SignInAPIKey
 - `presets.go`: Preset, Presets, PresetByID, (Preset).RoleName, (Preset).Resolve, (*App).PresetReady, (*App).EnsurePreset, (Preset).Spec
 - `providers.go`: ProviderKeyStatus, (*App).ProviderKeys, ProviderKeysIn, ValidateKey, (*App).SetProviderKey, (*App).RemoveProviderKey, (*App).SetClaudeToken, (*App).RemoveClaudeToken, (*App).ClaudeTokenSet, ClaudeSignInStored, ClaudeCLIOnHost, (*App).SetClaudeSignIn, SignInNeeded, (*SignInNeeded).Error
-- `reach.go`: ReachState, ReachOK, ReachBlocked, ReachNoServe, ReachUnknown, ReachProblem, ReachCheck, (ReachCheck).Blocked, ReachSkipNote, ResetReachCache, (*App).CheckReach, (*App).CachedReach, ReachWarning, (*App).ProbeReach
+- `reach.go`: ReachState, ReachOK, ReachBlocked, ReachNoServe, ReachUnknown, ReachProblem, ReachCheck, (ReachCheck).Blocked, ReachSkipNote, ResetReachCache, (*App).ClearReachBlocked, (*App).ReachClockedIn, (*App).CheckReach, (*App).CachedReach, ReachWarning, (*App).ProbeReach
 - `rebootsvc.go`: SystemdUnit, LaunchdLabel, WinTask, PlanFile, RebootPlan, RebootOffer, (*App).OfferRebootService, PlanRebootService, RebootServiceInstalled, RebootInstallResult, InstallRebootService, RemoveRebootService, RebootStatus, RebootServiceStatus
 - `remotecreds.go`: CredsLimit, CredsWindow, (*App).RegisterCreds, (*App).IssueForControl
 - `renewal.go`: RenewalFixSignIn, RenewalOK, RenewalFailing, RenewalNeedsLogin, RenewalStopped, RenewalStatus, (*RenewalStatus).Short, (*App).RenewalRunIs, SpawnRenewer, (*App).EnsureRenewal, (*App).EnsureRenewals, (*App).Renewal, RenewOpts, (*App).RunRenewal
