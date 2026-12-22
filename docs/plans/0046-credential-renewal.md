@@ -1,7 +1,7 @@
 # 0046: Keep a running agent's cloud access fresh
 
 - **PR:** #46 (branch `renewal`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-22)
 - **Area:** `internal/app`, `internal/cli`, `internal/agentrun`, `internal/agentcmd`, `test/e2e.sh`, `docs/runtimes.md`, `docs/managed-agents.md`, `docs/modules/gcp.md`
 
 ## Goal
@@ -80,6 +80,12 @@ Mutation checks of the new tests: the clamp, the bind call, the agent.log detail
 - Not verified: Windows and macOS live runs (CI only compiles and unit-tests them); a real SSO expiry; a real gcloud; a Docker agent renewing (the Docker path reuses the same code but has no test of its own here); the TUI (unchanged).
 
 ## Follow-ups
+
+From the second review, to be done in #47, which extends the same process:
+
+- `EnsureRenewal` should re-read the runtime status inside its lock, and skip an agent whose status call fails (Docker daemon down), so a stale "running" cannot respawn a process every 20 s.
+- The limit on hung calls counts one per role, so an agent with fewer than five roles never reaches it and is not restarted.
+- A process that exits because the state is unreadable is restarted every 20 s without backoff.
 
 - Show the renewal state in the TUI agents list and detail (needs a cached read, not a file lock per redraw); #47 turns the status data into alerts.
 - Let `refresh` keep a failed role's files too (it would need the last answers kept somewhere).
