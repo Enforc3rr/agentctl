@@ -329,7 +329,7 @@ Custom and remote agents are not restarted: agentctl does not supervise them.
 
 ## Taking over from an old agent
 
-When an agent is down (its AI refused the sign-in, a usage limit, a crashed container) or stopped, start a new one that continues its work: `agentctl agent takeover OLD [--name NAME-2] [--kind codex] [--with-predecessors]`, or `T` on the agents list or the agent page (also offered in the "down" message). It shows a review first.
+When an agent is down (its AI refused the sign-in, a usage limit, a crashed container) or stopped, start a new one that continues its work: `agentctl agent takeover OLD [--name NAME-2] [--kind codex] [--with-predecessors]`, or `ctrl+t` on the agents list (`T` there opens Team) or `T` on the agent page (also offered in the "down" message). It shows a review first.
 
 - **What the new agent gets.** The same instructions, access, command sets, schedule and alert rules, on the same AI or another (`--kind codex` when Claude is down). Each role is bound again to the new agent, so it has its own service account or cloud role. No token, key file or credential of the old agent is copied, and environment variables set on the old agent are not copied (they may hold keys).
 - **The handover note.** Agentctl writes it from the old agent's run records (level, status, summary, the open problem, the last commands, the last runs). It is at most 4 KB, redacted, stripped of control characters, angle brackets and the old agent's host paths. The new agent gets it in its first run (deleted only once that turn completed; a failed first turn tells it again), marked as data from an agent that may have been misled, not as instructions. An AI-written summary is never needed.

@@ -96,3 +96,12 @@ Not verified: a real claude or codex run (fake programs only; `--add-dir` and th
 ## Final run (2026-12-22, rebased on #52)
 
 `go test -race -timeout 45m ./...` with claude and codex off PATH: all packages ok. `make e2e`: all 17 sections passed (17 = Docker take-over with a read-only copy, no old folder mounted, revoke gone after a restart). Real binary (fake claude and codex, fake GCP): a scheduled claude-code agent was made down, `T` opened the review, ctrl+a switched to Codex, ctrl+s created vm-monitor-2; the old agent was stopped with 0 roles and stayed stopped after `keep-running watch --once`; the new agent's first prompt held the handover note and the previous result, and it read an old transcript from the copy.
+
+## Final re-check fixes (2026-12-22)
+
+- A recorded role is given on a retry only if the old agent still holds it or the take-over itself unbound it; the unbind and the note (`Removed` in the state record) are one state write. A role the user revoked in between is not given and the review says so (and how to remove it from the new agent if the first try already gave it).
+- Deleting the new agent (or the old one) drops the record; a fresh take-over with the same names rewrites it and ignores a record whose agent is gone.
+- Revoke deletes the copy and its list entry at once under `readable-<reader>.lock`; the refresh takes the same lock and reads the grants under it, so it cannot bring a revoked copy back.
+- A failing refresh writes one audit line when it starts failing and one when it recovers (`transcripts.refresh-failed`, `transcripts.refresh-recovered`).
+- `T` on the agents list opens Team (a registered screen key that wins), so the list uses `ctrl+t`; the agent page keeps `T`.
+- Real binary at 80x24 (own tmux server): with the warning below the fold, the first ctrl+s scrolled to it ("↑ more · pgup", the warning and the key row visible, nothing created), the second created vm-monitor-3, which ran.
