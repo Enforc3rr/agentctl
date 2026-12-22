@@ -148,6 +148,8 @@ RESULTS=()
 FAILED=0
 section() { # section "name" function
 	local name=$1 fn=$2 rc
+	# AGENTCTL_E2E_ONLY="16 17" runs just those sections (for a quick look)
+	if [ -n "${AGENTCTL_E2E_ONLY:-}" ] && ! case " $AGENTCTL_E2E_ONLY " in *" ${name%%.*} "*) true ;; *) false ;; esac; then return 0; fi
 	echo "== $name"
 	set +e
 	(set -e; "$fn")
@@ -1271,6 +1273,7 @@ s17_take_over_docker() {
 	done
 	[ -n "$(ac agent runs e2e-dko 2>/dev/null | sed 1d)" ] || fail "the old agent made no transcript"
 	ac agent stop e2e-dko >/dev/null || fail "stop old"
+	ac config set runtime.agentctl_binary "$WORK/agentctl-linux-$arch" >/dev/null || fail "config agentctl_binary"
 	out=$(ac agent takeover e2e-dko --name e2e-dkn --yes 2>&1) || { echo "$out" >&2; fail "takeover between docker agents"; }
 	cidn=$(docker ps -q --filter label=agentctl.name=e2e-dkn)
 	[ -n "$cidn" ] || fail "the new container is not running"
