@@ -62,6 +62,7 @@ Transcript readers (take over), changing existing agents, the restyle (new look 
 - **Third round:** more leftover words (from N to N, month, year, first/last day of, holiday, skip, pause, "when it is open", a bare am/pm); "each hour", "every single minute" and "5 min interval" read as plain intervals; "after 3 failures" and "timeout of 30 seconds" are harmless.
 - **The review shows the schedule first, in words** (second row, after the name): "every 5 minutes, all day, every day"; the edit box still holds the short form.
 - Tests: the table has 190+ sentences.
+- **Rebased on the new look (#52, d03eff5).** The schedule, session, access, commands and alerts are rows and sections of the generic review (`aireview_rows.go`); enter on a row edits it (schedule, session, commands as `module:set` lists, alerts by words such as "alert me on slack"). A set with a warning keeps it under its row. Rendered at 220x60, 120x36 and 80x24 (scratchpad ux/built/owner-review-*.png); at 80x24 the session moved to its own row after the schedule's words were cut off.
 
 ## Verification
 
