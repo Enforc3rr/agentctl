@@ -393,3 +393,11 @@ func (r *renewer) renewMessage() string {
 	}
 	return strings.Join(msgs, "; ")
 }
+
+// WebhooksFailing is the failing webhooks of a status (nil-safe).
+func (s *AlertStatus) WebhooksFailing() map[string]WebhookStatus {
+	if s == nil {
+		return nil
+	}
+	return s.Webhooks
+}

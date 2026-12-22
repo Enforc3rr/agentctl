@@ -140,6 +140,11 @@ func (m *Model) PreviewRuns(id string, runs []transcript.Meta, info *app.Schedul
 // PreviewLastRuns sets the newest run of each agent, for the agents list.
 func (m *Model) PreviewLastRuns(last map[string]transcript.Meta) { m.lastRuns = last }
 
+// PreviewAlerts sets the alert marks, webhooks, host status and next runs, for the screenshot tool.
+func (m *Model) PreviewAlerts(marks map[string]app.AlertMark, hooks []app.WebhookInfo, stat map[string]*app.AlertStatus, next map[string]time.Time) {
+	m.marks, m.hooks, m.alertStat, m.nextRun = marks, hooks, stat, next
+}
+
 // PreviewSetCursor moves the agents cursor without an animation.
 func (m *Model) PreviewSetCursor(i int) { m.cursor = i }
 
@@ -386,4 +391,18 @@ func SampleSchedule(now time.Time) (*model.State, map[string]transcript.Meta, []
 	last := map[string]transcript.Meta{"ag_4d8n1w": runs[0]}
 	last["ag_4d8n1w"] = func() transcript.Meta { r := runs[0]; r.End = time.Now().Add(-2 * time.Minute); return r }()
 	return st, last, runs, info, view
+}
+
+// SampleAlerts is the demo data for the alert screens: vm-monitor has one new
+// alert that went to chat and the webhook slack-ops, and slack-ops is set up.
+func SampleAlerts(now time.Time, st *model.State) (marks map[string]app.AlertMark, hooks []app.WebhookInfo, stat map[string]*app.AlertStatus, next map[string]time.Time) {
+	st.Alerts = &model.AlertSettings{
+		Webhooks: []model.Webhook{{Name: "slack-ops", Kind: model.WebhookSlack}},
+		Defaults: model.AlertRules{Alert: &model.AlertRoute{Chat: true, Webhooks: []string{"slack-ops"}}},
+	}
+	marks = map[string]app.AlertMark{"ag_4d8n1w": {Count: 1, Class: model.LevelAlert}}
+	hooks = []app.WebhookInfo{{Name: "slack-ops", Kind: model.WebhookSlack, URLSet: true, Defaults: true, Status: &app.WebhookStatus{OK: true, Time: now.Add(-2 * time.Minute)}}}
+	stat = map[string]*app.AlertStatus{"ag_4d8n1w": {Last: &app.SentNote{Time: now.Add(-2 * time.Minute), Level: "alert", Act: "change", To: "chat and webhook slack-ops"}}}
+	next = map[string]time.Time{"ag_4d8n1w": now.Add(3 * time.Minute)}
+	return
 }

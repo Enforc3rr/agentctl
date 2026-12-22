@@ -31,6 +31,10 @@ type Model struct {
 	st         *model.State
 	act        map[string]control.Activity // clock-in activity of running agents
 	lastRuns   map[string]transcript.Meta  // newest run of each managed agent
+	marks      map[string]app.AlertMark    // unseen alerts and renewal trouble, per agent (cached by the refresh)
+	alertStat  map[string]*app.AlertStatus // what the host process last sent, per scheduled agent
+	hooks      []app.WebhookInfo           // webhooks with their last delivery (never the URL)
+	nextRun    map[string]time.Time        // when each running scheduled agent runs next
 	loadErr    error
 	flash      string
 	flashOK    bool
@@ -178,6 +182,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.st = msg.st
 			m.act = msg.act
 			m.lastRuns = msg.last
+			m.marks, m.alertStat, m.hooks, m.nextRun = msg.marks, msg.astat, msg.hooks, msg.next
 			if m.screen == scrNotMember {
 				m.screen = scrAgents
 			}

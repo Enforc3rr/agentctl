@@ -279,3 +279,22 @@ func (a *App) LatestRuns(st *model.State) map[string]transcript.Meta {
 	}
 	return out
 }
+
+// NextRuns says when each running, scheduled, unpaused agent runs next (for the
+// agents list: it reads two small files per agent, not the state).
+func (a *App) NextRuns(st *model.State) map[string]time.Time {
+	out := map[string]time.Time{}
+	now := a.now()
+	for _, ag := range st.Agents {
+		if ag.Managed == nil || ag.Managed.Schedule == nil || ag.Managed.Schedule.Paused || ag.Status != model.StatusRunning {
+			continue
+		}
+		dir := a.agentDir(ag.ID)
+		next := ag.Managed.Schedule.NextAfter(now, agentrun.ReadLastStart(dir), agentrun.ReadLastOccurrence(dir))
+		if next.Before(now) {
+			next = now
+		}
+		out[ag.ID] = next
+	}
+	return out
+}

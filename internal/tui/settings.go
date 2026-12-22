@@ -14,6 +14,7 @@ import (
 //	settings-providers settings_providers.go  LLM provider API keys
 //	settings-network   settings_network.go    the TLS listener of serve
 //	settings-general   settings_general.go    runtime, clock-in and serve defaults
+//	settings-alerts    settings_alerts.go     alert defaults and webhooks
 //
 // Logic is in internal/app (ConfigSet, SetModuleSetting, CheckModule,
 // SetProviderKey, Network); the screens only collect input and show results.
@@ -24,6 +25,8 @@ const (
 	scrSetNetwork   screen = "settings-network"
 	scrSetGeneral   screen = "settings-general"
 )
+
+// scrSetAlerts (settings_alerts.go) is the Alerts section.
 
 type settingsState struct{ cursor int }
 
@@ -62,6 +65,10 @@ func settingsSections() []settingsSection {
 		}},
 		{scrSetGeneral, "General", func(m *Model) string {
 			return "default runtime, Docker image, clock-in timing, serve behaviour"
+		}},
+		{scrSetAlerts, "Alerts", func(m *Model) string {
+			n := len(m.hooks)
+			return fmt.Sprintf("where each level of a scheduled run goes: chat and the list mark, webhooks (%s)", plural(n, "webhook", "webhooks"))
 		}},
 	}
 }
