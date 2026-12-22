@@ -3,6 +3,7 @@ package tui
 import (
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -25,7 +26,21 @@ func TestMain(m *testing.M) {
 	colorProfile = func() termenv.Profile { return prof }
 	darkBG = func() bool { return true }
 	useASCII = func() bool { return false } // the suite asserts Unicode text; TestASCIIGlyphs covers ASCII
-	os.Exit(m.Run())
+	// A stand-in claude first on PATH: the start screen depends on whether the
+	// machine has an AI tool, and the suite must not depend on the machine.
+	bin, err := os.MkdirTemp("", "ac")
+	if err != nil {
+		panic(err)
+	}
+	for _, n := range []string{"claude", "claude.bat"} { // the second is what Windows finds
+		if err := os.WriteFile(filepath.Join(bin, n), []byte("exit 1\n"), 0o755); err != nil {
+			panic(err)
+		}
+	}
+	os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	code := m.Run()
+	os.RemoveAll(bin)
+	os.Exit(code)
 }
 
 // animModel is a model with animations on, settled at a late clock.
@@ -619,4 +634,14 @@ func trueColor(t *testing.T) {
 	old := colorProfile
 	colorProfile = func() termenv.Profile { return termenv.TrueColor }
 	t.Cleanup(func() { colorProfile = old })
+}
+
+// Without any AI tool on the machine the start screen offers to set one up.
+func TestStartScreenWithoutAnAIOffersSetup(t *testing.T) {
+	a := setup(t)
+	t.Setenv("PATH", t.TempDir())
+	for _, k := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"} {
+		t.Setenv(k, "")
+	}
+	wantIn(t, start(t, a).View(), "Set up the assistant")
 }
