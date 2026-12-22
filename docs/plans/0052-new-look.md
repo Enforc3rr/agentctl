@@ -49,7 +49,7 @@ Keep running and Restarts rows (PR #50), any change of keys or app logic.
 
 - Frames at 220x60, 160x45, 120x36 and 80x24 for 0, 3 and 25 agents with `tools/tuishots -sizes ... -agents N`, a light background with `-light`; the approved-size set is in the scratchpad `ux/built/`.
 - Real binary in tmux at 220x60 and 120x36 with a fake `claude` and `gcloud`: first request, sign-in question, token card, failure and success, questions, review, a typed follow-up, agent page, roles, settings.
-- gofmt, `go vet ./...` for linux, windows and darwin, codemap check: clean. `go test ./internal/tui`: pass. `go test -race ./...`: everything passes except `internal/app` TestAnotherProgramOnThePortIsNamedAsSuch, which fails the same way on origin/main (not touched here). `make e2e`: see the PR.
+- gofmt, `go vet ./...` for linux, windows and darwin, codemap check: clean. `go test ./internal/tui`: pass. `go test -race ./...`: everything passes except `internal/app` TestAnotherProgramOnThePortIsNamedAsSuch, which fails the same way on origin/main (not touched here). `make e2e`: all 14 sections passed (the Docker-to-host reachability check skipped itself).
 
 ## Follow-ups
 
