@@ -483,6 +483,8 @@ type renewer struct {
 	alertIn   alertInput
 	alertNext time.Time
 	alertBusy atomic.Bool
+	keepBusy  atomic.Bool
+	keepWG    sync.WaitGroup
 	alertWG   sync.WaitGroup
 }
 
@@ -538,6 +540,7 @@ func (a *App) RunRenewal(ctx context.Context, o RenewOpts) (err error) {
 	}
 	r.logf = func(format string, args ...any) { rawLog("%s", r.redact(fmt.Sprintf(format, args...))) }
 	r.loadOperatorSecrets()
+	defer r.keepWG.Wait()  // a restart in flight finishes before the process ends
 	defer r.alertWG.Wait() // a pass in flight ends with ctx, or finishes, before the process exits
 
 	// One process per agent. An older one that has not yet noticed the stop
@@ -595,12 +598,19 @@ func (a *App) RunRenewal(ctx context.Context, o RenewOpts) (err error) {
 			r.nextChk, r.chkWait = now.Add(renewStateCheck), renewStateCheck
 		}
 		r.maybeAlert(ctx, now)
-		if !now.Before(r.nextKeep) {
+		if !now.Before(r.nextKeep) && r.keepBusy.CompareAndSwap(false, true) {
+			// In its own goroutine: a start can build the sandbox and take
+			// minutes, and the status must not go stale meanwhile (a stalled
+			// report is a failure). It is waited for before the process ends.
 			r.nextKeep = now.Add(keepLook)
-			if r.a.KeepStep(r.o.AgentID) == KeepRestarted {
-				// a new run took over (StartAgent): this process ends on the next look
-				r.logf("the agent was restarted")
-			}
+			r.keepWG.Add(1)
+			go func() {
+				defer r.keepWG.Done()
+				defer r.keepBusy.Store(false)
+				if r.a.KeepStep(r.o.AgentID) == KeepRestarted {
+					r.logf("the agent was restarted") // a new run took over: this process ends at its next look
+				}
+			}()
 		}
 		if r.down {
 			o.Sleep(ctx, o.Poll)

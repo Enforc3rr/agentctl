@@ -186,7 +186,7 @@ func TestKeepSwitchOffAndOtherMachine(t *testing.T) {
 	if r := k.a.KeepStep(k.ag.ID); r != KeepNone {
 		t.Fatalf("switch off: %s", r)
 	}
-	if v := loadState(t, k.a).FormatVersion(); v != 7 {
+	if v := loadState(t, k.a).FormatVersion(); v != 8 {
 		t.Fatalf("format %d", v)
 	}
 	_ = k.a.SetKeepRunning("mon", true)
@@ -320,7 +320,8 @@ func TestKeepHostProcessRestartsAndHandsOver(t *testing.T) {
 	f.a.Clock = f.clk.Now
 	k := &keepFix{a: f.a, ag: f.ag, now: f.clk.Now()}
 	k.crash(t)
-	_ = f.runUntil(t, 2*time.Minute, nil)
+	// the restart runs in its own goroutine: give it real time at each fake step
+	_ = f.runUntil(t, 2*time.Minute, func(*rclock) { time.Sleep(15 * time.Millisecond) })
 	if sp := f.spawned(); len(sp) != 2 {
 		t.Fatalf("a new host process must be spawned by the restart: %v", sp)
 	}

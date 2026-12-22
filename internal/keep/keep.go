@@ -79,7 +79,7 @@ type Failure struct {
 var (
 	usageRe   = regexp.MustCompile(`usage limit|limit reached|hit your (?:usage )?limit|insufficient_quota|exceeded your current quota|credit balance is too low|out of credits|5-hour limit|weekly limit`)
 	signinRe  = regexp.MustCompile(`not logged in|please run /login|/login|invalid api key|invalid x-api-key|authentication_error|authentication failed|oauth token (?:has )?expired|token has expired|status 401|401 unauthorized|http 401|unauthorized|sign-in refused|not signed in|login required`)
-	keyRe     = regexp.MustCompile(`no claude token|no [a-z]+ api key is stored|key is missing|missing api key|no api key|no provider key|not stored yet|needs? a (?:claude )?sign-in`)
+	keyRe     = regexp.MustCompile(`no claude token|no [a-z]+ api key is stored|key is missing|missing api key|no api key|no provider key|not stored yet|no token is stored|none is stored|choose which one agents use|needs? a (?:claude )?sign-in`)
 	wsKeyRe   = regexp.MustCompile(`no identity at|age-secret-key|workspace key|cannot decrypt|no identity matched|failed to decrypt`)
 	resetAtRe = regexp.MustCompile(`reset[s]?(?: at| around)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?`)
 	resetInRe = regexp.MustCompile(`reset[s]? in\s+(?:about\s+)?(\d+)\s*(hour|hr|minute|min)`)
@@ -98,6 +98,10 @@ func Classify(text string, now time.Time) Failure {
 			Fix:  "nothing to do: it starts again after the reset. To start it sooner run `agentctl agent start NAME`"}
 	case wsKeyRe.MatchString(t):
 		return WorkspaceKeyFailure("")
+	case strings.Contains(t, "claude token use"):
+		return Failure{Kind: KindKey, NoRetry: true,
+			Text: "the sign-in this agent should use is not decided or its credential is not stored (agents in Docker never switch between the subscription and the API key by themselves: they are paid by different people)",
+			Fix:  "choose or store it: `agentctl claude token use subscription|apikey`, `agentctl claude token set` or `agentctl provider set anthropic`, then run `agentctl agent start NAME`"}
 	case keyRe.MatchString(t):
 		return Failure{Kind: KindKey, NoRetry: true,
 			Text: "a provider key or token this agent needs is not stored on this machine",

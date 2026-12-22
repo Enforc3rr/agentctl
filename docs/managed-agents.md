@@ -316,4 +316,4 @@ Custom and remote agents are not restarted: agentctl does not supervise them.
 
 ## State format
 
-A workspace is written in state format 7 only while some agent has keep running turned off (an older build would drop the switch and restart it), in format 5 only while some agent has command sets, in format 4 while some agent has a schedule, in format 3 while some agent has a managed spec, and otherwise in format 2, so older builds still open workspaces that use neither. A build that does not know the format refuses the state instead of dropping the spec or the schedule.
+A workspace is written in state format 8 only while some agent has keep running turned off (an older build would drop the switch and restart it), in format 7 while a Claude sign-in is recorded, in format 5 only while some agent has command sets, in format 4 while some agent has a schedule, in format 3 while some agent has a managed spec, and otherwise in format 2, so older builds still open workspaces that use neither. A build that does not know the format refuses the state instead of dropping the spec or the schedule.

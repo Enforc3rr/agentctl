@@ -124,6 +124,8 @@ func TestClassify(t *testing.T) {
 		{"Not logged in · Please run /login", KindSignIn},
 		{"API Error: 401 Unauthorized", KindSignIn},
 		{"no identity at /x/identity.txt: run agentctl init", KindWorkspace},
+		{"Claude Code agents in Docker are set to sign in with your Claude subscription, but no token is stored: run `agentctl claude token set`, or switch to your API key with `agentctl claude token use apikey`", KindKey},
+		{"both a Claude subscription token and an Anthropic API key are stored: choose which one agents use with `agentctl claude token use subscription`", KindKey},
 		{"exit status 1", KindOther},
 		{"docker: Cannot connect to the Docker daemon", KindOther},
 	}

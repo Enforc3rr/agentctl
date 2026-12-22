@@ -231,12 +231,19 @@ func agentCredsCmd() *cobra.Command {
 					case <-t.C:
 						if !a.RenewalRunIs(args[0], run) {
 							cancel()
-							select {
-							case <-done:
-							case <-time.After(20 * time.Second):
-								os.Exit(0)
+							// A restart in flight (it may build the sandbox) is waited
+							// for, up to 20 minutes; anything else gets 20 seconds.
+							limit := time.Now().Add(20 * time.Second)
+							for {
+								select {
+								case <-done:
+									return
+								case <-time.After(time.Second):
+								}
+								if time.Now().After(limit) && (!a.KeepBusy() || time.Now().After(limit.Add(20*time.Minute))) {
+									os.Exit(0)
+								}
 							}
-							return
 						}
 					}
 				}

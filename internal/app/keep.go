@@ -208,8 +208,15 @@ func (a *App) KeepStep(id string) KeepResult {
 		return KeepBusy
 	}
 	defer unlock()
+	a.keepBusy.Add(1)
+	defer a.keepBusy.Add(-1)
 	return a.keepStepLocked(st, ag)
 }
+
+// KeepBusy reports whether a restart is in progress in this process. A start
+// can build the sandbox image and take minutes: that is not a hang, and the
+// process must not be cut short while it runs (see agent-creds).
+func (a *App) KeepBusy() bool { return a.keepBusy.Load() > 0 }
 
 func (a *App) keepStepLocked(st *model.State, ag *model.Agent) KeepResult {
 	id := ag.ID

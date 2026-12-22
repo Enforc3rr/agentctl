@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/agentrun"
@@ -58,6 +59,7 @@ type App struct {
 
 	silenceRetry time.Time     // CheckSilence does nothing before this
 	ensureLast   time.Time     // EnsureRenewals ran at this time
+	keepBusy     atomic.Int32  // restarts in progress (a start can build the sandbox and take minutes)
 	builtin      *BuiltinServe // the in-process serve, if the TUI started one
 
 	fieldOpts fieldOptionCache // FieldOptions answers, for the session

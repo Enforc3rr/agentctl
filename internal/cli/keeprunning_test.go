@@ -98,7 +98,7 @@ func TestAgentKeepRunningSwitchAndShow(t *testing.T) {
 	if err != nil || !strings.Contains(out, "off") {
 		t.Fatalf("%v %s", err, out)
 	}
-	if v := mustState(t).FormatVersion(); v != 7 {
+	if v := mustState(t).FormatVersion(); v != 8 {
 		t.Fatalf("format %d", v)
 	}
 	out, _, _ = run(t, "agent", "show", "m")
