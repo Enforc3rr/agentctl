@@ -167,13 +167,16 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	case storeLoadedMsg:
 		m.storeChanged()
+		return m, examplesCmd(m.app)
+	case examplesMsg:
+		stateOf(m, scrAIUses, func() *usesCache { return &usesCache{} }).ex = msg.ex
 		return m, nil
 	case storeUsedMsg:
 		for _, s := range m.stores() {
 			s.used(msg)
 		}
 		m.storeChanged()
-		return m, nil
+		return m, examplesCmd(m.app)
 	case warnMsg:
 		m.setFlash(false, "%s", string(msg))
 		return m, nil

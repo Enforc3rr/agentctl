@@ -153,7 +153,7 @@ func TestWarningsCardHasItsKeysInsideAndAcceptsYAndN(t *testing.T) {
 	if m.aiCard.phase != rvAccept {
 		t.Fatalf("phase %v", m.aiCard.phase)
 	}
-	wantIn(t, m.View(), "Accept these warnings", "enter", "yes, create everything", "esc", "no, back to the review", "y / n also work")
+	wantIn(t, m.View(), "Accept these warnings", "enter", "yes, create everything", "esc", "no, back to the review")
 	press(t, m, "n")
 	if m.aiCard.phase != rvReview {
 		t.Fatalf("n: phase %v", m.aiCard.phase)

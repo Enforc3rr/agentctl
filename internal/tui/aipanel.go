@@ -54,6 +54,40 @@ var aiGenericExamples = []string{
 // aiExamples are up to three example sentences: one from each module that is
 // on and offers one (its flow info), then generic ones.
 func (m *Model) aiExamples() []string {
+	if c := stateOf(m, scrAIUses, func() *usesCache { return &usesCache{} }); c.ex != nil {
+		return c.ex
+	}
+	return buildExamples(nil, nil)
+}
+
+// examplesMsg carries the examples built in the background for the store
+// state taken at `at`.
+type examplesMsg struct {
+	at time.Time
+	ex []string
+}
+
+// examplesCmd builds the examples off the UI thread: asking a module for its
+// flow can touch files, so drawing never does it.
+func examplesCmd(a *app.App) tea.Cmd {
+	if a == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		rows, _, _, at := a.StoreSnapshot()
+		var its []modUse
+		for _, r := range rows {
+			if !r.Untrusted && r.On {
+				its = append(its, modUse{name: r.Name, account: r.Selected, on: true})
+			}
+		}
+		return examplesMsg{at: at, ex: buildExamples(a, its)}
+	}
+}
+
+const exampleMax = 120
+
+func buildExamples(a *app.App, mods []modUse) []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(s string) {
@@ -62,11 +96,11 @@ func (m *Model) aiExamples() []string {
 			out = append(out, s)
 		}
 	}
-	for _, it := range m.aiModules() {
-		if !it.on || m.app == nil {
+	for _, it := range mods {
+		if !it.on || a == nil {
 			continue
 		}
-		mod, err := m.app.Module(it.name)
+		mod, err := a.Module(it.name)
 		if err != nil {
 			continue
 		}
@@ -74,7 +108,7 @@ func (m *Model) aiExamples() []string {
 		if !ok {
 			continue
 		}
-		f, err := fl.Flow(m.app.Env(it.name, nil))
+		f, err := fl.Flow(a.Env(it.name, nil))
 		if err != nil {
 			continue
 		}
@@ -82,7 +116,11 @@ func (m *Model) aiExamples() []string {
 		if it.account == "" {
 			ex = strings.ReplaceAll(ex, " in {account}", "")
 		}
-		add(clean(strings.ReplaceAll(ex, "{account}", app.Printable(it.account))))
+		ex = clean(strings.ReplaceAll(ex, "{account}", app.Printable(it.account)))
+		if r := []rune(ex); len(r) > exampleMax {
+			ex = strings.TrimSpace(string(r[:exampleMax-1])) + "…"
+		}
+		add(ex)
 	}
 	for _, g := range aiGenericExamples {
 		dup := false
@@ -1528,7 +1566,8 @@ func (m *Model) aiViewLines(w, h int) []string {
 type usesCache struct {
 	at      time.Time
 	items   []modUse
-	looking bool // nothing has been looked for yet
+	ex      []string // the panel's examples, built in the background
+	looking bool     // nothing has been looked for yet
 }
 
 type modUse struct {

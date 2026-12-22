@@ -230,8 +230,8 @@ func TestReviewNamesTheSignInAndLetsYouChangeIt(t *testing.T) {
 	fp.plan = setupPlan()
 	fp.plan.SignIn = &app.PlanSignIn{Method: app.SignInSubscription, Text: "your Claude subscription (counts against your plan)", Change: []string{app.SignInSubscription, app.SignInAPIKey}}
 	m := toReview(t, fp, 120, 44)
-	wantIn(t, m.View(), "sign-in", "your Claude subscription (counts against your plan)", "press i to change it")
-	press(t, m, "i")
+	wantIn(t, m.View(), "sign-in", "your Claude subscription (counts against your plan)", "ctrl+t to change it")
+	press(t, m, "ctrl+t")
 	wantIn(t, m.View(), "How should the agent sign in?", "an Anthropic API key")
 	press(t, m, "a")
 	if got := fp.edits[len(fp.edits)-1]; got != [2]string{"signin", app.SignInAPIKey} {

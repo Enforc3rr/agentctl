@@ -84,7 +84,7 @@ func (rv *aiReview) sections() []rvSection {
 	if sg := p.SignIn; sg != nil {
 		r := plain("sign-in", sg.Text)
 		if len(sg.Change) > 0 {
-			r.more = []string{"press i to change it"}
+			r.more = []string{"ctrl+t to change it"}
 		}
 		agent.rows = append(agent.rows, r)
 	}

@@ -166,11 +166,11 @@ func TestAIPanelFlowToReviewAndExecute(t *testing.T) {
 	v := m.View()
 	wantIn(t, v, "Review", "nothing is created until ctrl+s", "aws-read-all-prod", "can read your data", "existing-role", "Start aws-reader-1  (off")
 	wantNotIn(t, v, "Same as:") // the command line is behind c
-	press(t, m, "c")
+	press(t, m, "ctrl+l")
 	wantIn(t, m.View(), "Same as: agentctl launch")
-	press(t, m, "c")
+	press(t, m, "ctrl+l")
 	// edit the name
-	press(t, m, "e")
+	press(t, m, "enter")
 	m.aiCard.edit.SetValue("my-reader")
 	press(t, m, "enter")
 	if len(fp.edits) != 1 || fp.edits[0] != [2]string{"name", "my-reader"} {
@@ -516,7 +516,9 @@ func TestReviewWarningsNeedAcceptance(t *testing.T) {
 	}
 	press(t, m, "esc")
 	wantNotIn(t, m.View(), "Accept these warnings")
-	press(t, m, "ctrl+s", "enter")
+	press(t, m, "ctrl+s")
+	m.View() // the last warning has been on screen
+	press(t, m, "enter")
 	if fp.execs != 1 || fp.edits[len(fp.edits)-1] != [2]string{"accept_warnings", "true"} {
 		t.Fatalf("execs %d edits %v", fp.execs, fp.edits)
 	}

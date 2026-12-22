@@ -45,6 +45,7 @@ type aiReview struct {
 
 	accepted bool // the warnings were accepted (any edit resets it, as in the engine)
 	off, max int  // scroll of a long card
+	seenEnd  bool // the accept card has shown its last warning
 	follow   bool // the focus moved: keep its row in view
 
 	mu     sync.Mutex
@@ -53,7 +54,7 @@ type aiReview struct {
 	cancel  context.CancelFunc // stops Execute (esc while it runs)
 	hidden  bool               // the card is put aside while it runs (tab); the panel stays usable
 	started time.Time
-	showCLI bool   // c: the command line that does the same
+	showCLI bool   // ctrl+l: the command line that does the same
 	waiting string // "waiting for Docker…" while the daemon starts
 	notice  string // one line under the Docker screen after a check
 
@@ -191,7 +192,8 @@ type cardParts struct {
 	danger      bool
 	body        []string
 	focus       int
-	keys        string // the keys that answer it, shown under the body ("" when the body shows them)
+	pin         []string // lines kept under the body, always in view
+	keys        string   // the keys that answer it, shown under the body ("" when the body shows them)
 }
 
 func (rv *aiReview) parts(m *Model, w int) cardParts {
@@ -220,9 +222,7 @@ func (rv *aiReview) parts(m *Model, w int) cardParts {
 				l = append(l, pre+warnStyle.Render(wl))
 			}
 		}
-		l = append(l, "", titleStyle.Render("Accept these warnings and create everything?"), "",
-			keycap("enter")+" "+dimStyle.Render("yes, create everything")+"   "+keycap("esc")+" "+dimStyle.Render("no, back to the review")+"   "+faintStyle.Render("(y / n also work)"))
-		return cardParts{title: "Warnings", body: l}
+		return cardParts{title: "Warnings", body: l, pin: []string{"", titleStyle.Render("Accept these warnings and create everything?")}, keys: rv.keys()}
 	case rvRunning:
 		return cardParts{title: title, body: rv.runLines(m, w), keys: rv.keys()}
 	case rvDocker:
@@ -303,7 +303,7 @@ func (rv *aiReview) paneLines(m *Model, w, h int) []string {
 	if cp.keys != "" {
 		keys = keyRows(cp.keys, w)
 	}
-	room := h - len(out)
+	room := h - len(out) - len(cp.pin)
 	if len(keys) > 0 {
 		room -= 1 + len(keys)
 	}
@@ -327,13 +327,27 @@ func (rv *aiReview) paneLines(m *Model, w, h int) []string {
 			win = append([]string{faintStyle.Render("↑ more")}, win...)
 		}
 		if end < len(b) {
-			win = append(win, faintStyle.Render("↓ more"))
+			more := "↓ more"
+			if rv.phase == rvAccept {
+				more = "↓ " + fmt.Sprint(len(b)-end) + " more"
+			}
+			win = append(win, faintStyle.Render(more))
+		}
+		if rv.phase == rvAccept {
+			rv.seenEnd = rv.seenEnd || end >= len(b)
 		}
 		b = win
 	} else {
 		rv.off, rv.max = 0, 0
+		if rv.phase == rvAccept {
+			rv.seenEnd = true
+		}
+	}
+	if rv.phase == rvAccept {
+		keys = keyRows(rv.keys(), w) // the keys follow what has been read
 	}
 	out = append(out, b...)
+	out = append(out, cp.pin...)
 	if len(keys) > 0 {
 		out = append(out, "")
 		out = append(out, keys...)
@@ -520,7 +534,10 @@ func (rv *aiReview) footer() string { return "" }
 func (rv *aiReview) keys() string {
 	switch {
 	case rv.phase == rvAccept:
-		return hints("enter", "yes, create everything", "y", "yes", "esc", "no", "n", "no")
+		if !rv.seenEnd {
+			return hints("pgdn", "read on", "↑/↓", "scroll", "esc", "no, back to the review")
+		}
+		return hints("enter", "yes, create everything", "esc", "no, back to the review", "pgup", "read again")
 	case rv.editing:
 		return hints("enter", "apply", "esc", "cancel")
 	case rv.phase == rvRunning:
@@ -543,9 +560,12 @@ func (rv *aiReview) keys() string {
 	case rv.phase == rvDone:
 		return hints("esc", "close")
 	case rv.blocked():
-		return hints("e", "edit", "↑/↓", "field", "space", "start or not", "c", "command line", "esc", "back")
+		return hints("enter", "edit", "↑/↓", "field", "ctrl+l", "command line", "esc", "back")
 	}
-	return hints("ctrl+s", "create", "e", "edit", "space", "start or not", "c", "command line", "esc", "back")
+	if sg := rv.plan.SignIn; sg != nil && len(sg.Change) > 0 {
+		return hints("ctrl+s", "create", "enter", "edit", "↑/↓", "field", "space", "start or not", "ctrl+l", "command line", "ctrl+t", "sign-in", "esc", "back")
+	}
+	return hints("ctrl+s", "create", "enter", "edit", "↑/↓", "field", "space", "start or not", "ctrl+l", "command line", "esc", "back")
 }
 
 // aiCardKey handles keys while the review card is open.
@@ -589,7 +609,15 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if rv.phase == rvAccept {
 		switch ks {
+		case "up", "down", "pgup", "pgdown":
+			d := map[string]int{"up": -1, "down": 1, "pgup": -5, "pgdown": 5}[ks]
+			rv.off = max(0, min(rv.max, rv.off+d))
+			return m, nil
 		case "enter", "y":
+			if !rv.seenEnd {
+				rv.off = min(rv.max, rv.off+5)
+				return m, nil
+			}
 			plan, err := p.planner.Edit("accept_warnings", "true")
 			if err != nil {
 				rv.phase, rv.err = rvReview, clean(err.Error())
@@ -629,34 +657,33 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if rv.phase == rvReview {
-		// The input bar under the review takes a typed change: letters that
-		// are not review keys start it, and once there is text every key is text.
+		// The input bar under the review takes a typed change. Every printable
+		// key is text, always: the review's own keys are enter, the arrows,
+		// space (with nothing typed), esc and ctrl keys.
 		typed := p.in.Value() != ""
-		rs := []rune(ks)
-		starts := len(rs) == 1 && rs[0] > ' ' && !strings.ContainsRune("ecijk", rs[0])
-		if k.Type == tea.KeyRunes && len(k.Runes) > 1 { // fast typing or a paste arrives as one message
-			starts = true
-		}
-		if typed || starts {
-			switch {
-			case typed && ks == "esc":
+		text := k.Type == tea.KeyRunes || k.Type == tea.KeySpace
+		switch {
+		case ks == "enter" && typed:
+			text := strings.TrimSpace(p.in.Value())
+			if text == "" {
 				p.in.SetValue("")
-			case typed && ks == "enter":
-				text := strings.TrimSpace(p.in.Value())
-				if text == "" {
-					return m, nil
-				}
-				m.aiCard = nil
-				return m, m.aiSubmit(aiSend{text: text})
-			case ks == "ctrl+s", ks == "pgup", ks == "pgdown", ks == "up", ks == "down":
-			default:
-				fc := p.in.Focus()
+				return m, nil
+			}
+			m.aiCard = nil
+			return m, m.aiSubmit(aiSend{text: text})
+		case ks == "esc" && typed:
+			p.in.SetValue("")
+			return m, nil
+		case text && (typed || ks != " "):
+			fc := p.in.Focus()
+			var cmd tea.Cmd
+			p.in, cmd = p.in.Update(k)
+			return m, tea.Batch(fc, cmd)
+		case ks == "ctrl+u", ks == "backspace", ks == "left", ks == "right", ks == "home", ks == "end", ks == "delete":
+			if typed {
 				var cmd tea.Cmd
 				p.in, cmd = p.in.Update(k)
-				return m, tea.Batch(fc, cmd)
-			}
-			if ks == "esc" {
-				return m, nil
+				return m, cmd
 			}
 		}
 	}
@@ -665,22 +692,22 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		rv.off = max(0, rv.off-5)
 	case "pgdown":
 		rv.off = min(rv.max, rv.off+5)
-	case "up", "k":
+	case "up":
 		rv.cur, rv.follow = max(0, rv.cur-1), true
-	case "down", "j":
+	case "down":
 		rv.cur, rv.follow = min(len(aiFields)-1, rv.cur+1), true
-	case "e", "enter":
+	case "enter":
 		if rv.phase == rvReview {
 			rv.edit.SetValue(printable(rv.field(aiFields[rv.cur].key)))
 			rv.edit.CursorEnd()
 			rv.editing, rv.err = true, ""
 			return m, rv.edit.Focus()
 		}
-	case "c":
+	case "ctrl+l":
 		if rv.phase == rvReview {
 			rv.showCLI = !rv.showCLI
 		}
-	case "i":
+	case "ctrl+t":
 		if rv.phase == rvReview && rv.plan.SignIn != nil && len(rv.plan.SignIn.Change) > 0 {
 			m.modal = &modal{title: "How should the agent sign in?",
 				body: []string{"Your Claude subscription counts against your plan.", "An Anthropic API key is billed per use."},
@@ -708,7 +735,7 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if len(rv.plan.Warnings) > 0 && !rv.accepted {
-			rv.phase = rvAccept
+			rv.phase, rv.off, rv.seenEnd = rvAccept, 0, false
 			return m, nil
 		}
 		return m, m.aiExecute()
