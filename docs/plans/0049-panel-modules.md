@@ -45,6 +45,8 @@ Keep running, take over, schedules in the panel (#50 to #52). The visual restyle
 
 Fake modules, fake gcloud, a fake metadata fetch and a temp config dir only; no cloud, LLM or sign-in call. Gates: gofmt -l empty; go vet with GOOS linux, windows, darwin; make lint; codemap check; `go test -race ./...` all ok. Not run: a real gcloud, a real Google VM metadata server, tmux drive of the TUI, e2e. docs/reference unchanged (no command or flag changed).
 
+Final gates after the rebase onto main and the review fixes: gofmt -l empty; go vet clean for GOOS linux, windows and darwin; make lint passes; codemap check up to date; `go test -race ./...` passed in every package (app 218 s, tui 173 s, cli 63 s). #48's planner_setup tests ran unchanged and passed.
+
 Real binary, tmux -L test-49, 220x60, fake claude, fake gcloud (prints a fake token), fakecloud for GCP, fake docker, temp identity, cache, config and gcloud dirs. Request "monitor VMs in prateek-devbox every 5 minutes". Header before the run: "GCP pick an account" (two gcloud configurations, none selected). The review (right pane):
 
 ```
