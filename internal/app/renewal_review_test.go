@@ -217,6 +217,7 @@ func TestRenewalHungAttemptIsAFailure(t *testing.T) {
 			freed = true
 			f.setFake(func() { fake.hangRole = "" })
 			close(hang)
+			time.Sleep(time.Second) // real time for the freed call to return: the fake clock does not wait for it
 		}
 	})
 	if err != nil {

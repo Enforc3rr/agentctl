@@ -405,7 +405,7 @@ func TestReviewListRefreshReadsNothingWhenRunsDidNotChange(t *testing.T) {
 	if l, r := transcript.CacheStats(); l != l0 || r != r0 {
 		t.Fatalf("a refresh of unchanged runs listed %d times and read %d files", l-l0, r-r0)
 	}
-	if per := time.Since(start) / 10; per > 5*time.Millisecond {
+	if per := time.Since(start) / 10; per > 50*time.Millisecond { // the counts above are the real check; this only catches a blow-up
 		t.Fatalf("%v per refresh for one agent with 5000 runs", per)
 	}
 }

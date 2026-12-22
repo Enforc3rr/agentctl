@@ -70,6 +70,8 @@ func TestManagedSurvivesSaveAndOldBuildsRefuse(t *testing.T) {
 
 // fakeSupervisor stands in for the agentctl binary: it records how it was
 // started and then sleeps.
+// The process lives far longer than any test: when it ends, keep running starts
+// it again, which slow machines saw as extra credential rounds.
 func fakeSupervisor(t *testing.T, out string) {
 	t.Helper()
 	if goruntime.GOOS == "windows" {
@@ -78,7 +80,7 @@ func fakeSupervisor(t *testing.T, out string) {
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "agentctl")
 	// written to a temp name and moved, so a reader never sees half of `env`
-	script := "#!/bin/sh\nenv > '" + out + ".env.tmp' && mv '" + out + ".env.tmp' '" + out + ".env'\necho \"$@\" > '" + out + ".args.tmp' && mv '" + out + ".args.tmp' '" + out + ".args'\nexec sleep 30\n"
+	script := "#!/bin/sh\nenv > '" + out + ".env.tmp' && mv '" + out + ".env.tmp' '" + out + ".env'\necho \"$@\" > '" + out + ".args.tmp' && mv '" + out + ".args.tmp' '" + out + ".args'\nexec sleep 600\n"
 	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

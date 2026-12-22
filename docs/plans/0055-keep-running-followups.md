@@ -39,3 +39,7 @@ None open.
 Also fixed here: `TestAnotherProgramOnThePortIsNamedAsSuch` assumed port 7443 was free (it uses the port the plan chose).
 
 Gates: `go vet` clean for linux, windows and darwin; codemap and reference up to date; `go test -race ./...` rc=0; `make e2e` all 15 sections passed. Real binary (temp workspace, fake claude): a damaged wish file with its copy good shows no problem; with both damaged the list says "keep-running record damaged: see agent show" and the page says what to do; `agent stop` then `agent start` writes it again; a wish with another workspace path shows "workspace moved" and `agent start` takes it over. Not run: `keep-running install` (it would write to the service manager).
+
+## Later
+
+- #57: tests no longer depend on the speed of the machine. The stand-in agent lived 30 seconds, so on a slow machine keep running (rightly) started it again in the middle of a renewal test.
