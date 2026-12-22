@@ -610,3 +610,16 @@ func TestDefaultWithNoCredentialsInSightIsNotListedAsAnAccount(t *testing.T) {
 		t.Fatal("the connection must still resolve")
 	}
 }
+
+func TestSameProjectFromTwoPlacesIsToldApart(t *testing.T) {
+	a, be := acctWorld(t)
+	c1, c2 := cand("c1", "acme-prod", "me@example.com"), cand("vm", "acme-prod", "vm@acme.iam")
+	setAcct([]module.ConnectCandidate{c1, c2}, false)
+	be.answers = []string{strings.Replace(acctReply, "%s", "", 1)}
+	p := newPlanner(t, a, be)
+	turn, _ := p.Ask(context.Background(), "watch my machines")
+	q := turn.Question
+	if q == nil || len(q.Options) != 2 || q.Options[0].Label == q.Options[1].Label || !strings.Contains(q.Options[1].Label, "vm@acme.iam") {
+		t.Fatalf("%+v", q)
+	}
+}

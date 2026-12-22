@@ -172,8 +172,16 @@ func (p *planner) whichAccountQ(mod string, accts []Account, why string) *qdef {
 			ordered = append(ordered, ac)
 		}
 	}
+	labels := map[string]int{}
 	for _, ac := range ordered {
-		q.Options = append(q.Options, p.accountOpt(ac))
+		labels[ac.Label()]++
+	}
+	for _, ac := range ordered {
+		o := p.accountOpt(ac)
+		if labels[ac.Label()] > 1 { // the same name from two places: say who each is
+			o.Label += " · " + firstNonEmpty(ac.Identity, strings.SplitN(ac.Source, ",", 2)[0])
+		}
+		q.Options = append(q.Options, o)
 		d.accts[ac.Key] = ac
 	}
 	d.Q = q
@@ -465,4 +473,13 @@ func (a *App) stillSame(shown Account) (Account, string) {
 	n := *now
 	n.Ask, n.Base = shown.Ask, shown.Base
 	return n, strings.Join(diff, "; ")
+}
+
+func firstNonEmpty(l ...string) string {
+	for _, x := range l {
+		if x != "" {
+			return x
+		}
+	}
+	return ""
 }
