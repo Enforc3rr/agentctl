@@ -340,7 +340,13 @@ func (rv *aiReview) fixLines(w int) []string {
 	}
 	out = append(out, "    "+keycap("r")+" "+dimStyle.Render("try again, if you ran it yourself"))
 	if f.Skip != "" {
-		out = append(out, "    "+keycap("c")+" "+dimStyle.Render(f.Skip))
+		for i, l := range wrapLines(printable(f.Skip), w-12) {
+			if i == 0 {
+				out = append(out, "    "+keycap("c")+" "+dimStyle.Render(l))
+			} else {
+				out = append(out, "        "+dimStyle.Render(l))
+			}
+		}
 	}
 	if rv.notice != "" {
 		out = append(out, "")
