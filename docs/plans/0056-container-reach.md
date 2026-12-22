@@ -28,6 +28,8 @@ A host firewall (ufw on Ubuntu, firewalld) drops container-to-host traffic: the 
 - #55's install path, fake `systemctl`, `loginctl` and a `sudo` that records a call, first on PATH, temp HOME, binary of this tree: `keep-running install` printed the unit (with the new launcher) and ran only the fake tools; `status` said installed, active, the program path, one workspace; `uninstall` removed the unit and kept `keep-running.json`; `install` again kept the list; with the binary moved `status` said the program was gone. Sudo calls: 0.
 - Not verified: ufw and firewalld commands on a machine that has them (the text is tested, the commands never ran); Docker Desktop; the CLI process names the firewall in `no contact` only when it ran the check itself (the TUI did; `agent show` in another process says "see `agentctl agent logs`").
 
+- Gates on the final tree: gofmt, vet (linux, windows, darwin), codemap, reference docs clean; `make e2e` all 15 sections pass; `go test -race ./...` passes except the `TestRenewal*` tests, which are real-time and failed in the first race run and in one plain group run while the box had load 8 to 10 (rounds 3, want 5); they pass alone and in a plain group re-run (17 and 21 tests ok), and pass on main. The first race run also found 4 tests that started a real check container; fixed by a default test probe (`reach_default_test.go`).
+
 ## Follow-ups
 
 Keep the last check result in a file so `agent show` can always name the firewall.
