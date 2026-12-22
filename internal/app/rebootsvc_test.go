@@ -54,7 +54,7 @@ func TestRebootServiceLinuxInstallShowsWritesAndRemoves(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 	unit := p.Files[0].Content
-	for _, want := range []string{`ExecStart="/opt/my tools/agentctl" keep-running watch`, "Restart=always", "WantedBy=default.target", `Environment="AGENTCTL_IDENTITY_FILE=`} {
+	for _, want := range []string{`"/opt/my tools/agentctl"`, "ExecStart=/bin/sh -c '", `exec "$$p" keep-running watch`, "Restart=always", "# managed by", "WantedBy=default.target", `Environment="AGENTCTL_IDENTITY_FILE=`} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("unit lacks %q:\n%s", want, unit)
 		}
@@ -122,8 +122,8 @@ func TestRebootServiceKeepsAForeignFile(t *testing.T) {
 	p := PlanRebootService()
 	_ = os.MkdirAll(filepath.Dir(p.Files[0].Path), 0o755)
 	_ = os.WriteFile(p.Files[0].Path, []byte("mine"), 0o644)
-	if _, err := InstallRebootService(p); err == nil {
-		t.Fatal("overwrote a file that is not ours")
+	if _, err := InstallRebootService(p); err == nil || !strings.Contains(err.Error(), "not written by agentctl") {
+		t.Fatalf("overwrote a file that is not ours: %v", err)
 	}
 	if b, _ := os.ReadFile(p.Files[0].Path); string(b) != "mine" {
 		t.Fatal("changed")
@@ -147,7 +147,7 @@ func TestRebootServiceMacAndWindows(t *testing.T) {
 	svcFix(t, "darwin")
 	calls := fakeTools(t, nil, "launchctl")
 	p := PlanRebootService()
-	if !strings.Contains(p.Files[0].Content, "<string>keep-running</string><string>watch</string>") || !strings.Contains(p.Note, "log in") {
+	if !strings.Contains(p.Files[0].Content, "keep-running watch") || !strings.Contains(p.Note, "log in") {
 		t.Fatalf("%+v", p)
 	}
 	if _, err := InstallRebootService(p); err != nil {
@@ -168,5 +168,102 @@ func TestRebootServiceMacAndWindows(t *testing.T) {
 	svcGOOS = "plan9"
 	if p := PlanRebootService(); p.Supported {
 		t.Fatal("supported?")
+	}
+}
+
+func TestRebootServiceEscapesDollarPercentAndSpaces(t *testing.T) {
+	svcFix(t, "linux")
+	svcExe = func() (string, error) { return `/opt/a b/$HOME/100%/agentctl`, nil }
+	p := PlanRebootService()
+	unit := p.Files[0].Content
+	if !strings.Contains(unit, `"/opt/a b/$$HOME/100%%/agentctl"`) {
+		t.Fatalf("systemd would expand $HOME or %%/ in the path:\n%s", unit)
+	}
+	t.Setenv("AGENTCTL_CACHE_DIR", "/c/100%/x")
+	if u := PlanRebootService().Files[0].Content; !strings.Contains(u, `AGENTCTL_CACHE_DIR=/c/100%%/x`) {
+		t.Fatalf("%s", u)
+	}
+	calls := fakeTools(t, nil, "systemctl", "loginctl")
+	_ = calls
+	if _, err := InstallRebootService(p); err != nil {
+		t.Fatal(err)
+	}
+	if got := installedExe(); got != `/opt/a b/$HOME/100%/agentctl` {
+		t.Fatalf("status reads %q", got)
+	}
+}
+
+func TestRebootServiceRefreshAndLinks(t *testing.T) {
+	svcFix(t, "linux")
+	calls := fakeTools(t, nil, "systemctl", "loginctl")
+	if _, err := InstallRebootService(PlanRebootService()); err != nil {
+		t.Fatal(err)
+	}
+	// the program moved: install again refreshes our own file and restarts the unit
+	svcExe = func() (string, error) { return "/opt/new/agentctl", nil }
+	p := PlanRebootService()
+	if _, err := InstallRebootService(p); err != nil {
+		t.Fatalf("a file of ours must be refreshed: %v", err)
+	}
+	if b, _ := os.ReadFile(p.Files[0].Path); !strings.Contains(string(b), "/opt/new/agentctl") {
+		t.Fatal("not refreshed")
+	}
+	if got, _ := os.ReadFile(calls); !strings.Contains(string(got), "systemctl --user restart "+SystemdUnit) {
+		t.Fatalf("no restart:\n%s", got)
+	}
+	// never through a link
+	_ = os.Remove(p.Files[0].Path)
+	target := filepath.Join(t.TempDir(), "victim")
+	_ = os.WriteFile(target, []byte("precious"), 0o644)
+	if err := os.Symlink(target, p.Files[0].Path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallRebootService(p); err == nil || !strings.Contains(err.Error(), "link") {
+		t.Fatalf("%v", err)
+	}
+	if b, _ := os.ReadFile(target); string(b) != "precious" {
+		t.Fatal("wrote through the link")
+	}
+}
+
+func TestRebootServiceStatusSaysActiveAndMoved(t *testing.T) {
+	svcFix(t, "linux")
+	bin := t.TempDir()
+	exe := filepath.Join(bin, "agentctl")
+	_ = os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755)
+	svcExe = func() (string, error) { return exe, nil }
+	fakeTools(t, nil, "systemctl", "loginctl")
+	if _, err := InstallRebootService(PlanRebootService()); err != nil {
+		t.Fatal(err)
+	}
+	s := RebootServiceStatus()
+	if !s.Installed || s.Active != "yes" || !s.ExeFound || s.Exe != exe {
+		t.Fatalf("%+v", s)
+	}
+	_ = os.Remove(exe)
+	s = RebootServiceStatus()
+	if s.ExeFound || s.Exe != exe {
+		t.Fatalf("a program that is gone must show: %+v", s)
+	}
+	home := svcHome()
+	_ = os.MkdirAll(filepath.Join(home, ".local", "bin"), 0o755)
+	_ = os.WriteFile(filepath.Join(home, ".local", "bin", "agentctl"), []byte("#!/bin/sh\n"), 0o755)
+	if s = RebootServiceStatus(); !s.Moved || !strings.HasSuffix(s.RunsFrom, ".local/bin/agentctl") {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestRebootServiceFindsAMovedProgram(t *testing.T) {
+	svcFix(t, "linux")
+	// a link in a usual place that leads to the running program is the path the service keeps
+	real := filepath.Join(t.TempDir(), "Cellar", "1.2.3", "agentctl")
+	_ = os.MkdirAll(filepath.Dir(real), 0o755)
+	_ = os.WriteFile(real, []byte("#!/bin/sh\n"), 0o755)
+	home := svcHome()
+	_ = os.MkdirAll(filepath.Join(home, ".local", "bin"), 0o755)
+	link := filepath.Join(home, ".local", "bin", "agentctl")
+	_ = os.Symlink(real, link)
+	if got := stableExe(real); got != link {
+		t.Fatalf("a versioned folder must not be what the service remembers: %s", got)
 	}
 }

@@ -304,7 +304,19 @@ func keepStatusCmd() *cobra.Command {
 			}
 			w := cmd.OutOrStdout()
 			if s.Installed {
-				fmt.Fprintln(w, "Boot service: installed.")
+				fmt.Fprintf(w, "Boot service: installed, active: %s.\n", s.Active)
+				switch {
+				case s.Active == "no":
+					fmt.Fprintln(w, "! it is installed but not running: run `agentctl keep-running install` again")
+				}
+				switch {
+				case s.ExeFound:
+					fmt.Fprintln(w, "Program:", s.Exe)
+				case s.Moved:
+					fmt.Fprintf(w, "! the program it was installed with (%s) is gone; it finds one at %s. Run `agentctl keep-running install` again to refresh it\n", s.Exe, s.RunsFrom)
+				case s.Exe != "":
+					fmt.Fprintf(w, "! the program it was installed with (%s) is gone and none was found in the usual places: agents will not come back after a reboot. Run `agentctl keep-running install` again\n", s.Exe)
+				}
 			} else {
 				fmt.Fprintln(w, "Boot service: not installed. After a reboot, agents stay stopped. Run `agentctl keep-running install`.")
 			}

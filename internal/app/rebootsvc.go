@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	goruntime "runtime"
 	"strings"
 
@@ -82,10 +83,50 @@ func (a *App) OfferRebootService() RebootOffer {
 	return RebootOffer{Plan: p, Installed: p.Supported && RebootServiceInstalled()}
 }
 
-func systemdEscape(s string) string { return strings.ReplaceAll(s, "%", "%%") }
+// quoteExec quotes one word of ExecStart: systemd expands %specifiers and
+// $VARIABLES there, so both are doubled, and quotes and backslashes escaped.
+func quoteExec(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%", "$", "$$").Replace(s) + `"`
+}
 
-func quoteArg(s string) string {
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(systemdEscape(s)) + `"`
+// quoteEnv quotes an Environment= assignment: %specifiers are expanded there.
+func quoteEnv(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(s) + `"`
+}
+
+// Marker is the first line of what we write; a file without it is not ours.
+const svcMarker = "managed by `agentctl keep-running install`: it is replaced when you run that again"
+
+// The program is found again at every start: first the path it was installed
+// with (a stable one, see stableExe), then the usual places. This is the script
+// the service runs ($0 is that path).
+const svcLauncher = `for p in "$0" "$HOME/.local/bin/agentctl" /usr/local/bin/agentctl /opt/homebrew/bin/agentctl /usr/bin/agentctl; do [ -x "$p" ] && exec "$p" keep-running watch; done; echo "agentctl was not found (it was installed at $0): run agentctl keep-running install again" >&2; exit 127`
+
+var svcLookPath = func(n string) (string, error) { return exec.LookPath(n) }
+
+// stableExe is the path the service remembers. The running program's own path
+// is resolved through links (a versioned folder such as a Homebrew Cellar), so
+// when a stable path (a link, or a copy in a usual place) leads to the same
+// file, that one is used: it survives an upgrade.
+func stableExe(exe string) string {
+	real, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		return exe
+	}
+	var cands []string
+	if p, err := svcLookPath("agentctl"); err == nil {
+		cands = append(cands, p)
+	}
+	cands = append(cands, filepath.Join(svcHome(), ".local", "bin", "agentctl"), "/usr/local/bin/agentctl", "/opt/homebrew/bin/agentctl", "/usr/bin/agentctl")
+	for _, c := range cands {
+		if !filepath.IsAbs(c) {
+			continue
+		}
+		if rc, err := filepath.EvalSymlinks(c); err == nil && rc == real {
+			return c
+		}
+	}
+	return exe
 }
 
 func (p *RebootPlan) unitPath() string {
@@ -115,6 +156,10 @@ func svcEnv() [][2]string {
 	return out
 }
 
+// quoteSingle quotes a whole script as one word for ExecStart (the script has
+// no single quote in it).
+func quoteSingle(s string) string { return "'" + s + "'" }
+
 func xmlEsc(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 }
@@ -127,6 +172,7 @@ func PlanRebootService() *RebootPlan {
 		p.Why = "cannot find the agentctl program to run"
 		return p
 	}
+	exe = stableExe(exe)
 	if os.Getenv("AGENTCTL_IDENTITY") != "" {
 		if ip, err := workspace.IdentityPath(); err != nil {
 			p.Warnings = append(p.Warnings, "your workspace key is only in AGENTCTL_IDENTITY, which a service does not have")
@@ -138,10 +184,10 @@ func PlanRebootService() *RebootPlan {
 	case "linux":
 		p.Supported = true
 		var b strings.Builder
-		b.WriteString("[Unit]\nDescription=agentctl: keep managed agents running (installed by `agentctl keep-running install`)\nAfter=network-online.target\n\n[Service]\nType=simple\n")
-		b.WriteString("ExecStart=" + quoteArg(exe) + " keep-running watch\nRestart=always\nRestartSec=10\n")
+		b.WriteString("# " + svcMarker + "\n[Unit]\nDescription=agentctl: keep managed agents running (installed by `agentctl keep-running install`)\nAfter=network-online.target\n\n[Service]\nType=simple\n")
+		b.WriteString("ExecStart=/bin/sh -c " + quoteSingle(strings.ReplaceAll(svcLauncher, "$", "$$")) + " " + quoteExec(exe) + "\nRestart=always\nRestartSec=10\n")
 		for _, kv := range svcEnv() {
-			b.WriteString("Environment=" + quoteArg(kv[0]+"="+kv[1]) + "\n")
+			b.WriteString("Environment=" + quoteEnv(kv[0]+"="+kv[1]) + "\n")
 		}
 		b.WriteString("\n[Install]\nWantedBy=default.target\n")
 		p.Files = []PlanFile{{Path: p.unitPath(), Content: b.String()}}
@@ -160,12 +206,13 @@ func PlanRebootService() *RebootPlan {
 			env.WriteString("    <key>" + xmlEsc(kv[0]) + "</key><string>" + xmlEsc(kv[1]) + "</string>\n")
 		}
 		content := `<?xml version="1.0" encoding="UTF-8"?>
+<!-- ` + svcMarker + ` -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key><string>` + LaunchdLabel + `</string>
   <key>ProgramArguments</key>
-  <array><string>` + xmlEsc(exe) + `</string><string>keep-running</string><string>watch</string></array>
+  <array><string>/bin/sh</string><string>-c</string><string>` + xmlEsc(svcLauncher) + `</string><string>` + xmlEsc(exe) + `</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>EnvironmentVariables</key>
@@ -175,7 +222,7 @@ func PlanRebootService() *RebootPlan {
 </plist>
 `
 		p.Files = []PlanFile{{Path: plistPath(), Content: content}}
-		p.Commands = [][]string{{"launchctl", "bootstrap", "gui/" + svcUID(), plistPath()}}
+		p.Commands = [][]string{{"launchctl", "bootout", "gui/" + svcUID() + "/" + LaunchdLabel}, {"launchctl", "bootstrap", "gui/" + svcUID(), plistPath()}}
 		p.Removal = "agentctl keep-running uninstall   (launchctl bootout and deletes the file)"
 		p.Note = "Starts when you log in (a Mac has no user service before login), and launchd restarts it if it stops."
 	case "windows":
@@ -213,7 +260,10 @@ type RebootInstallResult struct {
 }
 
 // InstallRebootService does what plan says. The caller has shown the plan and
-// got a yes. A file that exists with other content is not overwritten.
+// got a yes. A file of ours (it has the marker) is replaced, which is how the
+// service is refreshed after the program moved or changed; a file without the
+// marker is never touched, and neither is a link. Files are written through a
+// temporary file and renamed.
 func InstallRebootService(plan *RebootPlan) (*RebootInstallResult, error) {
 	if plan == nil || !plan.Supported {
 		why := "not supported here"
@@ -223,19 +273,46 @@ func InstallRebootService(plan *RebootPlan) (*RebootInstallResult, error) {
 		return nil, errors.New("cannot set up the boot service: " + why)
 	}
 	res := &RebootInstallResult{}
+	refreshed := false
 	for _, f := range plan.Files {
-		if old, err := os.ReadFile(f.Path); err == nil && string(old) != f.Content {
-			return res, fmt.Errorf("%s exists and is not ours (or was edited): move it away or remove it, then run this again", f.Path)
+		if fi, err := os.Lstat(f.Path); err == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return res, fmt.Errorf("%s is a link: not writing through it; remove it, then run this again", f.Path)
+			}
+			old, err := os.ReadFile(f.Path)
+			if err != nil {
+				return res, err
+			}
+			if !strings.Contains(string(old), svcMarker) {
+				return res, fmt.Errorf("%s exists and was not written by agentctl: move it away or remove it, then run this again", f.Path)
+			}
+			refreshed = refreshed || string(old) != f.Content
 		}
 		if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
 			return res, err
 		}
-		if err := os.WriteFile(f.Path, []byte(f.Content), 0o644); err != nil {
+		tmp, err := os.CreateTemp(filepath.Dir(f.Path), ".agentctl-keep-*")
+		if err != nil {
+			return res, err
+		}
+		_, werr := tmp.WriteString(f.Content)
+		cerr := tmp.Close()
+		if werr != nil || cerr != nil {
+			os.Remove(tmp.Name())
+			return res, errors.Join(werr, cerr)
+		}
+		_ = os.Chmod(tmp.Name(), 0o644)
+		if err := os.Rename(tmp.Name(), f.Path); err != nil {
+			os.Remove(tmp.Name())
 			return res, err
 		}
 		res.Wrote = append(res.Wrote, f.Path)
 	}
-	for _, c := range plan.Commands {
+	cmds := plan.Commands
+	if refreshed && svcGOOS == "linux" {
+		cmds = append(append([][]string{}, cmds...), []string{"systemctl", "--user", "restart", SystemdUnit})
+	}
+	for _, c := range cmds {
 		line := strings.Join(c, " ")
 		if c[0] == "loginctl" {
 			if linger(c[len(c)-1]) {
@@ -249,11 +326,21 @@ func InstallRebootService(plan *RebootPlan) (*RebootInstallResult, error) {
 			continue
 		}
 		if out, err := svcRun(c[0], c[1:]...); err != nil {
+			if c[0] == "launchctl" && len(c) > 1 && c[1] == "bootout" {
+				continue // nothing was loaded yet
+			}
 			return res, fmt.Errorf("`%s` failed: %v: %s", line, err, oneLine(out, 200))
 		}
 		res.Ran = append(res.Ran, line)
 	}
 	return res, nil
+}
+
+var errUnknownSvc = errors.New("unknown")
+
+func isExecutable(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular() && (fi.Mode()&0o111 != 0 || svcGOOS == "windows")
 }
 
 func linger(user string) bool {
@@ -296,13 +383,78 @@ func RemoveRebootService() ([]string, error) {
 // RebootStatus is for `keep-running status`.
 type RebootStatus struct {
 	Installed  bool     `json:"installed"`
-	Linger     string   `json:"linger,omitempty"` // linux: yes, no or unknown
+	Active     string   `json:"active"`              // yes, no or unknown: the service manager's answer
+	Linger     string   `json:"linger,omitempty"`    // linux: yes, no or unknown
+	Exe        string   `json:"exe,omitempty"`       // the program the service was installed with
+	ExeFound   bool     `json:"exe_found,omitempty"` // that path still holds a program
+	RunsFrom   string   `json:"runs_from,omitempty"` // where the service would find one now
+	Moved      bool     `json:"moved,omitempty"`     // the install path is gone but a program is elsewhere
 	Workspaces []string `json:"workspaces"`
+}
+
+var svcExeRe = regexp.MustCompile(`(?s)ExecStart=/bin/sh -c '.*' "((?:[^"\\]|\\.)*)"`)
+
+// installedExe reads the program path out of the unit or plist we wrote.
+func installedExe() string {
+	switch svcGOOS {
+	case "linux":
+		b, err := os.ReadFile((&RebootPlan{}).unitPath())
+		if err != nil {
+			return ""
+		}
+		if m := svcExeRe.FindStringSubmatch(string(b)); m != nil {
+			return strings.NewReplacer(`\\`, `\`, `\"`, `"`, "$$", "$", "%%", "%").Replace(m[1])
+		}
+	case "darwin":
+		b, err := os.ReadFile(plistPath())
+		if err != nil {
+			return ""
+		}
+		strs := regexp.MustCompile(`<string>(.*?)</string>`).FindAllStringSubmatch(string(b), -1)
+		for i, m := range strs {
+			if m[1] == "-c" && i+2 < len(strs) {
+				return strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">").Replace(strs[i+2][1])
+			}
+		}
+	}
+	return ""
 }
 
 // RebootServiceStatus reads, never changes.
 func RebootServiceStatus() RebootStatus {
-	s := RebootStatus{Installed: RebootServiceInstalled(), Workspaces: KeepWorkspaces()}
+	s := RebootStatus{Installed: RebootServiceInstalled(), Workspaces: KeepWorkspaces(), Active: "unknown"}
+	if s.Installed {
+		var err error
+		switch svcGOOS {
+		case "linux":
+			_, err = svcRun("systemctl", "--user", "is-active", "--quiet", SystemdUnit)
+		case "darwin":
+			_, err = svcRun("launchctl", "print", "gui/"+svcUID()+"/"+LaunchdLabel)
+		case "windows":
+			_, err = svcRun("schtasks", "/Query", "/TN", WinTask)
+		default:
+			err = errUnknownSvc
+		}
+		switch {
+		case err == nil:
+			s.Active = "yes"
+		case err != errUnknownSvc:
+			s.Active = "no"
+		}
+		if s.Exe = installedExe(); s.Exe != "" {
+			s.ExeFound = isExecutable(s.Exe)
+			if s.ExeFound {
+				s.RunsFrom = s.Exe
+			} else {
+				for _, c := range []string{filepath.Join(svcHome(), ".local", "bin", "agentctl"), "/usr/local/bin/agentctl", "/opt/homebrew/bin/agentctl", "/usr/bin/agentctl"} {
+					if isExecutable(c) {
+						s.RunsFrom, s.Moved = c, true
+						break
+					}
+				}
+			}
+		}
+	}
 	if svcGOOS == "linux" {
 		out, err := svcRun("loginctl", "show-user", svcUser(), "-p", "Linger")
 		switch {

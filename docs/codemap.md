@@ -154,7 +154,7 @@ Package model holds the data agentctl keeps in its encrypted state file: State, 
 
 - `alerts.go`: LevelOK, LevelWarning, LevelAlert, LevelFailed, LevelUnknown, WebhookSlack, WebhookDiscord, WebhookGeneric, WebhookKinds, ValidWebhookKind, WebhookSecret, ReservedSecretPrefixes, IsReservedSecret, Webhook, AlertRoute, (AlertRoute).None, AlertRules, (*AlertRules).Empty, (*AlertRules).Route, (*AlertRules).SetRoute, AlertSettings, DefaultRemind, MinRemind, MaxRemind, AlertClass, BuiltinRoute, EffectiveRoute, ParseRemind, RemindEvery, (*AlertSettings).Webhook, (*AlertSettings).Empty, MaxWebhooks, MaxWebhookRefs, (*AlertRules).Validate, (*AlertSettings).Validate, (*State).AlertUsers
 - `managed.go`: AccessRead, AccessEdit, AccessFull, ProviderAnthropic, ProviderOpenAI, ProviderOpenRouter, Providers, ProviderSecret, ClaudeTokenSecret, ValidProvider, MaxTask, ManagedSpec, (*ManagedSpec).KeepsRunning, CommandRef, (CommandRef).String, ParseCommandRef, MaxCommandRefs, AddCommands, IsManagedKind, ProviderForKind, (*ManagedSpec).Normalize, ValidateManaged
-- `model.go`: KindClaudeCode, KindCodex, KindBYOK, KindCustom, KindProcess, StatusCreated, StatusRunning, StatusStopped, StatusExited, StatusUnknown, Agent, Runtime, Role, Binding, (*Binding).Expired, (*Binding).ExpiryText, Orphan, AuditEntry, State, ClaudeSettings, (*State).ClaudeSignIn, StateVersion, (*State).FormatVersion, New, NewID, ValidName, (*State).Agent, (*State).AgentByID, (*State).Role, (*State).RoleByID, (*State).BindingsForAgent, (*State).BindingsForRole, (*State).Binding, (*State).RemoveBinding, (*State).RemoveAgent, (*State).RemoveRole, (*State).Orphan, (*State).RemoveOrphan, (*State).Log, (*State).SecretNames, (*State).ModulesForAgent, ParseKV, ValidID, (*State).Validate
+- `model.go`: KindClaudeCode, KindCodex, KindBYOK, KindCustom, KindProcess, StatusCreated, StatusRunning, StatusStopped, StatusExited, StatusUnknown, StatusPaused, Agent, Runtime, Role, Binding, (*Binding).Expired, (*Binding).ExpiryText, Orphan, AuditEntry, State, ClaudeSettings, (*State).ClaudeSignIn, StateVersion, (*State).FormatVersion, New, NewID, ValidName, (*State).Agent, (*State).AgentByID, (*State).Role, (*State).RoleByID, (*State).BindingsForAgent, (*State).BindingsForRole, (*State).Binding, (*State).RemoveBinding, (*State).RemoveAgent, (*State).RemoveRole, (*State).Orphan, (*State).RemoveOrphan, (*State).Log, (*State).SecretNames, (*State).ModulesForAgent, ParseKV, ValidID, (*State).Validate
 - `schedule.go`: SessionFresh, SessionSame, MinEvery, MaxEvery, Schedule, ParseEvery, ParseDays, (*Schedule).Normalize, (*Schedule).Validate, (*Schedule).Next, (*Schedule).NextAfter, (*Schedule).LastDue, (*Schedule).Describe
 
 ### `github.com/Enforc3rr/agentctl/internal/module`
@@ -178,7 +178,7 @@ Imports: `internal/model`
 
 Package safefs is how the host touches a folder an agent can write (an agent's own folder, and the transcripts folder inside it).
 
-- `safefs.go`: ErrNotRegular, Dir, Open, OpenCreate, (*Dir).RemoveStaleTemps, (*Dir).Close, (*Dir).Lstat, (*Dir).ReadFile, (*Dir).ReadTail, (*Dir).Names, (*Dir).WriteFile, (*Dir).Create, (*Dir).Remove, (*Dir).OpenAppend, (*Dir).Chmod, (*Dir).RemoveAll
+- `safefs.go`: ErrNotRegular, Dir, Open, OpenCreate, (*Dir).RemoveStaleTemps, (*Dir).Close, (*Dir).Lstat, (*Dir).ReadFile, (*Dir).Names, (*Dir).WriteFile, (*Dir).Create, (*Dir).Remove, (*Dir).OpenAppend, (*Dir).Chmod, (*Dir).RemoveAll
 
 ### `github.com/Enforc3rr/agentctl/internal/agentcmd`
 
@@ -198,7 +198,7 @@ Imports: `internal/model`, `internal/safefs`
 
 - `agentbin.go`: SourceOverride, SourceExecutable, SourceDownload, Fetcher, BinarySelector, (BinarySelector).Select, CheckLinuxBinary, ReleaseBase, GitHubFetcher, (GitHubFetcher).Fetch
 - `envfmt.go`: ValidEnvKey, SortedKeys, DotenvLine
-- `runtime.go`: ContainerCredDir, CredDirVar, Spec, ContainerBinary, ContainerWorkdir, StopTimeout, ContainerAgentDir, ManagedMounts, Runtime, Get, DockerBin, ExpandEnv, EnvList, Local, (Local).Name, (Local).Available, (Local).CredDir, (Local).Start, (Local).Stop, (Local).Status, (Local).Logs, Docker, (Docker).Name, (Docker).CredDir, (Docker).Available, (Docker).Start, (Docker).Stop, (Docker).ImageArch, (Docker).HasProgram, (Docker).Status, (Docker).Logs, (Docker).Tail, None, (None).Name, (None).Available, (None).CredDir, (None).Start, (None).Stop, (None).Status, (None).Logs, Remote, (Remote).Name, (Remote).Available, (Remote).CredDir, (Remote).Start, (Remote).Stop, (Remote).Status, (Remote).Logs, AgentBaseEnv
+- `runtime.go`: ContainerCredDir, CredDirVar, Spec, ContainerBinary, ContainerWorkdir, StopTimeout, ContainerAgentDir, ManagedMounts, Runtime, Get, DockerBin, ExpandEnv, EnvList, Local, (Local).Name, (Local).Available, (Local).CredDir, (Local).Start, (Local).Stop, (Local).Status, (Local).Logs, Docker, (Docker).Name, (Docker).CredDir, (Docker).Available, (Docker).Start, (Docker).Stop, (Docker).ImageArch, (Docker).HasProgram, (Docker).Status, (Docker).Logs, None, (None).Name, (None).Available, (None).CredDir, (None).Start, (None).Stop, (None).Status, (None).Logs, Remote, (Remote).Name, (Remote).Available, (Remote).CredDir, (Remote).Start, (Remote).Stop, (Remote).Status, (Remote).Logs, AgentBaseEnv
 
 ### `github.com/Enforc3rr/agentctl/internal/control`
 
@@ -217,6 +217,12 @@ Imports: `internal/runtime`
 - `tlsclient.go`: CAEnv, CAPinEnv, ErrNoPin, Endpoint, ParseURL, Pin, PinFromEnv, NewPin, (Pin).TLSConfig, CheckListenAddr, ListenPort, LoopbackOnly, ParseCerts, Unspecified
 - `token.go`: TokenFile, TokenFileEnv, NewToken, HashToken, DefaultGrace, ErrNewerTokens, ErrNoToken, Tokens, Tx, (*Tx).Has, (*Tx).Set, (*Tx).Remove, (*Tx).SetJoin, (*Tx).HasJoin, (*Tx).MarkRotate, (*Tx).Rotate, ErrBadJoin, (*Tokens).Do, (*Tokens).Join, (*Tokens).JoinUndo, (*Tokens).Prune, (*Tokens).Has, (*Tokens).Set, (*Tokens).Remove, (*Tokens).Verify, (*Tokens).Promote, (*Tokens).PendingFor, AgentToken, WriteFileAtomic, CheckSocketPath, URL, SocketFromURL
 
+### `github.com/Enforc3rr/agentctl/internal/keep`
+
+Package keep is the pure part of "keep running": the memory of one agent's restarts, the backoff, the sliding daily limit, and the words for the causes a retry may not fix.
+
+- `keep.go`: HealthyAfter, DownAfter, DownEvery, SlowEvery, MaxPerDay, MaxHistory, MaxUsageWait, UsageWaitDefault, Wait, ReasonCrash, ReasonReboot, KindOther, KindSignIn, KindKey, KindCredit, KindUsage, KindWorkspace, KindCrashLoop, KindRuntime, Failure, (*Failure).Max, ClassUsage, ClassCredit, ClassSignIn, ClassKey, ClassOf, FailureFor, Classify, WorkspaceKeyFailure, RuntimeFailure, Report, NewReport, (Report).Failure, Record, State, (*State).Due, (*State).NextAt, (*State).Capped, (*State).CheckCap, (*State).NoteRunning, (*State).NoteDead, (*State).NoteStartFailed, (*State).Retrigger, (*State).NoteStarted, (*State).NoteManualStart
+
 ### `github.com/Enforc3rr/agentctl/internal/transcript`
 
 Package transcript records what a managed agent does in each turn, as it happens, in plain files in the agent's folder: transcripts/<run id>.jsonl (one event per line) and transcripts/<run id>.meta.json (the index entry: kind, times, status, level, tokens, a one-line summary).
@@ -230,7 +236,7 @@ Imports: `internal/safefs`
 
 Package agentrun runs managed agents: the Supervisor that `agentctl agent-run` executes (clock in, receive chat messages, run one turn at a time) and the Drivers that run a turn: Claude Code, Codex and the built-in BYOK loop.
 
-Imports: `internal/agentcmd`, `internal/control`, `internal/model`, `internal/module`, `internal/safefs`, `internal/transcript`
+Imports: `internal/agentcmd`, `internal/control`, `internal/keep`, `internal/model`, `internal/module`, `internal/safefs`, `internal/transcript`
 
 - `ask.go`: Ask
 - `byok_provider.go`: DefaultAnthropicModel, DefaultOpenAIModel, DefaultOpenRouterModel
@@ -238,7 +244,7 @@ Imports: `internal/agentcmd`, `internal/control`, `internal/model`, `internal/mo
 - `driver.go`: Driver, WithFresh, Config, Factory, Register, New, Preflight, Launch, WriteLaunch, ReadLaunch, ChildEnv, Limit, Truncate, KeyFile, KeyFileEnv, DockerKey, KeyKindEnv, KeyKindOAuth, DockerKeyKind, SignInSubscription, SignInAPIKey, ClaudeSignIn, KeyEnv, SecretMount, ReadKeyFile
 - `harden_linux.go`: HardenProcess, Dumpable
 - `harden_other.go`: HardenProcess, Dumpable
-- `sched.go`: WriteScheduleFile, RequestRunNow, ClearControl, ReadScheduleFile, ReadLastStart, ReadLastOccurrence, Clock, Timer, ExpiryFile, CredWait, ExitFile, ExitSignal, ExitError, ExitDone, WriteExit, ReadExit, ClearExit
+- `sched.go`: WriteScheduleFile, RequestRunNow, ClearControl, ReadScheduleFile, ReadLastStart, ReadLastOccurrence, Clock, Timer, ExpiryFile, CredWait, FailureFile, FailureKeyEnv, ReportFailure, ReadFailure, ClearFailure
 - `stream.go`: StreamDriver, StreamInterval, Streamer, NewStreamer, (*Streamer).ID, (*Streamer).Add, (*Streamer).Reset, (*Streamer).Close
 - `supervisor.go`: Options, Supervisor, NewSupervisor, (*Supervisor).Run, FormatReply
 
@@ -257,12 +263,6 @@ Imports: `internal/model`
 Package images makes the Dockerfiles of the agent images agentctl builds on the user's machine.
 
 - `images.go`: Kinds, Base, Tool, Tools, ValidToolID, HasTool, UnknownToolError, (*UnknownToolError).Error, Spec, (Spec).Normalize, Build, Make, LegacyTag, IsManagedTag
-
-### `github.com/Enforc3rr/agentctl/internal/keep`
-
-Package keep is the pure part of "keep running": the memory of one agent's restarts, the backoff, the daily cap, and the reading of failures that a retry cannot fix.
-
-- `keep.go`: HealthyAfter, DownAfter, DownEvery, MaxPerDay, MaxHistory, MaxUsageWait, UsageWaitDefault, Wait, ReasonCrash, ReasonReboot, KindOther, KindSignIn, KindKey, KindUsage, KindWorkspace, KindCrashLoop, KindDone, Failure, Classify, WorkspaceKeyFailure, Record, State, (*State).Due, (*State).Capped, (*State).NoteRunning, (*State).NoteDead, (*State).NoteStartFailed, (*State).NoteDone, (*State).NoteStarted, (*State).NoteManualStart
 
 ### `github.com/Enforc3rr/agentctl/internal/workspace`
 
@@ -303,7 +303,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `fieldoptions.go`: FieldOption, (*App).FieldOptionFields, (*App).FieldOptions, (*App).ResolveFieldOption, (*App).AddConfigEntry
 - `images.go`: ErrImageNotBuilt, LabelBuiltBy, LabelDockerfile, ImageNotBuilt, (*ImageNotBuilt).Error, (*ImageNotBuilt).Unwrap, (*App).ToolsFor, (*App).ImageBuild, (*App).CheckBuild, ImageProgress, (ImageProgress).Text, ImageResult, BuildLogPath, (*App).EnsureImage, (*App).BuildImage
 - `interrupt.go`: SetInterruptHold, Interrupted
-- `keep.go`: KeepHost, KeepBoot, KeepResult, KeepNone, KeepUp, KeepWaiting, KeepRestarted, KeepFailed, KeepEnded, KeepStopped, KeepBusy, KeepUnknown, (*App).KeepStep, (*App).KeepBusy, KeepStatus, (*App).Keep, (*App).SetKeepRunning, RestartEntry, (*App).Restarts, KeepWorkspaces, KeepWatch
+- `keep.go`: KeepHost, KeepBoot, KeepResult, KeepNone, KeepUp, KeepPaused, KeepWaiting, KeepRestarted, KeepFailed, KeepStopped, KeepBusy, KeepUnknown, (*App).KeepStep, (*App).KeepBusy, KeepStatus, (*App).Keep, (*App).SetKeepRunning, RestartEntry, (*App).Restarts, KeepWorkspaces, KeepWatch
 - `launch.go`: ErrLaunchKind, ErrLaunchRuntime, ErrLaunchImage, LaunchOpts, (LaunchOpts).PresetParam, ExpandWorkdir, (*App).Launch, LaunchBindNext, PresetParamNames, LaunchAgent, (LaunchAgent).API, LaunchAgents, DefaultModel, SuggestAgentName, (*App).DockerBYOKImage
 - `launch_modules.go`: ModuleChoice, ModuleLabel, (*App).LaunchModules, RoleOption, RoleOptions, RoleSummary
 - `listenersetup.go`: ListenerSetup, (*App).PlanListenerSetup, ListenerResult, OtherServeNote, (*App).ApplyListenerSetup
