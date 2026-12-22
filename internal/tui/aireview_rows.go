@@ -170,16 +170,24 @@ func (rv *aiReview) sections() []rvSection {
 // the focused field is on.
 func (rv *aiReview) renderRows(secs []rvSection, w int) (b []string, focusLine int) {
 	focus := aiFields[rv.cur].key
-	vw := max(20, w-rvLabelW)
+	lw := rvLabelW
+	for _, s := range secs {
+		for _, r := range s.rows {
+			lw = max(lw, len(r.label)+4)
+		}
+	}
+	vw := max(20, w-lw)
 	for si, s := range secs {
 		if si > 0 || len(b) > 0 {
 			b = append(b, "")
 		}
-		head := titleStyle.Render(s.title)
-		if s.side != "" {
-			head += "  " + faintStyle.Render(s.side)
+		if s.title != "" {
+			head := titleStyle.Render(s.title)
+			if s.side != "" {
+				head += "  " + faintStyle.Render(s.side)
+			}
+			b = append(b, head)
 		}
-		b = append(b, head)
 		for _, n := range s.notes {
 			b = append(b, wrapPrefixed(dimStyle, "  ", n, w)...)
 		}
@@ -192,7 +200,7 @@ func (rv *aiReview) renderRows(secs []rvSection, w int) (b []string, focusLine i
 				edge = keyStyle.Render("▌") + " "
 				focusLine = len(b)
 			}
-			label := dimStyle.Render(pad(r.label, rvLabelW-2))
+			label := dimStyle.Render(pad(r.label, lw-2))
 			if hot && rv.editing {
 				rv.edit.Width = max(10, vw-2)
 				b = append(b, edge+label+rv.edit.View())
@@ -212,19 +220,19 @@ func (rv *aiReview) renderRows(secs []rvSection, w int) (b []string, focusLine i
 				ls := wrapLines(printable(r.parts[0].text), vw)
 				b = append(b, edge+label+inkStyle.Render(ls[0]))
 				for _, l := range ls[1:] {
-					b = append(b, strings.Repeat(" ", rvLabelW)+inkStyle.Render(l))
+					b = append(b, strings.Repeat(" ", lw)+inkStyle.Render(l))
 				}
 			} else {
 				b = append(b, edge+label+trunc(val, vw))
 			}
 			for _, m := range r.more {
-				b = append(b, strings.Repeat(" ", rvLabelW)+faintStyle.Render(trunc(printable(m), vw)))
+				b = append(b, strings.Repeat(" ", lw)+faintStyle.Render(trunc(printable(m), vw)))
 			}
 			for _, x := range r.warns {
-				b = append(b, wrapPrefixed(warnStyle, strings.Repeat(" ", rvLabelW)+"! ", x, w)...)
+				b = append(b, wrapPrefixed(warnStyle, strings.Repeat(" ", lw)+"! ", x, w)...)
 			}
 			for _, x := range r.errs {
-				b = append(b, wrapPrefixed(errStyle, strings.Repeat(" ", rvLabelW)+"✕ ", x, w)...)
+				b = append(b, wrapPrefixed(errStyle, strings.Repeat(" ", lw)+"✕ ", x, w)...)
 			}
 		}
 		for i, st := range s.steps {

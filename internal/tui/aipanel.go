@@ -16,6 +16,7 @@ import (
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/module"
 )
 
 // The AI panel on the agents screen (plan 0039). The user types a request;
@@ -42,10 +43,51 @@ var (
 	aiLookPath = exec.LookPath
 )
 
-var aiExamples = []string{
+// aiGenericExamples fill the list when the modules that are on offer fewer
+// than three of their own.
+var aiGenericExamples = []string{
 	"Check the health of my VMs every 5 minutes",
 	"Review every pull request on my repo each morning",
 	"Read our AWS account and tell me what costs the most",
+}
+
+// aiExamples are up to three example sentences: one from each module that is
+// on and offers one (its flow info), then generic ones.
+func (m *Model) aiExamples() []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		if s != "" && !seen[s] && len(out) < 3 {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, it := range m.aiModules() {
+		if !it.on || m.app == nil {
+			continue
+		}
+		mod, err := m.app.Module(it.name)
+		if err != nil {
+			continue
+		}
+		fl, ok := module.AsFlower(mod)
+		if !ok {
+			continue
+		}
+		f, err := fl.Flow(m.app.Env(it.name, nil))
+		if err != nil {
+			continue
+		}
+		acct := it.account
+		if acct == "" {
+			acct = "my account"
+		}
+		add(clean(strings.ReplaceAll(f.Example, "{account}", app.Printable(acct))))
+	}
+	for _, g := range aiGenericExamples {
+		add(g)
+	}
+	return out
 }
 
 type aiPhase int
@@ -381,6 +423,8 @@ func (m *Model) aiPrep() {
 	p := m.ai()
 	m.aiProbe()
 	switch {
+	case m.aiReviewTyping():
+		p.in.Placeholder = "Describe what you want, or change anything"
 	case p.other:
 		p.in.Placeholder = "type your answer"
 	case p.q != nil:
@@ -442,7 +486,7 @@ func (m *Model) aiPanelLines(cw, h int) []string {
 	out = append(out, "")
 	inputRows := 1
 	card := m.aiCardLines(bw, h-len(out))
-	if card != nil {
+	if card != nil && !m.aiReviewTyping() {
 		inputRows = 0
 	}
 	bodyH := max(1, h-len(out)-inputRows)
@@ -471,7 +515,11 @@ func (m *Model) aiPanelLines(cw, h int) []string {
 		out = append(out, "")
 	}
 	if inputRows > 0 {
-		out = append(out, m.aiInputLine(bw))
+		if card != nil {
+			out = append(out, m.aiInputBar(bw))
+		} else {
+			out = append(out, m.aiInputLine(bw))
+		}
 	}
 	if len(out) > h {
 		out = out[:h]
@@ -627,7 +675,7 @@ func (m *Model) aiEmpty(cw int) []string {
 // aiExampleRows are the numbered examples; the focused one has the bar.
 func (m *Model) aiExampleRows(cw int, p *aiPanel) []string {
 	var out []string
-	for i, ex := range aiExamples {
+	for i, ex := range m.aiExamples() {
 		sel := p.focused && p.in.Value() == "" && i == p.ex
 		wrapped := aiWrap(ex, cw-5)
 		for j, w := range wrapped {
@@ -1110,9 +1158,14 @@ func (m *Model) aiChatKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case q != nil && len(opts) > 0:
 			p.qCur = (p.qCur + d + len(opts)) % len(opts)
 		case q == nil && len(p.lines) == 0 && empty:
-			p.ex = (p.ex + d + len(aiExamples)) % len(aiExamples)
+			p.ex = (p.ex + d + len(m.aiExamples())) % len(m.aiExamples())
 		}
 		return m, nil
+	case "?":
+		if empty && q == nil && m.aiEmptyBlock() {
+			m.help, m.helpOff = true, 0
+			return m, nil
+		}
 	case " ":
 		if q != nil && q.Kind == "multi" && empty && p.qCur < len(opts) && opts[p.qCur].Label != "Other…" {
 			p.qPick[p.qCur] = !p.qPick[p.qCur]
@@ -1131,7 +1184,7 @@ func (m *Model) aiChatKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			return m, m.aiEnter()
-		case q == nil && len(p.lines) == 0 && n < len(aiExamples):
+		case q == nil && len(p.lines) == 0 && n < len(m.aiExamples()):
 			p.ex = n
 			return m, m.aiEnter()
 		}
@@ -1159,7 +1212,7 @@ func (m *Model) aiEnter() tea.Cmd {
 		return m.aiSubmit(aiSend{text: text})
 	case q == nil:
 		if len(p.lines) == 0 {
-			return m.aiSubmit(aiSend{text: aiExamples[p.ex]})
+			return m.aiSubmit(aiSend{text: m.aiExamples()[p.ex]})
 		}
 		return nil
 	case q.Kind == "text":
@@ -1338,7 +1391,7 @@ func (m *Model) aiFooter() string {
 		return hints("enter", "choose", "↑/↓", "move", "1-9", "pick", "tab", "assistant ↔ list", "esc", "back")
 	}
 	if m.aiEmptyBlock() {
-		return hints("enter", "send", "1-3", "pick an example", "esc", "more keys")
+		return hints("enter", "send", "1-3", "pick an example", "?", "help", "esc", "more keys")
 	}
 	f := []string{"enter", "send"}
 	if len(m.st.Agents) > 0 {
@@ -1459,9 +1512,9 @@ type usesCache struct {
 }
 
 type modUse struct {
-	label, account string
-	on             bool
-	pick, none     bool // on, with accounts but none selected / with no account at all
+	name, label, account string
+	on                   bool
+	pick, none           bool // on, with accounts but none selected / with no account at all
 }
 
 // aiStoreOpen opens the module store over the conversation and gives the
@@ -1513,7 +1566,7 @@ func (m *Model) aiModules() []modUse {
 		if r.Untrusted {
 			continue
 		}
-		u := modUse{label: r.Label, account: r.Selected, on: r.On}
+		u := modUse{name: r.Name, label: r.Label, account: r.Selected, on: r.On}
 		if r.On && r.Selected == "" && r.HasAccounts {
 			u.pick, u.none = r.Found+r.More > 0, r.Found+r.More == 0
 		}
@@ -1566,4 +1619,9 @@ func (m *Model) aiNormalize(body string, w int) []string {
 		}
 	}
 	return out
+}
+
+// aiReviewTyping is whether the review is open and takes a typed change.
+func (m *Model) aiReviewTyping() bool {
+	return m.aiCardShown() && m.aiCard.phase == rvReview && !m.aiCard.editing && m.modal == nil
 }

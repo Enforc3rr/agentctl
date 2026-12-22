@@ -105,6 +105,7 @@ func aiShots() []shot {
 		{"ai-question", ask},
 		{"ai-role-offer", func(m *tui.Model) { ask(m); m.PreviewKeyRun("enter") }},
 		{"ai-review", review},
+		{"take-over", func(m *tui.Model) { m.PreviewTakeOver(newDemoPlanner(), "claude-sonnet") }},
 		{"ai-executing", func(m *tui.Model) { review(m); m.PreviewAIExecuting(1) }},
 		{"ai-signin", func(m *tui.Model) {
 			d := newSetupDemoPlanner()

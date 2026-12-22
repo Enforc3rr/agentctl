@@ -65,6 +65,10 @@ type FlowQuestion struct {
 type Flow struct {
 	Questions []FlowQuestion `json:"questions"`
 	Presets   []string       `json:"presets,omitempty"`
+	// Example is one sentence a user might type to the assistant about this
+	// module ("Check the health of my VMs every 5 minutes"). {account} stands
+	// for the selected account or project. Optional.
+	Example string `json:"example,omitempty"`
 }
 
 // RoleMatch says an existing role satisfies the answers.

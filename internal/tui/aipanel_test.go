@@ -640,3 +640,32 @@ func TestDelegateTextNeverReachesTheTerminalWithControls(t *testing.T) {
 	noControls(t, m.View())
 	wantIn(t, m.View(), "message hidden", "refused")
 }
+
+// Typing at the review reaches the input bar and sends a follow-up; the review
+// keys (e, c, i, j, k, space) stay review keys while the bar is empty.
+func TestReviewTypedChangeIsAFollowUp(t *testing.T) {
+	fp := planFP()
+	m := aiSetupWith(t, fp, 120, 36)
+	typeText(t, m, "deploy an aws reader")
+	press(t, m, "enter", "enter", "enter")
+	wantIn(t, m.View(), "Review", "or change anything")
+	typeText(t, m, "make it hourly")
+	wantIn(t, m.View(), "make it hourly")
+	wantNotIn(t, m.View(), "or change anything")
+	press(t, m, "enter")
+	if len(fp.asked) < 2 || fp.asked[len(fp.asked)-1] != "make it hourly" {
+		t.Fatalf("asked %v", fp.asked)
+	}
+}
+
+func TestEmptyStateQuestionMarkOpensHelp(t *testing.T) {
+	a := setup(t)
+	m := start(t, a)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	m.ai().away = false
+	m.aiFocus()
+	press(t, m, "?")
+	if !m.help {
+		t.Fatal("? did not open help in the empty state")
+	}
+}

@@ -221,6 +221,15 @@ func (m *Model) agentsCount() string {
 		return ""
 	}
 	out := fmt.Sprint(len(m.st.Agents))
+	run := 0
+	for _, a := range m.st.Agents {
+		if a.Status == model.StatusRunning {
+			run++
+		}
+	}
+	if len(m.st.Agents) > 0 {
+		out += fmt.Sprintf(" · %d running", run)
+	}
 	if k := m.markedAgents(); k > 0 {
 		out += " · " + plural(k, "alert", "alerts")
 	}

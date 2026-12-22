@@ -56,6 +56,22 @@ type aiReview struct {
 	showCLI bool   // c: the command line that does the same
 	waiting string // "waiting for Docker…" while the daemon starts
 	notice  string // one line under the Docker screen after a check
+
+	// A review of something other than a new agent (a take-over after a
+	// failure) hands the renderer its own sections and a headline.
+	custom   []rvSection
+	headline *rvHeadline
+	label    string // the card title when custom is set ("Review")
+	side     string // faint text after it
+}
+
+// rvHeadline is a red line with its reason above a review, and the keys that
+// answer it: "vm-monitor is down  restarted 3 times", the last error, then
+// "s try again now   n new agent that takes over".
+type rvHeadline struct {
+	title, reason string
+	detail        []string
+	keys          [][2]string
 }
 
 func newAIReview(p *app.Plan) *aiReview {
@@ -221,7 +237,11 @@ func (rv *aiReview) parts(m *Model, w int) cardParts {
 		b = append(b, wrapPrefixed(warnStyle, "", rv.err, w)...)
 		b = append(b, "")
 	}
-	rows, fl := rv.renderRows(rv.sections(), w)
+	secs := rv.sections()
+	if rv.custom != nil {
+		secs = rv.custom
+	}
+	rows, fl := rv.renderRows(secs, w)
 	focus := len(b) + fl
 	b = append(b, rows...)
 	for _, x := range p.Warnings {
@@ -244,7 +264,11 @@ func (rv *aiReview) parts(m *Model, w int) cardParts {
 	if len(p.Errors) == 0 && len(p.Setup) > 0 {
 		b = append(b, "", "  "+okStyle.Render("✓")+" "+inkStyle.Render("Ready. Nothing left for you to set up."))
 	}
-	return cardParts{title: title, side: "nothing is created until ctrl+s", body: b, focus: focus, keys: rv.footer()}
+	side := "nothing is created until ctrl+s"
+	if rv.custom != nil {
+		title, side = rv.label, rv.side
+	}
+	return cardParts{title: title, side: side, body: b, focus: focus, keys: rv.footer()}
 }
 
 // paneLines is the card as lines of the assistant pane: its title, the body
@@ -259,6 +283,18 @@ func (rv *aiReview) paneLines(m *Model, w, h int) []string {
 		head += "  " + faintStyle.Render(cp.side)
 	}
 	out := []string{head, ""}
+	if h := rv.headline; h != nil && rv.phase == rvReview {
+		pre := []string{errStyle.Bold(true).Render(h.title) + "  " + dimStyle.Render(h.reason)}
+		for _, d := range h.detail {
+			pre = append(pre, wrapPrefixed(inkStyle, "  ", d, w)...)
+		}
+		var ks []string
+		for _, k := range h.keys {
+			ks = append(ks, keycap(k[0])+" "+dimStyle.Render(k[1]))
+		}
+		pre = append(pre, "  "+strings.Join(ks, "  "), "")
+		out = append(pre, out...)
+	}
 	keys := ""
 	if cp.keys != "" {
 		keys = keyRow(cp.keys, w)
@@ -555,6 +591,34 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		return m, nil
+	}
+	if rv.phase == rvReview {
+		// The input bar under the review takes a typed change: letters that
+		// are not review keys start it, and once there is text every key is text.
+		typed := p.in.Value() != ""
+		rs := []rune(ks)
+		starts := len(rs) == 1 && rs[0] > ' ' && !strings.ContainsRune("ecijk", rs[0])
+		if typed || starts {
+			switch {
+			case typed && ks == "esc":
+				p.in.SetValue("")
+			case typed && ks == "enter":
+				text := strings.TrimSpace(p.in.Value())
+				if text == "" {
+					return m, nil
+				}
+				m.aiCard = nil
+				return m, m.aiSubmit(aiSend{text: text})
+			case ks == "ctrl+s", ks == "pgup", ks == "pgdown", ks == "up", ks == "down":
+			default:
+				var cmd tea.Cmd
+				p.in, cmd = p.in.Update(k)
+				return m, cmd
+			}
+			if ks == "esc" {
+				return m, nil
+			}
+		}
 	}
 	switch ks {
 	case "pgup":
