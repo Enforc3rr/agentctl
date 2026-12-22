@@ -21,9 +21,9 @@ import (
 func keepLong(k *app.KeepStatus) string {
 	switch k.State {
 	case "off":
-		return "off (it is not restarted after a crash or a reboot; `agentctl agent keep-running NAME on`)"
+		return "off (it is not restarted after a crash or a reboot; `agentctl agent keep-running <name> on`)"
 	case "idle":
-		return "on (it is wished from the next start: `agentctl agent start NAME`)"
+		return "on (it is wished from the next start: `agentctl agent start <name>`)"
 	case "running":
 		return "on, " + restartCount(k)
 	case "waiting":

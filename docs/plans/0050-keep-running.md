@@ -1,7 +1,7 @@
 # 0050: Keep running: managed agents come back after a crash or a reboot
 
 - **PR:** #50 (branch `keep-running`)
-- **Status:** in progress
+- **Status:** ready for review
 - **Area:** `internal/model`, `internal/app`, `internal/runtime`, `internal/agentrun`, `internal/cli`, `internal/tui`, `docs`
 
 ## Goal
@@ -55,6 +55,17 @@ Custom and remote agents (they have no supervisor; they keep today's behaviour).
 
 ## Review and fixes
 
+- After #48 merged: the format bump is 8 (7 is State.Claude). #48's sign-in failures ("no token is stored", "both stored, choose") are read as a key problem that a retry cannot fix. The first start may build the image: the restart runs in its own goroutine so the host's status does not go stale, the process is not cut short by its watchdog while a restart is in flight (up to 20 minutes), and a build in progress is never counted as a crash (only a returned error is a failed try).
+- Found by the real-binary run: killing the host process and the agent together within the 10 minute healthy window counts as a failed try (shown as "it stopped again 29s after the restart"): intended.
+
 ## Verification
+
+Final tree, after the rebase on main: `gofmt -l .` empty; `go vet ./...` clean for linux, windows and darwin; `make lint`; `go run ./tools/codemap -check` up to date; `go run ./docs/gen docs/reference` no change; `go test -race ./...` passed (exit 0).
+
+Tests: policy (backoff, down once, recovery, daily cap, classes, usage reset, hostile wait); restart with a fake clock and a killed fake supervisor (wait, restart, reboot reason, stop never undone, stop racing a restart, switch off, other machine, ended on purpose, signal is a crash, failing starts become down and are audited, schedule memory kept, daily cap, host process restarts and hands over, host ends with the switch off, watcher without the workspace key); reboot service with fake systemctl, loginctl, launchctl and a `sudo` that must never be called; CLI (a yes is needed and nothing is written without it, the printed file is the written file); TUI page.
+
+Real binary, once, in a temp workspace with a fake `claude` and fake `systemctl` and `loginctl`: start, kill -9 of the supervisor (back after 22 s, listed by `agent restarts`, audited), kill of both host and supervisor then `keep-running watch --once` (host and agent came back), install and uninstall of the service (the exact unit printed, only the fake tools ran), `agent stop` then a watcher round (stays stopped).
+
+Not verified: a real systemd, launchd or Windows task (fakes only; Windows `schtasks` never ran); a real reboot; Docker agents (the restart path is shared, the Docker log tail and `docker inspect` states are not run here); a real usage-limit or sign-in message from claude (the matching is on texts written from memory); `make e2e`.
 
 ## Follow-ups

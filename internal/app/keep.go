@@ -422,6 +422,11 @@ func (a *App) Keep(st *model.State, ag *model.Agent) *KeepStatus {
 		return nil
 	}
 	k := &KeepStatus{On: ag.Managed.KeepsRunning(), State: "idle"}
+	defer func() { // the fixes are written with NAME: say the agent's own name
+		k.Message = strings.ReplaceAll(k.Message, "NAME", ag.Name)
+		k.Fix = strings.ReplaceAll(k.Fix, "NAME", ag.Name)
+		k.Blocked = strings.ReplaceAll(k.Blocked, "NAME", ag.Name)
+	}()
 	f := a.readKeep(ag.ID)
 	if f != nil {
 		for i := len(f.History) - 1; i >= 0; i-- {
