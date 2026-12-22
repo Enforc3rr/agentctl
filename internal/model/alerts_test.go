@@ -25,7 +25,7 @@ func TestEffectiveRoutePrecedence(t *testing.T) {
 		{nil, "ok", false, 0},     // built in: ok is the transcript only
 		{nil, "warning", true, 0}, // built in
 		{nil, "alert", true, 0},
-		{nil, "bogus", false, 0}, // an unknown class has no route at all (callers pass AlertClass)
+		{nil, "bogus", true, 0}, // an unknown class is never silent (callers pass AlertClass)
 	}
 	for _, c := range cases {
 		if r := EffectiveRoute(c.rules, nil, c.class); r.Chat != c.chat || len(r.Webhooks) != c.hooks {
