@@ -341,6 +341,9 @@ func activityLong(x *control.Activity) string {
 	if x == nil {
 		return "never clocked in"
 	}
+	if x.NoContact != "" {
+		return "no contact: " + x.NoContact
+	}
 	s := x.Short(time.Now())
 	if x.State != "" && x.Silent {
 		s += " (last state " + x.State + ")"

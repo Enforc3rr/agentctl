@@ -338,7 +338,7 @@ func (rv *aiReview) fixLines(w int) []string {
 		out = append(out, "    "+capStyle.Render(strings.Join(f.Command, " ")))
 		out = append(out, "    "+keycap("enter")+" "+dimStyle.Render("run it here, then carry on"))
 	}
-	out = append(out, "    "+keycap("r")+" "+dimStyle.Render("check again, if you ran it yourself"))
+	out = append(out, "    "+keycap("r")+" "+dimStyle.Render("try again, if you ran it yourself"))
 	if f.Skip != "" {
 		out = append(out, "    "+keycap("c")+" "+dimStyle.Render(f.Skip))
 	}

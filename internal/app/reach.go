@@ -252,7 +252,6 @@ func ReachWarning(r ReachCheck) string {
 	return ""
 }
 
-
 // warnIfUnreachable prints one warning line after a docker agent started when a
 // container cannot reach serve. The result is cached for the address and image,
 // the check is short, and nothing here can fail or delay a start for long.
