@@ -31,7 +31,7 @@ const (
 )
 
 var aiFields = []struct{ key, label string }{
-	{"name", "name"}, {"kind", "agent"}, {"runtime", "runs in"}, {"model", "model"}, {"instructions", "instructions"},
+	{"name", "name"}, {"schedule", "schedule"}, {"session", "session"}, {"kind", "agent"}, {"runtime", "runs in"}, {"model", "model"}, {"instructions", "instructions"}, {"commands", "commands"}, {"alerts", "alerts"},
 }
 
 type aiReview struct {
@@ -121,6 +121,21 @@ func (rv *aiReview) field(key string) string {
 		return a.Runtime
 	case "model":
 		return a.Model
+	case "schedule":
+		return a.ScheduleText
+	case "session":
+		if a.Schedule != nil {
+			return a.Schedule.Session
+		}
+		return ""
+	case "commands":
+		var l []string
+		for _, r := range a.Commands {
+			l = append(l, r.String())
+		}
+		return strings.Join(l, ",")
+	case "alerts":
+		return ""
 	}
 	return a.Instructions
 }
@@ -800,6 +815,11 @@ var _ = lipgloss.Width
 // shownUnderRole says whether a plan-level line repeats one already shown
 // under its role ("role NAME: ..."): the same problem appears once.
 func (rv *aiReview) shownUnderRole(line string) bool {
+	for _, cs := range rv.plan.Commands {
+		if line == cs.Label+": "+cs.Title+": "+cs.Warning {
+			return true
+		}
+	}
 	for _, r := range rv.plan.NewRoles {
 		pre := "role " + r.Name + ": "
 		if rest, ok := strings.CutPrefix(line, pre); ok {
@@ -807,6 +827,11 @@ func (rv *aiReview) shownUnderRole(line string) bool {
 				if x == rest {
 					return true
 				}
+			}
+		}
+		for _, x := range r.Warnings {
+			if strings.HasSuffix(line, ": "+x) && strings.Count(line, ": ") <= 1+strings.Count(x, ": ") {
+				return true // "GCP: roles/viewer: sensitive ..." repeats the role's own line
 			}
 		}
 	}

@@ -76,11 +76,24 @@ func (rv *aiReview) sections() []rvSection {
 	if v := rv.field("model"); v != "" {
 		agent.rows = append(agent.rows, rvRow{label: "model", parts: []rvPart{{v, "model"}}})
 	}
+	if p.Agent.Schedule != nil {
+		sch := rvRow{label: "schedule", parts: []rvPart{{p.Agent.ScheduleWords, "schedule"}}}
+		ses := rvRow{label: "session", parts: []rvPart{{p.Agent.SessionText, "session"}}}
+		if p.Agent.FirstRun != "" {
+			ses.more = []string{p.Agent.FirstRun}
+		}
+		agent.rows = append(agent.rows[:1], append([]rvRow{sch, ses}, agent.rows[1:]...)...)
+	} else {
+		agent.rows = append(agent.rows[:1], append([]rvRow{{label: "schedule", parts: []rvPart{{"on demand (enter to set one)", "schedule"}}}}, agent.rows[1:]...)...)
+	}
 	task := rv.field("instructions")
 	if task == "" {
 		task = "-"
 	}
 	agent.rows = append(agent.rows, rvRow{label: "task", parts: []rvPart{{task, "instructions"}}})
+	if x := p.Agent.AccessText; x != "" {
+		agent.rows = append(agent.rows, plain("access", x))
+	}
 	if sg := p.SignIn; sg != nil {
 		r := plain("sign-in", sg.Text)
 		if len(sg.Change) > 0 {
@@ -130,6 +143,32 @@ func (rv *aiReview) sections() []rvSection {
 			if !isNew[g] {
 				s.rows = append(s.rows, plain("role", g+" · existing"))
 			}
+		}
+		out = append(out, s)
+	}
+
+	if len(p.Commands) > 0 {
+		s := rvSection{title: "Commands it may run"}
+		for _, cs := range p.Commands {
+			row := rvRow{label: cs.Label, parts: []rvPart{{cs.Title, "commands"}}, more: cs.Commands}
+			if cs.Warning != "" {
+				row.warns = []string{cs.Warning}
+			}
+			s.rows = append(s.rows, row)
+		}
+		out = append(out, s)
+	}
+	if al := p.Alerts; al != nil {
+		s := rvSection{title: "Alerts", notes: []string{al.Source}}
+		for i, r := range al.Rows {
+			row := rvRow{label: r.Level, parts: []rvPart{{r.Text, ""}}}
+			if i == 0 {
+				row.parts[0].field = "alerts"
+			}
+			s.rows = append(s.rows, row)
+		}
+		for _, n := range al.Notes {
+			s.rows[len(s.rows)-1].warns = append(s.rows[len(s.rows)-1].warns, n)
 		}
 		out = append(out, s)
 	}

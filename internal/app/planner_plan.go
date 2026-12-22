@@ -467,6 +467,11 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 			return nil, errors.New(`no_docker is "true"`)
 		}
 		p.agent.Runtime, p.noDocker = "local", true
+	case "alerts":
+		if value == "" {
+			return nil, errors.New(`say where alerts go, for example "alert me on slack"`)
+		}
+		p.follow = append(p.follow, value)
 	case "name":
 		if err := model.ValidName(value); err != nil {
 			return nil, err
