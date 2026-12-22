@@ -23,6 +23,8 @@ const (
 	qChange
 	qDelegate
 	qAccount
+	qSchedule
+	qCommands
 )
 
 // qdef is a question plus what the engine needs to read the answer.
@@ -110,6 +112,9 @@ func cleanFlow(mod string, f module.Flow) module.Flow {
 			}
 			o.Value, o.Label = Printable(o.Value), Printable(truncate(o.Label, 80))
 			o.Hint, o.Warning = Printable(truncate(o.Hint, 160)), Printable(truncate(o.Warning, 300))
+			if module.ValidateWords(o.Words) != nil {
+				o.Words = nil
+			}
 			opts = append(opts, o)
 		}
 		q.Options = opts
@@ -284,6 +289,14 @@ func (p *planner) nextDef(ctx context.Context) (*qdef, error) {
 			p.roleSel[mod] = sel
 		}
 	}
+	if d := p.schedDef(); d != nil {
+		return d, nil
+	}
+	for _, mod := range p.modules {
+		if d := p.cmdDef(mod); d != nil {
+			return d, nil
+		}
+	}
 	for _, e := range p.extras {
 		if _, ok := p.answers[e.ID]; !ok {
 			return p.extraDef(e), nil
@@ -309,6 +322,17 @@ func (p *planner) lookup(ctx context.Context, id string) (*qdef, error) {
 	case "agent.signin":
 		if d := p.signinQ(); d != nil {
 			return d, nil
+		}
+	case "agent.schedule":
+		p.cfg.schedWhy = "asked again"
+		return p.schedDef(), nil
+	}
+	for _, mod := range p.modules {
+		if id == mod+".commands" {
+			delete(p.cfg.cmd, mod)
+			if d := p.cmdDef(mod); d != nil {
+				return d, nil
+			}
 		}
 	}
 	for _, e := range p.extras {
@@ -393,6 +417,7 @@ func (p *planner) moduleQ(ctx context.Context, mf *modFlow, fq module.FlowQuesti
 		}
 		q.Options = append(q.Options, PlanOption{Value: o.Value, Label: l, Hint: o.Hint, Warning: o.Warning})
 	}
+	nStatic := len(q.Options)
 	if fq.OptionsField != "" && mf.fieldOpts {
 		fos, err := p.a.FieldOptions(ctx, mf.mod, fq.OptionsField)
 		for _, fo := range fos {
@@ -427,6 +452,7 @@ func (p *planner) moduleQ(ctx context.Context, mf *modFlow, fq module.FlowQuesti
 	if q.Kind == module.QuestionText {
 		q.Default = fq.Default
 	}
+	p.orderByWords(&q, fq, nStatic)
 	d.Q = q
 	return d
 }
@@ -533,6 +559,9 @@ func (p *planner) roleQ(ctx context.Context, mf *modFlow, steps int) (*qdef, *ro
 		add(PlanOption{Value: "new", Label: "Create " + draft.Name, Hint: "new" + reasonText(draft.Summary)}, &roleSel{kind: "new", name: draft.Name, module: mod, draft: draft})
 	}
 	for _, id := range mf.flow.Presets {
+		if draft != nil {
+			break // one new role, built from the answers: a preset next to it would be a near copy
+		}
 		pr, ok := PresetByID(id)
 		if !ok {
 			continue

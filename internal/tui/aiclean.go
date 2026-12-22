@@ -73,6 +73,22 @@ func cleanPlan(p *app.Plan) *app.Plan {
 	a.Name, a.Kind, a.Runtime, a.Model = printable(a.Name), printable(a.Kind), printable(a.Runtime), printable(a.Model)
 	a.Instructions = printable(a.Instructions)
 	c.Grants, c.Steps, c.Warnings, c.Errors = cleanAll(p.Grants), cleanAll(p.Steps), cleanAll(p.Warnings), cleanAll(p.Errors)
+	a.ScheduleText, a.SessionText, a.FirstRun = printable(a.ScheduleText), printable(a.SessionText), printable(a.FirstRun)
+	a.AccessText = printable(a.AccessText)
+	c.Commands = make([]app.PlanCommandSet, len(p.Commands))
+	for i, cs := range p.Commands {
+		cs.Label, cs.Title, cs.Warning, cs.Commands = printable(cs.Label), printable(cs.Title), printable(cs.Warning), cleanAll(cs.Commands)
+		c.Commands[i] = cs
+	}
+	if p.Alerts != nil {
+		al := *p.Alerts
+		al.Source, al.Notes = printable(al.Source), cleanAll(al.Notes)
+		al.Rows = make([]app.PlanAlertRow, len(p.Alerts.Rows))
+		for i, r := range p.Alerts.Rows {
+			al.Rows[i] = app.PlanAlertRow{Level: printable(r.Level), Text: printable(r.Text)}
+		}
+		c.Alerts = &al
+	}
 	c.CLI = clean(p.CLI)
 	c.Notes = cleanAll(p.Notes)
 	c.Accounts = make([]app.PlanAccount, len(p.Accounts))

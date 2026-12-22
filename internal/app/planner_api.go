@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"time"
+
+	"github.com/Enforc3rr/agentctl/internal/model"
 )
 
 // The deploy planner behind the AI panel on the agents screen (plans 0038,
@@ -27,6 +29,8 @@ type Planner interface {
 	Answer(ctx context.Context, questionID, value string) (*PlanTurn, error)
 	// Edit changes one field of the plan under review: "name",
 	// "instructions", "kind", "runtime", "model", "start" ("true"/"false"),
+	// "schedule" ("every 10 minutes", "10m", "08:00", "off"), "session"
+	// ("fresh" or "same"), "commands" ("module:set,module:set" or "none"),
 	// or "accept_warnings" ("true"): Execute refuses while Plan.Warnings is
 	// non-empty and not accepted, and any other change resets it.
 	// It re-checks the plan and returns the updated one.
@@ -82,14 +86,16 @@ type PlanOption struct {
 // Plan is the reviewed result. Nothing in it exists until Execute.
 type Plan struct {
 	Agent    PlanAgent
-	NewRoles []PlanRole    // roles Execute creates
-	Grants   []string      // role names given to the agent, existing and new
-	Steps    []string      // human-readable steps, in order (setup steps included)
-	Setup    []SetupStep   // what agentctl sets up itself before creating anything
-	SignIn   *PlanSignIn   // how a Docker agent signs in and who pays, nil if not applicable
-	Accounts []PlanAccount // the account each module's roles are made in
-	Notes    []string      // plain sentences shown once in the review
-	CLI      string        // the equivalent agentctl command(s), for reference
+	NewRoles []PlanRole       // roles Execute creates
+	Grants   []string         // role names given to the agent, existing and new
+	Steps    []string         // human-readable steps, in order (setup steps included)
+	Setup    []SetupStep      // what agentctl sets up itself before creating anything
+	SignIn   *PlanSignIn      // how a Docker agent signs in and who pays, nil if not applicable
+	Accounts []PlanAccount    // the account each module's roles are made in
+	Commands []PlanCommandSet // the command sets the agent may run, with the exact commands
+	Alerts   *PlanAlerts      // where a scheduled agent's alerts go; nil without a schedule
+	Notes    []string         // plain sentences shown once in the review
+	CLI      string           // the equivalent agentctl command(s), for reference
 	Warnings []string
 	Errors   []string // non-empty blocks Execute
 }
@@ -173,7 +179,35 @@ type DockerIssue struct {
 type PlanAgent struct {
 	Name, Kind, Runtime, Model string
 	Instructions               string // drafted by the model, editable
-	Start                      bool   // off by default
+	Start                      bool   // off by default; on when the request asks for ongoing work
+
+	// Filled from the request (plan 0052). Schedule is nil for an agent that
+	// runs on demand. Access is "" (the default) or "read" when the agent only
+	// needs run_command; AccessText says so in plain words.
+	Schedule     *model.Schedule
+	ScheduleText string // "every 5 min"
+	SessionText  string // "fresh session each run, with the last result"
+	FirstRun     string // when the first run happens
+	Access       string
+	AccessText   string
+	Commands     []model.CommandRef
+	Alerts       *model.AlertRules // this agent's own rules; nil means the defaults
+}
+
+// PlanCommandSet is a command set the agent may run, as the module words it.
+type PlanCommandSet struct {
+	Module, Label, ID, Title, Warning string
+	Commands                          []string // the exact commands
+}
+
+// PlanAlertRow is where one level goes: "chat + webhook slack-ops".
+type PlanAlertRow struct{ Level, Text string }
+
+// PlanAlerts is the alert routes in force for the new agent.
+type PlanAlerts struct {
+	Rows   []PlanAlertRow
+	Source string   // "your defaults from Settings"
+	Notes  []string // what to do when a webhook the request asked for does not exist
 }
 
 // PlanRole is a role the plan creates.

@@ -1048,6 +1048,13 @@ func (m *Model) aiSetQuestion(q *app.PlanQuestion) {
 				p.qPick[i] = true
 			}
 		}
+		if q.Kind == "multi" && q.Default != "" {
+			for _, d := range strings.Split(q.Default, ",") {
+				if d == o.Value {
+					p.qPick[i] = true
+				}
+			}
+		}
 	}
 }
 

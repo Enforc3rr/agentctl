@@ -23,3 +23,30 @@ func TestFlowBuildAndMatch(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestVMLevelAndWords(t *testing.T) {
+	g := &GCP{}
+	d, err := g.BuildRole(nil, map[string]string{"project": "p1", "level": "vms"})
+	if err != nil || d.Name != "gcp-p1-vm-viewer" || module.StrList(d.Spec, "roles")[0] != "roles/compute.viewer" {
+		t.Fatalf("%+v %v", d, err)
+	}
+	f, _ := g.Flow(nil)
+	var level module.FlowQuestion
+	for _, q := range f.Questions {
+		if q.ID == "level" {
+			level = q
+		}
+	}
+	if level.Options[0].Value != "vms" || len(level.Options[0].Words) == 0 {
+		t.Fatalf("the VM level is offered first, with its words: %+v", level.Options[0])
+	}
+	sets, _ := g.CommandSets(nil)
+	if err := module.ValidateCommandSets(sets); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sets {
+		if len(s.Words) == 0 {
+			t.Errorf("set %s has no request words", s.ID)
+		}
+	}
+}
