@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -66,6 +67,7 @@ type PlanQuestion struct {
 	Hint       string   // one line under the question
 	Extra      bool     // asked by the model, not defined by the module
 	Provider   string   // the sign-in question: the provider whose key or token it is for
+	Stored     []string // the sign-in question: options whose credential is already stored (nothing to ask for)
 	Next       []string // prompts of the questions still to come, when known (the "Next: ..." line)
 }
 
@@ -84,9 +86,18 @@ type Plan struct {
 	Grants   []string    // role names given to the agent, existing and new
 	Steps    []string    // human-readable steps, in order (setup steps included)
 	Setup    []SetupStep // what agentctl sets up itself before creating anything
+	SignIn   *PlanSignIn // how a Docker agent signs in and who pays, nil if not applicable
 	CLI      string      // the equivalent agentctl command(s), for reference
 	Warnings []string
 	Errors   []string // non-empty blocks Execute
+}
+
+// PlanSignIn says which stored credential a Docker agent signs in with and who
+// pays for it. Change lists the other ways, for Edit("signin", ...).
+type PlanSignIn struct {
+	Method string   // "subscription" or "apikey"
+	Text   string   // "your Claude subscription (counts against your plan)"
+	Change []string // methods Edit("signin", m) accepts; empty when it is fixed
 }
 
 // SetupStep is something the plan sets up itself, so the review never shows
@@ -134,8 +145,14 @@ type SetupIssue struct {
 	// Confirm is set when the step needs a yes first (opening a port to the
 	// network); answer with Edit("accept_listener", "true") and Execute again.
 	Confirm string
-	// BuildLog is the file with the whole image build output, "" if none.
+	// BuildLog is the file with the whole setup output, "" if none.
 	BuildLog string
+	// Plain is one sentence for people when the raw error is build output.
+	Plain string
+	// Restart is set when another agentctl serve process has to be restarted
+	// before the agent can connect: one sentence on how. Run Execute again to
+	// check that the new address answers.
+	Restart string
 }
 
 // DockerIssue says which of the three Docker problems it is.
@@ -168,4 +185,23 @@ type PlanResult struct {
 	Err     error
 	Issue   *SetupIssue // set when a setup step stopped and the user can act
 	Notes   []string    // things to tell the user afterwards (serve must be restarted)
+
+	dockerStep string // title of the Docker step: it changes nothing
+}
+
+// Left says in one honest sentence what a stopped Execute left behind. Getting
+// Docker ready changes nothing; everything else (the image, the port setting,
+// config entries, roles) stays, and a retry carries on after it.
+func (r *PlanResult) Left() string {
+	var kept []string
+	for _, c := range r.Created {
+		if c == r.dockerStep {
+			continue
+		}
+		kept = append(kept, c)
+	}
+	if len(kept) == 0 {
+		return "Nothing was created. Your plan is kept."
+	}
+	return "Already done and kept: " + strings.Join(kept, "; ") + ". Your plan is kept; trying again carries on from here."
 }

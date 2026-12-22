@@ -179,7 +179,7 @@ func dockerfile(s Spec) string {
 	w("FROM %s\n", Base)
 	// Same first layers for every image, then tools (sorted), then the harness:
 	// two agents with the same tools share everything but the harness.
-	w("RUN apt-get update \\\n    && apt-get install -y --no-install-recommends git ca-certificates \\\n    && rm -rf /var/lib/apt/lists/* \\\n    && useradd --create-home --uid 1000 --shell /bin/bash node\n")
+	w("RUN apt-get update \\\n    && apt-get install -y --no-install-recommends git curl jq procps ca-certificates \\\n    && rm -rf /var/lib/apt/lists/* \\\n    && useradd --create-home --uid 1000 --shell /bin/bash node\n")
 	for _, t := range s.Tools {
 		w("%s\n", toolInstall(t))
 	}

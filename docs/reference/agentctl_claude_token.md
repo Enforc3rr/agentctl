@@ -15,5 +15,6 @@ The stored Claude subscription token
 - [`agentctl claude token remove`](agentctl_claude_token_remove.md) Delete the stored token
 - [`agentctl claude token set`](agentctl_claude_token_set.md) Store the token (read from stdin or a hidden prompt)
 - [`agentctl claude token status`](agentctl_claude_token_status.md) Say whether a token is stored (never any part of it)
+- [`agentctl claude token use`](agentctl_claude_token_use.md) Choose which one agents sign in with when both are stored
 
 See also: [`agentctl claude`](agentctl_claude.md)

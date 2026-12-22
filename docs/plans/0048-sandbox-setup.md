@@ -30,6 +30,17 @@ GCP account discovery (#49); schedule, commands and alert lines in the panel (#5
 
 Self-review found and fixed: a progress throttle that dropped the last build update (replaced by "only when it changed"); a retry after the user fixed Docker changed the step details and so the plan fingerprint ("the plan changed", fixed by keeping the wording a step was first shown with); `--bare` must not be passed to claude because it ignores OAuth (a test guards it).
 
+### Independent review (round 1) and fixes
+
+1. `setupDone` is now keyed by step id plus what the step was for (image tag, listen address, role spec, config entry); an edit that changes it runs the step again, with progress.
+2. Setup steps run first; config entries are written after them, just before the first role. A stopped run says what was kept ("Already done and kept: ...") and only says "Nothing was created" when that is true.
+3. Another `serve` process: the run stops before creating anything, says how to restart it, and "check again" confirms the new address answers.
+4. The review shows which sign-in is used and who pays, `i` changes it; with both stored the panel asks once and remembers (`claude/signin`); `agentctl claude token use`. Nothing silently wins: with both stored and no choice, starting fails with a message.
+5. Base image gained curl, jq and procps. Checked in a real container (727 MB image, random uid 31337, no passwd entry, read-only root, `HOME=/tmp/h`): bash, coreutils, find, grep, sed, awk, git (init and commit), ps, curl, jq, tar, `claude --version`; no model call. Without an explicit HOME such a uid gets `/`, which is read-only; agentctl always sets HOME. Moving off `:local` is said once in the start output and in the audit log.
+6. The final call returns `used` ids; answers not named there are appended as plain sentences.
+Nits: real port in the listener title (and that port is the one set), "setup log" wording with a plain sentence and raw output behind `l`, docker group warning, Windows start is detached (`cmd /c start`, unverified), the yes to open the port ends with any edit.
+Open question answered by a test (`internal/agentrun/serve_restart_test.go`): restarting serve cuts the connection but the agent reconnects by itself (backoff up to 30 s), a reply made while serve was down is kept and delivered, chat messages are on disk. Streamed partial replies are memory only and are lost.
+
 ## Verification
 
 Real Docker on this machine (images removed afterwards): claude-code + gcloud built in about 100 s, 1.17 GB; as a random non-root uid `claude --version` 2.1.347, `gcloud --version` 596.0.1, git works, gsutil and bq absent. Codex alone: 680 MB, `codex --version` 0.177.4. Plain claude-code was not built (estimated about 800 MB). Everything else uses a fake docker and a fake claude; no network, no cloud, no sign-in. Gate results are in the PR description.

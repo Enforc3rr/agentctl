@@ -103,8 +103,11 @@ func plannerLoop(ctx context.Context, pl app.Planner, turn *app.PlanTurn, in *bu
 				f := res.Issue.Docker.Fix
 				fmt.Fprintf(ew, "\n%s %s\n", f.Problem, f.Note)
 				if f.Display() != "" {
-					fmt.Fprintf(ew, "Run: %s\nThen run this command again. Nothing was created.\n", f.Display())
+					fmt.Fprintf(ew, "Run: %s\nThen run this command again. %s\n", f.Display(), res.Left())
 				}
+			}
+			if res.Issue != nil && res.Issue.Restart != "" {
+				fmt.Fprintf(ew, "\n%s\n%s\n", res.Issue.Restart, res.Left())
 			}
 			if res.Failed != "" {
 				fmt.Fprintf(w, "\nStopped at: %s\nCreated so far: %s\n", res.Failed, strings.Join(res.Created, "; "))

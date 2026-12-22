@@ -71,7 +71,7 @@ func TestRunningViewShowsMarksProgressAndElapsed(t *testing.T) {
 	rv.report(app.PlanProgress{Index: 1, Step: fp.plan.Steps[1], State: app.StepRunning, Done: 2, Total: 3, Label: "installing gcloud", Elapsed: 64e9})
 	v := m.View()
 	wantIn(t, v, "✓", "◐", "○", "2 of 3", "installing gcloud", "1m 04s", "Only the first agent waits for this", "keep using agentctl meanwhile")
-	wantIn(t, m.aiCard.footer(), "full log", "stop")
+	wantIn(t, m.aiCard.footer(), "setup log", "stop")
 	// tab puts the card aside so the rest stays usable; esc stops
 	canceled := false
 	rv.cancel = func() { canceled = true }
@@ -149,14 +149,14 @@ func TestSetupFailureKeepsThePlanAndRetries(t *testing.T) {
 	fp := planFP()
 	fp.plan = setupPlan()
 	why := "docker could not build the image: exit status 1\n#4 ERROR: curl: (6) Could not resolve host: registry.npmjs.org and then a long tail of words that must wrap and not be cut off at the end END-OF-WHY"
-	res := &app.PlanResult{Agent: "x", Created: fp.plan.Steps[:1], Failed: fp.plan.Steps[1], Err: errors.New(why)}
+	res := &app.PlanResult{Agent: "x", Failed: fp.plan.Steps[1], Err: errors.New(why)}
 	m := finishWith(t, fp, res)
 	v := m.View()
 	wantIn(t, v, "Stopped part way", "Could not resolve host", "END-OF-WHY", "Nothing was created. Your plan is kept.")
 	if strings.Contains(v, "…") {
 		t.Fatalf("cut with an ellipsis:\n%s", v)
 	}
-	wantIn(t, m.aiCard.footer(), "try again", "full log")
+	wantIn(t, m.aiCard.footer(), "try again", "setup log")
 	press(t, m, "r")
 	if fp.execs != 2 {
 		t.Fatalf("r did not run again (%d)", fp.execs)
@@ -192,5 +192,71 @@ func TestSignInQuestionStoresBeforeItAnswers(t *testing.T) {
 	press(t, m, "up", "enter") // the subscription
 	if m.modal == nil || !strings.Contains(m.View(), "claude setup-token") {
 		t.Fatalf("no explanation for the subscription:\n%s", m.View())
+	}
+}
+
+func TestBuildFailureShowsAPlainSentenceAndKeepsTheRawOutputBehindL(t *testing.T) {
+	fp := planFP()
+	fp.plan = setupPlan()
+	res := &app.PlanResult{Agent: "x", Failed: fp.plan.Steps[1], Err: errors.New("docker could not build the image: exit status 1\n#4 ERROR: curl: (6) Could not resolve host"),
+		Issue: &app.SetupIssue{StepID: app.SetupImage, BuildLog: "/nonexistent/log", Plain: "Setting up the sandbox did not finish. The setup log has the details."}}
+	m := finishWith(t, fp, res)
+	v := m.View()
+	wantIn(t, v, "Setting up the sandbox did not finish", "setup log")
+	for _, bad := range []string{"BuildKit", "#4 ERROR", "exit status", "image build log", "Image build log"} {
+		if strings.Contains(v, bad) {
+			t.Fatalf("internal word %q shown:\n%s", bad, v)
+		}
+	}
+}
+
+func TestAnotherServeAsksToRestartAndOffersCheckAgain(t *testing.T) {
+	fp := planFP()
+	fp.plan = setupPlan()
+	why := "Another `agentctl serve` is running. Stop it and start `agentctl serve` again so it listens on 172.17.0.1:7443, then check again."
+	res := &app.PlanResult{Agent: "x", Created: []string{fp.plan.Steps[0], fp.plan.Steps[1]}, Failed: fp.plan.Steps[2], Err: errors.New(why),
+		Issue: &app.SetupIssue{StepID: app.SetupListener, Restart: why}}
+	m := finishWith(t, fp, res)
+	wantIn(t, m.View(), "Another `agentctl serve` is running", "Already done and kept")
+	wantIn(t, m.aiCard.footer(), "check again")
+	press(t, m, "r")
+	if fp.execs != 2 {
+		t.Fatalf("r did not check again (%d)", fp.execs)
+	}
+}
+
+func TestReviewNamesTheSignInAndLetsYouChangeIt(t *testing.T) {
+	fp := planFP()
+	fp.plan = setupPlan()
+	fp.plan.SignIn = &app.PlanSignIn{Method: app.SignInSubscription, Text: "your Claude subscription (counts against your plan)", Change: []string{app.SignInSubscription, app.SignInAPIKey}}
+	m := toReview(t, fp, 120, 44)
+	wantIn(t, m.View(), "sign-in", "your Claude subscription (counts against your plan)", "press i to change it")
+	press(t, m, "i")
+	wantIn(t, m.View(), "How should the agent sign in?", "an Anthropic API key")
+	press(t, m, "a")
+	if got := fp.edits[len(fp.edits)-1]; got != [2]string{"signin", app.SignInAPIKey} {
+		t.Fatalf("edits %v", fp.edits)
+	}
+}
+
+func TestSignInChoiceWhenBothAreStoredAsksForNoSecret(t *testing.T) {
+	fp := planFP()
+	fp.ask = func(context.Context, string) (*app.PlanTurn, error) {
+		return &app.PlanTurn{Question: &app.PlanQuestion{ID: app.SignInQuestionID, Provider: "anthropic", Prompt: "How should the agent sign in?", Kind: "choice",
+			Stored:  []string{app.SignInSubscription, app.SignInAPIKey},
+			Options: []app.PlanOption{{Value: app.SignInSubscription, Label: "With my Claude subscription"}, {Value: app.SignInAPIKey, Label: "With an Anthropic API key"}}}}, nil
+	}
+	fp.answer = func(context.Context, string, string) (*app.PlanTurn, error) {
+		return &app.PlanTurn{Message: "ok"}, nil
+	}
+	m := aiSetupWith(t, fp, 120, 36)
+	typeText(t, m, "monitor my vms")
+	press(t, m, "enter", "enter")
+	press(t, m, "down", "enter")
+	if m.form != nil || m.modal != nil {
+		t.Fatal("asked for a secret that is already stored")
+	}
+	if fp.answered[0] != [2]string{app.SignInQuestionID, app.SignInAPIKey} {
+		t.Fatalf("answered %v", fp.answered)
 	}
 }

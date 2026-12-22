@@ -22,6 +22,7 @@ func newSetupDemoPlanner() *demoPlanner {
 	d := newDemoPlanner()
 	d.plan.Steps = []string{"Set up the agent's sandbox: Claude Code, gcloud", "Let containers on this machine reach agentctl (port 7443)",
 		"Create role aws-read-all-prod in AWS account prod (111111111111)", "Create agent aws-reader-1 (Claude Code, Docker)", "Give aws-reader-1 the role aws-read-all-prod"}
+	d.plan.SignIn = &app.PlanSignIn{Method: app.SignInSubscription, Text: "your Claude subscription (counts against your plan)", Change: []string{app.SignInSubscription, app.SignInAPIKey}}
 	d.plan.Setup = []app.SetupStep{
 		{ID: app.SetupImage, Step: 0, Title: d.plan.Steps[0], Detail: "first time only, about 1.2 GB; built on this machine"},
 		{ID: app.SetupListener, Step: 1, Title: d.plan.Steps[1], Detail: "so the agent in the container can talk to this machine"},

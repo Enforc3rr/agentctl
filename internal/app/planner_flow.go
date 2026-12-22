@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/Enforc3rr/agentctl/internal/agentrun"
 	"regexp"
 	"strings"
 
@@ -794,15 +796,30 @@ func (p *planner) signinQ() *qdef {
 	if provider == "" || l.Kind == model.KindBYOK && p.a.WS.Config.Runtime.DockerImage == "" {
 		return nil
 	}
+	both := false
 	if l.Kind == model.KindClaudeCode {
 		if ClaudeSignInStored(st) {
-			return nil
+			// both stored and no remembered choice: ask once, never let one
+			// silently win (they are paid by different people)
+			if _, err := agentrun.ClaudeSignIn(st.Secrets); err == nil {
+				return nil
+			}
+			both = true
 		}
 	} else if st.Secrets[model.ProviderSecret(provider)] != "" {
 		return nil
 	}
 	q := PlanQuestion{ID: SignInQuestionID, Provider: provider, Prompt: "How should the agent sign in?", Kind: module.QuestionChoice,
 		Hint: "a sandbox cannot use the login on your machine; it is stored encrypted in this workspace and asked only once"}
+	if both {
+		q.Hint = "both a Claude subscription token and an Anthropic API key are stored; they are paid by different people. Your choice is remembered (change it in the review)"
+		q.Stored = []string{SignInSubscription, SignInAPIKey}
+		q.Options = append(q.Options,
+			PlanOption{Value: SignInSubscription, Label: "With my Claude subscription", Hint: "counts against your plan"},
+			PlanOption{Value: SignInAPIKey, Label: "With " + signinName(provider) + " API key", Hint: "billed per use"})
+		q.Default = SignInSubscription
+		return &qdef{Q: q, kind: qAgent, local: "signin", required: true}
+	}
 	if l.Kind == model.KindClaudeCode {
 		if ClaudeCLIOnHost() {
 			q.Options = append(q.Options, PlanOption{Value: SignInSubscription, Label: "With my Claude subscription",
@@ -821,8 +838,8 @@ func (p *planner) signinQ() *qdef {
 
 // Answers of the sign-in question.
 const (
-	SignInSubscription = "subscription"
-	SignInAPIKey       = "apikey"
+	SignInSubscription = agentrun.SignInSubscription
+	SignInAPIKey       = agentrun.SignInAPIKey
 )
 
 func signinName(provider string) string {
@@ -839,3 +856,52 @@ func signinName(provider string) string {
 
 // signedIn is whether the pending docker agent now has a way to sign in.
 func (p *planner) signedIn() bool { return p.signinQ() == nil }
+
+// signinPlan is the review's line about how a docker agent signs in and who
+// pays: nil when the agent does not sign in with a stored credential.
+func (p *planner) signinPlan(st *model.State, l LaunchAgent) *PlanSignIn {
+	switch l.Kind {
+	case model.KindClaudeCode:
+		m, err := agentrun.ClaudeSignIn(st.Secrets)
+		if err != nil || m == "" {
+			return nil
+		}
+		ps := &PlanSignIn{Method: m, Change: []string{SignInSubscription, SignInAPIKey}}
+		if m == SignInSubscription {
+			ps.Text = "your Claude subscription (counts against your plan)"
+		} else {
+			ps.Text = "your Anthropic API key (billed per use)"
+		}
+		return ps
+	case model.KindCodex:
+		if st.Secrets[model.ProviderSecret(model.ProviderOpenAI)] != "" {
+			return &PlanSignIn{Method: SignInAPIKey, Text: "your OpenAI API key (billed per use)"}
+		}
+	}
+	return nil
+}
+
+// chooseSignIn records the answer to the sign-in question. What was picked
+// must be stored. With both stored it is remembered, so the question is asked
+// once.
+func (p *planner) chooseSignIn(val string) error {
+	if p.agent.Kind != model.KindClaudeCode {
+		if !p.signedIn() {
+			return errors.New("nothing is stored")
+		}
+		return nil
+	}
+	st, err := p.a.Load()
+	if err != nil {
+		return err
+	}
+	tok := st.Secrets[model.ClaudeTokenSecret] != ""
+	key := st.Secrets[model.ProviderSecret(model.ProviderAnthropic)] != ""
+	if (val == SignInSubscription && !tok) || (val != SignInSubscription && !key) {
+		return errors.New("nothing is stored")
+	}
+	if tok && key {
+		return p.a.SetClaudeSignIn(val)
+	}
+	return nil
+}

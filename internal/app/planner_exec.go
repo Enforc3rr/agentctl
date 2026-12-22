@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -57,6 +60,11 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 		progress = func(PlanProgress) {}
 	}
 	res := &PlanResult{Agent: pl.Agent.Name}
+	for _, s := range pl.Setup {
+		if s.ID == SetupDocker {
+			res.dockerStep = s.Title
+		}
+	}
 	l, _ := launchAgentByID(pl.Agent.Kind)
 	step := func(text string) error {
 		if err := p.audit(pl.Agent.Name, "step="+text); err != nil {
@@ -84,11 +92,24 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 		progress(PlanProgress{Index: i, Step: text, State: st, Elapsed: time.Since(since)})
 	}
 	n := 0
+	// what agentctl sets up itself (Docker, the image, the listener) comes
+	// first: if it fails, the workspace config has not been touched
+	spec0 := model.ManagedSpec{Model: pl.Agent.Model, Task: pl.Agent.Instructions}
+	if l.API() {
+		spec0.Provider = l.Provider
+	}
+	if len(pl.Setup) > 0 {
+		if r, err, cont := p.runSetupSteps(ctx, pl, l.Kind, p.specCommands(spec0), progress, res, step, ok, failed); !cont {
+			return r, err
+		}
+		n += len(pl.Setup)
+	}
 	for _, e := range pend {
 		text := steps[n]
 		idx := n
 		n++
-		if p.setupDone["cfg:"+e.mod+":"+e.value] {
+		key := cfgKey(e)
+		if p.isDone("cfg:"+e.mod+":"+e.value, key) {
 			report(idx, text, StepDone, time.Now())
 			continue
 		}
@@ -101,28 +122,17 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 			report(idx, text, StepFailed, start)
 			return failed(text, err)
 		}
-		p.setupDone["cfg:"+e.mod+":"+e.value] = true
+		p.markDone("cfg:"+e.mod+":"+e.value, key)
 		report(idx, text, StepDone, start)
 		if err := ok(text); err != nil {
 			return failed(text, err)
 		}
 	}
-	// what agentctl sets up itself (Docker, the image, the listener)
-	spec0 := model.ManagedSpec{Model: pl.Agent.Model, Task: pl.Agent.Instructions}
-	if l.API() {
-		spec0.Provider = l.Provider
-	}
-	if len(pl.Setup) > 0 {
-		if r, err, cont := p.runSetupSteps(ctx, pl, l.Kind, p.specCommands(spec0), progress, res, step, ok, failed); !cont {
-			return r, err
-		}
-		n += len(pl.Setup)
-	}
 	for _, r := range pl.NewRoles {
 		text := steps[n]
 		idx := n
 		n++
-		if p.setupDone["role:"+r.Name] {
+		if p.isDone("role:"+r.Name, roleKey(r)) {
 			report(idx, text, StepDone, time.Now())
 			continue
 		}
@@ -135,7 +145,7 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 			report(idx, text, StepFailed, start)
 			return failed(text, err)
 		}
-		p.setupDone["role:"+r.Name] = true
+		p.markDone("role:"+r.Name, roleKey(r))
 		report(idx, text, StepDone, start)
 		if err := ok(text); err != nil {
 			return failed(text, err)
@@ -229,3 +239,28 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 // gives no command sets yet (the panel fills them in a later plan), so it is
 // the spec as it stands.
 func (p *planner) specCommands(s model.ManagedSpec) model.ManagedSpec { return s }
+
+// isDone is whether a step finished for exactly this purpose. A step whose
+// purpose changed (another agent kind, another image, another role spec) is
+// not done: it runs again.
+func (p *planner) isDone(id, key string) bool {
+	v, ok := p.setupDone[id]
+	return ok && v == key
+}
+
+func (p *planner) markDone(id, key string) { p.setupDone[id] = key }
+
+func cfgKey(e pendingEntry) string {
+	b, _ := json.Marshal(e.entry)
+	return hashKey(e.mod + "|" + string(b))
+}
+
+func roleKey(r PlanRole) string {
+	b, _ := json.Marshal([]any{r.Module, r.Description, r.Spec})
+	return hashKey(string(b))
+}
+
+func hashKey(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:8])
+}

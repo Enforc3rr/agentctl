@@ -72,7 +72,16 @@ type DockerFix struct {
 }
 
 // Display is the command as the user would type it.
-func (f DockerFix) Display() string { return strings.Join(f.Argv, " ") }
+func (f DockerFix) Display() string {
+	parts := make([]string, len(f.Argv))
+	for i, a := range f.Argv {
+		parts[i] = a
+		if a == "" || strings.ContainsAny(a, " \t") {
+			parts[i] = `"` + a + `"`
+		}
+	}
+	return strings.Join(parts, " ")
+}
 
 // FixEnv is what DockerFixFor looks at; a struct so tests can fake a system.
 type FixEnv struct {
@@ -133,8 +142,10 @@ func DockerFixFor(s DockerState, e FixEnv) DockerFix {
 			if pf == "" {
 				pf = `C:\Program Files`
 			}
-			base.Argv = []string{pf + `\Docker\Docker\Docker Desktop.exe`}
-			base.Note = "Starts Docker Desktop. agentctl waits for it to be ready (up to 2 minutes)."
+			// "start" returns at once: the program itself would not return until
+			// Docker Desktop quits. Not tried on Windows yet.
+			base.Argv = []string{"cmd", "/c", "start", "", pf + `\Docker\Docker\Docker Desktop.exe`}
+			base.Note = "Starts Docker Desktop and returns; agentctl waits for it to be ready (up to 2 minutes). Not tried on Windows yet: if it does not start, open Docker Desktop yourself and press r."
 		default:
 			base.Argv = []string{"sudo", "systemctl", "start", "docker"}
 			base.Note = "Starts the Docker service with sudo. If it asks for a password, type it in the terminal."
@@ -144,7 +155,7 @@ func DockerFixFor(s DockerState, e FixEnv) DockerFix {
 		f := DockerFix{Problem: "Docker is running, but your user may not use it.", Title: "Let your user use Docker", Docs: DockerDocsURL}
 		if e.GOOS == "linux" && e.User != "" && has("sudo") {
 			f.Argv = []string{"sudo", "usermod", "-aG", "docker", e.User}
-			f.Note = "Adds you to the docker group. Then log out and in again (or run `newgrp docker`), start agentctl again, and press r."
+			f.Note = "Adds you to the docker group. Anyone in that group can take over this machine (it is as powerful as root), so only do it on your own computer. Then log out and in again (or run `newgrp docker`), start agentctl again, and press r."
 			return f
 		}
 		f.Note = "Add your user to the docker group, log in again, then press r."

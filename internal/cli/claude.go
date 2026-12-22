@@ -50,6 +50,26 @@ is read once: never into a log or a command line.`,
 	set.Flags().BoolVar(&stdin, "key-stdin", false, "read the token from stdin (the default when stdin is not a terminal)")
 	set.Flags().StringVar(&fromEnv, "from-env", "", "read the token from this environment variable")
 	token.AddCommand(set, &cobra.Command{
+		Use:   "use subscription|apikey",
+		Short: "Choose which one agents sign in with when both are stored",
+		Long: `When both a Claude token and an Anthropic API key are stored, agentctl asks
+once which one Claude Code agents in Docker use, because they are paid by
+different people (the token by your Claude plan, the key per use). This sets
+that choice without the question.`,
+		Args:      cobra.ExactArgs(1),
+		ValidArgs: []string{"subscription", "apikey"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := openApp(cmd)
+			if err != nil {
+				return err
+			}
+			if err := a.SetClaudeSignIn(args[0]); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Claude Code agents in Docker now sign in with your %s.\n", map[string]string{"subscription": "Claude subscription", "apikey": "Anthropic API key"}[args[0]])
+			return nil
+		},
+	}, &cobra.Command{
 		Use:   "remove",
 		Short: "Delete the stored token",
 		Args:  cobra.NoArgs,

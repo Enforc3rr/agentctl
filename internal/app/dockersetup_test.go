@@ -56,7 +56,7 @@ func TestDockerFixPerSystem(t *testing.T) {
 		{"windows winget", DockerNoBinary, fixEnv("windows", "winget"), "winget install -e --id Docker.DockerDesktop"},
 		{"linux start", DockerStopped, fixEnv("linux"), "sudo systemctl start docker"},
 		{"mac start", DockerStopped, fixEnv("darwin"), "open -a Docker"},
-		{"windows start", DockerStopped, fixEnv("windows"), `C:\Program Files\Docker\Docker\Docker Desktop.exe`},
+		{"windows start", DockerStopped, fixEnv("windows"), `cmd /c start "" "C:\Program Files\Docker\Docker\Docker Desktop.exe"`},
 		{"linux denied", DockerDenied, fixEnv("linux", "sudo"), "sudo usermod -aG docker pat"},
 		{"mac denied", DockerDenied, fixEnv("darwin"), ""},
 	}

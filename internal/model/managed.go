@@ -33,6 +33,11 @@ func ProviderSecret(provider string) string { return "provider/" + provider }
 // in the state, redacted everywhere, never in argv or logs.
 const ClaudeTokenSecret = "claude/oauth-token"
 
+// ClaudeSignInSecret remembers which way Claude Code agents in Docker sign in
+// ("subscription" or "apikey") when both a token and an API key are stored. It
+// is a choice, not a secret; it lives in the encrypted store with the rest.
+const ClaudeSignInSecret = "claude/signin"
+
 // ValidProvider reports whether p is a supported provider name.
 func ValidProvider(p string) bool {
 	for _, x := range Providers {

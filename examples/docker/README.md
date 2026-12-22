@@ -5,13 +5,13 @@
 | Kind | Image |
 |---|---|
 | `byok` | anything with `sh`; the default is `runtime.docker_image` (alpine) |
-| `claude-code` | [claude-code/Dockerfile](claude-code/Dockerfile): a slim Debian with the Claude Code program, and nothing else |
-| `codex` | [codex/Dockerfile](codex/Dockerfile): a slim Debian with the Codex program, and nothing else |
+| `claude-code` | [claude-code/Dockerfile](claude-code/Dockerfile): a slim Debian with the Claude Code program and the tools its own shell and file tools use (bash, git, curl, jq, ps) |
+| `codex` | [codex/Dockerfile](codex/Dockerfile): a slim Debian with the Codex program and the same basic tools |
 | `claude-code` + gcloud | [claude-code-gcloud/Dockerfile](claude-code-gcloud/Dockerfile): the same, plus the Google Cloud command line, for agents that use GCP |
 
-agentctl writes these Dockerfiles itself, from the agent kind and the tools the agent's access needs (for example `gcloud` for GCP). You do not have to build anything: when you create an agent that runs in Docker, agentctl builds the image the first time and says so while it does ("Setting up the agent image: installing gcloud, 4 of 9"). Later agents with the same tools reuse it. The image is tagged `agentctl/<kind>:<12 characters of the Dockerfile's hash>`, so a changed Dockerfile is a new image and nothing is replaced under you. The old `agentctl/<kind>:local` images are not used any more: an agent that used one is moved to the new image the next time it starts.
+agentctl writes these Dockerfiles itself, from the agent kind and the tools the agent's access needs (for example `gcloud` for GCP). You do not have to build anything: when you create an agent that runs in Docker, agentctl builds the image the first time and says so while it does ("Setting up the agent image: installing gcloud, 4 of 9"). Later agents with the same tools reuse it. The image is tagged `agentctl/<kind>:<12 characters of the Dockerfile's hash>`, so a changed Dockerfile is a new image and nothing is replaced under you. The old `agentctl/<kind>:local` images (built on Node) are not used any more: an agent that used one is moved to the new image the next time it starts, and agentctl says so once. node and npm are not in the new image; if an agent needs them, build your own image and pass it with `--image`.
 
-There is no Node and no curl in the final image: the program is the native binary from the vendor's npm package, checked against a pinned hash, and the base image is pinned by digest. To build one by hand, for example to see what it does:
+There is no Node or npm in the image: the program is the native binary from the vendor's npm package, checked against a pinned hash, and the base image is pinned by digest. To build one by hand, for example to see what it does:
 
 ```sh
 agentctl image build claude-code --tool gcloud    # same as what agentctl does by itself

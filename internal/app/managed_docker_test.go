@@ -453,3 +453,45 @@ func TestCustomWorkdirOwnerNeverChanges(t *testing.T) {
 		t.Fatalf("owner = %d", u)
 	}
 }
+
+func TestMovingOffTheLocalImageIsSaidOnceAndAudited(t *testing.T) {
+	a, _, _ := dockerManagedApp(t)
+	var notes []string
+	a.Notice = func(m string) { notes = append(notes, m) }
+	setKey(t, a, "anthropic")
+	ag, err := a.CreateAgent(CreateAgentOpts{Name: "old", Kind: model.KindClaudeCode, Runtime: model.Runtime{Type: "docker", Image: "mine/own:1"}, Managed: &model.ManagedSpec{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a custom image is never touched and nothing is said
+	_, _ = a.StartAgent("old")
+	for _, n := range notes {
+		if strings.Contains(n, "no longer in it") {
+			t.Fatalf("a custom image was reported as moved: %s", n)
+		}
+	}
+	if err := a.setAgentImage(ag.ID, "agentctl/claude-code:local"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = a.StartAgent("old") // may fail later (no image built); the move is what counts
+	_, _ = a.StartAgent("old")
+	var said int
+	for _, n := range notes {
+		if strings.Contains(n, "node and npm are no longer in it") && strings.Contains(n, "--image") {
+			said++
+		}
+	}
+	if said != 1 {
+		t.Fatalf("said %d times: %q", said, notes)
+	}
+	st, _ := a.Load()
+	var logged int
+	for _, e := range st.Audit {
+		if e.Action == "agent.image-moved" && e.Target == "old" {
+			logged++
+		}
+	}
+	if logged != 1 {
+		t.Fatalf("audit entries: %d", logged)
+	}
+}

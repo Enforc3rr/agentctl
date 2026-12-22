@@ -246,6 +246,18 @@ func (rv *aiReview) view(m *Model) string {
 		}
 		b = append(b, edge+dimStyle.Render(pad(f.label, 13))+v)
 	}
+	if sg := p.SignIn; sg != nil {
+		for i, l := range wrapLines(printable(sg.Text), max(20, w-24)) {
+			pre := strings.Repeat(" ", 15)
+			if i == 0 {
+				pre = "  " + dimStyle.Render(pad("sign-in", 13))
+			}
+			b = append(b, pre+inkStyle.Render(l))
+		}
+		if len(sg.Change) > 0 {
+			b = append(b, strings.Repeat(" ", 15)+faintStyle.Render("press i to change it"))
+		}
+	}
 	if len(p.NewRoles) > 0 || len(p.Grants) > 0 {
 		sec("Roles")
 		isNew := map[string]bool{}
@@ -496,7 +508,7 @@ func (rv *aiReview) footer() string {
 	case rv.editing:
 		return hints("enter", "apply", "esc", "cancel")
 	case rv.phase == rvRunning:
-		return hints("l", "full log", "tab", "AI ↔ list", "esc", "stop")
+		return hints("l", "setup log", "tab", "AI ↔ list", "esc", "stop")
 	case rv.phase == rvDocker:
 		d := rv.dockerIssue()
 		if d != nil && d.Fix.Display() != "" {
@@ -506,11 +518,14 @@ func (rv *aiReview) footer() string {
 	case rv.phase == rvConfirm:
 		return hints("enter", "yes", "esc", "no")
 	case rv.phase == rvDone && rv.res != nil && rv.res.Failed != "" && rv.isSetup(rv.res.Failed):
-		return hints("r", "try again", "l", "full log", "esc", "back to review")
+		if rv.res.Issue != nil && rv.res.Issue.Restart != "" {
+			return hints("r", "check again", "esc", "back to review")
+		}
+		return hints("r", "try again", "l", "setup log", "esc", "back to review")
 	case rv.phase == rvDone:
 		return hints("esc", "close")
 	case rv.blocked():
-		return hints("e", "edit a field", "↑/↓", "field", "space", "toggle start", "esc", "back to chat")
+		return hints("e", "edit a field", "↑/↓", "field", "space", "toggle start", "i", "sign-in", "esc", "back to chat")
 	}
 	return hints("ctrl+s", "create all", "e", "edit a field", "space", "toggle start", "esc", "back to chat")
 }
@@ -608,6 +623,16 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			rv.edit.CursorEnd()
 			rv.editing, rv.err = true, ""
 			return m, rv.edit.Focus()
+		}
+	case "i":
+		if rv.phase == rvReview && rv.plan.SignIn != nil && len(rv.plan.SignIn.Change) > 0 {
+			m.modal = &modal{title: "How should the agent sign in?",
+				body: []string{"Your Claude subscription counts against your plan.", "An Anthropic API key is billed per use."},
+				opts: []option{
+					{"s", "my Claude subscription", func() tea.Cmd { return m.aiChangeSignIn(app.SignInSubscription) }},
+					{"a", "an Anthropic API key", func() tea.Cmd { return m.aiChangeSignIn(app.SignInAPIKey) }},
+					{"c", "cancel", nil},
+				}}
 		}
 	case " ":
 		if rv.phase == rvReview {

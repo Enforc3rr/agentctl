@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"github.com/Enforc3rr/agentctl/internal/agentrun"
 	"os/exec"
 	"strings"
 	"time"
@@ -128,6 +129,7 @@ func (a *App) RemoveClaudeToken() error {
 			return errors.New("no Claude token is stored")
 		}
 		delete(st.Secrets, model.ClaudeTokenSecret)
+		delete(st.Secrets, model.ClaudeSignInSecret)
 		st.Log(a.Actor(), "claude.token.remove", "claude", "")
 		return nil
 	})
@@ -153,4 +155,41 @@ func ClaudeSignInStored(st *model.State) bool {
 func ClaudeCLIOnHost() bool {
 	_, err := exec.LookPath("claude")
 	return err == nil
+}
+
+// SetClaudeSignIn remembers which stored credential Claude Code agents in
+// Docker use ("subscription" or "apikey") when both are stored. The one picked
+// must be stored.
+func (a *App) SetClaudeSignIn(method string) error {
+	return a.WS.Update(func(st *model.State) error {
+		switch method {
+		case agentrun.SignInSubscription:
+			if st.Secrets[model.ClaudeTokenSecret] == "" {
+				return &SignInNeeded{Method: method, Provider: model.ProviderAnthropic}
+			}
+		case agentrun.SignInAPIKey:
+			if st.Secrets[model.ProviderSecret(model.ProviderAnthropic)] == "" {
+				return &SignInNeeded{Method: method, Provider: model.ProviderAnthropic}
+			}
+		default:
+			return errors.New(`the sign-in is "subscription" or "apikey"`)
+		}
+		st.Secrets[model.ClaudeSignInSecret] = method
+		st.Log(a.Actor(), "claude.signin.set", "claude", method)
+		return nil
+	})
+}
+
+// SignInNeeded is returned when the way to sign in that was asked for is not
+// stored yet: store it (the TUI asks for it in a hidden field), then ask again.
+type SignInNeeded struct {
+	Method   string // "subscription" or "apikey"
+	Provider string
+}
+
+func (e *SignInNeeded) Error() string {
+	if e.Method == SignInSubscription {
+		return "no Claude token is stored yet: run `agentctl claude token set`"
+	}
+	return "no " + e.Provider + " API key is stored yet: run `agentctl provider set " + e.Provider + "`"
 }

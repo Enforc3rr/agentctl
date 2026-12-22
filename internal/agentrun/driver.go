@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -319,8 +320,12 @@ func DockerKey(kind string, spec model.ManagedSpec, secrets map[string]string) (
 		return "", fmt.Errorf("no %s key stored: run `agentctl provider set %s`", spec.Provider, spec.Provider)
 	case model.KindClaudeCode, model.KindCodex:
 		if kind == model.KindClaudeCode {
-			if k := secrets[model.ClaudeTokenSecret]; k != "" {
-				return k, nil
+			method, err := ClaudeSignIn(secrets)
+			if err != nil {
+				return "", err
+			}
+			if method == SignInSubscription {
+				return secrets[model.ClaudeTokenSecret], nil
 			}
 		}
 		p := model.ProviderForKind(kind)
@@ -343,10 +348,40 @@ const KeyKindOAuth = "oauth"
 // DockerKeyKind is "oauth" when DockerKey would give a Claude subscription
 // token, else "".
 func DockerKeyKind(kind string, secrets map[string]string) string {
-	if kind == model.KindClaudeCode && secrets[model.ClaudeTokenSecret] != "" {
-		return KeyKindOAuth
+	if kind == model.KindClaudeCode {
+		if m, err := ClaudeSignIn(secrets); err == nil && m == SignInSubscription {
+			return KeyKindOAuth
+		}
 	}
 	return ""
+}
+
+// The two ways a Claude Code agent in Docker signs in.
+const (
+	SignInSubscription = "subscription"
+	SignInAPIKey       = "apikey"
+)
+
+// ClaudeSignIn is the way a Claude Code agent in Docker signs in: the one
+// that is stored, or the remembered choice when both are. With both stored and
+// no choice it is an error: neither silently wins, because they are paid by
+// different people. "" when nothing is stored.
+func ClaudeSignIn(secrets map[string]string) (string, error) {
+	tok := secrets[model.ClaudeTokenSecret] != ""
+	key := secrets[model.ProviderSecret(model.ProviderAnthropic)] != ""
+	switch {
+	case tok && key:
+		switch c := secrets[model.ClaudeSignInSecret]; c {
+		case SignInSubscription, SignInAPIKey:
+			return c, nil
+		}
+		return "", errors.New("both a Claude subscription token and an Anthropic API key are stored: choose which one agents use with `agentctl claude token use subscription` or `agentctl claude token use apikey`")
+	case tok:
+		return SignInSubscription, nil
+	case key:
+		return SignInAPIKey, nil
+	}
+	return "", nil
 }
 
 // KeyEnv is the environment a CLI driver's child gets for a key read from the

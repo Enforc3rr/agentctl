@@ -38,6 +38,7 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
       - [`agentctl claude token remove`](agentctl_claude_token_remove.md) Delete the stored token
       - [`agentctl claude token set`](agentctl_claude_token_set.md) Store the token (read from stdin or a hidden prompt)
       - [`agentctl claude token status`](agentctl_claude_token_status.md) Say whether a token is stored (never any part of it)
+      - [`agentctl claude token use`](agentctl_claude_token_use.md) Choose which one agents sign in with when both are stored
   - [`agentctl completion`](agentctl_completion.md) Generate the autocompletion script for the specified shell
     - [`agentctl completion bash`](agentctl_completion_bash.md) Generate the autocompletion script for bash
     - [`agentctl completion fish`](agentctl_completion_fish.md) Generate the autocompletion script for fish

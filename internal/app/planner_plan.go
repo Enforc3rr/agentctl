@@ -18,21 +18,26 @@ func (p *planner) finalInstructions() string {
 	if in == "" {
 		in = "Your task: " + Redact(p.request, p.secrets)
 	}
-	if p.instrExact || p.instrFinal {
+	if p.instrExact {
 		return truncate(in, model.MaxTask)
 	}
-	// No final text from the model: the answers go in as plain sentences,
-	// without the questions (a question pasted into the task reads as noise).
+	// Answers the final text does not cover (or all of them, when there is
+	// no final text) go in as plain sentences, without the questions (a
+	// question pasted into the task reads as noise). No answer is lost.
 	var notes []string
 	for _, e := range p.extras {
-		if v := p.answers[e.ID]; v != "" {
+		if v := p.answers[e.ID]; v != "" && !(p.instrFinal && p.instrUsed[e.ID]) {
 			notes = append(notes, "The person who deployed you also said: "+strings.TrimRight(p.answerLabel(e, v), ".")+".")
 		}
 	}
-	if len(notes) > 0 {
-		in += "\n\n" + strings.Join(notes, " ")
+	if len(notes) == 0 {
+		return truncate(in, model.MaxTask)
 	}
-	return truncate(in, model.MaxTask)
+	tail := "\n\n" + strings.Join(notes, " ")
+	if room := model.MaxTask - len(tail); room > 0 {
+		return truncate(in, room) + tail
+	}
+	return truncate(strings.TrimSpace(tail), model.MaxTask)
 }
 
 // answerLabel is the label of the option an answer picked, else the answer.
@@ -71,6 +76,10 @@ func (p *planner) finalizeTask(ctx context.Context) {
 		return
 	}
 	p.instr, p.instrFinal = truncate(in, model.MaxTask), true
+	p.instrUsed = map[string]bool{}
+	for _, id := range r.Used {
+		p.instrUsed[id] = true
+	}
 }
 
 func (p *planner) design() *Design {
@@ -145,6 +154,7 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 		if pl.Setup, err = p.dockerSetup(ctx, l.Kind, probe, st.Secrets); err != nil {
 			fail("%v", err)
 		}
+		pl.SignIn = p.signinPlan(st, l)
 	} else {
 		if _, _, err := p.a.PreflightManaged(l.Kind, pl.Agent.Runtime, "", probe, st.Secrets); err != nil {
 			fail("%v", err)
@@ -211,7 +221,7 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 	}
 	pl.Steps = planSteps(pl, pend)
 	for i := range pl.Setup {
-		pl.Setup[i].Step = len(pend) + i
+		pl.Setup[i].Step = i
 	}
 	pl.CLI = planCLI(pl, l)
 	return pl
@@ -219,11 +229,12 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 
 func planSteps(pl *Plan, pend []pendingEntry) []string {
 	var s []string
-	for _, e := range pend {
-		s = append(s, cfgStep(e))
-	}
+	// setup first: nothing in the workspace changes before it has worked
 	for _, st := range pl.Setup {
 		s = append(s, st.Title)
+	}
+	for _, e := range pend {
+		s = append(s, cfgStep(e))
 	}
 	for _, r := range pl.NewRoles {
 		s = append(s, fmt.Sprintf("Create the %s role %s", r.Module, r.Name))
@@ -304,7 +315,29 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 	}
 	p.accepted = false // any change to the plan must be accepted again
 	p.setupSeen = map[string]bool{}
+	p.listenerOK = false // the yes was for the plan as it was
 	switch field {
+	case "signin":
+		if p.agent.Runtime != "docker" || p.agent.Kind != model.KindClaudeCode {
+			return nil, errors.New("only a Claude Code agent in Docker has a choice of sign-in")
+		}
+		if value != SignInSubscription && value != SignInAPIKey {
+			return nil, errors.New(`the sign-in is "subscription" or "apikey"`)
+		}
+		st, err := p.a.Load()
+		if err != nil {
+			return nil, err
+		}
+		tok := st.Secrets[model.ClaudeTokenSecret] != ""
+		key := st.Secrets[model.ProviderSecret(model.ProviderAnthropic)] != ""
+		if (value == SignInSubscription && !tok) || (value == SignInAPIKey && !key) {
+			return nil, &SignInNeeded{Method: value, Provider: model.ProviderAnthropic}
+		}
+		if tok && key {
+			if err := p.a.SetClaudeSignIn(value); err != nil {
+				return nil, err
+			}
+		}
 	case "no_docker":
 		// The user chose to run on this machine because Docker cannot be set
 		// up: the review says what that means and its warning is accepted again.

@@ -91,7 +91,9 @@ func (rv *aiReview) dockerLines(w int) []string {
 		add(func(s string) string { return warnStyle.Render(s) }, rv.waiting)
 	}
 	out = append(out, "")
-	add(dim, "Your plan is kept. Nothing was created.")
+	if rv.res != nil {
+		add(dim, rv.res.Left())
+	}
 	return out
 }
 
@@ -105,7 +107,7 @@ func (rv *aiReview) confirmLines(w int) []string {
 	}
 	out = append(out, "", "  "+keycap("enter")+" "+dimStyle.Render("yes, open the port"),
 		"  "+keycap("esc")+" "+dimStyle.Render("no, back to the review"), "",
-		"  "+faintStyle.Render("Nothing was created."))
+		"  "+faintStyle.Render(rv.res.Left()))
 	return out
 }
 
@@ -120,11 +122,18 @@ func (rv *aiReview) failedSetupLines(w int) []string {
 	out = append(out, wrapMark(errStyle.Render("✕"), titleStyle, r.Failed, w)...)
 	if r.Err != nil {
 		out = append(out, "")
-		for _, l := range wrapLines(r.Err.Error(), w-4) {
+		why := r.Err.Error()
+		if r.Issue != nil && r.Issue.Plain != "" {
+			why = r.Issue.Plain // the raw output is behind l
+		}
+		for _, l := range wrapLines(why, w-4) {
 			out = append(out, "    "+errStyle.Render(l))
 		}
 	}
-	out = append(out, "", "  "+dimStyle.Render("Nothing was created. Your plan is kept."))
+	out = append(out, "")
+	for _, l := range wrapLines(r.Left(), w-2) {
+		out = append(out, "  "+dimStyle.Render(l))
+	}
 	return out
 }
 
@@ -276,7 +285,7 @@ func (m *Model) aiShowBuildLog() {
 	path := app.BuildLogPath()
 	b, err := os.ReadFile(path)
 	if err != nil || len(b) == 0 {
-		m.setFlash(false, "There is no build log yet.")
+		m.setFlash(false, "There is no setup log yet.")
 		return
 	}
 	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
@@ -288,7 +297,7 @@ func (m *Model) aiShowBuildLog() {
 		body = append(body, faintStyle.Render(clip(printable(l), 100)))
 	}
 	body = append(body, "", dimStyle.Render("Whole log: "+path))
-	m.modal = &modal{title: "Image build log (last lines)", body: body, opts: []option{{"c", "close", nil}}}
+	m.modal = &modal{title: "Setup log (last lines)", body: body, opts: []option{{"c", "close", nil}}}
 }
 
 var _ = fmt.Sprint

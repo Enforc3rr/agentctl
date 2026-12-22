@@ -3,13 +3,18 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"github.com/Enforc3rr/agentctl/internal/control"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Enforc3rr/agentctl/internal/agentrun"
 	"github.com/Enforc3rr/agentctl/internal/model"
 )
 
@@ -411,7 +416,7 @@ func TestFinalInstructionsDoNotPasteTheQuestion(t *testing.T) {
 	// the model adds an extra question, then writes the final task when the questions end
 	be.answers = []string{
 		`{"intent":"deploy","message":"ok","modules":[],"agent":{"kind":"claude-code","runtime":"local","instructions":"Watch the VMs."},"questions":[{"prompt":"How often should it look?","kind":"text"}]}`,
-		`{"agent":{"instructions":"Check the VMs every 5 minutes and report their state."}}`,
+		`{"agent":{"instructions":"Check the VMs every 5 minutes and report their state."},"used":["x.1"]}`,
 	}
 	p := newPlanner(t, a, be)
 	ctx := context.Background()
@@ -463,5 +468,321 @@ func TestFinalInstructionsFallBackToPlainSentences(t *testing.T) {
 	in := turn.Plan.Agent.Instructions
 	if !strings.HasPrefix(in, "Watch the VMs.") || !strings.Contains(in, "every 5 minutes") || strings.Contains(in, "How often") || strings.Contains(in, "Notes from") || strings.Contains(in, "- ") {
 		t.Fatalf("instructions %q", in)
+	}
+}
+
+func TestAnAnswerTheModelDidNotUseIsStillAppended(t *testing.T) {
+	a, be := plannerApp(t)
+	be.answers = []string{
+		`{"intent":"deploy","message":"ok","modules":[],"agent":{"kind":"claude-code","runtime":"local","instructions":"Watch the VMs."},"questions":[{"prompt":"How often?","kind":"text"},{"prompt":"Where to report?","kind":"text"}]}`,
+		`{"agent":{"instructions":"Check the VMs every 5 minutes."},"used":["x.1"]}`,
+	}
+	p := newPlanner(t, a, be)
+	ctx := context.Background()
+	turn, _ := p.Ask(ctx, "watch my vms")
+	for turn.Question != nil {
+		id := turn.Question.ID
+		v := "every 5 minutes"
+		switch id {
+		case "agent.modules":
+			v = "none"
+		case "x.2":
+			v = "in #ops"
+		}
+		var err error
+		if turn, err = p.Answer(ctx, id, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := turn.Plan.Agent.Instructions
+	if !strings.HasPrefix(in, "Check the VMs every 5 minutes.") || !strings.Contains(in, "also said: in #ops") || strings.Contains(in, "also said: every 5 minutes") || strings.Contains(in, "Where to report") {
+		t.Fatalf("instructions %q", in)
+	}
+}
+
+func putSecrets(t *testing.T, a *App, kv map[string]string) {
+	t.Helper()
+	if err := a.WS.Update(func(st *model.State) error {
+		for k, v := range kv {
+			st.Secrets[k] = v
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReviewNamesTheSignInAndWhoPays(t *testing.T) {
+	// a subscription token only
+	a, be := plannerApp(t)
+	newDockerWorld(t, a)
+	noKeys(t, a)
+	putSecrets(t, a, map[string]string{model.ClaudeTokenSecret: "tok-aaaaaaaaaaaaaaaaaaaa"})
+	pl := dockerPlan(t, a, be, false).Plan()
+	if pl.SignIn == nil || pl.SignIn.Method != SignInSubscription || !strings.Contains(pl.SignIn.Text, "Claude subscription") || len(pl.SignIn.Change) != 2 {
+		t.Fatalf("%+v", pl.SignIn)
+	}
+	// only an API key (stored for something else): said, never silent
+	a2, be2 := plannerApp(t)
+	newDockerWorld(t, a2)
+	putSecrets(t, a2, map[string]string{model.ProviderSecret(model.ProviderAnthropic): testKey})
+	pl = dockerPlan(t, a2, be2, false).Plan()
+	if pl.SignIn == nil || pl.SignIn.Method != SignInAPIKey || !strings.Contains(pl.SignIn.Text, "billed per use") {
+		t.Fatalf("%+v", pl.SignIn)
+	}
+}
+
+func TestBothStoredAsksOnceAndRemembers(t *testing.T) {
+	a, be := plannerApp(t)
+	newDockerWorld(t, a)
+	putSecrets(t, a, map[string]string{model.ClaudeTokenSecret: "tok-aaaaaaaaaaaaaaaaaaaa", model.ProviderSecret(model.ProviderAnthropic): testKey})
+	be.answers = []string{dockerReq}
+	p := newPlanner(t, a, be)
+	ctx := context.Background()
+	turn, _ := p.Ask(ctx, "x")
+	q := turn.Question
+	if q == nil || q.ID != SignInQuestionID || len(q.Stored) != 2 || !strings.Contains(q.Hint, "paid by different people") {
+		t.Fatalf("%+v", q)
+	}
+	// until chosen, a start would fail instead of one silently winning
+	st0, _ := a.Load()
+	if _, err := agentrun.ClaudeSignIn(st0.Secrets); err == nil {
+		t.Fatal("one silently won")
+	}
+	turn, err := p.Answer(ctx, SignInQuestionID, SignInAPIKey)
+	if err != nil || turn.Question == nil || turn.Question.ID != "agent.modules" {
+		t.Fatalf("%+v %v", turn, err)
+	}
+	st, _ := a.Load()
+	if st.Secrets[model.ClaudeSignInSecret] != SignInAPIKey {
+		t.Fatal("the choice was not remembered")
+	}
+	turn, _ = p.Answer(ctx, "agent.modules", "none")
+	if turn.Plan.SignIn.Method != SignInAPIKey {
+		t.Fatalf("%+v", turn.Plan.SignIn)
+	}
+	// a new conversation does not ask again
+	be.answers = []string{dockerReq}
+	turn, _ = newPlanner(t, a, be).Ask(ctx, "x")
+	if turn.Question == nil || turn.Question.ID != "agent.modules" {
+		t.Fatalf("asked again: %+v", turn.Question)
+	}
+	// changing it in the review
+	pl, err := p.Edit("signin", SignInSubscription)
+	if err != nil || pl.SignIn.Method != SignInSubscription {
+		t.Fatalf("%+v %v", pl, err)
+	}
+	if st, _ = a.Load(); st.Secrets[model.ClaudeSignInSecret] != SignInSubscription {
+		t.Fatal("the change was not remembered")
+	}
+}
+
+func TestChangingToASignInThatIsNotStoredSaysSo(t *testing.T) {
+	a, be := plannerApp(t)
+	newDockerWorld(t, a)
+	putSecrets(t, a, map[string]string{model.ProviderSecret(model.ProviderAnthropic): testKey})
+	p := dockerPlan(t, a, be, false)
+	_, err := p.Edit("signin", SignInSubscription)
+	var need *SignInNeeded
+	if !errors.As(err, &need) || need.Method != SignInSubscription {
+		t.Fatalf("%v", err)
+	}
+	if p.Plan().SignIn.Method != SignInAPIKey {
+		t.Fatal("the plan changed")
+	}
+	putSecrets(t, a, map[string]string{model.ClaudeTokenSecret: "tok-aaaaaaaaaaaaaaaaaaaa"})
+	if pl, err := p.Edit("signin", SignInSubscription); err != nil || pl.SignIn.Method != SignInSubscription {
+		t.Fatalf("%+v %v", pl, err)
+	}
+}
+
+func TestAKindChangeAfterTheImageStepBuildsTheNewImageAsASetupStep(t *testing.T) {
+	a, be := plannerApp(t)
+	w := newDockerWorld(t, a)
+	// every interface: the listener step stops for a yes, after the image step
+	dockerBridgeGateway = func() (string, error) { return "", errors.New("none") }
+	oldProbe := probeLoopback
+	probeLoopback = func(context.Context, string, int) bool { return false }
+	t.Cleanup(func() { probeLoopback = oldProbe })
+	putSecrets(t, a, map[string]string{model.ProviderSecret(model.ProviderOpenAI): testKey})
+	p := dockerPlan(t, a, be, false)
+	ctx := context.Background()
+	res, err := p.Execute(ctx, nil)
+	if err != nil || res.Issue == nil || res.Issue.Confirm == "" || w.builds() != 1 {
+		t.Fatalf("%+v %v builds %d", res, err, w.builds())
+	}
+	if _, err := p.Edit("kind", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Edit("accept_listener", "true"); err != nil {
+		t.Fatal(err)
+	}
+	var sub bool
+	res, err = p.Execute(ctx, func(pp PlanProgress) {
+		if pp.State == StepRunning && pp.Total > 0 && strings.Contains(pp.Step, "Codex") {
+			sub = true
+		}
+	})
+	if err != nil || res.Failed != "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if w.builds() != 2 || !sub {
+		t.Fatalf("the new image was not built as a setup step: builds %d, progress %v", w.builds(), sub)
+	}
+}
+
+func TestEditedRoleIsNotSkippedByARetry(t *testing.T) {
+	a, _ := plannerApp(t)
+	p := &planner{a: a, setupDone: map[string]string{}}
+	r1 := PlanRole{Name: "r", Module: "m", Spec: map[string]any{"a": 1}}
+	r2 := PlanRole{Name: "r", Module: "m", Spec: map[string]any{"a": 2}}
+	p.markDone("role:r", roleKey(r1))
+	if !p.isDone("role:r", roleKey(r1)) || p.isDone("role:r", roleKey(r2)) {
+		t.Fatal("a changed role spec must run again")
+	}
+}
+
+func TestSetupComesBeforeConfigEntriesAndDockerDownWritesNothing(t *testing.T) {
+	a, be := plannerApp(t)
+	w := newDockerWorld(t, a)
+	w.write("daemon", "down")
+	configureModule(t, a, "flowacct", map[string]any{"region": "x"})
+	before := fmt.Sprint(a.WS.ModuleConfig("flowacct"))
+	be.answers = []string{`{"intent":"deploy","modules":["flowacct"],"agent":{"kind":"claude-code","runtime":"docker"},"answers":{"flowacct.level":"all"}}`}
+	p := newPlanner(t, a, be)
+	ctx := context.Background()
+	_, _ = p.Ask(ctx, "x")
+	_, _ = p.Answer(ctx, "flowacct.account", "sandbox")
+	_, _ = p.Answer(ctx, "flowacct.account.consent", "yes")
+	turn, _ := p.Answer(ctx, "flowacct.role", "new")
+	pl := turn.Plan
+	if pl == nil || len(pl.Errors) != 0 || len(pl.Setup) == 0 || pl.Setup[0].ID != SetupDocker || !strings.HasPrefix(pl.Steps[len(pl.Setup)], "add account sandbox") {
+		t.Fatalf("setup must come first: %+v", pl)
+	}
+	accept(t, p)
+	res, err := p.Execute(ctx, nil)
+	if err != nil || res.Failed == "" || res.Left() != "Nothing was created. Your plan is kept." {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if after := fmt.Sprint(a.WS.ModuleConfig("flowacct")); after != before {
+		t.Fatalf("settings changed although setup failed: %s", after)
+	}
+}
+
+func TestLeftNamesWhatWasKept(t *testing.T) {
+	r := &PlanResult{Created: []string{"Get Docker ready", "add account sandbox", "Create the aws role x"}, Failed: "Create agent a", dockerStep: "Get Docker ready"}
+	got := r.Left()
+	if strings.Contains(got, "Nothing was created") || !strings.Contains(got, "add account sandbox; Create the aws role x") || strings.Contains(got, "Get Docker ready") {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestAnotherServeProcessStopsBeforeAnythingIsCreated(t *testing.T) {
+	a, be := plannerApp(t)
+	newDockerWorld(t, a)
+	// serve runs as another process: agentctl does not own it
+	oldAns := serveAnswers
+	answers := false
+	serveAnswers = func(string) bool { return answers }
+	t.Cleanup(func() { serveAnswers = oldAns })
+	if err := os.MkdirAll(filepath.Dir(a.ControlSocket()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", a.ControlSocket())
+	if err != nil {
+		t.Skip("no unix socket here: " + err.Error())
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	if a.ServeState().Mode != "running" {
+		t.Skip("serve state is not detectable in this test setup")
+	}
+	p := dockerPlan(t, a, be, false)
+	ctx := context.Background()
+	res, err := p.Execute(ctx, nil)
+	if err != nil || res.Issue == nil || !strings.Contains(res.Issue.Restart, "Stop it and start `agentctl serve` again") || res.Failed == "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	st, _ := a.Load()
+	if len(st.Agents) != 0 {
+		t.Fatal("an agent was created that could not connect")
+	}
+	// check again while nothing answers: the same stop
+	if res, _ = p.Execute(ctx, nil); res.Issue == nil || res.Issue.Restart == "" {
+		t.Fatalf("%+v", res)
+	}
+	// once the new address answers, it goes on
+	answers = true
+	if res, err = p.Execute(ctx, nil); err != nil || res.Failed != "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if st, _ = a.Load(); len(st.Agents) != 1 {
+		t.Fatal("no agent after the restart")
+	}
+}
+
+func TestListenerStepNamesThePortThatWillBeUsed(t *testing.T) {
+	a, be := plannerApp(t)
+	newDockerWorld(t, a)
+	// 7443 is taken: freePort picks another one, and the title says which
+	hold, err := net.Listen("tcp", "127.0.0.1:7443")
+	if err != nil {
+		t.Skip("cannot hold port 7443 here: " + err.Error())
+	}
+	defer hold.Close()
+	p := dockerPlan(t, a, be, false)
+	pl := p.Plan()
+	var title string
+	for _, s := range pl.Setup {
+		if s.ID == SetupListener {
+			title = s.Title
+		}
+	}
+	if title == "" || strings.Contains(title, "7443") {
+		t.Fatalf("title %q", title)
+	}
+	// and that is the port that gets set
+	if res, err := p.Execute(context.Background(), nil); err != nil || res.Failed != "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	got := strconv.Itoa(control.ListenPort(a.WS.LiveControl().Listen))
+	if !strings.Contains(title, "port "+got) {
+		t.Fatalf("title %q but the listener is on %s", title, got)
+	}
+}
+
+func TestDockerGroupFixSaysItIsAsPowerfulAsRoot(t *testing.T) {
+	f := DockerFixFor(DockerDenied, FixEnv{GOOS: "linux", User: "pat", LookPath: func(string) (string, error) { return "/bin/x", nil }, Getenv: func(string) string { return "" }})
+	if !strings.Contains(f.Note, "as powerful as root") {
+		t.Fatalf("%q", f.Note)
+	}
+}
+
+func TestTheYesToOpenThePortIsForThePlanItWasGivenFor(t *testing.T) {
+	a, be := plannerApp(t)
+	newDockerWorld(t, a)
+	dockerBridgeGateway = func() (string, error) { return "", errors.New("none") }
+	oldProbe := probeLoopback
+	probeLoopback = func(context.Context, string, int) bool { return false }
+	t.Cleanup(func() { probeLoopback = oldProbe })
+	p := dockerPlan(t, a, be, false)
+	if _, err := p.Edit("accept_listener", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Edit("name", "other-name"); err != nil {
+		t.Fatal(err)
+	}
+	accept(t, p)
+	res, err := p.Execute(context.Background(), nil)
+	if err != nil || res.Issue == nil || res.Issue.Confirm == "" {
+		t.Fatalf("the earlier yes still counted: %+v %v", res, err)
 	}
 }

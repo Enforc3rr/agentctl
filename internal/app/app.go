@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Enforc3rr/agentctl/internal/images"
 	"github.com/Enforc3rr/agentctl/internal/safefs"
 	"io"
 	"io/fs"
@@ -1311,10 +1312,19 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 					return nil, err
 				}
 				if img != cur.Runtime.Image {
+					old := cur.Runtime.Image
 					if err := a.setAgentImage(cur.ID, img); err != nil {
 						return nil, err
 					}
 					cur.Runtime.Image = img
+					if old == images.LegacyTag(cur.Kind) {
+						// said once: the agent is on the new image from now on
+						a.notice(legacyImageNote(cur.Name, img))
+						_ = a.WS.Update(func(st *model.State) error {
+							st.Log(a.Actor(), "agent.image-moved", cur.Name, "from="+old+" to="+img+" (node, npm and python are no longer in the image)")
+							return nil
+						})
+					}
 				}
 			}
 			if mgdEnv, mgdKey, err = a.PreflightManaged(cur.Kind, cur.Runtime.Type, cur.Runtime.Image, *cur.Managed, st0.Secrets); err != nil {
@@ -1668,6 +1678,13 @@ func sortedKeys(m map[string]any) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// legacyImageNote tells, once, that an agent left the old agentctl/<kind>:local
+// image. That image was built on Node and had node, npm, curl and more; the new
+// one has only what the agent needs.
+func legacyImageNote(name, img string) string {
+	return name + " now runs in " + img + ", a smaller image that replaces the old :local one. node and npm are no longer in it (it has git, curl, jq, ps and the usual tools; gcloud when the agent needs it). If the agent needs more, build your own image and pass it with --image: agentctl never replaces an image you named."
 }
 
 // setAgentImage records the image an agent now uses.
