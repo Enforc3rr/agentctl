@@ -27,6 +27,10 @@ type Connection struct {
 	Name   string `json:"name"`
 	Label  string `json:"label,omitempty"`  // one line: "prod  111111111111"
 	Detail string `json:"detail,omitempty"` // how it is managed: "profile prod-admin (SSO)"
+	// Unconfirmed is set on an implicit connection (a default that needs no
+	// config) when nothing on this machine shows credentials for it. It still
+	// resolves, but it is not listed as an account.
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
 }
 
 // ConnectCandidate is one thing a module found that could be connected,
@@ -42,11 +46,37 @@ type ConnectCandidate struct {
 	// first and passes the yes in Connect's consent list.
 	Consent   bool `json:"consent,omitempty"`
 	Connected bool `json:"connected,omitempty"` // already in the config: shown ticked and disabled
+	// Target is what the account manages, in the module's words (a project,
+	// a cluster, an organisation); Identity is who it signs in as; Source says
+	// where it was found ("your gcloud, configuration default"). The host only
+	// shows them and matches the request against Name and Target.
+	Target   string `json:"target,omitempty"`
+	Identity string `json:"identity,omitempty"`
+	Source   string `json:"source,omitempty"`
+	// Ask is set when the candidate lacks something only the user knows (a
+	// project for an account that has none). The host asks, then connects the
+	// manual entry Base plus the answer under Ask.Field.
+	Ask  *CandidateAsk  `json:"ask,omitempty"`
+	Base map[string]any `json:"base,omitempty"`
+	// Selected marks the one the module itself prefers (gcloud's active
+	// configuration).
+	Selected bool `json:"selected,omitempty"`
+}
+
+// CandidateAsk is a question a candidate needs answered before it can be
+// connected.
+type CandidateAsk struct {
+	Field       string   `json:"field"` // key of the manual entry the answer goes into
+	Prompt      string   `json:"prompt"`
+	Suggestions []string `json:"suggestions,omitempty"`
 }
 
 // ConnectStep is the module's own connect screen, described as data: what it
 // found on this machine, plus an optional form for one entered by hand.
 type ConnectStep struct {
+	// Empty is the module's own sentence for "found nothing on this machine":
+	// what to run to get an account. Shown in the module list.
+	Empty      string             `json:"empty,omitempty"`
 	Title      string             `json:"title"` // "Connect an AWS account"
 	Hint       string             `json:"hint,omitempty"`
 	Headers    []string           `json:"headers,omitempty"`

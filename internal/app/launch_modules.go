@@ -15,6 +15,9 @@ type ModuleChoice struct {
 	// Configured is false when modules.<name> is empty in agentctl.yaml: its
 	// roles cannot be bound until it is set up.
 	Configured bool
+	// Found counts accounts the module found on this machine that are not
+	// connected yet (the module store connects them).
+	Found int
 }
 
 var moduleLabels = map[string]string{"aws": "AWS", "gcp": "GCP", "github": "GitHub", "kubernetes": "Kubernetes"}
@@ -36,10 +39,14 @@ func (a *App) LaunchModules() []ModuleChoice {
 			continue
 		}
 		in := mod.Info()
-		out = append(out, ModuleChoice{
+		mc := ModuleChoice{
 			Name: in.Name, Label: ModuleLabel(in.Name), Description: in.Description,
 			Plugin: in.External, Configured: len(a.WS.ModuleConfig(in.Name)) > 0,
-		})
+		}
+		if !mc.Configured {
+			mc.Found = a.CachedFound(in.Name) // never looks: a screen is open
+		}
+		out = append(out, mc)
 	}
 	return out
 }

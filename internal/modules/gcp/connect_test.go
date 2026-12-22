@@ -2,6 +2,7 @@ package gcp
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -345,8 +346,14 @@ func TestGcloudStderrIsNotShownAndWorkspaceGcloudRefused(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	_, err := (&GCP{}).Connect(env, map[string]string{"prod": "prod"}, nil, []string{"prod"})
-	if err == nil || strings.Contains(err.Error(), "leak-me") || !strings.Contains(err.Error(), "exit code 3") {
+	var fx *module.FixError
+	if err == nil || strings.Contains(err.Error(), "leak-me") || !errors.As(err, &fx) || fx.Problem != "gcloud could not sign in with configuration prod." ||
+		strings.Contains(fx.Problem, "exit code") {
 		t.Fatalf("stderr handling: %v", err)
+	}
+	// prod is not the active configuration here, so the login names it
+	if got := strings.Join(fx.Command, " "); got != "gcloud auth login --configuration prod" && got != "gcloud auth login" {
+		t.Fatalf("command %q", got)
 	}
 	// A gcloud inside the workspace is refused.
 	t.Setenv("AGENTCTL_WORKSPACE", bin)
@@ -383,5 +390,35 @@ func TestAnyTokenStaysOnGoogleOrLoopback(t *testing.T) {
 	env.Config["iam_endpoint"] = "http://iam.googleapis.com" // not https
 	if _, err := (&GCP{}).Check(env); err == nil {
 		t.Fatal("plain http to Google accepted")
+	}
+}
+
+func TestGcloudThatExitsSilentlyGivesAFixNotTheRawError(t *testing.T) {
+	_, env, _ := gcloudFixture(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "gcloud"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_, err := (&GCP{}).Connect(env, map[string]string{"dev": "dev"}, nil, []string{"dev"})
+	var fx *module.FixError
+	if !errors.As(err, &fx) || !strings.Contains(strings.Join(fx.Command, " "), "gcloud auth login") || strings.Contains(err.Error(), "failed (exit code") {
+		t.Fatalf("%v", err)
+	}
+	if loginCommand("zzz-not-active")[len(loginCommand("zzz-not-active"))-1] != "zzz-not-active" {
+		t.Fatal("a configuration that is not the active one must be named")
+	}
+	if got := loginCommand(activeConfiguration()); len(got) != 3 {
+		t.Fatalf("active one is not named: %v", got)
+	}
+}
+
+func TestMissingGcloudHasItsOwnSentence(t *testing.T) {
+	_, env, _ := gcloudFixture(t)
+	t.Setenv("PATH", t.TempDir())
+	_, err := (&GCP{}).Connect(env, map[string]string{"dev": "dev"}, nil, []string{"dev"})
+	var fx *module.FixError
+	if !errors.As(err, &fx) || !strings.Contains(fx.Problem, "gcloud is not installed") || len(fx.Command) != 0 {
+		t.Fatalf("%v", err)
 	}
 }

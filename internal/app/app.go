@@ -54,6 +54,8 @@ type App struct {
 	ContainerUser string
 	Fetcher       runtime.Fetcher
 
+	snap storeSnap // the last known module store (see StoreSnapshot)
+
 	silenceRetry time.Time     // CheckSilence does nothing before this
 	ensureLast   time.Time     // EnsureRenewals ran at this time
 	builtin      *BuiltinServe // the in-process serve, if the TUI started one
@@ -182,6 +184,19 @@ func (a *App) Catalog(name, query string) ([]module.Permission, error) {
 		return nil, err
 	}
 	return m.Catalog(a.Env(name, nil), query)
+}
+
+// CatalogIn is Catalog for one named connection ("" is the resolved one).
+func (a *App) CatalogIn(name, query, conn string) ([]module.Permission, error) {
+	m, err := a.Module(name)
+	if err != nil {
+		return nil, err
+	}
+	env := a.Env(name, nil)
+	if conn != "" {
+		env.Connection = conn
+	}
+	return m.Catalog(env, query)
 }
 
 // ---------- agents ----------
@@ -441,6 +456,9 @@ func (a *App) CreateRole(name, mod, desc string, spec map[string]any) (*model.Ro
 	}
 	m, err := a.Module(mod)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.RequireModuleOn(mod); err != nil {
 		return nil, err
 	}
 	if spec == nil {

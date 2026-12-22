@@ -27,6 +27,7 @@ const (
 	rvAccept  // asking to accept the plan's warnings
 	rvDocker  // Docker is missing, stopped or not allowed: the fix
 	rvConfirm // a setup step needs a yes (opening a port to the network)
+	rvFix     // a step failed for something one command fixes (an expired sign-in)
 )
 
 var aiFields = []struct{ key, label string }{
@@ -198,7 +199,8 @@ func (rv *aiReview) view(m *Model) string {
 				l = append(l, pre+warnStyle.Render(wl))
 			}
 		}
-		l = append(l, "", titleStyle.Render("Accept these warnings and create everything?"))
+		l = append(l, "", titleStyle.Render("Accept these warnings and create everything?"),
+			keycap("enter")+" "+dimStyle.Render("yes, create everything")+"   "+keycap("esc")+" "+dimStyle.Render("no, back to the review")+"   "+faintStyle.Render("(y / n also work)"))
 		return renderCardMax(m.width, w, "Warnings", false, nil, strings.Join(l, "\n"))
 	}
 	if rv.phase == rvRunning {
@@ -207,8 +209,15 @@ func (rv *aiReview) view(m *Model) string {
 	if rv.phase == rvDocker {
 		return renderCardMax(m.width, w, rv.dockerTitle(), false, nil, strings.Join(rv.dockerLines(w-8), "\n"))
 	}
+	if rv.phase == rvFix {
+		return renderCardMax(m.width, w, "Creating "+p.Agent.Name, true, nil, strings.Join(rv.fixLines(w-8), "\n"))
+	}
 	if rv.phase == rvConfirm {
 		return renderCardMax(m.width, w, "One thing needs your yes", false, nil, strings.Join(rv.confirmLines(w-8), "\n"))
+	}
+	if rv.err != "" { // why the review is shown again: first, where it is seen
+		b = append(b, "")
+		b = append(b, wrapPrefixed(warnStyle, "", rv.err, w-8)...)
 	}
 	sec("Agent")
 	focusLine := 0
@@ -258,8 +267,35 @@ func (rv *aiReview) view(m *Model) string {
 			b = append(b, strings.Repeat(" ", 15)+faintStyle.Render("press i to change it"))
 		}
 	}
+	for _, ac := range p.Accounts {
+		sec(ac.Label + "  " + ac.Name)
+		if ac.Target != "" && ac.Target != ac.Name {
+			b = append(b, "  "+dimStyle.Render(pad("manages", 13))+inkStyle.Render(printable(ac.Target)))
+		}
+		who := printable(ac.Source)
+		if who == "" {
+			who = "already connected"
+		}
+		b = append(b, "  "+dimStyle.Render(pad("signed in", 13))+inkStyle.Render(trunc(who, w-24)))
+		var more []string
+		if ac.Identity != "" {
+			more = append(more, printable(ac.Identity))
+		}
+		if ac.Connect {
+			more = append(more, "found on this machine")
+		}
+		if ac.Select {
+			more = append(more, "selected from now on")
+		}
+		if len(more) > 0 {
+			b = append(b, strings.Repeat(" ", 15)+faintStyle.Render(trunc(strings.Join(more, " · "), w-24)))
+		}
+	}
 	if len(p.NewRoles) > 0 || len(p.Grants) > 0 {
 		sec("Roles")
+		for _, n := range p.Notes {
+			b = append(b, wrapPrefixed(dimStyle, "  ", n, w-8)...)
+		}
 		isNew := map[string]bool{}
 		for _, r := range p.NewRoles {
 			isNew[r.Name] = true
@@ -282,6 +318,9 @@ func (rv *aiReview) view(m *Model) string {
 		}
 	}
 	for _, x := range p.Warnings {
+		if rv.shownUnderRole(x) {
+			continue
+		}
 		b = append(b, "")
 		b = append(b, wrapPrefixed(warnStyle, "! ", x, w-8)...)
 	}
@@ -320,13 +359,12 @@ func (rv *aiReview) view(m *Model) string {
 	if len(p.Errors) > 0 {
 		sec("Errors")
 		for _, x := range p.Errors {
+			if rv.shownUnderRole(x) {
+				continue
+			}
 			b = append(b, wrapPrefixed(errStyle, "  ✕ ", x, w-8)...)
 		}
 		b = append(b, "  "+errStyle.Render("ctrl+s is off until these are fixed."))
-	}
-	if rv.err != "" {
-		b = append(b, "")
-		b = append(b, wrapPrefixed(errStyle, "", rv.err, w-8)...)
 	}
 	if len(p.Errors) == 0 && len(p.Setup) > 0 {
 		b = append(b, "", "  "+okStyle.Render("Ready.")+" "+dimStyle.Render("agentctl sets up the rest itself."))
@@ -504,7 +542,7 @@ func (rv *aiReview) doneLines(w int) []string {
 func (rv *aiReview) footer() string {
 	switch {
 	case rv.phase == rvAccept:
-		return hints("enter", "yes, create everything", "esc", "no")
+		return hints("enter", "yes, create everything", "y", "yes", "esc", "no", "n", "no")
 	case rv.editing:
 		return hints("enter", "apply", "esc", "cancel")
 	case rv.phase == rvRunning:
@@ -517,6 +555,8 @@ func (rv *aiReview) footer() string {
 		return hints("r", "check again", "w", "without Docker", "esc", "back to review")
 	case rv.phase == rvConfirm:
 		return hints("enter", "yes", "esc", "no")
+	case rv.phase == rvFix:
+		return hints("enter", "sign in", "r", "retry", "tab", "AI ↔ list", "esc", "back to review")
 	case rv.phase == rvDone && rv.res != nil && rv.res.Failed != "" && rv.isSetup(rv.res.Failed):
 		if rv.res.Issue != nil && rv.res.Issue.Restart != "" {
 			return hints("r", "check again", "esc", "back to review")
@@ -551,6 +591,8 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.aiDockerKey(k)
 	case rvConfirm:
 		return m.aiConfirmKey(k)
+	case rvFix:
+		return m.aiFixKey(k)
 	case rvDone:
 		if rv.res != nil && rv.res.Failed != "" && rv.isSetup(rv.res.Failed) {
 			switch ks {
@@ -569,7 +611,7 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if rv.phase == rvAccept {
 		switch ks {
-		case "enter":
+		case "enter", "y":
 			plan, err := p.planner.Edit("accept_warnings", "true")
 			if err != nil {
 				rv.phase, rv.err = rvReview, clean(err.Error())
@@ -580,7 +622,7 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			rv.accepted = true
 			return m, m.aiExecute()
-		case "esc":
+		case "esc", "n":
 			rv.phase = rvReview
 		}
 		return m, nil
@@ -689,6 +731,13 @@ func (m *Model) aiOnExec(msg aiExecMsg) tea.Cmd {
 		}
 		return nil
 	}
+	if msg.res != nil && msg.res.Review != nil {
+		// a check that waited for the account found something: the review again
+		r := cleanResult(msg.res)
+		rv.phase, rv.res, rv.plan, rv.accepted, rv.err = rvReview, nil, r.Review, false, r.Notice
+		m.aiLog("note", r.Notice)
+		return tea.Batch(loadCmd(m.app), storeRefreshCmd(m.app))
+	}
 	rv.phase = rvDone
 	rv.res = cleanResult(msg.res)
 	if rv.res == nil {
@@ -702,7 +751,23 @@ func (m *Model) aiOnExec(msg aiExecMsg) tea.Cmd {
 	default:
 		m.aiLog("ok", "Created "+r.Agent+": "+plural(len(r.Created), "step", "steps")+" done.")
 	}
-	return loadCmd(m.app)
+	return tea.Batch(loadCmd(m.app), storeRefreshCmd(m.app))
 }
 
 var _ = lipgloss.Width
+
+// shownUnderRole says whether a plan-level line repeats one already shown
+// under its role ("role NAME: ..."): the same problem appears once.
+func (rv *aiReview) shownUnderRole(line string) bool {
+	for _, r := range rv.plan.NewRoles {
+		pre := "role " + r.Name + ": "
+		if rest, ok := strings.CutPrefix(line, pre); ok {
+			for _, x := range append(append([]string{}, r.Errors...), r.Warnings...) {
+				if x == rest {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}

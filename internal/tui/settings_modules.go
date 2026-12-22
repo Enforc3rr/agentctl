@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
 )
@@ -28,6 +27,7 @@ type modRow struct {
 }
 
 type setModulesState struct {
+	store   *modStore // the module store, the same component as in the AI pane
 	cursor  int
 	rows    []modRow
 	loaded  bool
@@ -98,7 +98,8 @@ func (settingsModules) Title(*Model) string { return "settings › modules" }
 func (settingsModules) Init(m *Model) tea.Cmd {
 	s := modState(m)
 	s.cursor, s.loaded = 0, false
-	return modRowsCmd(m.app)
+	s.store = newModStore(m.app)
+	return tea.Batch(modRowsCmd(m.app), storeRefreshCmd(m.app))
 }
 func (settingsModules) Keys() []OpenKey { return nil }
 func (settingsModules) Help() []HelpRow {
@@ -122,36 +123,52 @@ func (settingsModules) Msg(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	return nil, false
 }
 
-func (settingsModules) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	s := modState(m)
-	switch k.String() {
-	case "up", "k":
-		if s.cursor > 0 {
-			s.cursor--
-		}
-	case "down", "j":
-		if s.cursor < len(s.rows)-1 {
-			s.cursor++
-		}
-	case "esc":
-		return m, m.open(scrSettings)
-	case "enter":
-		if s.cursor < len(s.rows) {
-			if r := s.rows[s.cursor]; r.connections >= 0 {
-				return m, m.openModulePage(r.name)
-			}
-			return m, m.moduleForm(s.rows[s.cursor])
-		}
-	case "e":
-		if s.cursor < len(s.rows) {
-			return m, m.moduleForm(s.rows[s.cursor])
-		}
-	case "c":
-		if s.cursor < len(s.rows) {
-			return m, m.runModuleCheck(s.rows[s.cursor].name)
+func (s *setModulesState) rowOf(name string) (modRow, bool) {
+	for _, r := range s.rows {
+		if r.name == name {
+			return r, true
 		}
 	}
-	return m, nil
+	return modRow{}, false
+}
+
+func (settingsModules) Update(m *Model, k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	s := modState(m)
+	if s.store == nil {
+		s.store = newModStore(m.app)
+	}
+	st := s.store
+	cur := ""
+	if st.cur < len(st.rows) {
+		cur = st.rows[st.cur].Name
+	}
+	if st.ask == nil && !st.inAcct {
+		switch k.String() {
+		case "e":
+			if r, ok := s.rowOf(cur); ok {
+				return m, m.moduleForm(r)
+			}
+			return m, nil
+		case "c":
+			if cur != "" {
+				return m, m.runModuleCheck(cur)
+			}
+			return m, nil
+		case "enter", "p":
+			if r, ok := s.rowOf(cur); ok {
+				if r.connections >= 0 {
+					return m, m.openModulePage(r.name)
+				}
+				return m, m.moduleForm(r)
+			}
+			return m, nil
+		}
+	}
+	closed, cmd := st.key(m, k)
+	if closed {
+		return m, m.open(scrSettings)
+	}
+	return m, cmd
 }
 
 func (m *Model) runModuleCheck(name string) tea.Cmd {
@@ -218,77 +235,13 @@ func (m *Model) moduleForm(r modRow) tea.Cmd {
 func (settingsModules) View(m *Model) (string, string) {
 	s := modState(m)
 	var b strings.Builder
-	b.WriteString(dimStyle.Render("Where agents get permissions. ★ is the connection agentctl and the AI use on this machine.") + "\n\n")
-	if !s.loaded {
+	if !s.loaded || s.store == nil {
 		b.WriteString(m.spin.View() + " " + dimStyle.Render("loading…") + "\n")
 		return b.String(), hints("esc", "back")
 	}
-	var rows [][]string
-	for _, r := range s.rows {
-		conf := "○ not configured"
-		if r.configured {
-			conf = "● configured"
-		}
-		note := ""
-		if r.source == "plugin" {
-			note = "plugin"
-		}
-		if r.untrusted {
-			note = "untrusted: agentctl module trust " + r.name
-		}
-		count, def := "—", "no connections"
-		if r.connections >= 0 {
-			count, def = fmt.Sprint(r.connections), "none: press enter to connect one"
-			if r.def != "" {
-				def = "★ " + r.def
-			}
-		}
-		rows = append(rows, []string{app.ModuleLabel(r.name), count, def, conf, note})
+	for _, l := range s.store.lines(max(40, m.width-2*gutter)) {
+		b.WriteString(l + "\n")
 	}
-	off := 0
-	b.WriteString(m.table(tableSpec{
-		id: "settings-modules", head: []string{"Module", "Connections", "Default on this machine", "Status", "Note"}, rows: rows, max: []int{14, 11, 40, 16, 40},
-		sel: s.cursor, offset: &off, visible: max(1, m.bodyHeight()-8),
-		cell: func(r, c int, txt string, base lipgloss.Style) string {
-			switch c {
-			case 0:
-				return base.Render(txt)
-			case 2:
-				switch {
-				case strings.HasPrefix(txt, "★"):
-					return base.Foreground(warnCol).Render("★") + base.Render(strings.TrimPrefix(txt, "★"))
-				case s.rows[r].connections < 0:
-					return base.Foreground(faint).Render(txt)
-				}
-				return base.Foreground(muted).Render(txt)
-			case 3:
-				if s.rows[r].configured {
-					return base.Foreground(okColor).Render(txt)
-				}
-				return base.Foreground(faint).Render(txt)
-			case 4:
-				return base.Foreground(warnCol).Render(txt)
-			}
-			return base.Foreground(muted).Render(txt)
-		},
-	}))
-	var none []string
-	for _, r := range s.rows {
-		if r.connections < 0 {
-			none = append(none, app.ModuleLabel(r.name))
-		}
-	}
-	foot := "Each module decides whether it has connections and how you add them."
-	switch len(none) {
-	case 0:
-	case 1:
-		foot += " " + none[0] + " has none."
-	case 2:
-		foot += " " + none[0] + " and " + none[1] + " have none."
-	default:
-		foot += " " + strings.Join(none[:2], ", ") + " and " + fmt.Sprint(len(none)-2) + " more have none."
-	}
-	b.WriteString("\n" + faintStyle.Render(trunc(foot, max(20, m.width-2*gutter))) + "\n")
 	// Results of the checks, with the fix hint of a failure.
 	var shown bool
 	for _, r := range s.rows {
@@ -312,7 +265,10 @@ func (settingsModules) View(m *Model) (string, string) {
 			}
 		}
 	}
-	return b.String(), hints("enter", "open", "e", "edit settings", "c", "check", "esc", "back")
+	if s.store.ask != nil || s.store.inAcct {
+		return b.String(), s.store.footer()
+	}
+	return b.String(), hints("space", "on/off", "→", "accounts", "enter", "open", "e", "edit settings", "c", "check", "esc", "back")
 }
 
 func init() { register(settingsModules{}) }

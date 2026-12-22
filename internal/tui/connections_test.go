@@ -85,17 +85,23 @@ func connSetup(t *testing.T) (*app.App, *Model) {
 	return a, start(t, a)
 }
 
-func TestModulesListShowsConnectionsAndDefault(t *testing.T) {
+func TestModulesListShowsTheModuleStore(t *testing.T) {
 	_, m := connSetup(t)
 	press(t, m, "S", "enter")
 	v := m.View()
-	wantIn(t, v, "Connections", "Default on this machine", "★ prod  111111111111", "no connections",
-		"Each module decides whether it has connections and how you add them.")
-	wantIn(t, strings.Join(strings.Fields(v), " "), "more have none.")
-	wantNotIn(t, v, "zzzconn has none", "zzzconn and", ", zzzconn")
+	wantIn(t, v, "Module", "Account", "Signed in with", "[x]", "★ prod", "zzzconn",
+		"A module that is off is never offered to the AI and gets no new roles.")
 	for _, l := range strings.Split(v, "\n") {
-		if strings.Contains(l, "zzzconn") && !strings.Contains(l, " 2 ") {
-			t.Fatalf("zzzconn row lacks its count: %q", l)
+		if strings.Contains(l, "zzzconn") && !strings.Contains(l, "[x]") {
+			t.Fatalf("a configured module starts on: %q", l)
+		}
+	}
+	// space turns a module off, and the choice is kept
+	cursorTo(t, m, "zzzconn")
+	press(t, m, " ")
+	for _, l := range strings.Split(m.View(), "\n") {
+		if strings.Contains(l, "zzzconn") && strings.Contains(l, "]") && !strings.Contains(l, "[ ]") {
+			t.Fatalf("not turned off: %q", l)
 		}
 	}
 }
@@ -104,9 +110,10 @@ func TestModulesListShowsConnectionsAndDefault(t *testing.T) {
 func cursorTo(t *testing.T, m *Model, name string) {
 	t.Helper()
 	s := modState(m)
-	for i, r := range s.rows {
-		if r.name == name {
-			s.cursor = i
+	for i, r := range s.store.rows {
+		if r.Name == name {
+			s.store.cur = i
+			s.store.reload()
 			return
 		}
 	}
@@ -265,13 +272,14 @@ func TestDisconnectConfirmAndPinnedRefusal(t *testing.T) {
 
 func TestAIPanelHeaderShowsDefaults(t *testing.T) {
 	a, m := connSetup(t)
-	wantIn(t, m.View(), "uses", "★ zzzconn prod", "Settings › Modules to change")
-	// no default: the line is gone
+	wantIn(t, m.View(), "● zzzconn prod", "ctrl+g", "modules")
+	// no default: the module is still there, without an account
 	if err := a.ClearDefaultConnection("zzzconn"); err != nil {
 		t.Fatal(err)
 	}
 	m2 := start(t, a)
-	wantNotIn(t, m2.View(), "Settings › Modules to change")
+	wantIn(t, m2.View(), "● zzzconn", "ctrl+g")
+	wantNotIn(t, m2.View(), "zzzconn prod")
 }
 
 func TestSkipTheOnlyTickStaysOnStepOne(t *testing.T) {

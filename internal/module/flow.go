@@ -55,6 +55,9 @@ type FlowQuestion struct {
 	AllowOther bool   `json:"allow_other,omitempty"`
 	Default    string `json:"default,omitempty"`
 	Hint       string `json:"hint,omitempty"`
+	// FromAccount fills the answer with what the chosen account manages (its
+	// Target), so the question is not asked when the account decides it.
+	FromAccount bool `json:"from_account,omitempty"`
 }
 
 // Flow is a module's list of questions plus the presets (ids from

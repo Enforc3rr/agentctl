@@ -104,7 +104,7 @@ func (m *Model) Init() tea.Cmd {
 	if m.setup {
 		return nil
 	}
-	cmds := []tea.Cmd{loadCmd(m.app), tickCmd()}
+	cmds := []tea.Cmd{loadCmd(m.app), tickCmd(), storeRefreshCmd(m.app)}
 	if m.serveAuto && m.app != nil {
 		cmds = append(cmds, serveStartCmd(m.app))
 	}
@@ -159,7 +159,20 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.app == nil {
 			return m, tickCmd()
 		}
-		return m, tea.Batch(loadCmd(m.app), tickCmd(), serveStatusCmd(m.app, m.serveAuto, m.screen != scrNotMember))
+		cmds := []tea.Cmd{loadCmd(m.app), tickCmd(), serveStatusCmd(m.app, m.serveAuto, m.screen != scrNotMember)}
+		if _, _, have, at := m.app.StoreSnapshot(); have && time.Since(at) > time.Minute {
+			cmds = append(cmds, storeRefreshCmd(m.app)) // accounts change on the machine: look again, in the background
+		}
+		return m, tea.Batch(cmds...)
+	case storeLoadedMsg:
+		m.storeChanged()
+		return m, nil
+	case storeUsedMsg:
+		for _, s := range m.stores() {
+			s.used(msg)
+		}
+		m.storeChanged()
+		return m, nil
 	case warnMsg:
 		m.setFlash(false, "%s", string(msg))
 		return m, nil

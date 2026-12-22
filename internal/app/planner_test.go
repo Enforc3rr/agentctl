@@ -466,7 +466,11 @@ func TestPlannerRoleReviewErrorsBlockAndUnconfiguredModuleIsAnError(t *testing.T
 	}
 	// a module that is not configured
 	a2, be2 := plannerApp(t)
+	t.Setenv("AGENTCTL_CONFIG_DIR", t.TempDir())
 	_ = a2.WS.UpdateConfig(func(c *workspace.Config) error { delete(c.Modules, "flowcloud"); return nil })
+	if err := a2.SetModuleEnabled("flowcloud", true); err != nil { // it starts off: nothing is set up
+		t.Fatal(err)
+	}
 	be2.answers = []string{`{"intent":"deploy","modules":["flowcloud"],"agent":{"kind":"claude-code","runtime":"local"},"answers":{"flowcloud.level":"all","flowcloud.account":"prod"}}`}
 	p2 := newPlanner(t, a2, be2)
 	turn, _ = p2.Ask(ctx, "x")

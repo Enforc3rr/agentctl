@@ -158,8 +158,8 @@ Imports: `internal/model`
 
 - `capabilities.go`: CapCheck, CapPermissions, CapEdit, CapUsage, CapFlow, (*External).HasCapability, AsChecker, AsPermissionRefs, PermissionIDs, AsPermissionEditor, AsUsageReporter, Capabilities
 - `commands.go`: CapCommands, ValueFixed, ValueEnum, ValuePattern, ValueVar, ValueFree, MaxCommandSets, MaxSetCommands, MaxCommandFlags, MaxCommandPath, MaxValueLen, DefaultFreeLen, CredDirPlaceholder, ScratchPlaceholder, ValueRule, Flag, Positionals, Command, CommandSet, CommandEnv, Commander, AsCommander, Commands, CommandEnvFor, CheckProgram, ValidateRule, ValidateCommandSets, ValidateCommand, ValidateCommandEnv, (Command).Line, (CommandSet).Summary, SetIDs, CheckValue
-- `connect.go`: Connection, ConnectCandidate, ConnectStep, ConfigPatch, Connector, CapConnections
-- `connect_ext.go`: AsConnector, ConsentError, (*ConsentError).Error, ConsentIDs, FriendlyError, (*FriendlyError).Error, (*FriendlyError).Unwrap, (*FriendlyError).Detail
+- `connect.go`: Connection, ConnectCandidate, CandidateAsk, ConnectStep, ConfigPatch, Connector, CapConnections
+- `connect_ext.go`: AsConnector, ConsentError, (*ConsentError).Error, ConsentIDs, FriendlyError, (*FriendlyError).Error, (*FriendlyError).Unwrap, (*FriendlyError).Detail, FixError, (*FixError).Error, (*FixError).Unwrap
 - `external.go`: ExternalPrefix, ProtocolVersion, Request, Response, External, Discover, NewExternal, (*External).Info, (*External).InfoErr, (*External).ValidateRole, (*External).Catalog, (*External).Bind, (*External).Unbind, (*External).Credentials, (*External).Effective, (*External).Name, (*External).Path
 - `fieldoptions.go`: FieldOption, ConfigEntry, FieldResolver, FieldOptioner, AsFieldOptioner, ConfigEntryChecker
 - `fingerprint.go`: Fingerprint, HashBytes, RecordFingerprint, DeleteFingerprint, HasFingerprint, NotConnectedHere, CheckFingerprint, WorkspaceDir, InsideWorkspace, ResolveCommand, IsLoopbackURL, FingerprintSnapshot, SnapshotFingerprints, RestoreFingerprints, (FingerprintSnapshot).Of, FingerprintDiff
@@ -265,11 +265,12 @@ Package app holds the operations shared by the CLI and the TUI.
 
 Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/runtime`, `internal/safefs`, `internal/transcript`, `internal/workspace`
 
+- `accounts.go`: Account, (Account).Label, (*App).Accounts, (*App).FoundAccounts, (*App).ConnectAccount, MatchAccount, NegatedAccounts, ModulesPath, (*App).ModulesWarning, (*App).ModuleOff, (*App).RequireModuleOn, (*App).ModuleEnabled, (*App).SetModuleEnabled, ModuleRow, (*App).ModuleStore, (*App).UseAccount
 - `agentlogs.go`: (*App).AgentLogs
 - `agentops.go`: (*App).WriteAgentCredentials
 - `alerthost.go`: SentNote, AlertStatus, (*App).AlertStatusOf, (*AlertStatus).WebhooksFailing
 - `alerts.go`: AlertSender, WebhookInfo, WebhookStatus, (*App).AddWebhook, WebhookInUse, (*WebhookInUse).Error, (*App).RemoveWebhook, (*App).Webhooks, (*App).WebhooksIn, (*App).TestWebhook, RuleChange, RouteText, (*App).SetAlertDefaults, (*App).SetAgentAlerts, AlertRulesView, AlertLevelView, RulesFor, AlertMark, (AlertMark).None, (*App).AckAlerts, (*App).AlertMarks, FormatRemind, ParseRoute
-- `app.go`: App, Open, (*App).Actor, (*App).Load, (*App).Modules, (*App).Module, (*App).Env, (*App).Catalog, CreateAgentOpts, (*App).CreateAgent, (*App).RefreshStatus, DeleteMode, ModeDelete, ModeKeep, (*App).PlanDeleteAgent, (*App).DeleteAgent, (*App).DeleteAgentWarn, (*App).CreateRole, (*App).UpdateRole, ErrNoChange, (*App).EditRolePermissions, (*App).DeleteRole, (*App).PlanBind, (*App).Bind, (*App).BindExpiring, (*App).PlanUnbind, (*App).Unbind, ExpiredBinding, (*App).ListExpired, (*App).Expire, (*App).PurgeOrphan, ModulePerms, (*App).Effective, Issued, IssuedRole, (*App).IssueCredentials, (*App).WriteCredentials, (*App).StartAgent, Executable, (*App).StopAgent, (*App).RefreshRunning
+- `app.go`: App, Open, (*App).Actor, (*App).Load, (*App).Modules, (*App).Module, (*App).Env, (*App).Catalog, (*App).CatalogIn, CreateAgentOpts, (*App).CreateAgent, (*App).RefreshStatus, DeleteMode, ModeDelete, ModeKeep, (*App).PlanDeleteAgent, (*App).DeleteAgent, (*App).DeleteAgentWarn, (*App).CreateRole, (*App).UpdateRole, ErrNoChange, (*App).EditRolePermissions, (*App).DeleteRole, (*App).PlanBind, (*App).Bind, (*App).BindExpiring, (*App).PlanUnbind, (*App).Unbind, ExpiredBinding, (*App).ListExpired, (*App).Expire, (*App).PurgeOrphan, ModulePerms, (*App).Effective, Issued, IssuedRole, (*App).IssueCredentials, (*App).WriteCredentials, (*App).StartAgent, Executable, (*App).StopAgent, (*App).RefreshRunning
 - `assist.go`: AssistRunner, AssistMaxSteps, AssistSession, (*App).NewAssistSession, (*AssistSession).Preview, AssistProposal, AssistSecret, AssistTurn, (*AssistSession).Next, (*AssistSession).Note, (*AssistSession).Approved, (*AssistSession).Execute, (*AssistSession).SetSecret, (*AssistSession).Explain, (*AssistSession).SecretStored
 - `assist_allow.go`: AssistStep, (AssistStep).Line, AssistCobraParse, CheckAssistStep, AssistReference, AllowedAssistFlags, Printable
 - `assist_backend.go`: AssistBackend, BackendAuto, BackendClaude, BackendCodex, AssistBackendOpts, AssistCodexWarning, NewAssistBackend
@@ -297,6 +298,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `network.go`: NetworkInfo, (*App).Network, (*App).RestartBuiltinServe
 - `permcheck.go`: UnknownPermission, (*App).CheckPermissions, (*App).CheckNewPermissions, (UnknownPermission).Describe, (*App).CheckAddedPermissions
 - `planner.go`: (*App).NewPlanner, HaveDockerForTest
+- `planner_accounts.go`: PlanAccount, FixIssue, (*App).FixCommand, FixOf
 - `planner_api.go`: Planner, PlanTurn, PlanQuestion, PlanOption, Plan, PlanSignIn, SetupStep, SetupDocker, SetupImage, SetupListener, StepState, StepRunning, StepDone, StepFailed, PlanProgress, SetupIssue, DockerIssue, PlanAgent, PlanRole, PlanResult, (*PlanResult).Left
 - `planner_flow.go`: SignInQuestionID, SignInSubscription, SignInAPIKey
 - `presets.go`: Preset, Presets, PresetByID, (Preset).RoleName, (Preset).Resolve, (*App).PresetReady, (*App).EnsurePreset, (Preset).Spec
@@ -308,6 +310,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `serve.go`: BuiltinServe, (*App).StartBuiltinServe, (*App).HasBuiltinServe, (*BuiltinServe).Stop, ServeStatus, (*App).ServeState, HeldServeLock, (*App).HoldServeLock, (*HeldServeLock).ForServer, (*HeldServeLock).Release, (*App).ServeLockWait, (*App).HandOver, NetworkListener, (*App).StopBuiltinServe
 - `setup.go`: SetupInfo, DetectSetup, NewWorkspaceOpts, NewWorkspaceResult, CreateWorkspace, OpenAt
 - `spec.go`: ParseSpecValue, NormalizeSpec
+- `store_cache.go`: (*App).StoreSnapshot, (*App).RefreshStore, (*App).PatchStoreOn, (*App).CachedFound
 - `sync.go`: DriftInSync, DriftDrift, DriftExpired, DriftIncomplete, DriftError, DriftRow, HasRealChanges, (*App).CheckBinding, (*App).SyncCheck, PlanChangedError, (*PlanChangedError).Error, (*App).SyncApply
 - `team.go`: (*App).TeamList, (*App).TeamAdd, (*App).IsSelf, (*App).TeamRemove
 - `trust.go`: (*App).TrustModule, (*App).TrustModuleHash, (*App).Plugins, IsUntrusted, PluginInfo, (*App).PluginInfos

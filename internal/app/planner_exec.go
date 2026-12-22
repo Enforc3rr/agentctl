@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/module"
 )
 
 // audit writes one plan.execute entry. It never holds the prompt or the
@@ -38,6 +39,21 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 	// (names, roles and the designer's review may have changed) and refused if
 	// it differs from what was shown.
 	shown := p.shownFP
+	prev := p.plan
+	// turned off since the plan was built: nothing new is made in it
+	mods := map[string]bool{}
+	for _, r := range prev.NewRoles {
+		mods[r.Module] = true
+	}
+	for _, ac := range prev.Accounts {
+		mods[ac.Module] = true
+	}
+	for mod := range mods {
+		if err := p.a.RequireModuleOn(mod); err != nil {
+			p.mu.Unlock()
+			return nil, err
+		}
+	}
 	pl := p.buildPlan(ctx)
 	p.plan = pl
 	if shown == "" || p.planFP(pl) != shown {
@@ -93,17 +109,51 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 		progress(PlanProgress{Index: i, Step: text, State: st, Elapsed: time.Since(since)})
 	}
 	n := 0
-	// what agentctl sets up itself (Docker, the image, the listener) comes
-	// first: if it fails, the workspace config has not been touched
+	var acctSetup, otherSetup []SetupStep
+	for _, s := range pl.Setup {
+		if isAccountStep(s.ID) {
+			acctSetup = append(acctSetup, s)
+		} else {
+			otherSetup = append(otherSetup, s)
+		}
+	}
 	spec0 := model.ManagedSpec{Model: pl.Agent.Model, Task: pl.Agent.Instructions}
 	if l.API() {
 		spec0.Provider = l.Provider
 	}
-	if len(pl.Setup) > 0 {
-		if r, err, cont := p.runSetupSteps(ctx, pl, l.Kind, p.specCommands(spec0), progress, res, step, ok, failed); !cont {
+	// accounts first (a found account is connected: ctrl+s was the consent),
+	// then what agentctl sets up itself (Docker, the image, the listener):
+	// if it fails, the workspace config has not been touched
+	if len(acctSetup) > 0 {
+		sub := *pl
+		sub.Setup = acctSetup
+		if r, err, cont := p.runSetupSteps(ctx, &sub, l.Kind, p.specCommands(spec0), progress, res, step, ok, failed); !cont {
+			if msg := p.acctChanged; msg != "" && r != nil {
+				p.mu.Lock()
+				p.acctChanged, p.accepted, p.setupSeen = "", false, map[string]bool{}
+				p.plan = p.buildPlan(ctx)
+				rv := p.show()
+				p.mu.Unlock()
+				res.Failed, res.Err, res.Issue = "", nil, nil
+				res.Review, res.Notice = rv, msg
+				return res, nil
+			}
 			return r, err
 		}
-		n += len(pl.Setup)
+		n += len(acctSetup)
+		// the checks that needed the account run now, before anything else
+		if rv, msg := p.recheckDeferred(ctx, pl); rv != nil {
+			res.Review, res.Notice = rv, msg
+			return res, nil
+		}
+	}
+	if len(otherSetup) > 0 {
+		sub := *pl
+		sub.Setup = otherSetup
+		if r, err, cont := p.runSetupSteps(ctx, &sub, l.Kind, p.specCommands(spec0), progress, res, step, ok, failed); !cont {
+			return r, err
+		}
+		n += len(otherSetup)
 	}
 	for _, e := range pend {
 		text := steps[n]
@@ -142,7 +192,11 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 		}
 		start := time.Now()
 		report(idx, text, StepRunning, start)
-		if _, err := p.a.CreateRole(r.Name, r.Module, r.Description, r.Spec); err != nil {
+		spec := module.CopySpec(r.Spec)
+		if f := p.a.ConnectionField(r.Module); f != "" && module.Str(spec, f) == "" && p.acctConn(r.Module) != "" {
+			spec[f] = p.acctConn(r.Module) // the roles are made in the account the review named
+		}
+		if _, err := p.a.CreateRole(r.Name, r.Module, r.Description, spec); err != nil {
 			report(idx, text, StepFailed, start)
 			return failed(text, err)
 		}

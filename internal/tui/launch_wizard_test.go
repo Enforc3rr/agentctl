@@ -476,6 +476,6 @@ func TestWizardCustomStillOpensOldForm(t *testing.T) {
 	withModules(t, "aws", "gcp", "github", "kubernetes")
 	m := start(t, a)
 	openCustom(t, m)
-	wantNotIn(t, m.View(), "modules")
+	wantNotIn(t, m.View(), "Modules")
 	_ = model.KindCustom
 }

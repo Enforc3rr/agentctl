@@ -129,6 +129,9 @@ func (p *planner) dockerSetup(ctx context.Context, kind string, spec model.Manag
 // runSetup performs one setup step. It returns what to tell the user when it
 // stopped for something they can do.
 func (p *planner) runSetup(ctx context.Context, s SetupStep, kind string, spec model.ManagedSpec, report func(done, total int, label string)) (*SetupIssue, error) {
+	if isAccountStep(s.ID) {
+		return p.runAccountStep(strings.TrimPrefix(s.ID, "account:"))
+	}
 	switch s.ID {
 	case SetupDocker:
 		ds := checkDockerFn(ctx)

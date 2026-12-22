@@ -141,7 +141,7 @@ func TestSimpleLaunchCustomOpensOldForm(t *testing.T) {
 	m.form.fields[lfAgent].setChoice(customAg)
 	m.form.setFocus(lfAgent)
 	wantIn(t, m.View(), "Custom program")
-	wantNotIn(t, m.View(), "runs in", "modules")
+	wantNotIn(t, m.View(), "runs in")
 	wantIn(t, m.View(), "opens the full form")
 	m.form.setFocus(lfAgent)
 	press(t, m, "enter")

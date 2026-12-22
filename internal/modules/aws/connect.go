@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -152,9 +153,30 @@ func (m *Module) Connections(env *module.Env) ([]module.Connection, error) {
 		if s.Profile != "" {
 			how = "profile " + s.Profile
 		}
-		out = append(out, module.Connection{Name: legacyConnection, Label: "default  " + how, Detail: how + " (no accounts configured)"})
+		out = append(out, module.Connection{Name: legacyConnection, Label: "default  " + how, Detail: how + " (no accounts configured)", Unconfirmed: !credentialsVisible(s)})
 	}
 	return out, nil
+}
+
+// credentialsVisible says whether anything on this machine shows credentials
+// for the implicit default connection: a profile or keys in the environment, a
+// shared credentials or config file with a default profile, a web identity or
+// container role, or a custom endpoint. It reads files only.
+func credentialsVisible(s settings) bool {
+	if s.Profile != "" || s.Endpoint != "" {
+		return true
+	}
+	for _, k := range []string{"AWS_ACCESS_KEY_ID", "AWS_PROFILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI"} {
+		if os.Getenv(k) != "" {
+			return true
+		}
+	}
+	for _, p := range listProfiles() {
+		if p.name == "default" {
+			return true
+		}
+	}
+	return false
 }
 
 // Discover reads the shared AWS config files and lists the profiles that
@@ -205,6 +227,7 @@ func (m *Module) Discover(env *module.Env) (*module.ConnectStep, error) {
 		}
 		step.Candidates = append(step.Candidates, c)
 	}
+	step.Empty = "no AWS profile found on this machine: run `aws configure sso` (or `aws configure`), then press r to look again"
 	return step, nil
 }
 

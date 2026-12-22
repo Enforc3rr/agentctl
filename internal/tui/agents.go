@@ -41,6 +41,9 @@ func (m *Model) selectedAgent() *model.Agent {
 }
 
 func (m *Model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if k.String() == "ctrl+g" && m.aiLayout().mode != aiOff {
+		return m, m.aiStoreOpen()
+	}
 	if m.aiResizeKey(k.String()) {
 		return m, nil
 	}
@@ -376,6 +379,9 @@ func (m *Model) agentsList() (string, string) {
 			if m.width < 66 {
 				keep = []int{0, 2, 9, 10}
 			}
+			if m.width < 46 { // the list at 30% of 120 columns: the name and when it last ran
+				keep = []int{0, 9}
+			}
 		}
 	} else if len(m.marks) > 0 {
 		keep = append(keep, 10)
@@ -405,6 +411,14 @@ func (m *Model) agentsList() (string, string) {
 		}
 		if a.Managed != nil && a.Managed.Schedule != nil && a.Managed.Schedule.Paused {
 			full[9] = "paused"
+		}
+		if m.width < 46 && m.anySchedule() {
+			if dot := []rune(st); len(dot) > 0 {
+				full[0] = string(dot[0]) + " " + a.Name // the status as a dot before the name
+			}
+			if c := full[10]; c != "—" && c != "" {
+				full[9] += " " + c // the alert mark stays visible
+			}
 		}
 		var r []string
 		for _, k := range keep {
@@ -472,13 +486,19 @@ func (m *Model) agentsList() (string, string) {
 
 // alertStrip is the few lines under the list about the selected scheduled
 // agent: its last run, where the alert went and when the next run is due.
-func (m *Model) alertStrip(ag *model.Agent) []string {
-	if ag == nil || m.width < 60 {
+func (m *Model) alertStrip(ag *model.Agent) (out []string) {
+	if ag == nil || m.width < 28 {
 		return nil
 	}
-	var out []string
+	defer func() { // a narrow list (beside a wide AI panel) wraps instead of cutting
+		var w []string
+		for _, l := range out {
+			w = append(w, aiWrap(l, max(12, m.width-gutter-2))...)
+		}
+		out = w
+	}()
 	if rn := m.marks[ag.ID].Renewal; rn != "" {
-		out = append(out, warnStyle.Render(trunc(ag.Name+": cloud access "+rn+" (agentctl agent show "+ag.Name+")", m.width-gutter-2)))
+		out = append(out, warnStyle.Render(ag.Name+": cloud access "+rn+" (agentctl agent show "+ag.Name+")"))
 	}
 	if ag.Managed == nil || ag.Managed.Schedule == nil {
 		return out
@@ -495,7 +515,7 @@ func (m *Model) alertStrip(ag *model.Agent) []string {
 	head := inkStyle.Render(ag.Name) + "  " + levelStyle(w).Render(w) + dimStyle.Render(" · "+ago(t))
 	out = append(out, head)
 	if lr.Summary != "" {
-		out = append(out, dimStyle.Render(trunc(transcript.SafeText(lr.Summary), m.width-gutter-2)))
+		out = append(out, dimStyle.Render(transcript.SafeText(lr.Summary)))
 	}
 	var tail []string
 	if st := m.alertStat[ag.ID]; st != nil && st.Last != nil {
@@ -516,7 +536,7 @@ func (m *Model) alertStrip(ag *model.Agent) []string {
 		}
 	}
 	if len(tail) > 0 {
-		out = append(out, dimStyle.Render(trunc(strings.Join(tail, ". ")+".", m.width-gutter-2)))
+		out = append(out, dimStyle.Render(strings.Join(tail, ". ")+"."))
 	}
 	return out
 }

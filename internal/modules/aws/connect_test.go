@@ -351,3 +351,26 @@ func TestConsentHintCarriesTheCleanedCommand(t *testing.T) {
 		t.Errorf("p2 hint %q", h)
 	}
 }
+
+func TestDefaultChainIsOnlyAnAccountWhenCredentialsAreInSight(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "none-config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "none-creds"))
+	for _, k := range []string{"AWS_ACCESS_KEY_ID", "AWS_PROFILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI"} {
+		t.Setenv(k, "")
+	}
+	m := &Module{}
+	conns, _ := m.Connections(&module.Env{Config: map[string]any{}})
+	if len(conns) != 1 || !conns[0].Unconfirmed {
+		t.Fatalf("nothing on this machine shows credentials: %+v", conns)
+	}
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIAFAKE")
+	conns, _ = m.Connections(&module.Env{Config: map[string]any{}})
+	if len(conns) != 1 || conns[0].Unconfirmed {
+		t.Fatalf("keys in the environment: %+v", conns)
+	}
+	step, _ := m.Discover(&module.Env{Config: map[string]any{}})
+	if !strings.Contains(step.Empty, "aws configure sso") {
+		t.Fatalf("empty text %q", step.Empty)
+	}
+}

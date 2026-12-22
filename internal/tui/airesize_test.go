@@ -38,12 +38,12 @@ func TestAIPanelWidths(t *testing.T) {
 
 func TestAIPanelResizeKeys(t *testing.T) {
 	m := aiSetupWith(t, planFP(), 160, 40)
-	if m.aiPct() != 50 {
+	if m.aiPct() != 70 {
 		t.Fatalf("default %d", m.aiPct())
 	}
 	typeText(t, m, "hello") // while typing
 	press(t, m, "ctrl+right")
-	if m.aiPct() != 60 || m.ai().in.Value() != "hello" {
+	if m.aiPct() != 80 || m.ai().in.Value() != "hello" {
 		t.Fatalf("pct %d value %q", m.aiPct(), m.ai().in.Value())
 	}
 	press(t, m, "ctrl+right", "ctrl+right", "ctrl+right", "ctrl+right")
@@ -84,17 +84,17 @@ func TestAIPanelFullWidth(t *testing.T) {
 
 func TestAIPanelPersists(t *testing.T) {
 	m := aiSetupWith(t, planFP(), 160, 40)
-	press(t, m, "ctrl+right", "ctrl+right")
+	press(t, m, "ctrl+left")
 	b, err := os.ReadFile(filepath.Join(os.Getenv("AGENTCTL_CACHE_DIR"), "tui.json"))
-	if err != nil || !strings.Contains(string(b), `"ai_panel_pct":70`) {
+	if err != nil || !strings.Contains(string(b), `"ai_panel_pct":60`) {
 		t.Fatalf("file %q %v", b, err)
 	}
 	m2 := aiSetupWith2(t, 160)
-	if m2.aiPct() != 70 {
+	if m2.aiPct() != 60 {
 		t.Fatalf("new model got %d", m2.aiPct())
 	}
 	os.WriteFile(filepath.Join(os.Getenv("AGENTCTL_CACHE_DIR"), "tui.json"), []byte(`{"ai_panel_pct":5}`), 0o600)
-	if m3 := aiSetupWith2(t, 160); m3.aiPct() != 50 {
+	if m3 := aiSetupWith2(t, 160); m3.aiPct() != 70 {
 		t.Fatalf("bad value gave %d", m3.aiPct())
 	}
 }
@@ -191,7 +191,7 @@ func TestAIViewerIgnoresResizeKeys(t *testing.T) {
 	m := viewerModel(t, 160)
 	p := m.ai()
 	press(t, m, "ctrl+right", "ctrl+left", "ctrl+left", "ctrl+o")
-	if m.aiPct() != 50 || p.full || !p.viewing {
+	if m.aiPct() != 70 || p.full || !p.viewing {
 		t.Fatalf("pct %d full %v viewing %v", m.aiPct(), p.full, p.viewing)
 	}
 	if _, err := os.Stat(filepath.Join(os.Getenv("AGENTCTL_CACHE_DIR"), "tui.json")); err == nil {

@@ -366,6 +366,11 @@ Some modules manage several things of the same kind: five AWS accounts, three cl
 - `Connections` and `Discover` read config and local files only. They never run a program and never call a cloud.
 - A candidate whose use runs a program or a login (`credential_process`, an exec plugin, `gcloud`) is marked `Consent`, and `Connect` refuses it unless its id is in the consent list. The host also checks this. `agentctl module connect --yes` never implies consent.
 - `Connect` verifies each connection really reaches what it claims before returning it (AWS: STS must report the account the profile says).
+- Accounts on this machine. A candidate may carry `Target` (what it manages: a project, a cluster), `Identity` (who it signs in as), `Source` ("your gcloud, configuration default") and `Selected` (the one the tool itself prefers). The AI panel offers the candidates that are not connected yet, names `Target` and `Identity` in the review, and connects the one in use as the first step of a plan: ctrl+s on that review is the consent. The panel matches the request against `Name` and `Target` in code; it never trusts the model for that.
+- A candidate that lacks something only the user knows sets `Ask` (`Field`, `Prompt`, `Suggestions`) and `Base`; the host asks, then calls `Connect` with the manual entry `Base` plus the answer.
+- A flow question with `from_account` is answered by the chosen account's `Target` and not asked.
+- A failure the user fixes with one command (an expired sign-in) is returned as `*module.FixError{Problem, Command}`; the panel shows both and runs the command only when the user presses enter. Never put a program's raw error output in `Problem`.
+- Anything that touches the machine's own identity (the GCP module's Google VM service account, read through the metadata server) must be injectable and never run in tests, and must never be reachable by the agent itself.
 - No secrets in `agentctl.yaml`: a connection that needs a token names a secret.
 - With `Env.Connection` set and the spec's connection field empty, use that connection. The host pins the resolved connection into new roles (when there are several connections, or a default), so a teammate's different default never moves a role.
 

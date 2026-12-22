@@ -103,6 +103,7 @@ func aiSetupWith(t *testing.T, fp *fakePlanner, w, h int) *Model {
 	newPlannerFn = func(*Model, app.AssistBackend) (app.Planner, error) { return fp, nil }
 	t.Cleanup(func() { assistBackendFn, newPlannerFn, aiLookPath = oldB, oldP, oldL })
 	m := start(t, a)
+	m.ai().pct = 0 // the real default
 	m.Update(tea.WindowSizeMsg{Width: w, Height: h})
 	press(t, m, "tab")
 	if !m.aiFocused() {
@@ -489,6 +490,7 @@ func TestReviewCardShowsLabels(t *testing.T) {
 func TestAgentListDropsColumnsNextToPanel(t *testing.T) {
 	m := aiSetupWith(t, planFP(), 120, 36)
 	mustAgent(t, m.app, "alpha-agent", "local")
+	m.ai().pct = 50
 	press(t, m, "tab", "r")
 	v := m.View()
 	wantIn(t, v, "Modules", "Roles")

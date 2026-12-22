@@ -27,6 +27,9 @@ type Env struct {
 	// explicit choice, else this machine's default, else the only one (see
 	// connect.go). Empty for a module without connections.
 	Connection string
+	// Fresh asks a module not to use what it remembered about this machine
+	// (set when the choice is about to be acted on, not just shown).
+	Fresh bool
 }
 
 // Field documents one key of a role spec or module config.

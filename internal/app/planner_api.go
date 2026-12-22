@@ -82,12 +82,14 @@ type PlanOption struct {
 // Plan is the reviewed result. Nothing in it exists until Execute.
 type Plan struct {
 	Agent    PlanAgent
-	NewRoles []PlanRole  // roles Execute creates
-	Grants   []string    // role names given to the agent, existing and new
-	Steps    []string    // human-readable steps, in order (setup steps included)
-	Setup    []SetupStep // what agentctl sets up itself before creating anything
-	SignIn   *PlanSignIn // how a Docker agent signs in and who pays, nil if not applicable
-	CLI      string      // the equivalent agentctl command(s), for reference
+	NewRoles []PlanRole    // roles Execute creates
+	Grants   []string      // role names given to the agent, existing and new
+	Steps    []string      // human-readable steps, in order (setup steps included)
+	Setup    []SetupStep   // what agentctl sets up itself before creating anything
+	SignIn   *PlanSignIn   // how a Docker agent signs in and who pays, nil if not applicable
+	Accounts []PlanAccount // the account each module's roles are made in
+	Notes    []string      // plain sentences shown once in the review
+	CLI      string        // the equivalent agentctl command(s), for reference
 	Warnings []string
 	Errors   []string // non-empty blocks Execute
 }
@@ -153,6 +155,10 @@ type SetupIssue struct {
 	// before the agent can connect: one sentence on how. Run Execute again to
 	// check that the new address answers.
 	Restart string
+	// Fix is set when the step failed for something one command fixes (an
+	// expired sign-in): the module worded it. Run it (App.FixCommand), then
+	// Execute again.
+	Fix *FixIssue
 }
 
 // DockerIssue says which of the three Docker problems it is.
@@ -175,6 +181,8 @@ type PlanRole struct {
 	Spec                      map[string]any
 	Summary                   string // "AWS prod · ReadOnlyAccess (managed policy)"
 	Warnings, Errors          []string
+	// Deferred: the check against the cloud runs right after the account is connected.
+	Deferred bool
 }
 
 // PlanResult says what Execute did.
@@ -185,6 +193,11 @@ type PlanResult struct {
 	Err     error
 	Issue   *SetupIssue // set when a setup step stopped and the user can act
 	Notes   []string    // things to tell the user afterwards (serve must be restarted)
+	// Review is set when a check that waited for the account found something:
+	// the plan again, as it now stands, to be reviewed (and accepted) again.
+	// Notice says why, in plain words.
+	Review *Plan
+	Notice string
 
 	// Partial says what a step that then stopped had already written, which
 	// is not a finished step (control.listen saved but serve not restarted).
