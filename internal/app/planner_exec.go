@@ -191,7 +191,9 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 			if err := step(text); err != nil {
 				return failed(text, err)
 			}
-			report(idx, text, StepDone, time.Now())
+			now := time.Now()
+			report(idx, text, StepRunning, now)
+			report(idx, text, StepDone, now)
 			if err := ok(text); err != nil {
 				return failed(text, err)
 			}
