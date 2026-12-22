@@ -246,6 +246,7 @@ type ModuleRow struct {
 	On                       bool
 	HasAccounts              bool
 	Selected                 string // the starred account's name
+	SelectedVia              string // how it signs in: the source and the identity
 	More                     int    // other accounts
 	Found                    int    // found on this machine, not connected
 	Note                     string // "needs a kubeconfig", "turn on to use it"
@@ -268,6 +269,7 @@ func (a *App) ModuleStore() []ModuleRow {
 						r.Found++
 					case ac.Selected:
 						r.Selected = ac.Name
+						r.SelectedVia = strings.TrimSpace(strings.TrimSuffix(strings.SplitN(ac.Source, ",", 2)[0], "") + " " + ac.Identity)
 					default:
 						r.More++
 					}
@@ -276,7 +278,12 @@ func (a *App) ModuleStore() []ModuleRow {
 		}
 		out = append(out, r)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return !out[i].Plugin && out[j].Plugin })
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Plugin != out[j].Plugin {
+			return !out[i].Plugin
+		}
+		return out[i].Name < out[j].Name
+	})
 	return out
 }
 

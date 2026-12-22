@@ -191,7 +191,7 @@ func TestAIViewerIgnoresResizeKeys(t *testing.T) {
 	m := viewerModel(t, 160)
 	p := m.ai()
 	press(t, m, "ctrl+right", "ctrl+left", "ctrl+left", "ctrl+o")
-	if m.aiPct() != 50 || p.full || !p.viewing {
+	if m.aiPct() != 70 || p.full || !p.viewing {
 		t.Fatalf("pct %d full %v viewing %v", m.aiPct(), p.full, p.viewing)
 	}
 	if _, err := os.Stat(filepath.Join(os.Getenv("AGENTCTL_CACHE_DIR"), "tui.json")); err == nil {

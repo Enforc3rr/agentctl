@@ -106,8 +106,9 @@ type aiPanel struct {
 
 	dg *assistState // the delegate's steps, while phase is aiDelegate
 
-	pct      int  // width of the side panel in percent (0: not read yet)
-	full     bool // ctrl+o: the panel takes the whole body
+	store    *modStore // the module store, open over the conversation (ctrl+g)
+	pct      int       // width of the side panel in percent (0: not read yet)
+	full     bool      // ctrl+o: the panel takes the whole body
 	outTitle string
 	outText  string // the newest command output, for the viewer
 	outLines []string
@@ -498,6 +499,8 @@ func (m *Model) aiPanelLines(cw, h int) []string {
 func (m *Model) aiInputLine(cw int) string {
 	p := m.ai()
 	switch {
+	case p.store != nil:
+		return faintStyle.Render("esc goes back to the conversation")
 	case p.phase == aiDelegate && p.dg != nil && p.dg.editing:
 		p.dg.edit.Width = max(8, cw-len(p.dg.edit.Prompt)-1)
 		return p.dg.edit.View()
@@ -520,6 +523,9 @@ func (m *Model) aiBody(cw, bodyH int) []string {
 	var out []string
 	if p.phase == aiPreview && p.expanded {
 		return m.aiPreviewLines(cw, bodyH)
+	}
+	if p.store != nil {
+		return p.store.lines(cw)
 	}
 	showSetup := p.phase == aiSettingUp || (p.setup != nil && p.pending == nil && len(p.lines) == 0 && p.phase == aiIdle)
 	if len(p.lines) == 0 && p.phase == aiIdle && p.q == nil && !showSetup {
@@ -918,6 +924,8 @@ func (m *Model) aiMsg(msg tea.Msg) (tea.Cmd, bool) {
 		return m.onClaudeSetupTokenDone(msg), true
 	case dockerFixedMsg:
 		return m.aiOnDockerFixed(msg), true
+	case fixDoneMsg:
+		return m.aiOnFixDone(msg), true
 	case dockerWaitMsg:
 		return m.aiOnDockerWait(msg), true
 	case assistTurnMsg:
@@ -935,6 +943,13 @@ func (m *Model) aiKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	ks := k.String()
 	if p.viewing {
 		return m, m.aiViewKey(ks)
+	}
+	if p.store != nil {
+		closed, cmd := p.store.key(m, k)
+		if closed {
+			p.store = nil
+		}
+		return m, cmd
 	}
 	if m.aiResizeKey(ks) {
 		return m, nil
@@ -1218,6 +1233,9 @@ func (m *Model) aiSetupDone() tea.Cmd {
 
 func (m *Model) aiFooter() string {
 	p := m.ai()
+	if p.store != nil {
+		return p.store.footer()
+	}
 	if p.viewing {
 		return hints("↑/↓", "scroll", "pgup/pgdn", "page", "←/→", "scroll sideways", "esc", "back to the AI")
 	}
@@ -1352,16 +1370,33 @@ func (m *Model) aiViewLines(w, h int) []string {
 	return out
 }
 
-// usesCache remembers the defaults the panel header shows: reading them asks
+// usesCache remembers the modules the panel header shows: reading them asks
 // every module with connections, which is too much for every frame.
 type usesCache struct {
 	at    time.Time
-	items []string
+	items []modUse
 }
 
-// aiDefaults lists "AWS prod" for each module that has a default connection
-// on this machine (refreshed at most every 2 seconds).
-func (m *Model) aiDefaults() []string {
+type modUse struct {
+	label, account string
+	on             bool
+}
+
+// aiStoreOpen opens the module store over the conversation and gives the
+// panel the keys.
+func (m *Model) aiStoreOpen() tea.Cmd {
+	if m.app == nil {
+		return nil
+	}
+	p := m.ai()
+	p.store = newModStore(m.app)
+	p.focused = true
+	return p.in.Focus()
+}
+
+// aiModules lists the modules and the account each uses (refreshed at most
+// every 2 seconds). It is shown also when none is set up.
+func (m *Model) aiModules() []modUse {
 	c := stateOf(m, scrAIUses, func() *usesCache { return &usesCache{} })
 	if time.Since(c.at) < 2*time.Second && !c.at.IsZero() {
 		return c.items
@@ -1370,46 +1405,42 @@ func (m *Model) aiDefaults() []string {
 	if m.app == nil {
 		return nil
 	}
-	for _, mod := range m.app.Modules() {
-		name := mod.Info().Name
-		if !m.app.HasConnections(name) {
+	for _, r := range m.app.ModuleStore() {
+		if r.Untrusted {
 			continue
 		}
-		if d, err := m.app.DefaultConnection(name); err == nil && d != "" {
-			c.items = append(c.items, app.ModuleLabel(name)+" "+app.Printable(d))
-		}
+		c.items = append(c.items, modUse{label: r.Label, account: r.Selected, on: r.On})
 	}
 	return c.items
 }
 
 const scrAIUses screen = "ai-uses"
 
-// aiUsesLines is the line under the panel title: the connection the AI uses
-// for each module, wrapped, then where to change them.
+// aiUsesLines is the line under the panel title: the modules the AI may use
+// and the account each one uses, with the key that changes them.
 func (m *Model) aiUsesLines(cw int) []string {
-	items := m.aiDefaults()
+	items := m.aiModules()
 	if len(items) == 0 || cw < 24 {
 		return nil
 	}
-	star := lipgloss.NewStyle().Foreground(warnCol).Render("★")
+	on := lipgloss.NewStyle().Foreground(okColor).Render("●")
 	var parts []string
 	for _, it := range items {
-		parts = append(parts, star+" "+it)
+		switch {
+		case !it.on:
+			parts = append(parts, faintStyle.Render("○ "+it.label))
+		case it.account != "":
+			parts = append(parts, on+" "+inkStyle.Render(it.label)+" "+dimStyle.Render(app.Printable(it.account)))
+		default:
+			parts = append(parts, on+" "+inkStyle.Render(it.label))
+		}
 	}
-	note := faintStyle.Render("(Settings › Modules to change)")
-	lines := aiWrap(strings.Join(parts, faintStyle.Render(" · ")), cw-5)
-	if last := len(lines) - 1; lipgloss.Width(lines[last])+1+lipgloss.Width(note) <= cw-5 {
-		lines[last] += " " + note
+	note := keycap("ctrl+g") + " " + dimStyle.Render("modules")
+	lines := aiWrap(strings.Join(parts, "  "), cw)
+	if last := len(lines) - 1; lipgloss.Width(lines[last])+2+lipgloss.Width(note) <= cw {
+		lines[last] += "  " + note
 	} else {
 		lines = append(lines, note)
 	}
-	var out []string
-	for i, l := range lines {
-		if i == 0 {
-			out = append(out, faintStyle.Render("uses ")+l)
-			continue
-		}
-		out = append(out, "     "+l)
-	}
-	return out
+	return lines
 }

@@ -118,7 +118,7 @@ func TestSettingsModuleFormAndCheck(t *testing.T) {
 	m := start(t, a)
 	press(t, m, "S", "enter")
 	v := m.View()
-	wantIn(t, v, "Modules", "tuiedit", "zzfail", "echo", "plugin", "not configured")
+	wantIn(t, v, "Modules", "tuiedit", "zzfail", "echo", "plugin", "[ ]")
 	// Move to echo and configure it from its own config keys.
 	for !strings.Contains(strings.Split(m.View(), "▌")[1][:20], "echo") {
 		press(t, m, "down")
@@ -133,7 +133,7 @@ func TestSettingsModuleFormAndCheck(t *testing.T) {
 	if got := a.WS.ModuleConfig("echo")["endpoint"]; got != "https://echo.test" {
 		t.Fatalf("endpoint = %v", got)
 	}
-	wantIn(t, m.View(), "✓ echo", "echo endpoint https://echo.test", "configured")
+	wantIn(t, m.View(), "✓ echo", "echo endpoint https://echo.test", "[x]")
 	// Unchanged form: says so instead of saving.
 	press(t, m, "e", "ctrl+s")
 	wantIn(t, m.form.view(100, 30), "nothing changed")

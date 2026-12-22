@@ -180,6 +180,7 @@ func start(t *testing.T, a *app.App) *Model {
 	_ = m.filter.Cursor.SetMode(cursor.CursorStatic) // no blink timers in tests
 	_ = m.cat.input.Cursor.SetMode(cursor.CursorStatic)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m.ai().pct = 50 // most tests are not about the panel width (the default is 70)
 	drain(t, m, loadCmd(a))
 	return m
 }

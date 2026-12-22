@@ -127,7 +127,7 @@ func TestNarrowListShowsCompactLastRun(t *testing.T) {
 		}
 		head := ""
 		for _, l := range strings.Split(v, "\n") {
-			if strings.Contains(l, "Name") && strings.Contains(l, "Kind") {
+			if strings.Contains(l, "Name") && (strings.Contains(l, "Kind") || strings.Contains(l, "Last")) {
 				head = l
 			}
 		}
@@ -150,6 +150,7 @@ func TestNarrowListShowsCompactLastRun(t *testing.T) {
 	// Room: full columns.
 	st.Agents[0].Managed.Schedule.Paused = false
 	m = NewPreview(a, st, 260, 40)
+	m.ai().pct = 50
 	m.PreviewLastRuns(last)
 	v := m.View()
 	if !strings.Contains(v, "Schedule") && !strings.Contains(v, "every 5 min") {

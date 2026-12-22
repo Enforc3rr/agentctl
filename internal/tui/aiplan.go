@@ -27,6 +27,7 @@ const (
 	rvAccept  // asking to accept the plan's warnings
 	rvDocker  // Docker is missing, stopped or not allowed: the fix
 	rvConfirm // a setup step needs a yes (opening a port to the network)
+	rvFix     // a step failed for something one command fixes (an expired sign-in)
 )
 
 var aiFields = []struct{ key, label string }{
@@ -207,6 +208,9 @@ func (rv *aiReview) view(m *Model) string {
 	if rv.phase == rvDocker {
 		return renderCardMax(m.width, w, rv.dockerTitle(), false, nil, strings.Join(rv.dockerLines(w-8), "\n"))
 	}
+	if rv.phase == rvFix {
+		return renderCardMax(m.width, w, "Creating "+p.Agent.Name, true, nil, strings.Join(rv.fixLines(w-8), "\n"))
+	}
 	if rv.phase == rvConfirm {
 		return renderCardMax(m.width, w, "One thing needs your yes", false, nil, strings.Join(rv.confirmLines(w-8), "\n"))
 	}
@@ -256,6 +260,30 @@ func (rv *aiReview) view(m *Model) string {
 		}
 		if len(sg.Change) > 0 {
 			b = append(b, strings.Repeat(" ", 15)+faintStyle.Render("press i to change it"))
+		}
+	}
+	for _, ac := range p.Accounts {
+		sec(ac.Label + "  " + ac.Name)
+		if ac.Target != "" && ac.Target != ac.Name {
+			b = append(b, "  "+dimStyle.Render(pad("manages", 13))+inkStyle.Render(printable(ac.Target)))
+		}
+		who := printable(ac.Source)
+		if who == "" {
+			who = "already connected"
+		}
+		b = append(b, "  "+dimStyle.Render(pad("signed in", 13))+inkStyle.Render(trunc(who, w-24)))
+		var more []string
+		if ac.Identity != "" {
+			more = append(more, printable(ac.Identity))
+		}
+		if ac.Connect {
+			more = append(more, "found on this machine")
+		}
+		if ac.Select {
+			more = append(more, "selected from now on")
+		}
+		if len(more) > 0 {
+			b = append(b, strings.Repeat(" ", 15)+faintStyle.Render(trunc(strings.Join(more, " · "), w-24)))
 		}
 	}
 	if len(p.NewRoles) > 0 || len(p.Grants) > 0 {
@@ -517,6 +545,8 @@ func (rv *aiReview) footer() string {
 		return hints("r", "check again", "w", "without Docker", "esc", "back to review")
 	case rv.phase == rvConfirm:
 		return hints("enter", "yes", "esc", "no")
+	case rv.phase == rvFix:
+		return hints("enter", "sign in", "r", "retry", "tab", "AI ↔ list", "esc", "back to review")
 	case rv.phase == rvDone && rv.res != nil && rv.res.Failed != "" && rv.isSetup(rv.res.Failed):
 		if rv.res.Issue != nil && rv.res.Issue.Restart != "" {
 			return hints("r", "check again", "esc", "back to review")
@@ -551,6 +581,8 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.aiDockerKey(k)
 	case rvConfirm:
 		return m.aiConfirmKey(k)
+	case rvFix:
+		return m.aiFixKey(k)
 	case rvDone:
 		if rv.res != nil && rv.res.Failed != "" && rv.isSetup(rv.res.Failed) {
 			switch ks {

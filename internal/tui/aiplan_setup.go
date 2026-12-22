@@ -165,6 +165,8 @@ func (m *Model) aiOnSetupFailed(rv *aiReview) bool {
 		rv.phase = rvDocker
 	case r.Issue != nil && r.Issue.Confirm != "":
 		rv.phase = rvConfirm
+	case r.Issue != nil && r.Issue.Fix != nil:
+		rv.phase = rvFix
 	default:
 		rv.phase = rvDone
 	}
@@ -305,3 +307,82 @@ var _ = fmt.Sprint
 // aiCardShown is whether the review card is on screen: it is put aside (tab)
 // while it runs so the rest of the panel stays usable.
 func (m *Model) aiCardShown() bool { return m.aiCard != nil && !m.aiCard.hidden }
+
+type fixDoneMsg struct {
+	rv  *aiReview
+	err error
+}
+
+func (rv *aiReview) fixIssue() *app.FixIssue {
+	if rv.res != nil && rv.res.Issue != nil {
+		return rv.res.Issue.Fix
+	}
+	return nil
+}
+
+// fixLines is the screen for a step the module says one command fixes
+// (mockup 29): the module's words, the command, what enter and r do.
+func (rv *aiReview) fixLines(w int) []string {
+	f := rv.fixIssue()
+	if f == nil {
+		return nil
+	}
+	var out []string
+	out = append(out, wrapMark(errStyle.Render("✕"), titleStyle, rv.res.Failed, w)...)
+	out = append(out, "")
+	for _, l := range wrapLines(printable(f.Problem), w-6) {
+		out = append(out, "    "+inkStyle.Render(l))
+	}
+	out = append(out, "", "    "+keyStyle.Bold(true).Render("Fix"))
+	out = append(out, "    "+capStyle.Render(strings.Join(f.Command, " ")))
+	out = append(out, "    "+keycap("enter")+" "+dimStyle.Render("run it here, then carry on"))
+	out = append(out, "    "+keycap("r")+" "+dimStyle.Render("try again, if you ran it yourself"))
+	if rv.notice != "" {
+		out = append(out, "")
+		for _, l := range wrapLines(printable(rv.notice), w-6) {
+			out = append(out, "    "+warnStyle.Render(l))
+		}
+	}
+	// the steps still to come
+	for _, s := range rv.plan.Steps[min(len(rv.res.Created)+1, len(rv.plan.Steps)):] {
+		out = append(out, wrapMark(faintStyle.Render("○"), dimStyle, s, w)...)
+	}
+	out = append(out, "", "  "+dimStyle.Render("Nothing was created. Your plan is kept."))
+	return out
+}
+
+func (m *Model) aiFixKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	rv := m.aiCard
+	f := rv.fixIssue()
+	switch k.String() {
+	case "enter":
+		if f == nil {
+			return m, nil
+		}
+		c, err := m.app.FixCommand(f.Command)
+		if err != nil {
+			rv.notice = clean(err.Error())
+			return m, nil
+		}
+		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+		return m, tea.ExecProcess(c, func(err error) tea.Msg { return fixDoneMsg{rv, err} })
+	case "r":
+		return m, m.aiExecuteSetup()
+	case "esc":
+		rv.phase, rv.res, rv.notice = rvReview, nil, ""
+		m.aiLog("note", "Back in the review. The plan is kept.")
+	}
+	return m, nil
+}
+
+func (m *Model) aiOnFixDone(msg fixDoneMsg) tea.Cmd {
+	rv := m.aiCard
+	if rv == nil || msg.rv != rv {
+		return nil
+	}
+	if msg.err != nil {
+		rv.notice = "That did not finish: " + clean(msg.err.Error())
+		return nil
+	}
+	return m.aiExecuteSetup()
+}

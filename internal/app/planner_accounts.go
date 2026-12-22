@@ -328,3 +328,13 @@ func asFix(err error, out **module.FixError) bool {
 }
 
 func isAccountStep(id string) bool { return strings.HasPrefix(id, "account:") }
+
+// FixOf says whether err is one a single command fixes, and gives the
+// module's words and the command.
+func FixOf(err error) (problem string, command []string, ok bool) {
+	var fx *module.FixError
+	if asFix(err, &fx) {
+		return Printable(fx.Problem), fx.Command, true
+	}
+	return "", nil, false
+}
