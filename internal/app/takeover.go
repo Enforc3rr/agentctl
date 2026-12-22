@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -130,9 +131,6 @@ func (a *App) TakeOver(ctx context.Context, oldRef string, o TakeOverOpts) (*Tak
 	if !CanTakeOver(old) {
 		return nil, fmt.Errorf("%s is not a managed local or docker agent: there is nothing to take over", old.Name)
 	}
-	if lbl := old.Labels[TakeOverLabel]; lbl != "" && false {
-		_ = lbl
-	}
 	p := &TakeOverPlan{Old: old.Name, OldKind: old.Kind, opts: o}
 	p.Running = a.agentRunning(old)
 	p.NewKind = o.Kind
@@ -200,7 +198,7 @@ func (a *App) TakeOver(ctx context.Context, oldRef string, o TakeOverOpts) (*Tak
 			fail("the %s account cannot be reached (%s): %s", r.Module, c.Message, c.Hint)
 		}
 		acct := ""
-		if v := a.Env(r.Module, st).Config["project"]; v != "" {
+		if v := fmt.Sprint(a.Env(r.Module, st).Config["project"]); v != "" && v != "<nil>" {
 			acct = " on " + v
 		}
 		roleLines = append(roleLines, fmt.Sprintf("%s%s", r.Name, acct))
@@ -500,7 +498,7 @@ func addSummary(ctx context.Context, plain string, fn func(context.Context, stri
 		if r.err != nil {
 			return plain
 		}
-		s := (*Pnone)(nil).clean(r.s)
+		s := cleanSummary(r.s)
 		if s == "" || len(plain)+len(s)+60 > NoteMax {
 			return plain
 		}
@@ -508,10 +506,7 @@ func addSummary(ctx context.Context, plain string, fn func(context.Context, stri
 	}
 }
 
-// Pnone is a helper type for the summary's cleaning (no state).
-type Pnone struct{}
-
-func (*Pnone) clean(s string) string {
+func cleanSummary(s string) string {
 	s = (*transcript.Redactor)(nil).Redact(s)
 	s = transcript.SafeText(s)
 	s = strings.NewReplacer("<", "‹", ">", "›").Replace(s)
@@ -540,7 +535,9 @@ func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress fun
 	}
 	res := &PlanResult{Agent: p.New}
 	start := time.Now()
-	run := func(i int) { progress(PlanProgress{Index: i, Step: p.Steps[i], State: StepRunning, Elapsed: time.Since(start)}) }
+	run := func(i int) {
+		progress(PlanProgress{Index: i, Step: p.Steps[i], State: StepRunning, Elapsed: time.Since(start)})
+	}
 	done := func(i int) {
 		res.Created = append(res.Created, p.Steps[i])
 		progress(PlanProgress{Index: i, Step: p.Steps[i], State: StepDone, Elapsed: time.Since(start)})
@@ -598,7 +595,7 @@ func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress fun
 		if r == nil || (b.ExpiresAt != nil && b.Expired(time.Now())) {
 			continue
 		}
-		if st.Binding(st.AgentByIDName2(p.New), r.ID) != nil {
+		if st.Binding(st.AgentByIDName(p.New), r.ID) != nil {
 			continue
 		}
 		if _, err := a.BindExpiring(p.New, r.Name, "", b.ExpiresAt); err != nil {
@@ -699,12 +696,9 @@ func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress fun
 	return res, nil
 }
 
-// AgentByIDName2 is the id of the agent called name.
-func fileModeFor(ag *model.Agent) (m fileMode) {
+func fileModeFor(ag *model.Agent) os.FileMode {
 	if ag.Runtime.Type == "docker" {
 		return 0o644
 	}
 	return 0o600
 }
-
-type fileMode = uint32
