@@ -69,4 +69,3 @@ Commit ids: the one in **Status** is the squash commit on `main`. Other ids in a
 | [#52](https://github.com/Enforc3rr/agentctl/pull/52) | [The new look of the TUI](0052-new-look.md) | merged (2026-12-22) |
 | [#56](https://github.com/Enforc3rr/agentctl/pull/56) | [Tell the owner when containers cannot reach agentctl](0056-container-reach.md) | merged (2026-12-22) |
 | [#53](https://github.com/Enforc3rr/agentctl/pull/53) | [The AI panel fills in schedule, commands and alerts](0053-panel-fills.md) | in progress |
-| [#53](https://github.com/Enforc3rr/agentctl/pull/53) | [The AI panel fills in schedule, commands and alerts](0053-panel-fills.md) | merged (2026-12-22) |
