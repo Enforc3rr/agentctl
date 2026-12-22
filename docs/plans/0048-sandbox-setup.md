@@ -1,7 +1,7 @@
 # 0048: The panel sets up the sandbox itself
 
 - **PR:** #48 (branch `sandbox-setup`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-22)
 - **Area:** `internal/app`, `internal/runtime`, `internal/cli`, `internal/tui`, `examples/docker`, `docs`
 
 ## Goal
@@ -40,6 +40,14 @@ Self-review found and fixed: a progress throttle that dropped the last build upd
 6. The final call returns `used` ids; answers not named there are appended as plain sentences.
 Nits: real port in the listener title (and that port is the one set), "setup log" wording with a plain sentence and raw output behind `l`, docker group warning, Windows start is detached (`cmd /c start`, unverified), the yes to open the port ends with any edit.
 Open question answered by a test (`internal/agentrun/serve_restart_test.go`): restarting serve cuts the connection but the agent reconnects by itself (backoff up to 30 s), a reply made while serve was down is kept and delivered, chat messages are on disk. Streamed partial replies are memory only and are lost.
+
+### Independent review (round 2) and fixes
+
+1. The sign-in choice is `State.Claude.SignIn` (state format 7, an older build refuses it), not a secret: it was redacted everywhere and refused in tool arguments as a "secret value". No other non-secret value lives in `Secrets` (provider keys, the Claude token and webhook URLs only).
+2. The model's `used` list is no longer trusted. An answer counts as used only if its words (case, spacing and punctuation ignored) are in the final text; the others are appended, and the check is repeated after the prose is cut to fit.
+3. After a serve restart is asked for, the probe does a TLS 1.3 handshake verified against the workspace CA with a short timeout: ours, nothing, or another program (which gets its own message).
+4. A stopped listener step says what it saved ("The address ... was saved as control.listen."), and a retry restarts serve and checks it instead of calling the step done. Steps reviewed for the same gap: Docker and image change nothing that is lost, config entries are written atomically, roles and the agent are listed in "done" as before.
+5. Who pays is recorded when the first credential is stored and stays when one is removed. A missing chosen credential fails a start with a clear message and the panel asks; `claude token remove` and removing the key say what agents will do next.
 
 ## Verification
 
