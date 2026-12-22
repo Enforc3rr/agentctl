@@ -23,7 +23,7 @@ func agentsAlias() *cobra.Command {
 
 func agentCmd() *cobra.Command {
 	c := &cobra.Command{Use: "agent", Short: "Create, inspect, start, stop and delete agents"}
-	c.AddCommand(agentScheduleCmd(), agentAlertsCmd(), agentCommandsCmd(), agentRunsCmd(), agentRunNowCmd(), agentKeepRunningCmd(), agentRestartsCmd(), agentTranscriptCmd(), agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentEnrollCmd(), agentRevokeCmd(), agentRotateTokenCmd(), agentLogsCmd())
+	c.AddCommand(agentScheduleCmd(), agentAlertsCmd(), agentCommandsCmd(), agentRunsCmd(), agentRunNowCmd(), agentKeepRunningCmd(), agentRestartsCmd(), agentTranscriptCmd(), agentTranscriptsCmd(), agentTakeoverCmd(), agentListCmd(), agentCreateCmd(), agentShowCmd(), agentDeleteCmd(), agentStartCmd(), agentStopCmd(), agentEnrollCmd(), agentRevokeCmd(), agentRotateTokenCmd(), agentLogsCmd())
 	return c
 }
 
@@ -242,6 +242,14 @@ func agentShowCmd() *cobra.Command {
 					fmt.Fprintf(w, "           %s\n", l)
 				}
 			}
+			if reads, by, _ := a.TranscriptGrants(ag.Name); len(reads)+len(by) > 0 {
+				if len(reads) > 0 {
+					fmt.Fprintf(w, "Reads      the transcripts of %s (read-only; see `agentctl agent transcripts list`)\n", joinGrants(reads, true))
+				}
+				if len(by) > 0 {
+					fmt.Fprintf(w, "Read by    %s\n", joinGrants(by, false))
+				}
+			}
 			if ag.Managed != nil {
 				fmt.Fprintf(w, "Managed    %s\n", describeManaged(ag.Managed))
 			}
@@ -355,7 +363,7 @@ func activityLong(x *control.Activity) string {
 }
 
 func agentDeleteCmd() *cobra.Command {
-	var keep, del bool
+	var keep, del, keepTranscripts, deleteTranscripts bool
 	c := &cobra.Command{
 		Use:   "delete NAME",
 		Short: "Delete an agent; asks what to do with the cloud resources made for it",
@@ -433,7 +441,34 @@ Without --delete-resources or --keep-resources you are asked every time.`,
 					return fmt.Errorf("aborted")
 				}
 			}
-			warns, err := a.DeleteAgentWarn(args[0], mode)
+			keepT, dropT := keepTranscripts, deleteTranscripts
+			if _, by, _ := a.TranscriptGrants(args[0]); len(by) > 0 && !keepT && !dropT {
+				var names []string
+				for _, g := range by {
+					names = append(names, g.Reader)
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s read this agent's transcripts. Deleting the agent removes them.\n", strings.Join(names, ", "))
+				if g.yes {
+					return fmt.Errorf("pass --keep-transcripts or --delete-transcripts with --yes")
+				}
+				choice, err := choose(cmd, "What should happen to the transcripts?", []string{
+					"keep:   keep them for the readers (read-only)",
+					"delete: delete them with the agent; the readers lose them",
+					"cancel",
+				})
+				if err != nil {
+					return err
+				}
+				switch choiceKey(choice) {
+				case "keep":
+					keepT = true
+				case "delete":
+					dropT = true
+				default:
+					return fmt.Errorf("aborted")
+				}
+			}
+			warns, err := a.DeleteAgentKeeping(args[0], mode, keepT, dropT)
 			for _, w := range warns {
 				fmt.Fprintln(cmd.ErrOrStderr(), "warning:", w)
 			}
@@ -446,6 +481,8 @@ Without --delete-resources or --keep-resources you are asked every time.`,
 	}
 	c.Flags().BoolVar(&keep, "keep-resources", false, "keep cloud resources as orphans")
 	c.Flags().BoolVar(&del, "delete-resources", false, "delete cloud resources")
+	c.Flags().BoolVar(&keepTranscripts, "keep-transcripts", false, "keep the transcripts that other agents read (moved to the archive, read-only)")
+	c.Flags().BoolVar(&deleteTranscripts, "delete-transcripts", false, "delete the transcripts even though other agents read them")
 	return c
 }
 
