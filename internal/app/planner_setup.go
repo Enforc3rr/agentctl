@@ -116,7 +116,7 @@ func (p *planner) dockerSetup(ctx context.Context, kind string, spec model.Manag
 		steps = append(steps, SetupStep{ID: SetupListener, Title: p.listenerStepTitle(ctx),
 			Detail: "so the agent in the container can talk to this machine"})
 	}
-	if b != nil && !p.noChat && (p.sticky(SetupReach) || !p.reachKnownOK(b.Tag)) {
+	if b != nil && (p.sticky(SetupReach) || !p.reachKnownOK(b.Tag)) {
 		steps = append(steps, SetupStep{ID: SetupReach, Title: reachStepTitle,
 			Detail: "a short test container connects to agentctl, so a firewall that blocks it is found now"})
 	}

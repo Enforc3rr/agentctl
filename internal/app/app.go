@@ -1560,6 +1560,9 @@ func (a *App) startAgent(ref string, o startOpts) (*model.Agent, error) {
 			return nil, errKeepStopped
 		}
 	}
+	if err == nil && !o.restart && ag.Runtime.Type == "docker" && ag.Managed != nil {
+		a.warnIfUnreachable(ag.Runtime.Image)
+	}
 	if renewRun != "" {
 		if err != nil {
 			a.endRenewalRun(ag.ID)

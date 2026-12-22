@@ -252,3 +252,21 @@ func ReachWarning(r ReachCheck) string {
 	return ""
 }
 
+
+// warnIfUnreachable prints one warning line after a docker agent started when a
+// container cannot reach serve. The result is cached for the address and image,
+// the check is short, and nothing here can fail or delay a start for long.
+func (a *App) warnIfUnreachable(image string) {
+	ctx, cancel := context.WithTimeout(a.ctxOrBackgroundReach(), 20*time.Second)
+	defer cancel()
+	if line := ReachWarning(a.CheckReach(ctx, image, false)); line != "" {
+		a.notice(line)
+	}
+}
+
+func (a *App) ctxOrBackgroundReach() context.Context {
+	if a.Ctx != nil {
+		return a.Ctx
+	}
+	return context.Background()
+}

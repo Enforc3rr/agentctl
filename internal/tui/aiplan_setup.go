@@ -338,7 +338,10 @@ func (rv *aiReview) fixLines(w int) []string {
 		out = append(out, "    "+capStyle.Render(strings.Join(f.Command, " ")))
 		out = append(out, "    "+keycap("enter")+" "+dimStyle.Render("run it here, then carry on"))
 	}
-	out = append(out, "    "+keycap("r")+" "+dimStyle.Render("try again, if you ran it yourself"))
+	out = append(out, "    "+keycap("r")+" "+dimStyle.Render("check again, if you ran it yourself"))
+	if f.Skip != "" {
+		out = append(out, "    "+keycap("c")+" "+dimStyle.Render(f.Skip))
+	}
 	if rv.notice != "" {
 		out = append(out, "")
 		for _, l := range wrapLines(printable(rv.notice), w-6) {
@@ -369,6 +372,15 @@ func (m *Model) aiFixKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return m, tea.ExecProcess(c, func(err error) tea.Msg { return fixDoneMsg{rv, err} })
 	case "r":
+		return m, m.aiExecuteSetup()
+	case "c":
+		if f == nil || f.Skip == "" {
+			return m, nil
+		}
+		if _, err := m.ai().planner.Edit("no_chat", "true"); err != nil {
+			rv.notice = clean(err.Error())
+			return m, nil
+		}
 		return m, m.aiExecuteSetup()
 	case "esc":
 		rv.phase, rv.res, rv.notice = rvReview, nil, ""
