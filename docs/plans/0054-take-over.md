@@ -41,14 +41,26 @@ The AI panel word route ("start a new agent that takes over from X") is one hook
 ## Deviations
 
 - **Keep running is switched on just before the start, not after it.** The wish file is written by `agent start`, so setting the switch after the start would leave the new agent without a wish until its next start. The old agent's wish is already cleared at that point, so never both run.
-- **Docker binds the folder after a safefs check, not a copy.** `transcripts` is opened through `safefs.Open` (a linked folder is refused, nothing is mounted); entries inside it are only reachable as container paths. A FIFO in it could block a reading tool: documented, not prevented.
-- **Local gets a copy, not a path**, so the reader cannot write the source; it is still the same OS user, said plainly.
+- **(Changed after review) Docker also gets a copy, not a bind of the source.** A bind of a live agent's folder can get a new hard link after any check. Both runtimes get the same agentctl-made copy under `.agentctl/readable/READER/NAME` (outside every agent folder); Docker binds it read-only, which ends the FIFO deviation.
+- **Local gets the same copy**; it is still the same OS user, said plainly.
 - **Environment variables of the old agent are not copied** (they may hold keys); a warning says so.
 - **Unbinding the old agent's roles is not fatal**: a failure becomes a note ("still has access through ROLE") and the new agent starts; the old one is stopped.
 - **The panel's word route is not built** (planner hook after panel-fills merges), as briefed. The optional AI summary is a hook (`TakeOverOpts.Summarize`, 30 s) that no command wires yet: the plain note is always the base.
 - **Archived transcripts** (kept after a delete) stay in `.agentctl/archive/ID` until removed by hand.
 
 ## Review and fixes
+
+Independent review of #54 (blockers and nits) and the coordinator's decisions, all done:
+
+1. **Hard link leak** (`ln ../control-token transcripts/<name>.jsonl`): `safefs` refuses any file with more than one link (unix; the count is not available on Windows), `ReadOwned` also requires the folder's owner, files are copied from the open descriptor and their content is checked (meta has its id, transcripts are JSON lines). Both runtimes use the copy. Test `TestHardLinkedFileIsNotCopied`, `TestHardLinkedFileIsRefused`.
+2. **Same name**: folder `NAME`, or `NAME-<short id>` when two sources share a name (`TestSameNameSourcesGetOwnFolders`).
+3. **Order**: stop the old agent first, then snapshot (note, last start, previous result), then share (`TestTakeOverSnapshotIsTakenAfterTheStop`). A failure after the stop says which side is usable and how to start the old agent again.
+4. **Schedule carry-over once**: `schedule-state.json` has `carried`, set in the same write; a retry never overwrites a last start the new agent has.
+5. **Last check before the start**: under the old agent's keep lock, the old agent must neither run nor be wished, else the start is refused and the user is asked (`TestTakeOverNeverStartsWhenTheOldAgentWasStartedAgain`).
+6. **Retry shows the real roles**: a record `.agentctl/takeover/OLDID.json` (roles, name, who, when) is kept until done. Two take-overs of one agent are locked and the second says who is doing it (`TestTwoTakeOversOfOneAgentAreLocked`).
+7. **The note is deleted only after a completed first turn** (a failed or cut-short turn tells it again).
+8. **Claude**: the Read rule escapes the path; at edit and full access deny rules for Edit, Write and NotebookEdit on the folder are added; a path with a comma gets no rule. Not verified against a real claude; the copy and its read-only files are what protect the source.
+9. Copies refresh at each start and every 5 minutes through the host process (`RefreshReadable`), which also drops a revoked grant's copy while the reader runs; the review says how many transcripts are shared.
 
 ## Verification
 
