@@ -293,3 +293,99 @@ func TestReview2DamagedHostFileIsRestoredFromTheCopy(t *testing.T) {
 		t.Fatalf("the failure was announced again after the file was damaged: %v", c)
 	}
 }
+
+// writeMeta writes one run record as a file, as an agent could.
+func (f *alertFix) writeMeta(t *testing.T, m transcript.Meta) {
+	t.Helper()
+	b, _ := json.Marshal(m)
+	if err := os.WriteFile(filepath.Join(f.dir, "transcripts", m.ID+".meta.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// During its own long run an agent writes thousands of newer "ok" records. They
+// push the Floor past the run, which must still be looked at when it fails.
+func TestReview3RunInProgressIsNotHiddenByNewerForgedRecords(t *testing.T) {
+	f := newAlertFix(t)
+	f.cycle(t, alertBase)
+	t0 := alertBase.Add(time.Minute)
+	f.rec.SetClock(func() time.Time { return t0 })
+	u := f.rec.Begin(transcript.KindSchedule, "timer")
+	f.forgeRuns(t, 2*maxHandled, t0.Add(time.Second), 100*time.Millisecond, "ok")
+	for now := t0.Add(10 * time.Second); now.Before(t0.Add(40 * time.Minute)); now = now.Add(time.Minute) {
+		f.cycle(t, now)
+	}
+	if af := f.a.readAlertFile(f.ag.ID); af.Floor <= u.ID() {
+		t.Fatalf("the test does not push the Floor (%s) past the run (%s)", af.Floor, u.ID())
+	}
+	before := len(f.chat(t))
+	f.rec.SetClock(func() time.Time { return t0.Add(41 * time.Minute) })
+	u.End(transcript.StatusFailed, "", "REAL FAILURE")
+	for i := 0; i < 3; i++ {
+		f.cycle(t, t0.Add(42*time.Minute+time.Duration(i)*time.Minute))
+	}
+	if n := len(f.chat(t)) - before; n != 1 {
+		t.Fatalf("%d messages for the failed run, want 1", n)
+	}
+	if af := f.a.readAlertFile(f.ag.ID); len(af.Open) != 0 {
+		t.Fatalf("a finished run is still remembered as open: %v", af.Open)
+	}
+}
+
+// Thousands of forged runs "in progress" cannot fill the list of open runs
+// silently: that raises an alert of its own.
+func TestReview3TooManyOpenRunsAlert(t *testing.T) {
+	f := newAlertFix(t)
+	f.run(t, alertBase.Add(-time.Hour), transcript.StatusCompleted, "ok", "fine")
+	f.cycle(t, alertBase)
+	before := len(f.chat(t))
+	for i := 0; i < maxOpen+10; i++ {
+		at := alertBase.Add(time.Duration(i) * time.Second)
+		f.writeMeta(t, transcript.Meta{ID: fmt.Sprintf("%s-%06x", at.Format("20060102T150405Z"), i), Kind: transcript.KindSchedule, Start: at, Status: transcript.StatusRunning})
+	}
+	f.cycle(t, alertBase.Add(3*time.Minute))
+	f.cycle(t, alertBase.Add(4*time.Minute))
+	got := f.chat(t)[before:]
+	if len(got) != 1 || !strings.Contains(got[0].Text, "too many runs in progress") {
+		t.Fatalf("%d messages: %+v", len(got), got)
+	}
+	if af := f.a.readAlertFile(f.ag.ID); len(af.Open) > maxOpen {
+		t.Fatalf("%d open ids kept", len(af.Open))
+	}
+}
+
+// A real failure behind 3,000 older forged records is announced within a few
+// passes, not after twenty minutes.
+func TestReview3FloodDoesNotDelayARealFailure(t *testing.T) {
+	f := newAlertFix(t)
+	f.cycle(t, alertBase)
+	f.forgeRuns(t, 3000, alertBase.Add(-9*time.Minute), 100*time.Millisecond, "ok")
+	f.run(t, alertBase.Add(5*time.Second), transcript.StatusFailed, "", "REAL FAILURE")
+	for i := 1; i <= 8; i++ {
+		f.cycle(t, alertBase.Add(time.Duration(i)*15*time.Second))
+	}
+	if n := len(f.chat(t)); n != 1 {
+		t.Fatalf("%d messages after 2 minutes, want 1", n)
+	}
+	before := f.a.readAlertFile(f.ag.ID).Alerts
+	for i := 1; i <= 8; i++ {
+		f.cycle(t, alertBase.Add(20*time.Minute+time.Duration(i)*15*time.Second))
+	}
+	got := f.a.readAlertFile(f.ag.ID)
+	if got.Alerts != before || len(got.Handled) > maxHandled {
+		t.Fatalf("alerts %d (was %d), %d ids remembered", got.Alerts, before, len(got.Handled))
+	}
+}
+
+func TestReview3BurstOfRecordsAlerts(t *testing.T) {
+	f := newAlertFix(t)
+	f.cycle(t, alertBase)
+	f.forgeRuns(t, maxBurst+50, alertBase.Add(-9*time.Minute), 10*time.Millisecond, "ok")
+	for i := 1; i <= 3; i++ {
+		f.cycle(t, alertBase.Add(time.Duration(i)*15*time.Second))
+	}
+	c := f.chat(t)
+	if len(c) != 1 || !strings.Contains(fmt.Sprint(c), "far too many run records") {
+		t.Fatalf("got %v, want one alert about the burst", c)
+	}
+}

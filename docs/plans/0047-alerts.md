@@ -83,6 +83,14 @@ The rule behind all of it: a real problem must never end up both unsent and invi
 
 Nits (first review): `BlockedAddr` refuses Teredo (2001::/32) and the local-use NAT64 prefix (64:ff9b:1::/48); docs corrected (recovery goes to the route of the level it recovers from; a failed or held-back message is retried, with the exact limits). Screens: the strip shows only when at least 5 agents still fit; the Alerts column dashes were misaligned because remembered rows ignored a column that grew (the row cache key now includes the column widths, a bug that existed before this PR); the agent rules page is titled "Agents › NAME › Alerts" with the Agents tab active; "Defaults for scheduled agents".
 
+### Third review (of 1e01ed3), fixed
+
+An agent can write into its own run folder, so its records may be forged; they must never hide or delay a real failure.
+
+1. **A run in progress keeps its place.** Newer forged ids could push the Floor past it before it ended. Runs seen in progress are remembered by id (64 at most) and looked at when they end, even under the Floor; more than 64 at once raise one alert.
+2. **Only ids the Floor can cover are forgotten.** With more than 2,000 records in the last 10 minutes, ids were forgotten above the Floor and looked at again on every pass, which delayed a real failure by about 20 minutes. The set may now grow for those minutes and is trimmed as soon as the Floor can cover it.
+3. **Burst.** More than 10,000 records in the last minutes raise one alert of their own. A pass handles 500 runs (was 25); messages keep their own limit.
+
 ## Verification
 
 After the re-review fixes: gofmt, `go vet` on linux, windows and darwin, `make lint`, `codemap -check`, a full `go test -race ./...` and `make e2e` (14 sections) passed on the final code. Every fix of the re-review was checked by mutation: removing it makes its test fail (floor clamp, future set, fresh listing in the pass, running-run sign of life, resume, schedule change, webhook sync, host file copy, host counters, removed-webhook filter, cache age, cache quiet time, cached interrupted).

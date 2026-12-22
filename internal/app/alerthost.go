@@ -48,10 +48,12 @@ import (
 
 const (
 	alertEvery    = 10 * time.Second // how often the process looks at the run records
-	alertBatch    = 25               // runs handled in one pass; the rest wait for the next
+	alertBatch    = 500              // runs handled in one pass; the rest wait for the next. Messages have their own limit
 	maxChatQueue  = 20
-	maxHandled    = 2000 // ids remembered; older ones fall under Floor
-	maxFuture     = 64   // ids dated ahead of the clock that are looked at; more raise one alert
+	maxHandled    = 2000  // ids remembered; older ones fall under Floor
+	maxOpen       = 64    // runs in progress remembered by id (an agent has one; more means altered records)
+	maxBurst      = 10000 // unhandled-by-Floor ids of the last minutes that are looked at; more raise one alert
+	maxFuture     = 64    // ids dated ahead of the clock that are looked at; more raise one alert
 	futureSlack   = 10 * time.Minute
 	floorMargin   = 10 * time.Minute // the Floor stays this far below the host time, so a run made just now is never under it
 	maxHookWait   = 24 * time.Hour
@@ -95,6 +97,7 @@ type alertFile struct {
 	SchedAt  time.Time                `json:"sched_at,omitzero"`
 	HookSig  map[string]string        `json:"hook_sig,omitempty"` // a fingerprint of each webhook's URL, to notice a replaced one
 	Floor    string                   `json:"floor,omitempty"`    // ids up to this one are handled and no longer listed
+	Open     []string                 `json:"open,omitempty"`     // runs seen in progress: looked at when they end, even under the Floor
 	Seeded   bool                     `json:"seeded,omitempty"`
 	Started  time.Time                `json:"started,omitzero"`
 	Pass     time.Time                `json:"pass,omitzero"` // the last pass, to notice a sleep
@@ -292,6 +295,12 @@ func (h *alertPass) scan() {
 	for _, id := range h.f.Future {
 		fset[id] = true
 	}
+	// A run in progress keeps its place: newer ids (which the agent can write
+	// itself during the run) may push the Floor past it before it ends.
+	open := make(map[string]bool, len(h.f.Open))
+	for _, id := range h.f.Open {
+		open[id] = true
+	}
 	changed := false
 	// The Floor is never later than the host's time (less a margin for runs that
 	// are about to be looked at): when the clock moved back it follows. The ids
@@ -308,6 +317,13 @@ func (h *alertPass) scan() {
 		}
 	}
 	flood := nfuture > maxFuture
+	nrecent := 0 // too new for the Floor to cover, so each must be remembered by id
+	for _, id := range all {
+		if id > nowCeil && id <= futureFrom {
+			nrecent++
+		}
+	}
+	burst := nrecent > maxBurst
 	if !h.f.Seeded {
 		// First use (or an upgrade): what is already there is history, except
 		// the latest finished run, which says how the agent is doing now.
@@ -337,6 +353,9 @@ func (h *alertPass) scan() {
 	for _, id := range all {
 		exists[id] = true
 	}
+	if len(h.f.Handled) > maxHandled && h.f.Handled[0] <= nowCeil {
+		changed = true // the Floor can cover some of them now
+	}
 	for _, l := range [][]string{h.f.Handled, h.f.Future} {
 		for _, id := range l {
 			if !exists[id] {
@@ -354,9 +373,11 @@ func (h *alertPass) scan() {
 			}
 		}
 		sort.Strings(keep)
-		if len(keep) > maxHandled {
-			h.f.Floor = max(h.f.Floor, keep[len(keep)-maxHandled-1])
-			keep = keep[len(keep)-maxHandled:]
+		// Only ids the Floor can cover are forgotten: forgetting a newer one
+		// would make the next pass look at it again.
+		if n := min(len(keep)-maxHandled, sort.SearchStrings(keep, nowCeil+"~")); n > 0 {
+			h.f.Floor = max(h.f.Floor, keep[n-1])
+			keep = keep[n:]
 		}
 		h.f.Floor = min(h.f.Floor, nowCeil)
 		h.f.Handled = keep
@@ -371,15 +392,28 @@ func (h *alertPass) scan() {
 			fk = fk[len(fk)-maxFuture:]
 		}
 		h.f.Future = fk
+		h.f.Open = nil
+		for id := range open {
+			if exists[id] && !set[id] {
+				h.f.Open = append(h.f.Open, id)
+			}
+		}
+		sort.Strings(h.f.Open)
+		if len(h.f.Open) > maxOpen {
+			h.f.Open = h.f.Open[:maxOpen] // reported below
+		}
 	}
-	handled := 0
+	handled, nopen := 0, 0
 	for _, id := range all {
 		fut := id > futureFrom
-		if set[id] || fset[id] || (!fut && h.f.Floor != "" && id <= h.f.Floor) {
+		if set[id] || fset[id] || (!fut && h.f.Floor != "" && id <= h.f.Floor && !open[id]) {
 			continue
 		}
 		if fut && flood {
 			continue // too many to look at one by one: see the alert below
+		}
+		if burst && len(set) >= maxBurst && !open[id] {
+			continue // the same, for the last minutes
 		}
 		if h.ctx.Err() != nil || handled >= alertBatch {
 			break
@@ -398,6 +432,10 @@ func (h *alertPass) scan() {
 			continue
 		}
 		if m.Status == transcript.StatusRunning {
+			if !fut && !open[id] {
+				open[id], changed = true, true
+			}
+			nopen++
 			continue // still running: look again later (a stale one reads as interrupted)
 		}
 		mark()
@@ -430,7 +468,7 @@ func (h *alertPass) scan() {
 	// the records dated in the future that are too many to look at: one alert
 	clock := &h.f.Clock
 	class := model.LevelOK
-	if flood {
+	if flood || burst || nopen > maxOpen {
 		class = model.LevelAlert
 	}
 	if class != clock.Seen.Class {
@@ -439,6 +477,13 @@ func (h *alertPass) scan() {
 	}
 	clock.Seen.Class, clock.Level = class, class
 	clock.Body = "run records dated in the future: the clock changed or the records were altered"
+	switch {
+	case flood:
+	case burst:
+		clock.Body = "far too many run records in the last minutes: the records were altered"
+	case nopen > maxOpen:
+		clock.Body = "too many runs in progress at once: the run records were altered"
+	}
 }
 
 // watchdog turns "the schedule has stopped producing runs" into an alert: no
