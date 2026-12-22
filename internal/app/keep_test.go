@@ -817,3 +817,42 @@ func TestKeepMovedWorkspaceIsShownThenAdopted(t *testing.T) {
 		t.Fatal("took over another machine's wish")
 	}
 }
+
+// A copy of the workspace on the same machine is not a move: while the original
+// is there the copy takes nothing over, so the agent does not run twice.
+func TestKeepCopiedWorkspaceIsNotAdopted(t *testing.T) {
+	k := newKeepFix(t)
+	orig := t.TempDir()
+	yaml := filepath.Join(orig, "agentctl.yaml")
+	if err := os.WriteFile(yaml, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	me := keepIdent(k.a.workspaceKey())
+	_ = k.a.updateKeep(k.ag.ID, func(f *keepFile) *keepFile {
+		f.Host = me[:strings.LastIndex(me, "|")+1] + orig
+		return f
+	})
+	if n := k.a.AdoptKeepWishes(); n != 0 {
+		t.Fatalf("took over %d from a workspace that is still there", n)
+	}
+	st, _ := k.a.Load()
+	if s := k.a.Keep(st, k.ag); s.State != "other-machine" || !strings.Contains(s.Message, "another copy") {
+		t.Fatalf("%+v", s)
+	}
+	if err := os.Remove(yaml); err != nil {
+		t.Fatal(err)
+	}
+	if n := k.a.AdoptKeepWishes(); n != 1 {
+		t.Fatalf("the original is gone: adopted %d", n)
+	}
+}
+
+// Noting that the key is missing never undoes a stop.
+func TestKeepBlockedNoteKeepsAStop(t *testing.T) {
+	k := newKeepFix(t)
+	k.a.keepStop(k.ag.ID, false)
+	markKeepBlocked(k.a.WS.Dir, map[string]string{k.ag.ID: "mon"}, "no key for NAME")
+	if f := k.a.readKeep(k.ag.ID); f == nil || f.Want || f.Blocked != "no key for mon" {
+		t.Fatalf("%+v", f)
+	}
+}
