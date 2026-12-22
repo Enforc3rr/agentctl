@@ -1,7 +1,7 @@
 # 0054: Take over from an old agent
 
 - **PR:** #54 (branch `take-over`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-22)
 - **Area:** `internal/model`, `internal/app` (takeover.go, readers.go), `internal/agentrun`, `internal/runtime`, `internal/cli`, `internal/tui`, `docs`
 
 ## Goal
@@ -92,3 +92,7 @@ When you press ctrl+s: 1 Check ... 2 Create vm-monitor-2 and give it the roles
 Not verified: a real claude or codex run (fake programs only; `--add-dir` and the `Read(//path/**)` rule for claude at read access are from `claude --help` reasoning, not run), Docker end to end (the mount argument is unit tested; no container was started with a granted folder), Windows and macOS runs, the AI-written summary (no command wires it), a note built from many hundreds of real runs.
 
 ## Follow-ups
+
+## Final run (2026-12-22, rebased on #52)
+
+`go test -race -timeout 45m ./...` with claude and codex off PATH: all packages ok. `make e2e`: all 17 sections passed (17 = Docker take-over with a read-only copy, no old folder mounted, revoke gone after a restart). Real binary (fake claude and codex, fake GCP): a scheduled claude-code agent was made down, `T` opened the review, ctrl+a switched to Codex, ctrl+s created vm-monitor-2; the old agent was stopped with 0 roles and stayed stopped after `keep-running watch --once`; the new agent's first prompt held the handover note and the previous result, and it read an old transcript from the copy.
