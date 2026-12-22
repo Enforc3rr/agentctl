@@ -452,7 +452,9 @@ func (s *Supervisor) waitCredentials(ctx context.Context) {
 // failed (see keep.Report). The host reads it when the agent has died and uses
 // it only to choose a wait and some words: the folder is writable by the
 // agent's own tools, so it is a hint, signed with a key the tools should not
-// have (AGENTCTL_FAILURE_KEY: not passed to children, and the host keeps its
+// have (AGENTCTL_FAILURE_KEY: not passed to children, though /proc/PID/environ of the
+// supervisor still shows it to the same user, so a forged report is possible
+// and can only pick a class and a wait of up to 6 hours, never stop retries; and the host keeps its
 // own copy outside this folder).
 const FailureFile = "failure.json"
 

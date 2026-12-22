@@ -22,6 +22,7 @@ import (
 	"github.com/Enforc3rr/agentctl/internal/keep"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/runtime"
+	"github.com/Enforc3rr/agentctl/internal/workspace"
 )
 
 // Keep running: a managed local or Docker agent that was running comes back
@@ -174,15 +175,28 @@ func (a *App) lockWait(name string, wait time.Duration) (func(), error) {
 }
 
 func (a *App) readKeep(id string) *keepFile {
-	b, err := os.ReadFile(a.keepPath(id))
-	if err != nil || len(b) > keepFileMax {
-		return nil
+	f, _ := a.readKeepChecked(id)
+	return f
+}
+
+// readKeepChecked reads the wish file; if it is damaged (not valid JSON: disk
+// damage or a hand edit, writes are atomic) it uses the last good copy
+// (ID.json.bak). damaged is true when the file exists but neither is readable.
+func (a *App) readKeepChecked(id string) (f *keepFile, damaged bool) {
+	p := a.keepPath(id)
+	_, err := os.Stat(p)
+	exists := err == nil
+	for _, path := range []string{p, p + ".bak"} {
+		b, err := os.ReadFile(path)
+		if err != nil || len(b) > keepFileMax {
+			continue
+		}
+		var x keepFile
+		if json.Unmarshal(b, &x) == nil {
+			return &x, false
+		}
 	}
-	var f keepFile
-	if json.Unmarshal(b, &f) != nil {
-		return nil
-	}
-	return &f
+	return nil, exists
 }
 
 // updateKeep changes the wish file under its own small lock. fn gets the
@@ -205,6 +219,8 @@ func (a *App) updateKeep(id string, fn func(*keepFile) *keepFile) error {
 	if err != nil {
 		return err
 	}
+	// the last good copy first, then the file: one of them is always whole
+	_ = control.WriteFileAtomic(a.keepPath(id)+".bak", b, 0o600)
 	return control.WriteFileAtomic(a.keepPath(id), b, 0o600)
 }
 
@@ -214,6 +230,7 @@ func (a *App) updateKeep(id string, fn func(*keepFile) *keepFile) error {
 func (a *App) keepStop(id string, remove bool) {
 	_ = a.updateKeep(id, func(f *keepFile) *keepFile {
 		if remove {
+			_ = os.Remove(a.keepPath(id) + ".bak") // first, so it cannot stand in for the file
 			_ = os.Remove(a.keepPath(id))
 			return nil
 		}
@@ -563,7 +580,7 @@ func (a *App) ctxOrBackground() context.Context {
 type KeepStatus struct {
 	On      bool          `json:"on"`     // the switch
 	Wished  bool          `json:"wished"` // this machine should run it
-	State   string        `json:"state"`  // off, idle, running, waiting, down, paused, unreachable, other-machine
+	State   string        `json:"state"`  // off, damaged, idle, running, waiting, down, paused, unreachable, other-machine
 	Message string        `json:"message,omitempty"`
 	Fix     string        `json:"fix,omitempty"`
 	Next    time.Time     `json:"next,omitzero"` // the next try, always set while the agent is waiting or down
@@ -583,7 +600,13 @@ func (a *App) Keep(st *model.State, ag *model.Agent) *KeepStatus {
 		k.Fix = strings.ReplaceAll(k.Fix, "NAME", ag.Name)
 		k.Blocked = strings.ReplaceAll(k.Blocked, "NAME", ag.Name)
 	}()
-	f := a.readKeep(ag.ID)
+	f, damaged := a.readKeepChecked(ag.ID)
+	if f == nil && damaged && k.On {
+		k.State = "damaged"
+		k.Message = "the record that this agent should keep running is damaged and its copy is too, so it is not restarted"
+		k.Fix = "run `agentctl agent start NAME` to write it again"
+		return k
+	}
 	if f != nil {
 		for i := len(f.History) - 1; i >= 0; i-- {
 			k.History = append(k.History, f.History[i])
@@ -595,6 +618,12 @@ func (a *App) Keep(st *model.State, ag *model.Agent) *KeepStatus {
 		k.State = "off"
 		return k
 	case f == nil || !f.Want:
+		return k
+	case f.Host != keepIdent(a.workspaceKey()) && sameMachine(f.Host, keepIdent(a.workspaceKey())) && !workspaceMoved(f.Host, keepIdent(a.workspaceKey())):
+		k.State, k.Message = "other-machine", "it was started from another copy of this workspace on this machine ("+f.Host[strings.LastIndex(f.Host, "|")+1:]+"); only that one restarts it"
+		return k
+	case f.Host != keepIdent(a.workspaceKey()) && sameMachine(f.Host, keepIdent(a.workspaceKey())):
+		k.State, k.Message, k.Fix = "moved", "this workspace folder was moved on this machine: restarts are paused until it is taken over", "run `agentctl agent start NAME` or `agentctl keep-running install` here, or open the TUI"
 		return k
 	case f.Host != keepIdent(a.workspaceKey()):
 		k.State, k.Message = "other-machine", "it was started on "+hostLabel(f.Host)+" (or from another copy of the workspace); only that one restarts it"
@@ -694,19 +723,121 @@ func readKeepRegistry() keepRegistry {
 	return r
 }
 
+// updateKeepRegistry changes the list of workspaces under a lock, so two
+// `agent start` in different workspaces cannot drop each other's entry.
+func updateKeepRegistry(fn func(*keepRegistry)) {
+	if err := os.MkdirAll(filepath.Dir(keepRegistryPath()), 0o700); err != nil {
+		return
+	}
+	unlock, err := workspace.LockFile(keepRegistryPath() + ".lock")
+	if err != nil {
+		return
+	}
+	defer unlock()
+	r := readKeepRegistry()
+	before, _ := json.Marshal(r)
+	fn(&r)
+	sort.Strings(r.Workspaces)
+	if after, _ := json.Marshal(r); string(after) == string(before) {
+		return
+	}
+	b, _ := json.MarshalIndent(r, "", "  ")
+	_ = control.WriteFileAtomic(keepRegistryPath(), b, 0o600)
+}
+
 func (a *App) registerKeepWorkspace() {
 	ws := a.workspaceKey()
-	r := readKeepRegistry()
-	for _, w := range r.Workspaces {
-		if w == ws {
-			return
+	updateKeepRegistry(func(r *keepRegistry) {
+		for _, w := range r.Workspaces {
+			if w == ws {
+				return
+			}
 		}
+		r.Workspaces = append(r.Workspaces, ws)
+	})
+}
+
+// RegisterKeepWorkspaces rebuilds the list for the boot service: this
+// workspace plus every known one that still exists. `keep-running install`
+// calls it, so an uninstall followed by an install loses nothing.
+func (a *App) RegisterKeepWorkspaces() {
+	ws := a.workspaceKey()
+	updateKeepRegistry(func(r *keepRegistry) {
+		var keepL []string
+		seen := map[string]bool{}
+		for _, w := range append(append([]string{}, r.Workspaces...), ws) {
+			if seen[w] {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(w, "agentctl.yaml")); err != nil && w != ws {
+				continue // the folder is gone
+			}
+			seen[w] = true
+			keepL = append(keepL, w)
+		}
+		r.Workspaces = keepL
+	})
+}
+
+// AdoptKeepWishes takes over the wishes of this workspace after its folder was
+// moved on the same machine: a wish names the machine (host and machine id) and
+// the workspace path, and only the path differs. A copy is not a move: while the
+// old folder still holds a workspace, or cannot be looked at, its wishes stay
+// with it, so an agent never runs twice. It returns how many it took.
+func (a *App) AdoptKeepWishes() int {
+	ents, err := os.ReadDir(a.keepDir())
+	if err != nil {
+		return 0
 	}
-	r.Workspaces = append(r.Workspaces, ws)
-	sort.Strings(r.Workspaces)
-	b, _ := json.MarshalIndent(r, "", "  ")
-	_ = os.MkdirAll(filepath.Dir(keepRegistryPath()), 0o700)
-	_ = control.WriteFileAtomic(keepRegistryPath(), b, 0o600)
+	n, now := 0, keepIdent(a.workspaceKey())
+	for _, e := range ents {
+		id := strings.TrimSuffix(e.Name(), ".json")
+		if id == e.Name() {
+			continue
+		}
+		f := a.readKeep(id)
+		if f == nil || !f.Want || f.Host == now || !sameMachine(f.Host, now) || !workspaceMoved(f.Host, now) {
+			continue
+		}
+		_ = a.updateKeep(id, func(f *keepFile) *keepFile {
+			if f == nil || !f.Want || !sameMachine(f.Host, now) || !workspaceMoved(f.Host, now) {
+				return nil
+			}
+			f.Host = now
+			n++
+			return f
+		})
+	}
+	if n > 0 {
+		a.registerKeepWorkspace()
+	}
+	return n
+}
+
+// workspaceMoved is whether the workspace of identity old is no longer in its
+// folder, or that folder is the one of identity now under another name (a link).
+func workspaceMoved(old, now string) bool {
+	dir := func(s string) string { return s[strings.LastIndex(s, "|")+1:] }
+	if dir(old) == "" {
+		return false
+	}
+	of, err := os.Stat(filepath.Join(dir(old), "agentctl.yaml"))
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	nf, err := os.Stat(filepath.Join(dir(now), "agentctl.yaml"))
+	return err == nil && os.SameFile(of, nf)
+}
+
+// sameMachine is whether two identities differ only in the workspace path.
+func sameMachine(x, y string) bool {
+	cut := func(s string) string {
+		if i := strings.LastIndex(s, "|"); i >= 0 {
+			return s[:i]
+		}
+		return s
+	}
+	return cut(x) == cut(y)
 }
 
 // KeepWorkspaces are the workspaces registered on this machine.
@@ -725,12 +856,16 @@ func keepWishes(wsDir string) map[string]string {
 		if !strings.HasSuffix(n, ".json") {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(wsDir, ".agentctl", "keep", n))
-		if err != nil || len(b) > keepFileMax {
-			continue
-		}
 		var f keepFile
-		if json.Unmarshal(b, &f) == nil && f.Want && f.Host == keepIdent(wsDir) {
+		good := false
+		for _, suffix := range []string{"", ".bak"} { // the last good copy when the file is damaged
+			b, err := os.ReadFile(filepath.Join(wsDir, ".agentctl", "keep", n+suffix))
+			if err == nil && len(b) <= keepFileMax && json.Unmarshal(b, &f) == nil {
+				good = true
+				break
+			}
+		}
+		if good && f.Want && f.Host == keepIdent(wsDir) {
 			out[strings.TrimSuffix(n, ".json")] = f.Name
 		}
 	}
@@ -744,6 +879,7 @@ func keepWishes(wsDir string) map[string]string {
 // line per problem, for the log.
 func KeepWatch(ctx context.Context, open func(dir string) (*App, error)) []string {
 	var problems []string
+	_ = os.Remove(problemFile()) // this round is proof that a program was found
 	for _, dir := range KeepWorkspaces() {
 		wishes := keepWishes(dir)
 		if len(wishes) == 0 {
@@ -772,36 +908,27 @@ func KeepWatch(ctx context.Context, open func(dir string) (*App, error)) []strin
 	return problems
 }
 
+// markKeepBlocked and clearKeepBlocked work without the workspace key, but under
+// the file's own lock like every other change, so they cannot undo a stop.
 func markKeepBlocked(dir string, wishes map[string]string, msg string) {
 	for id, name := range wishes {
-		p := filepath.Join(dir, ".agentctl", "keep", id+".json")
-		b, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		var f keepFile
-		if json.Unmarshal(b, &f) != nil {
-			continue
-		}
-		f.Blocked = strings.ReplaceAll(msg, "NAME", name)
-		nb, _ := json.Marshal(f)
-		_ = control.WriteFileAtomic(p, nb, 0o600)
+		setKeepBlocked(dir, id, strings.ReplaceAll(msg, "NAME", name))
 	}
 }
 
 func clearKeepBlocked(dir string, wishes map[string]string) {
 	for id := range wishes {
-		p := filepath.Join(dir, ".agentctl", "keep", id+".json")
-		b, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		var f keepFile
-		if json.Unmarshal(b, &f) != nil || f.Blocked == "" {
-			continue
-		}
-		f.Blocked = ""
-		nb, _ := json.Marshal(f)
-		_ = control.WriteFileAtomic(p, nb, 0o600)
+		setKeepBlocked(dir, id, "")
 	}
+}
+
+func setKeepBlocked(dir, id, msg string) {
+	a := &App{WS: &workspace.Workspace{Dir: dir}}
+	_ = a.updateKeep(id, func(f *keepFile) *keepFile {
+		if f == nil || f.Blocked == msg {
+			return nil
+		}
+		f.Blocked = msg
+		return f
+	})
 }

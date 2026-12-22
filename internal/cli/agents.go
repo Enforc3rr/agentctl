@@ -83,7 +83,7 @@ func agentListCmd() *cobra.Command {
 				if rn := a.Renewal(st, ag); rn != nil && rn.Short() != "" {
 					status += " (" + rn.Short() + ")"
 				}
-				if k := a.Keep(st, ag); k != nil && (ag.Status != model.StatusRunning || k.State == "unreachable") {
+				if k := a.Keep(st, ag); k != nil && (ag.Status != model.StatusRunning || k.State == "unreachable" || k.State == "damaged" || k.State == "moved") {
 					switch k.State {
 					case "down":
 						status += " (down: see agent show)"
@@ -91,6 +91,10 @@ func agentListCmd() *cobra.Command {
 						status += " (restarting)"
 					case "unreachable":
 						status += " (docker unreachable)"
+					case "damaged":
+						status += " (keep-running record damaged: see agent show)"
+					case "moved":
+						status += " (workspace moved: see agent show)"
 					}
 				}
 				rows = append(rows, []string{ag.Name, ag.Kind, status, cell, ag.Runtime.Type, mods, fmt.Sprint(len(st.BindingsForAgent(ag.ID))), ag.ID})

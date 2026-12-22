@@ -2,6 +2,7 @@ package app
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
@@ -265,5 +266,44 @@ func TestRebootServiceFindsAMovedProgram(t *testing.T) {
 	_ = os.Symlink(real, link)
 	if got := stableExe(real); got != link {
 		t.Fatalf("a versioned folder must not be what the service remembers: %s", got)
+	}
+}
+
+// The launcher skips a directory and a file that is not executable, and when
+// nothing works it says why and waits.
+func TestRebootLauncherSkipsDirectoriesAndSaysWhyWhenNothingIsFound(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("sh")
+	}
+	dir := t.TempDir()
+	good := filepath.Join(dir, "agentctl")
+	_ = os.WriteFile(good, []byte("#!/bin/sh\n[ \"$2\" = watch ] && [ \"$3\" = --help ] && exit 0\necho RAN \"$@\" > "+filepath.Join(dir, "ran")+"\n"), 0o755)
+	prob := filepath.Join(dir, "problem")
+	home := t.TempDir()
+	// $0 is a directory: the launcher must go on to the next candidate, which here is in $HOME/.local/bin
+	_ = os.MkdirAll(filepath.Join(home, ".local", "bin"), 0o755)
+	_ = os.Symlink(good, filepath.Join(home, ".local", "bin", "agentctl"))
+	cmd := exec.Command("/bin/sh", "-c", svcLauncher, dir, prob)
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "ran")); !strings.Contains(string(b), "keep-running watch") {
+		t.Fatalf("not run: %q", b)
+	}
+	// nothing usable: the reason is written (the script then sleeps 5 minutes: the test cuts that short)
+	script := strings.Replace(svcLauncher, "sleep 300", "sleep 0", 1)
+	cmd = exec.Command("/bin/sh", "-c", script, dir, prob) // $0 is a directory, HOME has the link: still found
+	cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}
+	_ = cmd.Run()
+	b, _ := os.ReadFile(prob)
+	if !strings.Contains(string(b), "keep-running install again") {
+		t.Fatalf("no reason written: %q", b)
+	}
+	svcFix(t, "linux")
+	_ = os.MkdirAll(filepath.Dir(problemFile()), 0o755)
+	_ = os.WriteFile(problemFile(), []byte("agentctl was not found"), 0o644)
+	if s := RebootServiceStatus(); !strings.Contains(s.Problem, "not found") {
+		t.Fatalf("%+v", s)
 	}
 }
