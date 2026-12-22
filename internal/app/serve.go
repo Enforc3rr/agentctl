@@ -61,6 +61,7 @@ func (a *App) StartBuiltinServe(logf func(format string, args ...any)) (*Builtin
 		}
 		return err
 	})
+	srv.OnHeartbeat = a.ReachClockedIn
 	srv.Lock = held.ForServer()
 	srv.JoinCheck = a.JoinCheck
 	srv.JoinAudit = a.RecordJoin

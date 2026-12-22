@@ -159,6 +159,9 @@ type Activity struct {
 	Task     string    `json:"task,omitempty"`
 	LastSeen time.Time `json:"last_seen"`
 	Silent   bool      `json:"silent"`
+	// NoContact is set (with the reason) when the agent has not clocked in at
+	// all since it started; the other fields are then empty.
+	NoContact string `json:"no_contact,omitempty"`
 }
 
 // Describe computes an agent's activity. It is silent when the last
@@ -169,6 +172,9 @@ func Describe(h Heartbeat, now time.Time, interval time.Duration) Activity {
 
 // Short renders a table cell: "working 2m ago", "silent 15m".
 func (a Activity) Short(now time.Time) string {
+	if a.NoContact != "" {
+		return "no contact"
+	}
 	age := Age(now.Sub(a.LastSeen))
 	if a.Silent {
 		return "silent " + age

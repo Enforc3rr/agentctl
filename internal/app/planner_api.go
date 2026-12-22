@@ -116,6 +116,7 @@ const (
 	SetupDocker   = "docker"
 	SetupImage    = "image"
 	SetupListener = "listener"
+	SetupReach    = "reach" // a container reaches agentctl serve (a firewall may stop it)
 )
 
 // StepState is where one step of Execute is.

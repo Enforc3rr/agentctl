@@ -38,6 +38,9 @@ type PlanAccount struct {
 type FixIssue struct {
 	Problem string
 	Command []string
+	// Skip, when set, is what pressing c does: carry on without the fix. The
+	// step is then counted as done (Edit "no_chat" says so), with Skip as the words.
+	Skip string
 }
 
 // FixCommand prepares the command of a FixIssue to run in the terminal. The

@@ -570,6 +570,17 @@ func (a *App) RunRenewal(ctx context.Context, o RenewOpts) (err error) {
 		}
 	}
 	defer unlock()
+	// The agent's first look at whether a container can reach serve, once, in
+	// the background: a start never waits for it, and nor does a renewal round.
+	probeCtx, stopProbe := context.WithCancel(ctx)
+	defer stopProbe() // runs before keepWG.Wait: the probe never holds the process up
+	r.keepWG.Add(1)
+	go func() {
+		defer r.keepWG.Done()
+		if line := r.a.ProbeReach(probeCtx, o.AgentID); line != "" {
+			r.logf("%s", line)
+		}
+	}()
 	now := r.now()
 	r.since = now
 	r.began = now

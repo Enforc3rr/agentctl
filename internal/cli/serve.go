@@ -62,6 +62,7 @@ See docs/remote-agents.md.`,
 				return err
 			}
 			defer held.Release()
+			srv.OnHeartbeat = a.ReachClockedIn
 			srv.Lock = held.ForServer()
 			srv.JoinCheck = a.JoinCheck
 			srv.JoinAudit = a.RecordJoin

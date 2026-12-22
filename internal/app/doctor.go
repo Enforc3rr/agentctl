@@ -50,6 +50,7 @@ func RunDoctor(ctx context.Context, version string) []CheckResult {
 		res = append(res, checkModules(ctx, a, st)...)
 		res = append(res, checkRuntimes(ctx, st)...)
 		res = append(res, CheckListener(a, time.Now())...)
+		res = append(res, checkContainerReach(ctx, a, st)...)
 		res = append(res, checkManagedTools(a, st)...)
 	}
 	res = append(res, CheckResult{Check: "version", Status: DocInfo, Message: fmt.Sprintf("agentctl %s, state format %d", version, model.StateVersion)})
@@ -421,4 +422,38 @@ func orNone(s []string) string {
 		return "none"
 	}
 	return strings.Join(s, ", ")
+}
+
+// checkContainerReach runs the container reach check for the first docker
+// agent (its image). It is skipped without a listener, without a docker agent
+// or without Docker.
+func checkContainerReach(ctx context.Context, a *App, st *model.State) []CheckResult {
+	image := ""
+	for _, ag := range st.Agents {
+		if ag.Runtime.Type == "docker" && ag.Managed != nil && ag.Runtime.Image != "" {
+			image = ag.Runtime.Image
+			break
+		}
+	}
+	if image == "" || control.ListenPort(a.WS.LiveControl().Listen) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	r := a.CheckReach(ctx, image, true)
+	switch r.State {
+	case ReachOK:
+		return []CheckResult{{Check: "container reach", Status: DocOK, Message: "a container reaches agentctl serve on " + r.Listen}}
+	case ReachBlocked:
+		hint := r.Problem
+		if r.Fix != nil && len(r.Fix.Command) > 0 {
+			hint = "run: " + strings.Join(r.Fix.Command, " ") + "   (" + r.Problem + ")"
+		}
+		return []CheckResult{{Check: "container reach", Status: DocWarn, Message: "containers cannot reach agentctl serve on " + r.Listen + ": agents there cannot chat or report in (scheduled runs still work)", Hint: hint}}
+	case ReachNoServe:
+		return []CheckResult{{Check: "container reach", Status: DocWarn, Message: r.Problem, Hint: "start `agentctl serve`"}}
+	case ReachProblem:
+		return []CheckResult{{Check: "container reach", Status: DocWarn, Message: "containers cannot reach agentctl serve on " + r.Listen + ": agents there cannot chat or report in (scheduled runs still work)", Hint: r.Problem}}
+	}
+	return nil
 }

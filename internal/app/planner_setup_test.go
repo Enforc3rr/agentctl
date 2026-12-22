@@ -26,7 +26,8 @@ const dockerReq = `{"intent":"deploy","message":"ok","modules":[],"agent":{"kind
 // dockerWorld is a fake docker whose state the test controls: the daemon
 // answers or not, the build works or not, and what it was asked to build.
 type dockerWorld struct {
-	dir string
+	dir   string
+	reach int // curl's exit code of the reach check container (0: our serve answered)
 }
 
 func newDockerWorld(t *testing.T, t0 *App) *dockerWorld {
@@ -60,6 +61,19 @@ esac
 	hostGatewayIP = func() string { return "" }
 	canListen = func(string) bool { return true }
 	t.Cleanup(func() { dockerBridgeGateway, hostGatewayIP, canListen = oldGW, oldHost, oldCan })
+	// the reach check: a container reaches serve unless a test says otherwise
+	oldProbe, oldFW, oldBr, oldPS, oldFl, oldLP := reachProbe, firewall, bridgeIface, probeServe, dockerFlavor, listenProblem
+	listenProblem = func(string) string { return "" }
+	dockerFlavor = func() string { return "" }
+	reachProbe = func(context.Context, string, int, []byte) (int, string, error) { return w.reach, "", nil }
+	firewall = func() string { return "ufw" }
+	bridgeIface = func() string { return "docker0" }
+	probeServe = func(*App, string) serveProbe { return serveOurs }
+	ResetReachCache()
+	t.Cleanup(func() {
+		reachProbe, firewall, bridgeIface, probeServe, dockerFlavor, listenProblem = oldProbe, oldFW, oldBr, oldPS, oldFl, oldLP
+		ResetReachCache()
+	})
 	return w
 }
 
@@ -131,11 +145,11 @@ func TestFreshWorkspaceDockerReviewHasNoErrors(t *testing.T) {
 	if len(pl.Errors) != 0 {
 		t.Fatalf("errors in a fresh workspace: %v", pl.Errors)
 	}
-	// docker ready, no image, no listener, a sign-in stored: two setup steps, before the agent
-	if setupIDs(pl) != "image,listener" {
+	// docker ready, no image, no listener, a sign-in stored: three setup steps (image, listener, reach), before the agent
+	if setupIDs(pl) != "image,listener,reach" {
 		t.Fatalf("setup %s steps %v", setupIDs(pl), pl.Steps)
 	}
-	if !strings.Contains(pl.Steps[0], "Set up the agent's sandbox: Claude Code") || !strings.Contains(pl.Steps[1], "reach agentctl") || !strings.HasPrefix(pl.Steps[2], "Create agent") {
+	if !strings.Contains(pl.Steps[0], "Set up the agent's sandbox: Claude Code") || !strings.Contains(pl.Steps[1], "reach agentctl") || !strings.Contains(pl.Steps[2], "Check that the agent can reach") || !strings.HasPrefix(pl.Steps[3], "Create agent") {
 		t.Fatalf("steps %v", pl.Steps)
 	}
 	if !strings.Contains(pl.Setup[0].Detail, "first time only") {
@@ -201,7 +215,7 @@ func TestDockerStoppedStopsBeforeCreatingThenRetryCarriesOn(t *testing.T) {
 	w.write("daemon", "down")
 	p := dockerPlan(t, a, be, true)
 	pl := p.Plan()
-	if len(pl.Errors) != 0 || setupIDs(pl) != "docker,image,listener" {
+	if len(pl.Errors) != 0 || setupIDs(pl) != "docker,image,listener,reach" {
 		t.Fatalf("plan: errors %v setup %s", pl.Errors, setupIDs(pl))
 	}
 	res, err := p.Execute(context.Background(), nil)

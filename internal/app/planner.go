@@ -109,6 +109,7 @@ type planner struct {
 	probeImage  string   // the agent image, once built: the listener probe runs in it
 	listenPort  int      // the port the listener step will use, for its title
 	partial     []string // what a stopped step had already written (the listen address)
+	noChat      bool     // the owner chose to go on although containers cannot reach serve
 	serveWait   string   // listen address another serve process must restart on
 	listenerOK  bool     // the user agreed to open the port on every interface
 	resultNotes []string // for the user after Execute

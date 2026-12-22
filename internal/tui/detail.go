@@ -328,10 +328,16 @@ func (m *Model) detailView() (string, string) {
 	}
 	if x, ok := m.act[ag.ID]; ok {
 		line := "activity " + x.Short(time.Now())
+		if x.NoContact != "" {
+			row("Contact", warnStyle.Render(trunc("no contact: "+x.NoContact, m.width-2*gutter-16)))
+			line = ""
+		}
 		if x.Task != "" {
 			line += " · " + x.Task
 		}
-		row("Activity", dimStyle.Render(trunc(line, m.width-2*gutter-16)))
+		if line != "" {
+			row("Activity", dimStyle.Render(trunc(line, m.width-2*gutter-16)))
+		}
 	}
 	// The important line first: what the agent can do right now.
 	all := m.allBoundRoles()

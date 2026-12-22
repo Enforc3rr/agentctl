@@ -116,6 +116,10 @@ func (p *planner) dockerSetup(ctx context.Context, kind string, spec model.Manag
 		steps = append(steps, SetupStep{ID: SetupListener, Title: p.listenerStepTitle(ctx),
 			Detail: "so the agent in the container can talk to this machine"})
 	}
+	if b != nil && (p.sticky(SetupReach) || !p.reachKnownOK(b.Tag)) {
+		steps = append(steps, SetupStep{ID: SetupReach, Title: reachStepTitle,
+			Detail: "a short test container connects to agentctl, so a firewall that blocks it is found now"})
+	}
 	// A step the user has seen keeps the words they saw: a retry after a fix
 	// is the same plan (its fingerprint is unchanged).
 	for i, st := range steps {
@@ -124,6 +128,15 @@ func (p *planner) dockerSetup(ctx context.Context, kind string, spec model.Manag
 		}
 	}
 	return steps, nil
+}
+
+// reachStepTitle is the plan text of the reach check.
+const reachStepTitle = "Check that the agent can reach agentctl"
+
+// reachKnownOK is whether a recent check for this listener and image passed.
+func (p *planner) reachKnownOK(image string) bool {
+	r, ok := p.a.CachedReach(image)
+	return ok && r.State == ReachOK
 }
 
 // runSetup performs one setup step. It returns what to tell the user when it
@@ -160,6 +173,22 @@ func (p *planner) runSetup(ctx context.Context, s SetupStep, kind string, spec m
 			return iss, err
 		}
 		p.probeImage = res.Tag
+		return nil, nil
+	case SetupReach:
+		if p.noChat {
+			return nil, nil
+		}
+		_, b, err := p.a.ManagedImage(kind, "", spec.Commands)
+		if err != nil || b == nil {
+			return nil, nil
+		}
+		r := p.a.CheckReach(ctx, b.Tag, true)
+		switch r.State {
+		case ReachBlocked:
+			return &SetupIssue{StepID: s.ID, Fix: r.Fix}, errors.New(r.Problem)
+		case ReachNoServe, ReachProblem:
+			return &SetupIssue{StepID: s.ID, Restart: r.Problem}, errors.New(r.Problem)
+		}
 		return nil, nil
 	case SetupListener:
 		if cur := p.a.WS.LiveControl().Listen; control.ListenPort(cur) != 0 {
@@ -275,6 +304,10 @@ func (p *planner) setupKey(id, kind string, spec model.ManagedSpec) string {
 		return "none"
 	case SetupListener:
 		return p.a.WS.LiveControl().Listen
+	case SetupReach:
+		if _, b, err := p.a.ManagedImage(kind, "", spec.Commands); err == nil && b != nil {
+			return p.a.WS.LiveControl().Listen + "|" + b.Tag
+		}
 	}
 	return id
 }

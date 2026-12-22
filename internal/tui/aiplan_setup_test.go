@@ -260,3 +260,19 @@ func TestSignInChoiceWhenBothAreStoredAsksForNoSecret(t *testing.T) {
 		t.Fatalf("answered %v", fp.answered)
 	}
 }
+
+func TestFirewallFixCardShowsTheCommandAndGoesOnWithoutChat(t *testing.T) {
+	fp := planFP()
+	fp.plan = setupPlan()
+	res := &app.PlanResult{Agent: "x", Failed: fp.plan.Steps[2], Err: errors.New("firewall"),
+		Issue: &app.SetupIssue{StepID: app.SetupReach, Fix: &app.FixIssue{
+			Problem: "This machine's firewall blocks containers from reaching agentctl, so the agent could not chat with you or report in. This opens TCP port 7443 for containers arriving on docker0 (the containers on this machine) and for nothing else.",
+			Command: []string{"sudo", "ufw", "allow", "in", "on", "docker0", "to", "any", "port", "7443", "proto", "tcp"},
+			Skip:    app.ReachSkipNote}}}
+	m := finishWith(t, fp, res)
+	wantIn(t, m.View(), "firewall blocks containers", "docker0", "sudo ufw allow in on docker0 to any port 7443 proto tcp", "try again", "Continue without chat", "scheduled runs")
+	press(t, m, "c")
+	if fp.edits[len(fp.edits)-1] != [2]string{"no_chat", "true"} || fp.execs != 2 {
+		t.Fatalf("edits %v execs %d", fp.edits, fp.execs)
+	}
+}

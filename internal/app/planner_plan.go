@@ -373,6 +373,13 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 		}
 		return p.show(), nil
 	}
+	if field == "no_chat" {
+		if value != "true" && value != "false" {
+			return nil, errors.New(`no_chat is "true" or "false"`)
+		}
+		p.noChat = value == "true"
+		return p.show(), nil
+	}
 	if field == "accept_listener" {
 		if value != "true" && value != "false" {
 			return nil, errors.New(`accept_listener is "true" or "false"`)

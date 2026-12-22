@@ -259,11 +259,55 @@ func (a *App) Activity(st *model.State) map[string]control.Activity {
 	}
 	now, iv := time.Now(), a.WS.HeartbeatInterval()
 	for _, ag := range st.Agents {
-		if h, ok := hbs[ag.ID]; ok && ag.Status == model.StatusRunning {
+		if ag.Status != model.StatusRunning {
+			continue
+		}
+		h, ok := hbs[ag.ID]
+		if why := a.noContact(ag, h, ok, now, iv); why != "" {
+			out[ag.ID] = control.Activity{NoContact: why}
+		} else if ok {
 			out[ag.ID] = control.Describe(h, now, iv)
 		}
 	}
 	return out
+}
+
+// noContact is the reason a running managed agent has never clocked in since
+// it started ("" when it has, or it is too early to say). The start time is
+// when its control token was issued.
+func (a *App) noContact(ag *model.Agent, h control.Heartbeat, hasHB bool, now time.Time, iv time.Duration) string {
+	if ag.Managed == nil || (ag.Runtime.Type != "docker" && ag.Runtime.Type != "local") {
+		return ""
+	}
+	fi, err := os.Stat(filepath.Join(a.agentDir(ag.ID), "credentials", control.TokenFile))
+	if err != nil {
+		return ""
+	}
+	start := fi.ModTime()
+	wait := 3 * iv
+	if wait < 90*time.Second {
+		wait = 90 * time.Second
+	}
+	if now.Sub(start) < wait || (hasHB && h.Time.After(start)) {
+		return ""
+	}
+	if ag.Runtime.Type == "docker" {
+		if control.ListenPort(a.WS.LiveControl().Listen) == 0 {
+			return "there is no network listener, so a container cannot clock in: run `agentctl config set control.listen ADDR`"
+		}
+		if r, ok := a.CachedReach(ag.Runtime.Image); ok {
+			switch r.State {
+			case ReachBlocked:
+				return "this machine's firewall blocks containers from reaching agentctl (see `agentctl doctor`)"
+			case ReachProblem, ReachNoServe:
+				return r.Problem
+			}
+		}
+	}
+	if s := a.ServeState(); s.Mode == "off" {
+		return "agentctl serve is not running, so the agent cannot clock in: start `agentctl serve`"
+	}
+	return "it has not clocked in since it started: see `agentctl agent logs " + ag.Name + "`"
 }
 
 // RecordFirstClockIn writes the audit entry for an agent's first heartbeat.
