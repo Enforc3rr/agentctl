@@ -148,6 +148,26 @@ type State struct {
 	// Alerts are the alert defaults and webhooks (format 6). The webhook URLs
 	// are in Secrets, never here.
 	Alerts *AlertSettings `yaml:"alerts,omitempty" json:"alerts,omitempty"`
+	// Claude is how Claude Code agents in Docker sign in (format 7). It is a
+	// choice of who pays, not a secret, so it is not in Secrets (which are
+	// redacted from every log and refused in tool arguments).
+	Claude *ClaudeSettings `yaml:"claude,omitempty" json:"claude,omitempty"`
+}
+
+// ClaudeSettings holds the recorded sign-in of Claude Code agents in Docker.
+type ClaudeSettings struct {
+	// SignIn is "subscription" (a Claude token, paid by the plan) or "apikey"
+	// (an Anthropic API key, billed per use). It is recorded when the first
+	// credential is stored and only changed on purpose.
+	SignIn string `yaml:"signin" json:"signin"`
+}
+
+// ClaudeSignIn is the recorded sign-in, "" if none.
+func (s *State) ClaudeSignIn() string {
+	if s.Claude == nil {
+		return ""
+	}
+	return s.Claude.SignIn
 }
 
 // StateVersion is the state format this build writes. 2 added binding
@@ -167,9 +187,14 @@ type State struct {
 // 6 added State.Alerts and ManagedSpec.Alerts: an older build would drop the
 // webhooks and rules, and alerts would silently stop (or, with a webhook URL
 // secret left behind, an operator would think a webhook was gone).
-const StateVersion = 6
+//
+// 7 added State.Claude (the recorded way Claude Code agents in Docker sign
+// in): an older build would drop it, and the agents could then silently be
+// billed to the other credential.
+const StateVersion = 7
 
-// FormatVersion is the format version to write: 6 only when alerts are set,
+// FormatVersion is the format version to write: 7 only when a Claude sign-in
+// is recorded, 6 only when alerts are set,
 // 5 only when some agent has
 // command sets, 4 when some agent has a schedule, 3 when some agent has a
 // managed spec (an older build would drop them), else 2, so workspaces that
@@ -178,6 +203,9 @@ func (s *State) FormatVersion() int {
 	v := 2
 	if !s.Alerts.Empty() {
 		v = 6
+	}
+	if s.Claude != nil && s.Claude.SignIn != "" {
+		v = 7
 	}
 	for _, a := range s.Agents {
 		if a.Managed == nil {

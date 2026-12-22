@@ -106,6 +106,9 @@ const quitTitle = "Agents are still running"
 // background keeps it without asking). force (ctrl+c) never asks: it quits and
 // stops serve, or hands it over under the background policy.
 func (m *Model) quit(force bool) (tea.Model, tea.Cmd) {
+	if m.cancelBuild != nil {
+		m.cancelBuild()
+	}
 	if m.app == nil || !m.app.HasBuiltinServe() {
 		return m, tea.Quit
 	}

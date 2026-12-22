@@ -31,6 +31,7 @@ agentctl
 - [`agentctl bind`](agentctl_bind.md) Give an agent a role: shows the plan, then creates the cloud resources
 - [`agentctl catalog`](agentctl_catalog.md) Search every permission a module can grant
 - [`agentctl chat`](agentctl_chat.md) Talk to a running agent (needs agentctl serve running)
+- [`agentctl claude`](agentctl_claude.md) Claude sign-in for claude-code agents in Docker
 - [`agentctl completion`](agentctl_completion.md) Generate the autocompletion script for the specified shell
 - [`agentctl config`](agentctl_config.md) Read and change agentctl.yaml
 - [`agentctl creds`](agentctl_creds.md) Issue short-lived credentials for an agent

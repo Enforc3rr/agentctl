@@ -116,6 +116,10 @@ The file tools are confined to the working folder: paths are resolved with symli
 ```sh
 agentctl provider set openai                       # hidden prompt on a terminal, else stdin
 printf %s "$KEY" | agentctl provider set anthropic
+agentctl claude token set                           # a Claude subscription token for Claude Code in Docker (from `claude setup-token`); wins over the API key there
+agentctl claude token status                        # stored or not; never prints it
+agentctl claude token remove
+agentctl claude token use apikey                    # switch who pays: the choice is recorded when the first credential is stored and only changed by this (or `i` in the review)
 agentctl provider set openrouter --from-env OPENROUTER_API_KEY
 agentctl provider list                             # which are set, with the last 4 characters
 agentctl provider remove openai
@@ -137,7 +141,7 @@ At start the key goes only into the supervisor's environment: `ANTHROPIC_API_KEY
 
 - The network listener: `agentctl config set control.listen :7443` and `agentctl serve` ([remote agents](remote-agents.md)). The supervisor in the container clocks in and chats over TLS through `host.docker.internal`. Without it `launch` and `agent start` stop with a hint before anything is created or issued.
 - A stored provider key for the kind: `agentctl provider set openai` (byok) or `anthropic` (claude-code) or `openai` (codex). **Your own login (`~/.claude`, `~/.codex`) is not mounted, so claude-code and codex in Docker always use a stored key**; without one the start fails and says so.
-- An image. byok defaults to `runtime.docker_image` (alpine; it only needs `sh` for `run_command`). claude-code and codex default to `agentctl/claude-code:local` and `agentctl/codex:local`, which `agentctl image build claude-code|codex` builds from Dockerfiles embedded in the binary (a node base image pinned by digest, the CLI pinned to a version, a non-root user; the same files are in [examples/docker](../examples/docker/README.md)). Built images carry the labels `io.agentctl.built-by` and `io.agentctl.dockerfile-sha256` (the Dockerfile's hash). `launch` uses `agentctl/<kind>:local` only when both match; a missing image, or one that someone else tagged or an older Dockerfile made, stops the launch and says to run that command (or pass `--image` for an image you trust). The TUI offers to build it. `--image` uses any other image. agentctl never pulls or builds anything unless you ask (`image build`, or "build it now" in the TUI).
+- An image. byok defaults to `runtime.docker_image` (alpine; it only needs `sh` for `run_command`). For claude-code and codex agentctl writes a small Dockerfile itself (a slim Debian with the agent's program, plus the tools the agent's access needs, such as `gcloud` for GCP) and builds it the first time you create an agent that needs it; you do not run a command. The image is tagged `agentctl/<kind>:<hash of the Dockerfile>` and carries the labels `io.agentctl.built-by` and `io.agentctl.dockerfile-sha256`; agentctl uses an image only when both match, so one that someone else tagged is never trusted. The old `agentctl/<kind>:local` images (Node based) are not used: an agent that has one is moved to the new image when it starts, which says so once in the start output and the audit log (node and npm are not in the new image; `--image` keeps a custom one). `--image` uses any other image, and agentctl never builds over it. `agentctl image build KIND [--tool gcloud]` does the same build by hand. The build's full output is in `image-build.log` in the cache folder (press `l` in the TUI while it runs: the "setup log").
 
 **The agentctl binary in the container.** `agent start` picks it in this order and prints which one:
 
@@ -185,7 +189,7 @@ Goal: a Codex running in a container whose AWS calls are read-only, in one form.
 2. Press `n` (or `L`). Choose agent `Codex (CLI)` (`←` `→`); `Docker container` is already the default and the name `codex-1` is filled in. In **modules**, move to `AWS` and press `space`, then `ctrl+s` for step 2. Under AWS tick `AWS: read everything` (`preset: creates role aws-read-all`) and press `ctrl+s` again.
 3. The wizard asks, only if they are missing:
    - to enable the network listener: it proposes `control.listen = <the address containers reach the host at>:7443` (read from what `--add-host host-gateway` gives a container, else the docker bridge gateway), not bound on other interfaces. **Any container on the default docker bridge can connect to it**, not only the agent's; the agent token and TLS are the protection (on Docker Desktop that address does not exist on the host, so it proposes `:7443` and says to firewall it), and offers to restart the built-in serve;
-   - to build the `agentctl/codex:local` image ("build it now", with the build output shown as it runs);
+   - nothing about the image: it is built on its own when you press ctrl+s, with a progress bar (first time only);
    - a warning that `ReadOnlyAccess` can read your data (S3 objects, DynamoDB items, logs, and also Lambda environment variables, which are often secrets, SSM parameters, CloudFormation outputs and more), before anything is created. `AWS: view settings only` reads much less, but it is mostly metadata, not metadata only.
 4. The launch creates the role `aws-read-all` (or reuses an identical one), shows the plan of the IAM changes and asks to apply them, creates the agent, binds the role and starts the container. Press `c` in its screen to chat.
 
@@ -195,7 +199,6 @@ The same from the CLI:
 
 ```sh
 agentctl role presets                                   # what is shipped
-agentctl image build codex
 agentctl config set control.listen 172.17.0.1:7443      # the docker bridge address (docker network inspect bridge)
 agentctl launch coder --kind codex --runtime docker --preset aws-read-all --workdir ~/code/app
 ```
@@ -254,6 +257,8 @@ What you should know:
 - Claude Code transcripts come from its `stream-json` output (text, tool calls and results, permission denials, tokens as input plus output plus cache creation). Codex transcripts come from `codex exec --json` events; those event names were written from the docs and are **unverified** against a real install, so unknown events are tolerated and noted once. BYOK transcripts come from the built-in tool loop; they carry no token count.
 
 ## Module command sets
+
+For an agent in Docker, a set can name the tools it needs (for the GCP sets, `gcloud`). agentctl then adds them to the agent's image when it builds it, so the commands exist inside the container.
 
 At `read` and `edit` access an agent has no shell, so it cannot run `gcloud`. A module can offer named **command sets** (for GCP: "Read VM status", "Read serial console logs", "Start and stop VMs"). You tick the sets an agent may run and anything else is refused.
 

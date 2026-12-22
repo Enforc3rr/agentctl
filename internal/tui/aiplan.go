@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -23,7 +24,9 @@ const (
 	rvReview aiReviewPhase = iota
 	rvRunning
 	rvDone
-	rvAccept // asking to accept the plan's warnings
+	rvAccept  // asking to accept the plan's warnings
+	rvDocker  // Docker is missing, stopped or not allowed: the fix
+	rvConfirm // a setup step needs a yes (opening a port to the network)
 )
 
 var aiFields = []struct{ key, label string }{
@@ -43,8 +46,14 @@ type aiReview struct {
 	off, max int  // scroll of a long card
 	follow   bool // the focus moved: keep its row in view
 
-	mu   sync.Mutex
-	prog []string // steps reported by Execute, in order
+	mu     sync.Mutex
+	states map[int]app.PlanProgress // the newest report of each step, by index in Plan.Steps
+
+	cancel  context.CancelFunc // stops Execute (esc while it runs)
+	hidden  bool               // the card is put aside while it runs (tab); the panel stays usable
+	started time.Time
+	waiting string // "waiting for Docker…" while the daemon starts
+	notice  string // one line under the Docker screen after a check
 }
 
 func newAIReview(p *app.Plan) *aiReview {
@@ -53,10 +62,33 @@ func newAIReview(p *app.Plan) *aiReview {
 	return &aiReview{plan: p, edit: in}
 }
 
-func (rv *aiReview) progress() []string {
+func (rv *aiReview) progress() map[int]app.PlanProgress {
 	rv.mu.Lock()
 	defer rv.mu.Unlock()
-	return append([]string(nil), rv.prog...)
+	out := make(map[int]app.PlanProgress, len(rv.states))
+	for k, v := range rv.states {
+		out[k] = v
+	}
+	return out
+}
+
+func (rv *aiReview) report(pp app.PlanProgress) {
+	rv.mu.Lock()
+	defer rv.mu.Unlock()
+	if rv.states == nil {
+		rv.states = map[int]app.PlanProgress{}
+	}
+	rv.states[pp.Index] = pp
+}
+
+// setupTitle is whether a step text is one of the plan's setup steps.
+func (rv *aiReview) isSetup(step string) bool {
+	for _, st := range rv.plan.Setup {
+		if st.Title == step {
+			return true
+		}
+	}
+	return false
 }
 
 func (rv *aiReview) field(key string) string {
@@ -170,7 +202,13 @@ func (rv *aiReview) view(m *Model) string {
 		return renderCardMax(m.width, w, "Warnings", false, nil, strings.Join(l, "\n"))
 	}
 	if rv.phase == rvRunning {
-		return renderCardMax(m.width, w, title, false, nil, strings.Join(rv.runLines(m), "\n"))
+		return renderCardMax(m.width, w, title, false, nil, strings.Join(rv.runLines(m, w-8), "\n"))
+	}
+	if rv.phase == rvDocker {
+		return renderCardMax(m.width, w, rv.dockerTitle(), false, nil, strings.Join(rv.dockerLines(w-8), "\n"))
+	}
+	if rv.phase == rvConfirm {
+		return renderCardMax(m.width, w, "One thing needs your yes", false, nil, strings.Join(rv.confirmLines(w-8), "\n"))
 	}
 	sec("Agent")
 	focusLine := 0
@@ -208,6 +246,18 @@ func (rv *aiReview) view(m *Model) string {
 		}
 		b = append(b, edge+dimStyle.Render(pad(f.label, 13))+v)
 	}
+	if sg := p.SignIn; sg != nil {
+		for i, l := range wrapLines(printable(sg.Text), max(20, w-24)) {
+			pre := strings.Repeat(" ", 15)
+			if i == 0 {
+				pre = "  " + dimStyle.Render(pad("sign-in", 13))
+			}
+			b = append(b, pre+inkStyle.Render(l))
+		}
+		if len(sg.Change) > 0 {
+			b = append(b, strings.Repeat(" ", 15)+faintStyle.Render("press i to change it"))
+		}
+	}
 	if len(p.NewRoles) > 0 || len(p.Grants) > 0 {
 		sec("Roles")
 		isNew := map[string]bool{}
@@ -219,10 +269,10 @@ func (rv *aiReview) view(m *Model) string {
 			}
 			b = append(b, trunc(line, w-8))
 			for _, x := range r.Warnings {
-				b = append(b, trunc("      "+warnStyle.Render("! "+x), w-8))
+				b = append(b, wrapPrefixed(warnStyle, "      ! ", x, w-8)...)
 			}
 			for _, x := range r.Errors {
-				b = append(b, trunc("      "+errStyle.Render("✕ "+x), w-8))
+				b = append(b, wrapPrefixed(errStyle, "      ✕ ", x, w-8)...)
 			}
 		}
 		for _, g := range p.Grants {
@@ -232,11 +282,21 @@ func (rv *aiReview) view(m *Model) string {
 		}
 	}
 	for _, x := range p.Warnings {
-		b = append(b, "", trunc(warnStyle.Render("! "+x), w-8))
+		b = append(b, "")
+		b = append(b, wrapPrefixed(warnStyle, "! ", x, w-8)...)
 	}
-	sec("Steps")
+	sec("When you press ctrl+s")
+	detail := map[int]string{}
+	for _, st := range p.Setup {
+		detail[st.Step] = st.Detail
+	}
 	for i, s := range p.Steps {
-		b = append(b, trunc(fmt.Sprintf("  %s  %s", faintStyle.Render(fmt.Sprint(i+1)), inkStyle.Render(s)), w-8))
+		b = append(b, wrapNumbered(i+1, s, w-8)...)
+		if d := detail[i]; d != "" {
+			for _, l := range wrapLines(printable(d), w-14) {
+				b = append(b, "     "+faintStyle.Render(l))
+			}
+		}
 	}
 	if !hasStartStep(p.Steps) {
 		state, st := "off", faintStyle
@@ -260,12 +320,16 @@ func (rv *aiReview) view(m *Model) string {
 	if len(p.Errors) > 0 {
 		sec("Errors")
 		for _, x := range p.Errors {
-			b = append(b, trunc(errStyle.Render("  ✕ "+x), w-8))
+			b = append(b, wrapPrefixed(errStyle, "  ✕ ", x, w-8)...)
 		}
 		b = append(b, "  "+errStyle.Render("ctrl+s is off until these are fixed."))
 	}
 	if rv.err != "" {
-		b = append(b, "", trunc(errStyle.Render(rv.err), w-8))
+		b = append(b, "")
+		b = append(b, wrapPrefixed(errStyle, "", rv.err, w-8)...)
+	}
+	if len(p.Errors) == 0 && len(p.Setup) > 0 {
+		b = append(b, "", "  "+okStyle.Render("Ready.")+" "+dimStyle.Render("agentctl sets up the rest itself."))
 	}
 	b = b[min(1, len(b)):]
 	// a short terminal: the subtitle goes and the card scrolls; moving the
@@ -299,18 +363,107 @@ func (rv *aiReview) view(m *Model) string {
 	return renderCardMax(m.width, w, title, false, sub, strings.Join(b, "\n"))
 }
 
-func (rv *aiReview) runLines(m *Model) []string {
-	prog := rv.progress()
+func (rv *aiReview) runLines(m *Model, w int) []string {
+	st := rv.progress()
 	var out []string
-	for i, s := range rv.plan.Steps {
+	hasImage := false
+	for _, x := range rv.plan.Setup {
+		hasImage = hasImage || x.ID == app.SetupImage
+	}
+	for i, text := range rv.plan.Steps {
+		pp, has := st[i]
 		switch {
-		case i < len(prog)-1:
-			out = append(out, "  "+okStyle.Render("✓")+" "+inkStyle.Render(s))
-		case i == len(prog)-1:
-			out = append(out, "  "+m.spin.View()+" "+inkStyle.Render(s))
+		case has && pp.State == app.StepDone:
+			out = append(out, wrapMark(okStyle.Render("✓"), inkStyle, text, w)...)
+		case has && pp.State == app.StepFailed:
+			out = append(out, wrapMark(errStyle.Render("✕"), titleStyle, text, w)...)
+		case has && pp.State == app.StepRunning:
+			out = append(out, wrapMark(keyStyle.Render("◐"), titleStyle, text, w)...)
+			if pp.Elapsed > 0 {
+				out[len(out)-1] += "  " + faintStyle.Render(elapsedText(pp.Elapsed))
+			}
+			if pp.Total > 0 {
+				out = append(out, "     "+progressBar(pp.Done, pp.Total, max(10, w-20))+"  "+dimStyle.Render(fmt.Sprintf("%d of %d", pp.Done, pp.Total)))
+			}
+			if pp.Label != "" {
+				out = append(out, "     "+dimStyle.Render(pp.Label))
+			}
 		default:
-			out = append(out, "  "+faintStyle.Render("· "+s))
+			out = append(out, wrapMark(faintStyle.Render("○"), faintStyle, text, w)...)
 		}
+	}
+	if hasImage {
+		out = append(out, "")
+		for _, l := range wrapLines("Only the first agent waits for this. The next one with the same tools starts right away.", w-4) {
+			out = append(out, "  "+faintStyle.Render(l))
+		}
+	}
+	out = append(out, "", "  "+faintStyle.Render("You can keep using agentctl meanwhile (tab)."))
+	if rv.waiting != "" {
+		out = append(out, "", "  "+warnStyle.Render(rv.waiting))
+	}
+	return out
+}
+
+// elapsedText is "1m 04s" or "7s".
+func elapsedText(d time.Duration) string {
+	s := int(d.Seconds())
+	if s < 60 {
+		return fmt.Sprintf("%ds", s)
+	}
+	return fmt.Sprintf("%dm %02ds", s/60, s%60)
+}
+
+func progressBar(done, total, w int) string {
+	if total <= 0 {
+		return ""
+	}
+	n := min(w, done*w/total)
+	return keyStyle.Render(strings.Repeat("━", n)) + faintStyle.Render(strings.Repeat("━", w-n))
+}
+
+// wrapPrefixed wraps text to w cells with the prefix on its first line and
+// spaces under it, in style. Nothing is cut with an ellipsis.
+func wrapPrefixed(st lipgloss.Style, prefix, text string, w int) []string {
+	pw := lipgloss.Width(prefix)
+	ls := wrapLines(printable(text), max(10, w-pw))
+	out := make([]string, 0, len(ls))
+	for i, l := range ls {
+		pre := strings.Repeat(" ", pw)
+		if i == 0 {
+			pre = prefix
+		}
+		out = append(out, st.Render(pre+l))
+	}
+	return out
+}
+
+// wrapNumbered is a numbered step wrapped under its text.
+func wrapNumbered(n int, text string, w int) []string {
+	num := fmt.Sprintf("  %s  ", faintStyle.Render(fmt.Sprint(n)))
+	nw := lipgloss.Width(num)
+	ls := wrapLines(printable(text), max(10, w-nw))
+	var out []string
+	for i, l := range ls {
+		pre := strings.Repeat(" ", nw)
+		if i == 0 {
+			pre = num
+		}
+		out = append(out, pre+inkStyle.Render(l))
+	}
+	return out
+}
+
+// wrapMark is a state mark followed by wrapped text.
+func wrapMark(mark string, st lipgloss.Style, text string, w int) []string {
+	ls := wrapLines(printable(text), max(10, w-6))
+	var out []string
+	for i, l := range ls {
+		pre := "     "
+		if i == 0 {
+			pre = "  " + mark + "  "
+		}
+		out = append(out, pre+st.Render(l))
 	}
 	return out
 }
@@ -324,6 +477,9 @@ func (rv *aiReview) doneLines(w int) []string {
 	for _, s := range r.Created {
 		out = append(out, "  "+okStyle.Render("✓")+" "+inkStyle.Render(s))
 	}
+	if r.Failed != "" && rv.isSetup(r.Failed) {
+		return rv.failedSetupLines(w)
+	}
 	if r.Failed != "" {
 		out = append(out, "  "+errStyle.Render("✕ "+r.Failed))
 		if r.Err != nil {
@@ -334,6 +490,9 @@ func (rv *aiReview) doneLines(w int) []string {
 		out = append(out, "", dimStyle.Render("What is listed above exists now. Nothing was rolled back."),
 			dimStyle.Render("Esc goes back to the chat: ask for what is missing, or fix it on the Roles screen."))
 		return out
+	}
+	for _, n := range r.Notes {
+		out = append(out, "", "  "+warnStyle.Render(n))
 	}
 	next := "It is stopped: select it and press s to start it."
 	if rv.plan.Agent.Start {
@@ -349,11 +508,24 @@ func (rv *aiReview) footer() string {
 	case rv.editing:
 		return hints("enter", "apply", "esc", "cancel")
 	case rv.phase == rvRunning:
-		return hints("ctrl+c", "quit")
+		return hints("l", "setup log", "tab", "AI ↔ list", "esc", "stop")
+	case rv.phase == rvDocker:
+		d := rv.dockerIssue()
+		if d != nil && d.Fix.Display() != "" {
+			return hints("enter", "run it", "r", "check again", "w", "without Docker", "esc", "back to review")
+		}
+		return hints("r", "check again", "w", "without Docker", "esc", "back to review")
+	case rv.phase == rvConfirm:
+		return hints("enter", "yes", "esc", "no")
+	case rv.phase == rvDone && rv.res != nil && rv.res.Failed != "" && rv.isSetup(rv.res.Failed):
+		if rv.res.Issue != nil && rv.res.Issue.Restart != "" {
+			return hints("r", "check again", "esc", "back to review")
+		}
+		return hints("r", "try again", "l", "setup log", "esc", "back to review")
 	case rv.phase == rvDone:
 		return hints("esc", "close")
 	case rv.blocked():
-		return hints("e", "edit a field", "↑/↓", "field", "space", "toggle start", "esc", "back to chat")
+		return hints("e", "edit a field", "↑/↓", "field", "space", "toggle start", "i", "sign-in", "esc", "back to chat")
 	}
 	return hints("ctrl+s", "create all", "e", "edit a field", "space", "toggle start", "esc", "back to chat")
 }
@@ -362,8 +534,38 @@ func (rv *aiReview) footer() string {
 func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	rv, p := m.aiCard, m.ai()
 	ks := k.String()
-	if rv.phase == rvRunning {
+	switch rv.phase {
+	case rvRunning:
+		switch ks {
+		case "l":
+			m.aiShowBuildLog()
+		case "tab":
+			rv.hidden = true // the panel stays usable; the card comes back when it is done
+		case "esc":
+			if rv.cancel != nil {
+				rv.cancel()
+			}
+		}
 		return m, nil
+	case rvDocker:
+		return m.aiDockerKey(k)
+	case rvConfirm:
+		return m.aiConfirmKey(k)
+	case rvDone:
+		if rv.res != nil && rv.res.Failed != "" && rv.isSetup(rv.res.Failed) {
+			switch ks {
+			case "r":
+				return m, m.aiExecuteSetup()
+			case "l":
+				m.aiShowBuildLog()
+				return m, nil
+			case "esc":
+				rv.phase, rv.res = rvReview, nil
+				m.aiLog("note", "Back in the review. The plan is kept.")
+				return m, nil
+			}
+			return m, nil
+		}
 	}
 	if rv.phase == rvAccept {
 		switch ks {
@@ -422,6 +624,16 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			rv.editing, rv.err = true, ""
 			return m, rv.edit.Focus()
 		}
+	case "i":
+		if rv.phase == rvReview && rv.plan.SignIn != nil && len(rv.plan.SignIn.Change) > 0 {
+			m.modal = &modal{title: "How should the agent sign in?",
+				body: []string{"Your Claude subscription counts against your plan.", "An Anthropic API key is billed per use."},
+				opts: []option{
+					{"s", "my Claude subscription", func() tea.Cmd { return m.aiChangeSignIn(app.SignInSubscription) }},
+					{"a", "an Anthropic API key", func() tea.Cmd { return m.aiChangeSignIn(app.SignInAPIKey) }},
+					{"c", "cancel", nil},
+				}}
+		}
 	case " ":
 		if rv.phase == rvReview {
 			plan, err := p.planner.Edit("start", fmt.Sprint(!rv.plan.Agent.Start))
@@ -460,20 +672,7 @@ func (m *Model) aiCardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) aiExecute() tea.Cmd {
-	rv, p := m.aiCard, m.ai()
-	rv.phase, rv.err = rvRunning, ""
-	p.seq++
-	seq, pl := p.seq, p.planner
-	return m.startBusy("creating…", func() tea.Msg {
-		res, err := pl.Execute(context.Background(), func(step string) {
-			rv.mu.Lock()
-			rv.prog = append(rv.prog, step)
-			rv.mu.Unlock()
-		})
-		return aiExecMsg{seq, res, err}
-	})
-}
+func (m *Model) aiExecute() tea.Cmd { return m.aiExecuteSetup() }
 
 func (m *Model) aiOnExec(msg aiExecMsg) tea.Cmd {
 	p, rv := m.ai(), m.aiCard
@@ -481,6 +680,7 @@ func (m *Model) aiOnExec(msg aiExecMsg) tea.Cmd {
 		return nil
 	}
 	m.clearBusy("creating…")
+	rv.cancel, rv.hidden = nil, false
 	if msg.err != nil && msg.res == nil {
 		// the engine refused (the plan changed, warnings not accepted): back to the review
 		rv.phase, rv.err, rv.accepted = rvReview, clean(msg.err.Error()), false
@@ -495,6 +695,8 @@ func (m *Model) aiOnExec(msg aiExecMsg) tea.Cmd {
 		rv.res = &app.PlanResult{Failed: "nothing was reported; check agentctl agent list"}
 	}
 	switch r := rv.res; {
+	case m.aiOnSetupFailed(rv):
+		m.aiLog("err", "Stopped at: "+r.Failed)
 	case r.Failed != "":
 		m.aiLog("err", "Stopped at: "+r.Failed)
 	default:

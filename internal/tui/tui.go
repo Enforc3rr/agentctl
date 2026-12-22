@@ -5,6 +5,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -25,6 +26,7 @@ import (
 // Model is the TUI state. It is exported so tests can drive it.
 type Model struct {
 	app           *app.App
+	cancelBuild   context.CancelFunc // stops a running image build (quit, esc)
 	width, height int
 	screen        screen
 
@@ -258,7 +260,7 @@ func (m *Model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, cmd
 	}
-	if m.aiCard != nil {
+	if m.aiCardShown() {
 		return m.aiCardKey(k)
 	}
 	if m.help {
@@ -364,7 +366,7 @@ func (m *Model) cardString() string {
 		return m.modal.view(m.width, m.bodyTotal())
 	case m.form != nil:
 		return m.form.view(m.width, m.bodyTotal())
-	case m.aiCard != nil:
+	case m.aiCardShown():
 		return m.aiCard.view(m)
 	case m.help:
 		return m.helpCard()
@@ -402,7 +404,7 @@ func (m *Model) View() string {
 		base = c.Under(m)
 		card, foot = scr.View(m)
 	}
-	m.inBackdrop = m.modal != nil || m.form != nil || m.aiCard != nil || m.help || carded ||
+	m.inBackdrop = m.modal != nil || m.form != nil || m.aiCardShown() || m.help || carded ||
 		(m.fx() && m.anim.lastCard != "" && m.anim.clock-m.anim.closeAt < closeDur)
 	body, bfoot := base.View(m)
 	m.inBackdrop = false
@@ -416,7 +418,7 @@ func (m *Model) View() string {
 		card, foot = m.modal.view(m.width, m.bodyTotal()), m.modal.footer()
 	case m.form != nil:
 		card, foot = m.form.view(m.width, m.bodyTotal()), m.form.footer()
-	case m.aiCard != nil:
+	case m.aiCardShown():
 		card, foot = m.aiCard.view(m), m.aiCard.footer()
 	case m.help:
 		card, foot = m.helpCard(), hints("↑/↓", "scroll", "esc", "close")

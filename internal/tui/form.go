@@ -109,6 +109,8 @@ type form struct {
 	err string
 	// busy is set while a submit runs in the background (keys are ignored but esc).
 	busy bool
+	// onEsc runs when esc closes the form (it cancels a running image build).
+	onEsc func()
 	// confirmed is the signature of the values the user was warned about
 	// (see Model.submitRole): submitting them unchanged again goes through.
 	confirmed string
@@ -263,6 +265,9 @@ func (f *form) update(k tea.KeyMsg) (bool, tea.Cmd) {
 		}
 	}
 	if k.String() == "esc" {
+		if f.onEsc != nil {
+			f.onEsc()
+		}
 		return true, nil
 	}
 	if f.busy {

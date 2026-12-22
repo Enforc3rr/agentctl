@@ -81,7 +81,7 @@ Run with no arguments in a terminal to open the interactive TUI.`,
 		initCmd(), keygenCmd(), whoamiCmd(), teamCmd(),
 		agentCmd(), agentsAlias(), alertCmd(), roleCmd(), bindCmd(), unbindCmd(), expireCmd(), permsCmd(), whoCmd(), unusedCmd(),
 		catalogCmd(), credsCmd(), runCmd(), refreshCmd(), moduleCmd(), orphanCmd(),
-		secretCmd(), auditCmd(), configCmd(), syncCmd(), doctorCmd(), assistCmd(), tuiCmd(), serveCmd(), heartbeatCmd(), joinCmd(), agentRunCmd(), agentCredsCmd(), agentToolsCmd(), providerCmd(), launchCmd(), imageCmd(), chatCmd(), inboxCmd(), replyCmd(), versionCmd(),
+		secretCmd(), auditCmd(), configCmd(), syncCmd(), doctorCmd(), assistCmd(), tuiCmd(), serveCmd(), heartbeatCmd(), joinCmd(), agentRunCmd(), agentCredsCmd(), agentToolsCmd(), providerCmd(), claudeCmd(), launchCmd(), imageCmd(), chatCmd(), inboxCmd(), replyCmd(), versionCmd(),
 	)
 	return root
 }
@@ -135,6 +135,7 @@ func openApp(cmd *cobra.Command) (*app.App, error) {
 	}
 	a.WS.OnWarn = func(m string) { fmt.Fprintln(cmd.ErrOrStderr(), m) }
 	a.Notice = func(m string) { fmt.Fprintln(cmd.ErrOrStderr(), m) }
+	a.ImageProgress = imageProgressPrinter(cmd.ErrOrStderr())
 	a.Version = Version
 	for _, kv := range g.conns {
 		mod, name, ok := strings.Cut(kv, "=")
@@ -147,6 +148,18 @@ func openApp(cmd *cobra.Command) (*app.App, error) {
 		a.ConnOverride[mod] = name
 	}
 	return a, nil
+}
+
+// imageProgressPrinter prints "Setting up the agent image: installing gcloud
+// (3 of 9)" to w, once per change of step, so a first start explains the wait.
+func imageProgressPrinter(w io.Writer) func(app.ImageProgress) {
+	last := ""
+	return func(p app.ImageProgress) {
+		if t := p.Text(); t != last {
+			last = t
+			fmt.Fprintln(w, "Setting up the agent image: "+t)
+		}
+	}
 }
 
 // ---------- output helpers ----------

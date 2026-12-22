@@ -27,7 +27,7 @@ func (s *stubPlanner) Edit(field, value string) (*app.Plan, error) {
 	}
 	return s.plan, nil
 }
-func (s *stubPlanner) Execute(context.Context, func(string)) (*app.PlanResult, error) {
+func (s *stubPlanner) Execute(context.Context, func(app.PlanProgress)) (*app.PlanResult, error) {
 	if len(s.plan.Warnings) > 0 && !s.accepted {
 		return nil, errors.New("warnings not accepted")
 	}

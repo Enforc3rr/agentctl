@@ -24,7 +24,7 @@ func fakeDocker(t *testing.T) {
 case "$1" in
 version) echo 27.0.0 ;;
 image) if [ -f ` + marker + ` ]; then echo "agentctl $(cat ` + marker + `)"; else echo "Fehler" >&2; exit 1; fi ;;
-build) echo "#1 [1/3] FROM node:22-slim"; echo "#2 npm install -g codex"
+build) echo "#1 [fetch 1/2] FROM debian"; echo "#2 [harness 2/2] RUN fetch"; echo "#1 DONE 1s"; echo "#2 DONE 2s"
   for a in "$@"; do case "$a" in io.agentctl.dockerfile-sha256=*) echo "${a#*=}" > ` + marker + ` ;; esac; done ;;
 network) exit 1 ;;
 *) exit 1 ;;
@@ -56,9 +56,10 @@ func TestLaunchDockerOffersListenerThenImageBuild(t *testing.T) {
 	m.modal = nil
 	m.form.setFocus(lfName)
 	press(t, m, "ctrl+s")
-	wantIn(t, m.View(), "The codex image is not built", "agentctl/codex:local", "build it now")
-	press(t, m, "b")
-	wantIn(t, m.View(), "Built agentctl/codex:local")
+	// No question about images: it is set up on its own.
+	if strings.Contains(m.View(), "build it now") || strings.Contains(m.View(), "agentctl image build") {
+		t.Fatal("the user is asked about the image")
+	}
 	// After the build the launch goes on: codex in docker needs a stored key.
 	if m.form == nil {
 		t.Fatalf("form closed; flash %q", m.flash)
@@ -85,7 +86,7 @@ func TestLaunchImageBuildFailureShowsError(t *testing.T) {
 	nameIt(t, m, "dk2")
 	m.form.fields[lfAgent].setChoice("Codex (CLI)")
 	m.form.fields[lfRuntime].setChoice(runDocker)
-	press(t, m, "ctrl+s", "b")
+	press(t, m, "ctrl+s")
 	if m.form == nil || !strings.Contains(m.form.err, "boom: no network") {
 		t.Fatalf("form %+v flash %q", m.form, m.flash)
 	}

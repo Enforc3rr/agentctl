@@ -19,7 +19,7 @@ agentctl launch NAME --kind claude-code|codex|byok [flags]
   agentctl launch helper --kind byok --provider openai --model gpt-4.1
   agentctl launch helper --kind byok --provider openai --model gpt-4.1 --runtime docker   # in a container (needs control.listen)
   agentctl launch coder --kind codex --runtime docker --image my-codex:latest
-  agentctl image build codex && agentctl launch coder --kind codex --runtime docker --preset aws-read-all   # AWS read-only in a container
+  agentctl launch coder --kind codex --runtime docker --preset aws-read-all   # AWS read-only in a container
 ```
 
 ## Flags
@@ -34,7 +34,7 @@ agentctl launch NAME --kind claude-code|codex|byok [flags]
       --container-user string                   UID[:GID] the container runs as (docker; default: you, or a non-root user if you are root)
       --days string                             with --at: weekdays, e.g. mon,tue or weekdays (default every day)
       --every string                            repeat the task at this interval, 1m to 7d (5m, 1h, 1d); needs --task
-      --image agentctl image build              container image for --runtime docker (byok: default is runtime.docker_image; claude-code and codex: agentctl/<kind>:local, see agentctl image build)
+      --image agentctl image build              container image for --runtime docker (byok: default is runtime.docker_image; claude-code and codex: agentctl builds a small image the first time, see agentctl image build)
       --kind string                             claude-code, codex or byok (required)
       --model string                            model name (optional for claude-code, codex and byok anthropic; required for byok openai and openrouter)
       --no-start                                create the agent and bind its roles but do not start it

@@ -21,7 +21,7 @@ type fakePlanner struct {
 	answer   func(ctx context.Context, id, v string) (*app.PlanTurn, error)
 	plan     *app.Plan
 	editErr  error
-	exec     func(progress func(string)) (*app.PlanResult, error)
+	exec     func(progress func(string)) (*app.PlanResult, error) // progress takes a step text and marks it running
 	asked    []string
 	answered [][2]string
 	edits    [][2]string
@@ -53,9 +53,15 @@ func (f *fakePlanner) Edit(field, value string) (*app.Plan, error) {
 	}
 	return f.plan, nil
 }
-func (f *fakePlanner) Execute(_ context.Context, progress func(string)) (*app.PlanResult, error) {
+func (f *fakePlanner) Execute(_ context.Context, progress func(app.PlanProgress)) (*app.PlanResult, error) {
 	f.execs++
-	return f.exec(progress)
+	return f.exec(func(step string) {
+		for i, s := range f.plan.Steps {
+			if s == step {
+				progress(app.PlanProgress{Index: i, Step: s, State: app.StepRunning})
+			}
+		}
+	})
 }
 func (f *fakePlanner) Preview(context.Context) (string, string) {
 	if f.preview != nil {

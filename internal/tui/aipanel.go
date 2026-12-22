@@ -72,6 +72,7 @@ type aiSend struct {
 	qid, value   string // answer
 	shown        string // what the transcript shows for it
 	retryOnError *app.PlanQuestion
+	signedIn     bool // the sign-in question: the key or token is stored now
 }
 
 type aiPanel struct {
@@ -470,7 +471,7 @@ func (m *Model) aiPanelLines(cw, h int) []string {
 	out = append(out, lipgloss.NewStyle().Foreground(lineCol).Render(strings.Repeat("─", max(0, cw))))
 	bodyH := max(1, h-len(out)-1)
 	var body []string
-	if m.aiCard == nil { // behind the review card the chat would show cut-off words
+	if !m.aiCardShown() { // behind the review card the chat would show cut-off words
 		body = m.aiBody(cw, bodyH)
 	}
 	// the newest lines; PgUp shows older ones
@@ -803,6 +804,9 @@ func (m *Model) aiPreviewLines(cw, bodyH int) []string {
 // aiSubmit starts a request: ask (free text) or answer (a choice).
 func (m *Model) aiSubmit(s aiSend) tea.Cmd {
 	p := m.ai()
+	if s.answer && s.qid == app.SignInQuestionID && !s.signedIn {
+		return m.aiSignIn(s)
+	}
 	m.aiProbe()
 	if p.be == nil {
 		p.pending, p.phase = &s, aiSettingUp
@@ -910,6 +914,12 @@ func (m *Model) aiMsg(msg tea.Msg) (tea.Cmd, bool) {
 		return m.aiOnTurn(msg), true
 	case aiExecMsg:
 		return m.aiOnExec(msg), true
+	case claudeSetupTokenDoneMsg:
+		return m.onClaudeSetupTokenDone(msg), true
+	case dockerFixedMsg:
+		return m.aiOnDockerFixed(msg), true
+	case dockerWaitMsg:
+		return m.aiOnDockerWait(msg), true
 	case assistTurnMsg:
 		return m.assistOnTurn(msg), true
 	case assistRanMsg:

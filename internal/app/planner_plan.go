@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/module"
@@ -21,16 +22,107 @@ func (p *planner) finalInstructions() string {
 	if p.instrExact {
 		return truncate(in, model.MaxTask)
 	}
-	var notes []string
+	// An answer counts as used only if its words are in the task text
+	// itself (the model's claim is not trusted). The others go in as plain
+	// sentences, without the questions (a question pasted into the task reads
+	// as noise). Cutting the prose to fit never cuts an answer: it is checked
+	// again after the cut.
+	type ans struct{ text, sentence string }
+	var all []ans
 	for _, e := range p.extras {
 		if v := p.answers[e.ID]; v != "" {
-			notes = append(notes, fmt.Sprintf("- %s %s", e.Prompt, v))
+			lab := strings.TrimRight(p.answerLabel(e, v), ".")
+			all = append(all, ans{lab, "The person who deployed you also said: " + lab + "."})
 		}
 	}
-	if len(notes) > 0 {
-		in += "\n\nNotes from the person who deployed you:\n" + strings.Join(notes, "\n")
+	covered := func(text, a string) bool { return p.instrFinal && containsAnswer(text, a) }
+	base := in
+	var tail string
+	for i := 0; i < 4; i++ {
+		var notes []string
+		for _, x := range all {
+			if !covered(base, x.text) {
+				notes = append(notes, x.sentence)
+			}
+		}
+		tail = ""
+		if len(notes) > 0 {
+			tail = "\n\n" + strings.Join(notes, " ")
+		}
+		room := model.MaxTask - len(tail) - 3 // truncate adds "..."
+		if room < 0 {
+			return truncate(strings.TrimSpace(tail), model.MaxTask)
+		}
+		cut := in
+		if len(in) > model.MaxTask-len(tail) {
+			cut = truncate(in, room)
+		}
+		if cut == base {
+			break
+		}
+		base = cut
 	}
-	return truncate(in, model.MaxTask)
+	return base + tail
+}
+
+// containsAnswer is whether the answer's words are in text, ignoring case,
+// spacing and punctuation.
+func containsAnswer(text, answer string) bool {
+	a := normWords(answer)
+	return a != "" && strings.Contains(normWords(text), a)
+}
+
+func normWords(s string) string {
+	var b strings.Builder
+	space := true
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			space = false
+		} else if !space {
+			b.WriteByte(' ')
+			space = true
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// answerLabel is the label of the option an answer picked, else the answer.
+func (p *planner) answerLabel(e extraQ, v string) string {
+	for _, o := range e.Options {
+		if o.Value == v && o.Label != "" {
+			return o.Label
+		}
+	}
+	return v
+}
+
+// finalizeTask asks the model once, as the questions end, for the final task
+// text with the answers to its extra questions worked in. The result is
+// checked like the first draft; without a usable one finalInstructions
+// appends the answers instead.
+func (p *planner) finalizeTask(ctx context.Context) {
+	if p.finalDone || p.instrExact || len(p.extras) == 0 {
+		return
+	}
+	any := false
+	for _, e := range p.extras {
+		any = any || p.answers[e.ID] != ""
+	}
+	if !any {
+		return
+	}
+	p.finalDone, p.finalizing = true, true
+	r, err := p.callModel(ctx, true)
+	p.finalizing = false
+	if err != nil {
+		return
+	}
+	in := strings.TrimSpace(r.Agent.Instructions)
+	if in == "" || cleanTask(in) != nil {
+		return
+	}
+	p.instr, p.instrFinal = truncate(in, model.MaxTask), true
 }
 
 func (p *planner) design() *Design {
@@ -99,8 +191,20 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 	probe.Normalize()
 	if err := model.ValidateManaged(l.Kind, pl.Agent.Runtime, false, &probe); err != nil {
 		fail("%v", err)
-	} else if _, _, err := p.a.PreflightManaged(l.Kind, pl.Agent.Runtime, "", probe, st.Secrets); err != nil {
-		fail("%v", err)
+	} else if pl.Agent.Runtime == "docker" {
+		// Docker, the image and the listener are set up by the plan's setup
+		// steps, never reported as errors.
+		if pl.Setup, err = p.dockerSetup(ctx, l.Kind, probe, st.Secrets); err != nil {
+			fail("%v", err)
+		}
+		pl.SignIn = p.signinPlan(st, l)
+	} else {
+		if _, _, err := p.a.PreflightManaged(l.Kind, pl.Agent.Runtime, "", probe, st.Secrets); err != nil {
+			fail("%v", err)
+		}
+		if p.noDocker {
+			warn("Docker is not used for this agent, so it runs directly on this machine and can read what you can read.")
+		}
 	}
 
 	seen := map[string]bool{}
@@ -159,12 +263,19 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 		}
 	}
 	pl.Steps = planSteps(pl, pend)
+	for i := range pl.Setup {
+		pl.Setup[i].Step = i
+	}
 	pl.CLI = planCLI(pl, l)
 	return pl
 }
 
 func planSteps(pl *Plan, pend []pendingEntry) []string {
 	var s []string
+	// setup first: nothing in the workspace changes before it has worked
+	for _, st := range pl.Setup {
+		s = append(s, st.Title)
+	}
 	for _, e := range pend {
 		s = append(s, cfgStep(e))
 	}
@@ -238,8 +349,43 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 		}
 		return p.show(), nil
 	}
+	if field == "accept_listener" {
+		if value != "true" && value != "false" {
+			return nil, errors.New(`accept_listener is "true" or "false"`)
+		}
+		p.listenerOK = value == "true"
+		return p.show(), nil
+	}
 	p.accepted = false // any change to the plan must be accepted again
+	p.setupSeen = map[string]bool{}
+	p.listenerOK = false // the yes was for the plan as it was
 	switch field {
+	case "signin":
+		if p.agent.Runtime != "docker" || p.agent.Kind != model.KindClaudeCode {
+			return nil, errors.New("only a Claude Code agent in Docker has a choice of sign-in")
+		}
+		if value != SignInSubscription && value != SignInAPIKey {
+			return nil, errors.New(`the sign-in is "subscription" or "apikey"`)
+		}
+		st, err := p.a.Load()
+		if err != nil {
+			return nil, err
+		}
+		tok := st.Secrets[model.ClaudeTokenSecret] != ""
+		key := st.Secrets[model.ProviderSecret(model.ProviderAnthropic)] != ""
+		if (value == SignInSubscription && !tok) || (value == SignInAPIKey && !key) {
+			return nil, &SignInNeeded{Method: value, Provider: model.ProviderAnthropic}
+		}
+		if err := p.a.SetClaudeSignIn(value); err != nil {
+			return nil, err
+		}
+	case "no_docker":
+		// The user chose to run on this machine because Docker cannot be set
+		// up: the review says what that means and its warning is accepted again.
+		if value != "true" {
+			return nil, errors.New(`no_docker is "true"`)
+		}
+		p.agent.Runtime, p.noDocker = "local", true
 	case "name":
 		if err := model.ValidName(value); err != nil {
 			return nil, err
@@ -265,7 +411,7 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 		if value != "local" && value != "docker" {
 			return nil, errors.New("runtime is local or docker")
 		}
-		p.agent.Runtime = value
+		p.agent.Runtime, p.noDocker = value, false
 	case "model":
 		if value != "" && !validModelName(value) {
 			return nil, fmt.Errorf("%q is not a valid model name", Printable(truncate(value, 40)))
@@ -279,7 +425,7 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 			return nil, errors.New(`start is "true" or "false"`)
 		}
 	default:
-		return nil, fmt.Errorf("cannot edit %q (name, instructions, kind, runtime, model, start, accept_warnings)", Printable(truncate(field, 30)))
+		return nil, fmt.Errorf("cannot edit %q (name, instructions, kind, runtime, model, start, accept_warnings, accept_listener, no_docker)", Printable(truncate(field, 30)))
 	}
 	ctx := p.a.Ctx
 	if ctx == nil {

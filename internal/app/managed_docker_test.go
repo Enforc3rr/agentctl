@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/Enforc3rr/agentctl/internal/images"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -204,10 +205,10 @@ func TestManagedDockerValidation(t *testing.T) {
 	mk("cc", model.KindClaudeCode, model.Runtime{Image: "i"}, &model.ManagedSpec{})
 	mk("cx", model.KindCodex, model.Runtime{Image: "i"}, &model.ManagedSpec{})
 
-	// claude-code and codex default to the image `agentctl image build` makes
+	// claude-code and codex default to the image agentctl generates (tag: kind and a content hash)
 	for _, k := range []string{model.KindClaudeCode, model.KindCodex} {
 		ag, err := a.CreateAgent(CreateAgentOpts{Name: "noimg" + k, Kind: k, Runtime: model.Runtime{Type: "docker"}, Managed: &model.ManagedSpec{}})
-		if err != nil || ag.Runtime.Image != "agentctl/"+k+":local" {
+		if err != nil || !images.IsManagedTag(k, ag.Runtime.Image) || ag.Runtime.Image == "agentctl/"+k+":local" {
 			t.Errorf("%s without image: %v %+v", k, err, ag)
 		}
 	}
@@ -450,5 +451,47 @@ func TestCustomWorkdirOwnerNeverChanges(t *testing.T) {
 	t.Cleanup(func() { a.StopAgent("bk") })
 	if u, _, _ := fileOwner(wd); u != 4242 {
 		t.Fatalf("owner = %d", u)
+	}
+}
+
+func TestMovingOffTheLocalImageIsSaidOnceAndAudited(t *testing.T) {
+	a, _, _ := dockerManagedApp(t)
+	var notes []string
+	a.Notice = func(m string) { notes = append(notes, m) }
+	setKey(t, a, "anthropic")
+	ag, err := a.CreateAgent(CreateAgentOpts{Name: "old", Kind: model.KindClaudeCode, Runtime: model.Runtime{Type: "docker", Image: "mine/own:1"}, Managed: &model.ManagedSpec{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a custom image is never touched and nothing is said
+	_, _ = a.StartAgent("old")
+	for _, n := range notes {
+		if strings.Contains(n, "no longer in it") {
+			t.Fatalf("a custom image was reported as moved: %s", n)
+		}
+	}
+	if err := a.setAgentImage(ag.ID, "agentctl/claude-code:local"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = a.StartAgent("old") // may fail later (no image built); the move is what counts
+	_, _ = a.StartAgent("old")
+	var said int
+	for _, n := range notes {
+		if strings.Contains(n, "node and npm are no longer in it") && strings.Contains(n, "--image") {
+			said++
+		}
+	}
+	if said != 1 {
+		t.Fatalf("said %d times: %q", said, notes)
+	}
+	st, _ := a.Load()
+	var logged int
+	for _, e := range st.Audit {
+		if e.Action == "agent.image-moved" && e.Target == "old" {
+			logged++
+		}
+	}
+	if logged != 1 {
+		t.Fatalf("audit entries: %d", logged)
 	}
 }

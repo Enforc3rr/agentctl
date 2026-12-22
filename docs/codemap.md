@@ -37,6 +37,12 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `bind` | `internal/cli/roles.go` (bindCmd) |
 | `catalog` | `internal/cli/misc.go` (catalogCmd) |
 | `chat` | `internal/cli/chat.go` (chatCmd) |
+| `claude` | `internal/cli/claude.go` (claudeCmd) |
+| `claude remove` | `internal/cli/claude.go` (claudeCmd) |
+| `claude set` | `internal/cli/claude.go` (claudeCmd) |
+| `claude status` | `internal/cli/claude.go` (claudeCmd) |
+| `claude token` | `internal/cli/claude.go` (claudeCmd) |
+| `claude use` | `internal/cli/claude.go` (claudeCmd) |
 | `config` | `internal/cli/misc.go` (configCmd) |
 | `config set` | `internal/cli/misc.go` (configCmd) |
 | `config show` | `internal/cli/misc.go` (configCmd) |
@@ -140,8 +146,8 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 Package model holds the data agentctl keeps in its encrypted state file: State, Agent, Role, Binding, Orphan, AuditEntry and the managed-agent spec (managed.go).
 
 - `alerts.go`: LevelOK, LevelWarning, LevelAlert, LevelFailed, LevelUnknown, WebhookSlack, WebhookDiscord, WebhookGeneric, WebhookKinds, ValidWebhookKind, WebhookSecret, ReservedSecretPrefixes, IsReservedSecret, Webhook, AlertRoute, (AlertRoute).None, AlertRules, (*AlertRules).Empty, (*AlertRules).Route, (*AlertRules).SetRoute, AlertSettings, DefaultRemind, MinRemind, MaxRemind, AlertClass, BuiltinRoute, EffectiveRoute, ParseRemind, RemindEvery, (*AlertSettings).Webhook, (*AlertSettings).Empty, MaxWebhooks, MaxWebhookRefs, (*AlertRules).Validate, (*AlertSettings).Validate, (*State).AlertUsers
-- `managed.go`: AccessRead, AccessEdit, AccessFull, ProviderAnthropic, ProviderOpenAI, ProviderOpenRouter, Providers, ProviderSecret, ValidProvider, MaxTask, ManagedSpec, CommandRef, (CommandRef).String, ParseCommandRef, MaxCommandRefs, AddCommands, IsManagedKind, ProviderForKind, (*ManagedSpec).Normalize, ValidateManaged
-- `model.go`: KindClaudeCode, KindCodex, KindBYOK, KindCustom, KindProcess, StatusCreated, StatusRunning, StatusStopped, StatusExited, StatusUnknown, Agent, Runtime, Role, Binding, (*Binding).Expired, (*Binding).ExpiryText, Orphan, AuditEntry, State, StateVersion, (*State).FormatVersion, New, NewID, ValidName, (*State).Agent, (*State).AgentByID, (*State).Role, (*State).RoleByID, (*State).BindingsForAgent, (*State).BindingsForRole, (*State).Binding, (*State).RemoveBinding, (*State).RemoveAgent, (*State).RemoveRole, (*State).Orphan, (*State).RemoveOrphan, (*State).Log, (*State).SecretNames, (*State).ModulesForAgent, ParseKV, ValidID, (*State).Validate
+- `managed.go`: AccessRead, AccessEdit, AccessFull, ProviderAnthropic, ProviderOpenAI, ProviderOpenRouter, Providers, ProviderSecret, ClaudeTokenSecret, ValidProvider, MaxTask, ManagedSpec, CommandRef, (CommandRef).String, ParseCommandRef, MaxCommandRefs, AddCommands, IsManagedKind, ProviderForKind, (*ManagedSpec).Normalize, ValidateManaged
+- `model.go`: KindClaudeCode, KindCodex, KindBYOK, KindCustom, KindProcess, StatusCreated, StatusRunning, StatusStopped, StatusExited, StatusUnknown, Agent, Runtime, Role, Binding, (*Binding).Expired, (*Binding).ExpiryText, Orphan, AuditEntry, State, ClaudeSettings, (*State).ClaudeSignIn, StateVersion, (*State).FormatVersion, New, NewID, ValidName, (*State).Agent, (*State).AgentByID, (*State).Role, (*State).RoleByID, (*State).BindingsForAgent, (*State).BindingsForRole, (*State).Binding, (*State).RemoveBinding, (*State).RemoveAgent, (*State).RemoveRole, (*State).Orphan, (*State).RemoveOrphan, (*State).Log, (*State).SecretNames, (*State).ModulesForAgent, ParseKV, ValidID, (*State).Validate
 - `schedule.go`: SessionFresh, SessionSame, MinEvery, MaxEvery, Schedule, ParseEvery, ParseDays, (*Schedule).Normalize, (*Schedule).Validate, (*Schedule).Next, (*Schedule).NextAfter, (*Schedule).LastDue, (*Schedule).Describe
 
 ### `github.com/Enforc3rr/agentctl/internal/module`
@@ -222,7 +228,7 @@ Imports: `internal/agentcmd`, `internal/control`, `internal/model`, `internal/mo
 - `ask.go`: Ask
 - `byok_provider.go`: DefaultAnthropicModel, DefaultOpenAIModel, DefaultOpenRouterModel
 - `commands.go`: RulesFile, RulesHashEnv, WriteRules, HashRules, ClearRules, ReadRules
-- `driver.go`: Driver, WithFresh, Config, Factory, Register, New, Preflight, Launch, WriteLaunch, ReadLaunch, ChildEnv, Limit, Truncate, KeyFile, KeyFileEnv, DockerKey, KeyEnv, SecretMount, ReadKeyFile
+- `driver.go`: Driver, WithFresh, Config, Factory, Register, New, Preflight, Launch, WriteLaunch, ReadLaunch, ChildEnv, Limit, Truncate, KeyFile, KeyFileEnv, DockerKey, KeyKindEnv, KeyKindOAuth, DockerKeyKind, SignInSubscription, SignInAPIKey, ClaudeSignIn, KeyEnv, SecretMount, ReadKeyFile
 - `harden_linux.go`: HardenProcess, Dumpable
 - `harden_other.go`: HardenProcess, Dumpable
 - `sched.go`: WriteScheduleFile, RequestRunNow, ClearControl, ReadScheduleFile, ReadLastStart, ReadLastOccurrence, Clock, Timer, ExpiryFile, CredWait
@@ -241,9 +247,9 @@ Imports: `internal/model`
 
 ### `github.com/Enforc3rr/agentctl/internal/images`
 
-Package images holds the Dockerfiles of the agent images agentctl can build (`agentctl image build`).
+Package images makes the Dockerfiles of the agent images agentctl builds on the user's machine.
 
-- `images.go`: Kinds, Tag, Dockerfile
+- `images.go`: Kinds, Base, Tool, Tools, ValidToolID, HasTool, UnknownToolError, (*UnknownToolError).Error, Spec, (Spec).Normalize, Build, Make, LegacyTag, IsManagedTag
 
 ### `github.com/Enforc3rr/agentctl/internal/workspace`
 
@@ -277,21 +283,24 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `defaults.go`: DefaultsPath
 - `designer.go`: DesignRequest, DetectReadOnly, ErrNeedsAccept, DesignPerm, DesignDrop, DesignRole, (*DesignRole).Creatable, Design, DesignBackend, (*App).PrepareDesign, (*Design).Preview, (*Design).SetReadOnly, (*App).DesignPreview, (*App).DesignRoles, (*Design).Ask, (*Design).SetSpec, (*Design).With, (*Design).Create, (*DesignRole).SpecYAML, ParseSpecYAML
 - `dockerlistener.go`: DefaultDockerPort, DockerListenerPlan, (*App).PlanDockerListener, (*App).EnableDockerListener
+- `dockersetup.go`: DockerState, DockerReady, DockerNoBinary, DockerStopped, DockerDenied, DockerStatus, DockerDocsURL, CheckDocker, DockerFix, (DockerFix).Display, FixEnv, SystemFixEnv, DockerFixFor, WaitForDocker, DockerProblemText
 - `doctor.go`: DocOK, DocWarn, DocFail, DocInfo, DocSkip, CheckResult, RunDoctor, CheckListener
 - `enroll.go`: DefaultJoinTTL, MaxJoinTTL, Enrolment, ShellQuote, (*App).Enroll, (*App).RevokeAgent, (*App).JoinCheck, (*App).RecordJoin
 - `fieldoptions.go`: FieldOption, (*App).FieldOptionFields, (*App).FieldOptions, (*App).ResolveFieldOption, (*App).AddConfigEntry
-- `images.go`: ErrImageNotBuilt, LabelBuiltBy, LabelDockerfile, ImageNotBuilt, (*ImageNotBuilt).Error, (*ImageNotBuilt).Unwrap, (*App).CheckImage, (*App).BuildImage
+- `images.go`: ErrImageNotBuilt, LabelBuiltBy, LabelDockerfile, ImageNotBuilt, (*ImageNotBuilt).Error, (*ImageNotBuilt).Unwrap, (*App).ToolsFor, (*App).ImageBuild, (*App).CheckBuild, ImageProgress, (ImageProgress).Text, ImageResult, BuildLogPath, (*App).EnsureImage, (*App).BuildImage
 - `interrupt.go`: SetInterruptHold, Interrupted
 - `launch.go`: ErrLaunchKind, ErrLaunchRuntime, ErrLaunchImage, LaunchOpts, (LaunchOpts).PresetParam, ExpandWorkdir, (*App).Launch, LaunchBindNext, PresetParamNames, LaunchAgent, (LaunchAgent).API, LaunchAgents, DefaultModel, SuggestAgentName, (*App).DockerBYOKImage
 - `launch_modules.go`: ModuleChoice, ModuleLabel, (*App).LaunchModules, RoleOption, RoleOptions, RoleSummary
-- `managed_docker.go`: (*App).ManagedImage, (*App).PreflightManaged, (*App).BinaryInfo, (*App).StaleSecrets
+- `listenersetup.go`: ListenerSetup, (*App).PlanListenerSetup, ListenerResult, OtherServeNote, (*App).ApplyListenerSetup
+- `managed_docker.go`: (*App).ManagedImage, ManagedNeeds, (*App).PreflightManaged, (*App).BinaryInfo, (*App).StaleSecrets
 - `modcheck.go`: ProbeTimeout, CheckOK, CheckWarn, CheckFail, ModuleCheck, (*App).CheckModule, ModuleSetting, (*App).ModuleSettings, (*App).SetModuleSetting
 - `network.go`: NetworkInfo, (*App).Network, (*App).RestartBuiltinServe
 - `permcheck.go`: UnknownPermission, (*App).CheckPermissions, (*App).CheckNewPermissions, (UnknownPermission).Describe, (*App).CheckAddedPermissions
 - `planner.go`: (*App).NewPlanner, HaveDockerForTest
-- `planner_api.go`: Planner, PlanTurn, PlanQuestion, PlanOption, Plan, PlanAgent, PlanRole, PlanResult
+- `planner_api.go`: Planner, PlanTurn, PlanQuestion, PlanOption, Plan, PlanSignIn, SetupStep, SetupDocker, SetupImage, SetupListener, StepState, StepRunning, StepDone, StepFailed, PlanProgress, SetupIssue, DockerIssue, PlanAgent, PlanRole, PlanResult, (*PlanResult).Left
+- `planner_flow.go`: SignInQuestionID, SignInSubscription, SignInAPIKey
 - `presets.go`: Preset, Presets, PresetByID, (Preset).RoleName, (Preset).Resolve, (*App).PresetReady, (*App).EnsurePreset, (Preset).Spec
-- `providers.go`: ProviderKeyStatus, (*App).ProviderKeys, ProviderKeysIn, ValidateKey, (*App).SetProviderKey, (*App).RemoveProviderKey
+- `providers.go`: ProviderKeyStatus, (*App).ProviderKeys, ProviderKeysIn, ValidateKey, (*App).SetProviderKey, (*App).RemoveProviderKey, (*App).SetClaudeToken, (*App).RemoveClaudeToken, (*App).ClaudeTokenSet, ClaudeSignInStored, ClaudeCLIOnHost, (*App).SetClaudeSignIn, SignInNeeded, (*SignInNeeded).Error
 - `remotecreds.go`: CredsLimit, CredsWindow, (*App).RegisterCreds, (*App).IssueForControl
 - `renewal.go`: RenewalFixSignIn, RenewalOK, RenewalFailing, RenewalNeedsLogin, RenewalStopped, RenewalStatus, (*RenewalStatus).Short, (*App).RenewalRunIs, SpawnRenewer, (*App).EnsureRenewal, (*App).EnsureRenewals, (*App).Renewal, RenewOpts, (*App).RunRenewal
 - `schedule.go`: ScheduleChange, (*App).SetSchedule, ScheduleInfo, (*App).ScheduleInfo, (*App).ListRuns, RunView, (*App).ReadRun, (*App).CountRuns, (*App).DeleteRuns, (*App).RunNow, (*App).LatestRuns, (*App).NextRuns
@@ -381,7 +390,7 @@ Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`
 
 - `anim.go`: (*Model).SetAnimations
 - `palette.go`: Action
-- `preview.go`: NewPreview, NewSetupPreview, (*Model).PreviewKey, (*Model).PreviewAdvance, (*Model).PreviewSettle, (*Model).PreviewMoving, (*Model).PreviewFlash, (*Model).PreviewDeleteConfirm, (*Model).PreviewDetail, (*Model).PreviewScreen, (*Model).PreviewRuns, (*Model).PreviewLastRuns, (*Model).PreviewAlerts, (*Model).PreviewSetCursor, SampleState, SamplePerms, (*Model).PreviewText, (*Model).PreviewStartup, (*Model).PreviewSettleKeepToast, (*Model).PreviewToastShown, (*Model).PreviewEmpty, (*Model).PreviewAI, (*Model).PreviewKeyRun, (*Model).PreviewAIExecuting, (*Model).PreviewAIResult, (*Model).PreviewAIOutput, (*Model).PreviewAIView, (*Model).PreviewModules, (*Model).PreviewModulePage, (*Model).PreviewConnect, SampleSchedule, SampleAlerts
+- `preview.go`: NewPreview, NewSetupPreview, (*Model).PreviewKey, (*Model).PreviewAdvance, (*Model).PreviewSettle, (*Model).PreviewMoving, (*Model).PreviewFlash, (*Model).PreviewDeleteConfirm, (*Model).PreviewDetail, (*Model).PreviewScreen, (*Model).PreviewRuns, (*Model).PreviewLastRuns, (*Model).PreviewAlerts, (*Model).PreviewSetCursor, SampleState, SamplePerms, (*Model).PreviewText, (*Model).PreviewStartup, (*Model).PreviewSettleKeepToast, (*Model).PreviewToastShown, (*Model).PreviewEmpty, (*Model).PreviewAI, (*Model).PreviewKeyRun, (*Model).PreviewAIExecuting, (*Model).PreviewAISetupRunning, (*Model).PreviewAIResult, (*Model).PreviewAIOutput, (*Model).PreviewAIView, (*Model).PreviewModules, (*Model).PreviewModulePage, (*Model).PreviewConnect, SampleSchedule, SampleAlerts
 - `registry.go`: OpenKey, HelpRow, Screen, Typer, MsgHandler, Fallback, Rooted, ScreenFuncs, (ScreenFuncs).Summary, (ScreenFuncs).Headed, (ScreenFuncs).ID, (ScreenFuncs).Title, (ScreenFuncs).Keys, (ScreenFuncs).Help, (ScreenFuncs).Init, (ScreenFuncs).Update, (ScreenFuncs).View, (ScreenFuncs).Typing, (ScreenFuncs).Msg, (ScreenFuncs).Other
 - `rolebuilder_view.go`: (*Model).PreviewNewRole
 - `serve.go`: Run, RunSetup

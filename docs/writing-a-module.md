@@ -279,6 +279,7 @@ Capability `commands`. A module can offer named sets of commands for managed age
 - `path` is the exact subcommand, lowercase words. The call must start with them.
 - A flag is a long flag, `--name`, allowed by its exact name only (programs may accept abbreviations, so abbreviations are refused). It may be given once unless `"repeat": true`. `switch: true` takes no value. A value rule `kind` is `fixed` (`value`), `enum` (`enum`), `pattern` (`pattern`, RE2, agentctl anchors it to the whole value), `var` (must equal a value you return in `command_env.vars`, for example the role's project) or `free` (any text up to `max` bytes: use it only when nothing narrower fits). Whatever the kind, a value is never empty, never has a control character and never starts with a dash.
 - `args` counts and checks the positional arguments.
+- `tools` (optional, on a set) lists the tool ids the commands need installed in a Docker agent's image, such as `["gcloud"]`: up to 4, lowercase letters, digits and dashes. agentctl builds the image with them the first time. Only ids agentctl knows are accepted (today `gcloud`); an agent that needs another gets the message to use `--image`.
 - Limits: 16 sets, 40 commands per set, 40 flags per command. agentctl validates the answer of a plugin exactly as it does a built-in's, and refuses the whole answer on the first problem.
 
 `command_env` (request: `target`, the agent and the bound role) returns the environment for the commands, from that agent's own role:

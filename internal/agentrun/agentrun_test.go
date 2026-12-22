@@ -653,22 +653,22 @@ func TestSupervisorSpoolsRepliesWhileServeIsDown(t *testing.T) {
 
 func TestDockerKey(t *testing.T) {
 	sec := map[string]string{"provider/openai": "k1"}
-	if k, err := DockerKey(model.KindBYOK, model.ManagedSpec{Provider: "openai", Model: "m"}, sec); err != nil || k != "k1" {
+	if k, err := DockerKey(model.KindBYOK, model.ManagedSpec{Provider: "openai", Model: "m"}, sec, ""); err != nil || k != "k1" {
 		t.Fatalf("byok: %q %v", k, err)
 	}
-	if k, err := DockerKey(model.KindCodex, model.ManagedSpec{}, sec); err != nil || k != "k1" {
+	if k, err := DockerKey(model.KindCodex, model.ManagedSpec{}, sec, ""); err != nil || k != "k1" {
 		t.Fatalf("codex: %q %v", k, err)
 	}
-	if _, err := DockerKey(model.KindClaudeCode, model.ManagedSpec{}, sec); err == nil || !strings.Contains(err.Error(), "anthropic") || !strings.Contains(err.Error(), "~/.claude") {
+	if _, err := DockerKey(model.KindClaudeCode, model.ManagedSpec{}, sec, ""); err == nil || !strings.Contains(err.Error(), "anthropic") || !strings.Contains(err.Error(), "~/.claude") {
 		t.Fatalf("claude without key: %v", err)
 	}
-	if _, err := DockerKey(model.KindBYOK, model.ManagedSpec{Provider: "anthropic"}, sec); err == nil {
+	if _, err := DockerKey(model.KindBYOK, model.ManagedSpec{Provider: "anthropic"}, sec, ""); err == nil {
 		t.Fatal("byok anthropic without key accepted")
 	}
-	if got := KeyEnv(model.KindCodex, "k"); len(got) != 2 || got[0] != "OPENAI_API_KEY=k" || got[1] != "CODEX_API_KEY=k" {
+	if got := KeyEnv(model.KindCodex, "k", ""); len(got) != 2 || got[0] != "OPENAI_API_KEY=k" || got[1] != "CODEX_API_KEY=k" {
 		t.Fatalf("codex env %v", got)
 	}
-	if got := KeyEnv(model.KindBYOK, "k"); got != nil {
+	if got := KeyEnv(model.KindBYOK, "k", ""); got != nil {
 		t.Fatalf("byok env %v", got)
 	}
 	p := filepath.Join(t.TempDir(), "k")
@@ -701,5 +701,65 @@ func TestHardenProcessClearsDumpable(t *testing.T) {
 	}
 	if got := Dumpable(); got != 0 {
 		t.Fatalf("PR_GET_DUMPABLE = %d after HardenProcess, want 0", got)
+	}
+}
+
+func TestClaudeTokenInContainer(t *testing.T) {
+	sec := map[string]string{model.ClaudeTokenSecret: "tok1", model.ProviderSecret(model.ProviderAnthropic): "key1"}
+	// both stored and no choice: neither silently wins
+	if k, err := DockerKey(model.KindClaudeCode, model.ManagedSpec{}, sec, ""); err == nil || k != "" || !strings.Contains(err.Error(), "claude token use") {
+		t.Fatalf("both stored, no choice: %q %v", k, err)
+	}
+	k, err := DockerKey(model.KindClaudeCode, model.ManagedSpec{}, sec, SignInSubscription)
+	if err != nil || k != "tok1" || DockerKeyKind(model.KindClaudeCode, sec, SignInSubscription) != KeyKindOAuth {
+		t.Fatalf("chosen subscription: %q %v", k, err)
+	}
+	if k, err := DockerKey(model.KindClaudeCode, model.ManagedSpec{}, sec, SignInAPIKey); err != nil || k != "key1" || DockerKeyKind(model.KindClaudeCode, sec, SignInAPIKey) != "" {
+		t.Fatalf("chosen api key: %q %v", k, err)
+	}
+	// the recorded choice is never swapped for the other credential: a missing
+	// one is an error that says what to do
+	if k, err := DockerKey(model.KindClaudeCode, model.ManagedSpec{}, map[string]string{model.ProviderSecret(model.ProviderAnthropic): "key1"}, SignInSubscription); err == nil || k != "" || !strings.Contains(err.Error(), "claude token set") || !strings.Contains(err.Error(), "claude token use apikey") {
+		t.Fatalf("chosen subscription, only a key stored: %q %v", k, err)
+	}
+	if k, err := DockerKey(model.KindClaudeCode, model.ManagedSpec{}, map[string]string{model.ClaudeTokenSecret: "tok1"}, SignInAPIKey); err == nil || k != "" || !strings.Contains(err.Error(), "provider set anthropic") {
+		t.Fatalf("chosen api key, only a token stored: %q %v", k, err)
+	}
+	// only a token stored: it is used, no choice needed
+	only := map[string]string{model.ClaudeTokenSecret: "tok1"}
+	if k, err := DockerKey(model.KindClaudeCode, model.ManagedSpec{}, only, ""); err != nil || k != "tok1" {
+		t.Fatalf("token only: %q %v", k, err)
+	}
+	// codex and byok never use it
+	if k, _ := DockerKey(model.KindBYOK, model.ManagedSpec{Provider: "anthropic", Model: "m"}, sec, ""); k != "key1" {
+		t.Fatalf("byok: %q", k)
+	}
+	if DockerKeyKind(model.KindCodex, sec, "") != "" || DockerKeyKind(model.KindClaudeCode, map[string]string{"provider/anthropic": "k"}, "") != "" {
+		t.Fatal("kind")
+	}
+	// exactly one variable, never both
+	env := KeyEnv(model.KindClaudeCode, "tok1", KeyKindOAuth)
+	if len(env) != 1 || env[0] != "CLAUDE_CODE_OAUTH_TOKEN=tok1" {
+		t.Fatalf("%v", env)
+	}
+	if env := KeyEnv(model.KindClaudeCode, "key1", ""); len(env) != 1 || env[0] != "ANTHROPIC_API_KEY=key1" {
+		t.Fatalf("%v", env)
+	}
+	if _, err := DockerKey(model.KindClaudeCode, model.ManagedSpec{}, nil, ""); err == nil || !strings.Contains(err.Error(), "agentctl claude token set") {
+		t.Fatalf("hint: %v", err)
+	}
+}
+
+// claude --bare reads only ANTHROPIC_API_KEY and never the OAuth token, so
+// the driver must not pass it (checked against `claude --help` 2.1.354).
+func TestClaudeArgsDoNotDisableTokenAuth(t *testing.T) {
+	for _, access := range []string{model.AccessRead, model.AccessEdit, model.AccessFull} {
+		for _, stream := range []bool{false, true} {
+			for _, a := range claudeArgsTool(model.ManagedSpec{Access: access}, "/w", "sid", true, stream, "/x/agentctl", "/d", "h") {
+				if a == "--bare" || strings.HasPrefix(a, "--bare=") {
+					t.Fatalf("--bare disables the subscription token: %v", a)
+				}
+			}
+		}
 	}
 }

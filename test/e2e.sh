@@ -891,8 +891,10 @@ s11_managed_docker() {
 	must_fail "docker managed agent without a listener" launch e2e-dk0 --kind byok --provider openai --model fake --runtime docker --image "$img"
 	has "$LAST_OUT" "control.listen" "the error names control.listen"
 	ac config set control.listen ":$port" >/dev/null
-	must_fail "claude-code in docker without an image" launch e2e-dk0 --kind claude-code --runtime docker
-	has "$LAST_OUT" "agentctl image build claude-code" "the error points at agentctl image build"
+	# agentctl builds the claude-code/codex images itself now (no network in e2e),
+	# so only the refusal of an unknown tool is checked here.
+	must_fail "image build with an unknown tool" image build codex --tool nope
+	has "$LAST_OUT" "does not know how to install" "the error says the tool is unknown"
 	ac launch e2e-dk --kind byok --provider openai --model fake --base-url http://127.0.0.1:18080 \
 		--runtime docker --image "$img" --agentctl-binary "$WORK/agentctl-linux-$arch" --yes >/dev/null
 	cid=$(docker ps -q --filter label=agentctl.name=e2e-dk)

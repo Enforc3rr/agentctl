@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -304,7 +305,7 @@ const (
 // DockerKey returns the provider key a managed agent needs in a container, or
 // an error saying what is missing. The host's own login (~/.claude, ~/.codex)
 // is not available in a container, so claude-code and codex need a stored key.
-func DockerKey(kind string, spec model.ManagedSpec, secrets map[string]string) (string, error) {
+func DockerKey(kind string, spec model.ManagedSpec, secrets map[string]string, signin string) (string, error) {
 	switch kind {
 	case model.KindBYOK:
 		if !model.ValidProvider(spec.Provider) {
@@ -318,20 +319,90 @@ func DockerKey(kind string, spec model.ManagedSpec, secrets map[string]string) (
 		}
 		return "", fmt.Errorf("no %s key stored: run `agentctl provider set %s`", spec.Provider, spec.Provider)
 	case model.KindClaudeCode, model.KindCodex:
+		if kind == model.KindClaudeCode {
+			method, err := ClaudeSignIn(secrets, signin)
+			if err != nil {
+				return "", err
+			}
+			if method == SignInSubscription {
+				return secrets[model.ClaudeTokenSecret], nil
+			}
+		}
 		p := model.ProviderForKind(kind)
 		if k := secrets[model.ProviderSecret(p)]; k != "" {
 			return k, nil
 		}
-		return "", fmt.Errorf("%s agents in docker need a stored %s key (run `agentctl provider set %s`): your own login in ~/.%s is not available inside the container", kind, p, p, map[string]string{model.KindClaudeCode: "claude", model.KindCodex: "codex"}[kind])
+		return "", fmt.Errorf("%s agents in docker need a stored %s key (run `agentctl provider set %s`): your own login in ~/.%s is not available inside the container%s", kind, p, p, map[string]string{model.KindClaudeCode: "claude", model.KindCodex: "codex"}[kind], map[string]string{model.KindClaudeCode: ", or store a Claude subscription token with `agentctl claude token set`"}[kind])
 	}
 	return "", fmt.Errorf("no driver for kind %q", kind)
 }
 
+// KeyKindEnv names the variable that tells the supervisor in a container what
+// the key file holds: "oauth" for a Claude subscription token, else an API key.
+// It is not a secret.
+const KeyKindEnv = "AGENTCTL_LLM_KEY_KIND"
+
+// KeyKindOAuth is the KeyKindEnv value for a Claude subscription token.
+const KeyKindOAuth = "oauth"
+
+// DockerKeyKind is "oauth" when DockerKey would give a Claude subscription
+// token, else "".
+func DockerKeyKind(kind string, secrets map[string]string, signin string) string {
+	if kind == model.KindClaudeCode {
+		if m, err := ClaudeSignIn(secrets, signin); err == nil && m == SignInSubscription {
+			return KeyKindOAuth
+		}
+	}
+	return ""
+}
+
+// The two ways a Claude Code agent in Docker signs in.
+const (
+	SignInSubscription = "subscription"
+	SignInAPIKey       = "apikey"
+)
+
+// ClaudeSignIn is the way a Claude Code agent in Docker signs in. choice is
+// the recorded one (State.Claude): it is used, and if its credential is not
+// stored that is an error, never a quiet switch to the other one, because they
+// are paid by different people. Without a recorded choice only a single stored
+// credential is used; with both stored it is an error. "" when nothing is stored.
+func ClaudeSignIn(secrets map[string]string, choice string) (string, error) {
+	tok := secrets[model.ClaudeTokenSecret] != ""
+	key := secrets[model.ProviderSecret(model.ProviderAnthropic)] != ""
+	switch choice {
+	case SignInSubscription:
+		if tok {
+			return choice, nil
+		}
+		return "", errors.New("Claude Code agents in Docker are set to sign in with your Claude subscription, but no token is stored: run `agentctl claude token set`, or switch to your API key with `agentctl claude token use apikey`")
+	case SignInAPIKey:
+		if key {
+			return choice, nil
+		}
+		return "", errors.New("Claude Code agents in Docker are set to sign in with your Anthropic API key, but none is stored: run `agentctl provider set anthropic`, or switch to your Claude subscription with `agentctl claude token use subscription`")
+	}
+	switch {
+	case tok && key:
+		return "", errors.New("both a Claude subscription token and an Anthropic API key are stored: choose which one agents use with `agentctl claude token use subscription` or `agentctl claude token use apikey`")
+	case tok:
+		return SignInSubscription, nil
+	case key:
+		return SignInAPIKey, nil
+	}
+	return "", nil
+}
+
 // KeyEnv is the environment a CLI driver's child gets for a key read from the
-// key file (the same variables Preflight sets for a local agent).
-func KeyEnv(kind, key string) []string {
+// key file (the same variables Preflight sets for a local agent). A Claude
+// subscription token goes in CLAUDE_CODE_OAUTH_TOKEN and never also in
+// ANTHROPIC_API_KEY: with both, the CLI would not know which to use.
+func KeyEnv(kind, key, keyKind string) []string {
 	switch kind {
 	case model.KindClaudeCode:
+		if keyKind == KeyKindOAuth {
+			return []string{"CLAUDE_CODE_OAUTH_TOKEN=" + key}
+		}
 		return []string{"ANTHROPIC_API_KEY=" + key}
 	case model.KindCodex:
 		return []string{"OPENAI_API_KEY=" + key, "CODEX_API_KEY=" + key}

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Enforc3rr/agentctl/internal/images"
 	"github.com/Enforc3rr/agentctl/internal/safefs"
 	"io"
 	"io/fs"
@@ -32,9 +33,12 @@ import (
 
 // App is an opened workspace.
 type App struct {
-	WS    *workspace.Workspace
-	Ctx   context.Context
-	Clock func() time.Time // injectable clock for tokens and silence; nil means time.Now
+	WS  *workspace.Workspace
+	Ctx context.Context
+	// ImageProgress, when set, hears of the progress of an image build that
+	// starting or launching an agent needs (the CLI prints it to stderr).
+	ImageProgress func(ImageProgress)
+	Clock         func() time.Time // injectable clock for tokens and silence; nil means time.Now
 	// ServeStart is when `agentctl serve` started (zero elsewhere); silence is
 	// measured from no earlier than this.
 	ServeStart time.Time
@@ -219,7 +223,7 @@ func (a *App) CreateAgent(o CreateAgentOpts) (*model.Agent, error) {
 		case o.Runtime.Type != "docker" && o.Runtime.Image != "":
 			return nil, errors.New("--image only applies to the docker runtime")
 		case o.Runtime.Type == "docker":
-			img, err := a.ManagedImage(o.Kind, o.Runtime.Image)
+			img, _, err := a.ManagedImage(o.Kind, o.Runtime.Image, o.Managed.Commands)
 			if err != nil {
 				return nil, err
 			}
@@ -1292,15 +1296,42 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 func (a *App) StartAgent(ref string) (*model.Agent, error) {
 	// Managed agents: check what they need before anything is issued.
 	var mgdEnv map[string]string
-	var mgdKey string
+	var mgdKey, mgdKeyKind string
 	var mounts *runtime.ManagedMounts
 	if st0, err := a.Load(); err == nil {
 		if cur, err := st0.Agent(ref); err == nil && cur.Runtime.Type == "remote" {
 			_, err := runtime.Remote{}.Start(runtime.Spec{})
 			return nil, err // before anything is issued
 		} else if err == nil && cur.Managed != nil {
+			if cur.Runtime.Type == "docker" {
+				// An image agentctl made follows the agent's commands: the
+				// older :local tag, or one built before the commands changed,
+				// is replaced by the current generated image.
+				img, _, err := a.ManagedImage(cur.Kind, cur.Runtime.Image, cur.Managed.Commands)
+				if err != nil {
+					return nil, err
+				}
+				if img != cur.Runtime.Image {
+					old := cur.Runtime.Image
+					if err := a.setAgentImage(cur.ID, img); err != nil {
+						return nil, err
+					}
+					cur.Runtime.Image = img
+					if old == images.LegacyTag(cur.Kind) {
+						// said once: the agent is on the new image from now on
+						a.notice(legacyImageNote(cur.Name, img))
+						_ = a.WS.Update(func(st *model.State) error {
+							st.Log(a.Actor(), "agent.image-moved", cur.Name, "from="+old+" to="+img+" (node, npm and python are no longer in the image)")
+							return nil
+						})
+					}
+				}
+			}
 			if mgdEnv, mgdKey, err = a.PreflightManaged(cur.Kind, cur.Runtime.Type, cur.Runtime.Image, *cur.Managed, st0.Secrets); err != nil {
 				return nil, err
+			}
+			if cur.Runtime.Type == "docker" {
+				mgdKeyKind = agentrun.DockerKeyKind(cur.Kind, st0.Secrets, st0.ClaudeSignIn())
 			}
 			if cur.Runtime.Type == "docker" {
 				d := runtime.Docker{Bin: runtime.DockerBin()}
@@ -1392,6 +1423,9 @@ func (a *App) StartAgent(ref string) (*model.Agent, error) {
 				return nil, err
 			}
 			env[agentrun.KeyFileEnv] = agentrun.SecretMount + "/" + agentrun.KeyFile
+			if mgdKeyKind != "" {
+				env[agentrun.KeyKindEnv] = mgdKeyKind
+			}
 		}
 	}
 	handle, err := rt.Start(runtime.Spec{Agent: startAg, AgentDir: agentDir, Env: env, Managed: mounts,
@@ -1644,4 +1678,23 @@ func sortedKeys(m map[string]any) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// legacyImageNote tells, once, that an agent left the old agentctl/<kind>:local
+// image. That image was built on Node and had node, npm, curl and more; the new
+// one has only what the agent needs.
+func legacyImageNote(name, img string) string {
+	return name + " now runs in " + img + ", a smaller image that replaces the old :local one. node and npm are no longer in it (it has git, curl, jq, ps and the usual tools; gcloud when the agent needs it). If the agent needs more, build your own image and pass it with --image: agentctl never replaces an image you named."
+}
+
+// setAgentImage records the image an agent now uses.
+func (a *App) setAgentImage(id, image string) error {
+	return a.WS.Update(func(st *model.State) error {
+		ag, err := st.Agent(id)
+		if err != nil {
+			return err
+		}
+		ag.Runtime.Image = image
+		return nil
+	})
 }

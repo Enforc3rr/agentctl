@@ -33,6 +33,12 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
   - [`agentctl bind`](agentctl_bind.md) Give an agent a role: shows the plan, then creates the cloud resources
   - [`agentctl catalog`](agentctl_catalog.md) Search every permission a module can grant
   - [`agentctl chat`](agentctl_chat.md) Talk to a running agent (needs agentctl serve running)
+  - [`agentctl claude`](agentctl_claude.md) Claude sign-in for claude-code agents in Docker
+    - [`agentctl claude token`](agentctl_claude_token.md) The stored Claude subscription token
+      - [`agentctl claude token remove`](agentctl_claude_token_remove.md) Delete the stored token
+      - [`agentctl claude token set`](agentctl_claude_token_set.md) Store the token (read from stdin or a hidden prompt)
+      - [`agentctl claude token status`](agentctl_claude_token_status.md) Say whether a token is stored (never any part of it)
+      - [`agentctl claude token use`](agentctl_claude_token_use.md) Choose which one agents sign in with when both are stored
   - [`agentctl completion`](agentctl_completion.md) Generate the autocompletion script for the specified shell
     - [`agentctl completion bash`](agentctl_completion_bash.md) Generate the autocompletion script for bash
     - [`agentctl completion fish`](agentctl_completion_fish.md) Generate the autocompletion script for fish
@@ -47,7 +53,7 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
   - [`agentctl expire`](agentctl_expire.md) Remove bindings whose time is up and delete their cloud resources
   - [`agentctl heartbeat`](agentctl_heartbeat.md) Clock in from inside an agent (needs agentctl serve running)
   - [`agentctl image`](agentctl_image.md) Docker images for managed agents
-    - [`agentctl image build`](agentctl_image_build.md) Build the local Docker image for claude-code or codex agents
+    - [`agentctl image build`](agentctl_image_build.md) Build the Docker image for claude-code or codex agents now
   - [`agentctl inbox`](agentctl_inbox.md) From inside an agent: print new messages from the operator
   - [`agentctl init`](agentctl_init.md) Create a workspace (agentctl.yaml + encrypted state.age)
   - [`agentctl join`](agentctl_join.md) Join this machine to an operator's agentctl serve as a remote agent

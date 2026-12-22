@@ -159,7 +159,7 @@ func (a *App) Launch(o LaunchOpts) (*model.Agent, error) {
 	}
 	image := o.Image
 	if o.Runtime == "docker" {
-		if image, err = a.ManagedImage(o.Kind, o.Image); err != nil {
+		if image, _, err = a.ManagedImage(o.Kind, o.Image, spec.Commands); err != nil {
 			return nil, err
 		}
 	}

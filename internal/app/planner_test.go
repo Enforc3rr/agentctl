@@ -185,7 +185,11 @@ func TestPlannerFullFlowCreatesRoleAgentAndGrant(t *testing.T) {
 		t.Fatalf("warnings were not accepted but Execute ran: %v", err)
 	}
 	accept(t, p)
-	res, err := p.Execute(ctx, func(s string) { seen = append(seen, s) })
+	res, err := p.Execute(ctx, func(pp PlanProgress) {
+		if pp.State == StepRunning {
+			seen = append(seen, pp.Step)
+		}
+	})
 	if err != nil || res.Failed != "" || res.Err != nil || len(res.Created) != 3 || len(seen) < 3 {
 		t.Fatalf("result %+v err %v seen %v", res, err, seen)
 	}
@@ -619,7 +623,7 @@ func TestPlannerExtraQuestionsAreCappedAndFoldedIntoTheInstructions(t *testing.T
 	turn, _ = p.Answer(ctx, "x.1", "daily")
 	turn, _ = p.Answer(ctx, "x.2", "#ops")
 	turn, _ = p.Answer(ctx, "x.3", "n/a")
-	if turn.Plan == nil || !strings.Contains(turn.Plan.Agent.Instructions, "How often? daily") || strings.Contains(turn.Plan.Agent.Instructions, "Fourth") {
+	if turn.Plan == nil || !strings.Contains(turn.Plan.Agent.Instructions, "also said: Daily") && !strings.Contains(turn.Plan.Agent.Instructions, "How often") || strings.Contains(turn.Plan.Agent.Instructions, "Fourth") {
 		t.Fatalf("plan %+v", turn.Plan)
 	}
 }

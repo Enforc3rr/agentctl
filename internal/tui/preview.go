@@ -283,11 +283,28 @@ func (m *Model) PreviewAIExecuting(done int) {
 	}
 	rv := m.aiCard
 	rv.phase = rvRunning
-	rv.prog = nil
+	rv.states = nil
 	for i := 0; i <= done && i < len(rv.plan.Steps); i++ {
-		rv.prog = append(rv.prog, rv.plan.Steps[i])
+		st := app.StepDone
+		if i == done {
+			st = app.StepRunning
+		}
+		rv.report(app.PlanProgress{Index: i, Step: rv.plan.Steps[i], State: st})
 	}
 	m.busy = "creating…"
+}
+
+// PreviewAISetupRunning shows the running card with the first done steps
+// finished and sub the step in progress (an image build with N of M).
+func (m *Model) PreviewAISetupRunning(done int, sub app.PlanProgress) {
+	m.PreviewAIExecuting(0)
+	if rv := m.aiCard; rv != nil {
+		rv.states = nil
+		for i := 0; i < done && i < len(rv.plan.Steps); i++ {
+			rv.report(app.PlanProgress{Index: i, Step: rv.plan.Steps[i], State: app.StepDone})
+		}
+		rv.report(sub)
+	}
 }
 
 // PreviewAIResult finishes the running review card with res.

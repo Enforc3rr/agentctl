@@ -145,7 +145,7 @@ func agentRunCmd() *cobra.Command {
 					return err
 				}
 				if l.Kind != model.KindBYOK {
-					env = append(env, agentrun.KeyEnv(l.Kind, apiKey)...)
+					env = append(env, agentrun.KeyEnv(l.Kind, apiKey, os.Getenv(agentrun.KeyKindEnv))...)
 					apiKey = ""
 				}
 			}
@@ -300,7 +300,7 @@ file, a log or a command line.`,
 			if !model.ValidProvider(name) {
 				return fmt.Errorf("unknown provider %q (use %s)", name, strings.Join(model.Providers, ", "))
 			}
-			key, err := readKey(cmd, keyStdin, fromEnv)
+			key, err := readKey(cmd, keyStdin, fromEnv, "API key (hidden): ")
 			if err != nil {
 				return err
 			}
@@ -369,7 +369,7 @@ file, a log or a command line.`,
 	return c
 }
 
-func readKey(cmd *cobra.Command, keyStdin bool, fromEnv string) (string, error) {
+func readKey(cmd *cobra.Command, keyStdin bool, fromEnv, prompt string) (string, error) {
 	var raw string
 	switch {
 	case fromEnv != "":
@@ -383,7 +383,7 @@ func readKey(cmd *cobra.Command, keyStdin bool, fromEnv string) (string, error) 
 	default:
 		in := cmd.InOrStdin()
 		if f, ok := in.(*os.File); ok && !keyStdin && term.IsTerminal(int(f.Fd())) {
-			fmt.Fprint(cmd.ErrOrStderr(), "API key (hidden): ")
+			fmt.Fprint(cmd.ErrOrStderr(), prompt)
 			b, err := term.ReadPassword(int(f.Fd()))
 			fmt.Fprintln(cmd.ErrOrStderr())
 			if err != nil {
@@ -433,7 +433,7 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
   agentctl launch helper --kind byok --provider openai --model gpt-4.1
   agentctl launch helper --kind byok --provider openai --model gpt-4.1 --runtime docker   # in a container (needs control.listen)
   agentctl launch coder --kind codex --runtime docker --image my-codex:latest
-  agentctl image build codex && agentctl launch coder --kind codex --runtime docker --preset aws-read-all   # AWS read-only in a container`,
+  agentctl launch coder --kind codex --runtime docker --preset aws-read-all   # AWS read-only in a container`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
@@ -515,7 +515,7 @@ confirmation as 'agentctl bind'; --yes skips it) and starts it. Talk to it with
 	c.Flags().StringArrayVar(&presetParams, "preset-param", nil, "parameter for a preset, key=value: repositories=api,web (github) or namespace=default (kubernetes)")
 	c.Flags().StringVar(&workdir, "workdir", "", "folder the agent works in (default: a private folder in the agent's state)")
 	c.Flags().StringVar(&rt, "runtime", "local", "local, or docker (the agent runs in a container; needs control.listen, see docs/managed-agents.md)")
-	c.Flags().StringVar(&image, "image", "", "container image for --runtime docker (byok: default is runtime.docker_image; claude-code and codex: agentctl/<kind>:local, see `agentctl image build`)")
+	c.Flags().StringVar(&image, "image", "", "container image for --runtime docker (byok: default is runtime.docker_image; claude-code and codex: agentctl builds a small image the first time, see `agentctl image build`)")
 	c.Flags().StringVar(&binary, "agentctl-binary", "", "Linux agentctl binary to run in the container (default: this binary on Linux, else the matching release; config runtime.agentctl_binary)")
 	c.Flags().StringVar(&cuser, "container-user", "", "UID[:GID] the container runs as (docker; default: you, or a non-root user if you are root)")
 	mf.bind(c)

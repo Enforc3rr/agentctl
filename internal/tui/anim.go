@@ -584,7 +584,7 @@ func (m *Model) cardID() any {
 		return m.modal
 	case m.form != nil:
 		return m.form
-	case m.aiCard != nil:
+	case m.aiCardShown():
 		return m.aiCard
 	case m.help:
 		return "help"
