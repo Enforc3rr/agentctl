@@ -148,7 +148,7 @@ func TestClassify(t *testing.T) {
 		in   string
 		kind string
 	}{
-				{"You've hit your limit · resets 3pm", KindUsage},
+		{"You've hit your limit · resets 3pm", KindUsage},
 		{"You've hit your monthly spend limit", KindUsage},
 		{"Credit balance is too low", KindCredit},
 		{"You've hit your session limit", KindUsage},
