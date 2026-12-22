@@ -41,7 +41,7 @@ func waitRun(t *testing.T, clk *fakeClock, s *Supervisor, each func(elapsed time
 		if each != nil {
 			each(clk.Now().Sub(start))
 		}
-		clk.Advance(500 * time.Millisecond)
+		clk.stepIfWaiting(500 * time.Millisecond)
 		time.Sleep(time.Millisecond)
 	}
 }
@@ -128,12 +128,27 @@ func TestSchedulerHoldsRunForExpiredCredentials(t *testing.T) {
 				if tc.renew && clk.Now().Sub(start) >= 2*time.Second {
 					writeExpiry(t, cred, clk.Now().Add(time.Hour))
 				}
-				clk.Advance(500 * time.Millisecond)
+				clk.stepIfWaiting(500 * time.Millisecond)
 				return len(drv.got()) == 1
 			})
 			if d := clk.Now().Sub(start); d < tc.min || d > tc.max {
 				t.Fatalf("the run started after %s, want %s to %s", d, tc.min, tc.max)
 			}
 		})
+	}
+}
+
+// stepIfWaiting advances the clock by d only when a timer due within d is
+// waiting for it. Stepping regardless lets the clock run ahead of a goroutine
+// that a slow machine has not scheduled yet, and the measured wait grows.
+func (c *fakeClock) stepIfWaiting(d time.Duration) {
+	c.mu.Lock()
+	waiting := false
+	for _, x := range c.timers {
+		waiting = waiting || !x.stopped && !x.at.After(c.now.Add(d))
+	}
+	c.mu.Unlock()
+	if waiting {
+		c.Advance(d)
 	}
 }
