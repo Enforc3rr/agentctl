@@ -735,7 +735,7 @@ func (m *Model) aiOnExec(msg aiExecMsg) tea.Cmd {
 		r := cleanResult(msg.res)
 		rv.phase, rv.res, rv.plan, rv.accepted, rv.err = rvReview, nil, r.Review, false, r.Notice
 		m.aiLog("note", r.Notice)
-		return loadCmd(m.app)
+		return tea.Batch(loadCmd(m.app), storeRefreshCmd(m.app))
 	}
 	rv.phase = rvDone
 	rv.res = cleanResult(msg.res)
@@ -750,7 +750,7 @@ func (m *Model) aiOnExec(msg aiExecMsg) tea.Cmd {
 	default:
 		m.aiLog("ok", "Created "+r.Agent+": "+plural(len(r.Created), "step", "steps")+" done.")
 	}
-	return loadCmd(m.app)
+	return tea.Batch(loadCmd(m.app), storeRefreshCmd(m.app))
 }
 
 var _ = lipgloss.Width

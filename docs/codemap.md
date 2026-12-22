@@ -310,6 +310,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `serve.go`: BuiltinServe, (*App).StartBuiltinServe, (*App).HasBuiltinServe, (*BuiltinServe).Stop, ServeStatus, (*App).ServeState, HeldServeLock, (*App).HoldServeLock, (*HeldServeLock).ForServer, (*HeldServeLock).Release, (*App).ServeLockWait, (*App).HandOver, NetworkListener, (*App).StopBuiltinServe
 - `setup.go`: SetupInfo, DetectSetup, NewWorkspaceOpts, NewWorkspaceResult, CreateWorkspace, OpenAt
 - `spec.go`: ParseSpecValue, NormalizeSpec
+- `store_cache.go`: (*App).StoreSnapshot, (*App).RefreshStore, (*App).PatchStoreOn, (*App).CachedFound
 - `sync.go`: DriftInSync, DriftDrift, DriftExpired, DriftIncomplete, DriftError, DriftRow, HasRealChanges, (*App).CheckBinding, (*App).SyncCheck, PlanChangedError, (*PlanChangedError).Error, (*App).SyncApply
 - `team.go`: (*App).TeamList, (*App).TeamAdd, (*App).IsSelf, (*App).TeamRemove
 - `trust.go`: (*App).TrustModule, (*App).TrustModuleHash, (*App).Plugins, IsUntrusted, PluginInfo, (*App).PluginInfos
