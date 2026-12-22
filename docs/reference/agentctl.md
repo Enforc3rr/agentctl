@@ -42,6 +42,7 @@ agentctl
 - [`agentctl inbox`](agentctl_inbox.md) From inside an agent: print new messages from the operator
 - [`agentctl init`](agentctl_init.md) Create a workspace (agentctl.yaml + encrypted state.age)
 - [`agentctl join`](agentctl_join.md) Join this machine to an operator's agentctl serve as a remote agent
+- [`agentctl keep-running`](agentctl_keep-running.md) Bring agents back after a reboot: install, remove or check the boot service
 - [`agentctl keygen`](agentctl_keygen.md) Create your identity if missing and print your public key
 - [`agentctl launch`](agentctl_launch.md) Create, give permissions to and start a managed agent in one step
 - [`agentctl module`](agentctl_module.md) List modules and see their config and role spec

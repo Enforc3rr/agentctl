@@ -88,6 +88,7 @@ type alertFile struct {
 	Run      alertSrc                 `json:"run"`
 	Renewal  alertSrc                 `json:"renewal"`
 	Dog      alertSrc                 `json:"watchdog"`
+	Keep     alertSrc                 `json:"keep"`              // the agent is down and not coming back by itself (keep.go)
 	Handled  []string                 `json:"handled,omitempty"` // ids of the runs already looked at (sorted)
 	Future   []string                 `json:"future,omitempty"`  // the same for ids dated ahead of the clock (a small set of their own)
 	Clock    alertSrc                 `json:"clock"`
@@ -196,6 +197,8 @@ type alertInput struct {
 	URLs          map[string]string // webhook name -> URL: host memory only
 	RenewFailing  bool
 	RenewMessage  string
+	KeepDown      bool
+	KeepMessage   string // plain words written by keep.go, never copied from a log
 }
 
 func (a *App) alertInputFor(st *model.State, ag *model.Agent) alertInput {
@@ -207,6 +210,9 @@ func (a *App) alertInputFor(st *model.State, ag *model.Agent) alertInput {
 	if ag.Managed != nil && ag.Managed.Schedule != nil {
 		cp := *ag.Managed.Schedule
 		in.Schedule = &cp
+	}
+	if k := a.Keep(st, ag); k != nil && (k.State == "down" || k.State == "unreachable") {
+		in.KeepDown, in.KeepMessage = true, k.Message
 	}
 	if st.Alerts != nil {
 		cp := *st.Alerts
@@ -243,6 +249,8 @@ func (a *App) alertCycle(ctx context.Context, in alertInput, now time.Time) {
 	h.advance(&f.Dog, "scheduled runs", h.remind())
 	h.advance(&f.Clock, "run records", h.remind())
 	h.advance(&f.Renewal, "cloud access renewal", 0)
+	h.advance(&f.Keep, "keeping the agent running", 0)
+	h.keepDown()
 	h.renewal() // after advance: it only observes; the next pass decides
 	if h.dirty || now.Sub(f.Pass) >= time.Minute {
 		f.Pass = now
@@ -587,6 +595,21 @@ func (h *alertPass) renewal() {
 		h.dirty = true
 	}
 	src.Seen.Class, src.Level, src.Body = class, class, alerts.Clean(h.red.Redact(h.in.RenewMessage), alerts.MaxBody)
+}
+
+// keepDown observes whether the agent is down for good: an alert once, and one
+// message when it is back.
+func (h *alertPass) keepDown() {
+	src := &h.f.Keep
+	class := model.LevelOK
+	if h.in.KeepDown {
+		class = model.LevelAlert
+	}
+	if class != src.Seen.Class {
+		src.Seen.Since = h.now
+		h.dirty = true
+	}
+	src.Seen.Class, src.Level, src.Body = class, class, alerts.Clean(h.red.Redact(h.in.KeepMessage), alerts.MaxBody)
 }
 
 // advance decides about one source from what was delivered and sends. When the

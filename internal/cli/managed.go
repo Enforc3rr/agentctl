@@ -133,6 +133,8 @@ func agentRunCmd() *cobra.Command {
 				return err
 			}
 			wd, _ := os.Getwd()
+			failKey := os.Getenv(agentrun.FailureKeyEnv)
+			_ = os.Unsetenv(agentrun.FailureKeyEnv)
 			apiKey := os.Getenv("AGENTCTL_LLM_API_KEY")
 			_ = os.Unsetenv("AGENTCTL_LLM_API_KEY")
 			env := agentrun.ChildEnv(os.Environ())
@@ -166,7 +168,7 @@ func agentRunCmd() *cobra.Command {
 			}
 			hb, _ := time.ParseDuration(os.Getenv("AGENTCTL_HEARTBEAT_INTERVAL"))
 			sup := agentrun.NewSupervisor(agentrun.Options{
-				URL: url, Token: agentTokenOrEmpty, Dir: dir, Driver: drv, Task: l.Spec.Task, Log: lg, Heartbeat: hb,
+				URL: url, Token: agentTokenOrEmpty, Dir: dir, Driver: drv, Task: l.Spec.Task, Log: lg, Heartbeat: hb, FailureKey: failKey,
 				Schedule: l.Spec.Schedule,
 				// Removed from transcripts: the provider key, the control token and the
 				// credential values in the agent's environment.
@@ -179,6 +181,9 @@ func agentRunCmd() *cobra.Command {
 			lg.Printf("managed agent %s (%s, access %s) started in %s", l.Name, l.Kind, l.Spec.Access, wd)
 			err = sup.Run(ctx)
 			lg.Printf("managed agent %s stopped", l.Name)
+			if err != nil {
+				agentrun.ReportFailure(dir, failKey, err.Error(), time.Now())
+			}
 			return err
 		},
 	}
@@ -222,12 +227,19 @@ func agentCredsCmd() *cobra.Command {
 					case <-t.C:
 						if !a.RenewalRunIs(args[0], run) {
 							cancel()
-							select {
-							case <-done:
-							case <-time.After(20 * time.Second):
-								os.Exit(0)
+							// A restart in flight (it may build the sandbox) is waited
+							// for, up to 20 minutes; anything else gets 20 seconds.
+							limit := time.Now().Add(20 * time.Second)
+							for {
+								select {
+								case <-done:
+									return
+								case <-time.After(time.Second):
+								}
+								if time.Now().After(limit) && (!a.KeepBusy() || time.Now().After(limit.Add(20*time.Minute))) {
+									os.Exit(0)
+								}
 							}
-							return
 						}
 					}
 				}

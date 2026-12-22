@@ -15,8 +15,10 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `agent create` | `internal/cli/agents.go` (agentCreateCmd) |
 | `agent delete` | `internal/cli/agents.go` (agentDeleteCmd) |
 | `agent enroll` | `internal/cli/agents.go` (agentEnrollCmd) |
+| `agent keep-running` | `internal/cli/keeprunning.go` (agentKeepRunningCmd) |
 | `agent list` | `internal/cli/agents.go` (agentListCmd) |
 | `agent logs` | `internal/cli/agents.go` (agentLogsCmd) |
+| `agent restarts` | `internal/cli/keeprunning.go` (agentRestartsCmd) |
 | `agent revoke` | `internal/cli/agents.go` (agentRevokeCmd) |
 | `agent rotate-token` | `internal/cli/agents.go` (agentRotateTokenCmd) |
 | `agent run-now` | `internal/cli/schedule.go` (agentRunNowCmd) |
@@ -55,6 +57,11 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 | `inbox` | `internal/cli/chat.go` (inboxCmd) |
 | `init` | `internal/cli/misc.go` (initCmd) |
 | `join` | `internal/cli/join.go` (joinCmd) |
+| `keep-running` | `internal/cli/keeprunning.go` (keepRunningCmd) |
+| `keep-running install` | `internal/cli/keeprunning.go` (keepInstallCmd) |
+| `keep-running status` | `internal/cli/keeprunning.go` (keepStatusCmd) |
+| `keep-running uninstall` | `internal/cli/keeprunning.go` (keepUninstallCmd) |
+| `keep-running watch` | `internal/cli/keeprunning.go` (keepWatchCmd) |
 | `keygen` | `internal/cli/misc.go` (keygenCmd) |
 | `launch` | `internal/cli/managed.go` (launchCmd) |
 | `module` | `internal/cli/misc.go` (moduleCmd) |
@@ -146,8 +153,8 @@ Module `github.com/Enforc3rr/agentctl`. Packages are listed from low to high in 
 Package model holds the data agentctl keeps in its encrypted state file: State, Agent, Role, Binding, Orphan, AuditEntry and the managed-agent spec (managed.go).
 
 - `alerts.go`: LevelOK, LevelWarning, LevelAlert, LevelFailed, LevelUnknown, WebhookSlack, WebhookDiscord, WebhookGeneric, WebhookKinds, ValidWebhookKind, WebhookSecret, ReservedSecretPrefixes, IsReservedSecret, Webhook, AlertRoute, (AlertRoute).None, AlertRules, (*AlertRules).Empty, (*AlertRules).Route, (*AlertRules).SetRoute, AlertSettings, DefaultRemind, MinRemind, MaxRemind, AlertClass, BuiltinRoute, EffectiveRoute, ParseRemind, RemindEvery, (*AlertSettings).Webhook, (*AlertSettings).Empty, MaxWebhooks, MaxWebhookRefs, (*AlertRules).Validate, (*AlertSettings).Validate, (*State).AlertUsers
-- `managed.go`: AccessRead, AccessEdit, AccessFull, ProviderAnthropic, ProviderOpenAI, ProviderOpenRouter, Providers, ProviderSecret, ClaudeTokenSecret, ValidProvider, MaxTask, ManagedSpec, CommandRef, (CommandRef).String, ParseCommandRef, MaxCommandRefs, AddCommands, IsManagedKind, ProviderForKind, (*ManagedSpec).Normalize, ValidateManaged
-- `model.go`: KindClaudeCode, KindCodex, KindBYOK, KindCustom, KindProcess, StatusCreated, StatusRunning, StatusStopped, StatusExited, StatusUnknown, Agent, Runtime, Role, Binding, (*Binding).Expired, (*Binding).ExpiryText, Orphan, AuditEntry, State, ClaudeSettings, (*State).ClaudeSignIn, StateVersion, (*State).FormatVersion, New, NewID, ValidName, (*State).Agent, (*State).AgentByID, (*State).Role, (*State).RoleByID, (*State).BindingsForAgent, (*State).BindingsForRole, (*State).Binding, (*State).RemoveBinding, (*State).RemoveAgent, (*State).RemoveRole, (*State).Orphan, (*State).RemoveOrphan, (*State).Log, (*State).SecretNames, (*State).ModulesForAgent, ParseKV, ValidID, (*State).Validate
+- `managed.go`: AccessRead, AccessEdit, AccessFull, ProviderAnthropic, ProviderOpenAI, ProviderOpenRouter, Providers, ProviderSecret, ClaudeTokenSecret, ValidProvider, MaxTask, ManagedSpec, (*ManagedSpec).KeepsRunning, CommandRef, (CommandRef).String, ParseCommandRef, MaxCommandRefs, AddCommands, IsManagedKind, ProviderForKind, (*ManagedSpec).Normalize, ValidateManaged
+- `model.go`: KindClaudeCode, KindCodex, KindBYOK, KindCustom, KindProcess, StatusCreated, StatusRunning, StatusStopped, StatusExited, StatusUnknown, StatusPaused, Agent, Runtime, Role, Binding, (*Binding).Expired, (*Binding).ExpiryText, Orphan, AuditEntry, State, ClaudeSettings, (*State).ClaudeSignIn, StateVersion, (*State).FormatVersion, New, NewID, ValidName, (*State).Agent, (*State).AgentByID, (*State).Role, (*State).RoleByID, (*State).BindingsForAgent, (*State).BindingsForRole, (*State).Binding, (*State).RemoveBinding, (*State).RemoveAgent, (*State).RemoveRole, (*State).Orphan, (*State).RemoveOrphan, (*State).Log, (*State).SecretNames, (*State).ModulesForAgent, ParseKV, ValidID, (*State).Validate
 - `schedule.go`: SessionFresh, SessionSame, MinEvery, MaxEvery, Schedule, ParseEvery, ParseDays, (*Schedule).Normalize, (*Schedule).Validate, (*Schedule).Next, (*Schedule).NextAfter, (*Schedule).LastDue, (*Schedule).Describe
 
 ### `github.com/Enforc3rr/agentctl/internal/module`
@@ -210,6 +217,12 @@ Imports: `internal/runtime`
 - `tlsclient.go`: CAEnv, CAPinEnv, ErrNoPin, Endpoint, ParseURL, Pin, PinFromEnv, NewPin, (Pin).TLSConfig, CheckListenAddr, ListenPort, LoopbackOnly, ParseCerts, Unspecified
 - `token.go`: TokenFile, TokenFileEnv, NewToken, HashToken, DefaultGrace, ErrNewerTokens, ErrNoToken, Tokens, Tx, (*Tx).Has, (*Tx).Set, (*Tx).Remove, (*Tx).SetJoin, (*Tx).HasJoin, (*Tx).MarkRotate, (*Tx).Rotate, ErrBadJoin, (*Tokens).Do, (*Tokens).Join, (*Tokens).JoinUndo, (*Tokens).Prune, (*Tokens).Has, (*Tokens).Set, (*Tokens).Remove, (*Tokens).Verify, (*Tokens).Promote, (*Tokens).PendingFor, AgentToken, WriteFileAtomic, CheckSocketPath, URL, SocketFromURL
 
+### `github.com/Enforc3rr/agentctl/internal/keep`
+
+Package keep is the pure part of "keep running": the memory of one agent's restarts, the backoff, the sliding daily limit, and the words for the causes a retry may not fix.
+
+- `keep.go`: HealthyAfter, DownAfter, DownEvery, SlowEvery, MaxPerDay, MaxHistory, MaxUsageWait, UsageWaitDefault, Wait, ReasonCrash, ReasonReboot, KindOther, KindSignIn, KindKey, KindCredit, KindUsage, KindWorkspace, KindCrashLoop, KindRuntime, Failure, (*Failure).Max, ClassUsage, ClassCredit, ClassSignIn, ClassKey, ClassOf, FailureFor, Classify, WorkspaceKeyFailure, RuntimeFailure, Report, NewReport, (Report).Failure, Record, State, (*State).Due, (*State).NextAt, (*State).Capped, (*State).CheckCap, (*State).NoteRunning, (*State).NoteDead, (*State).NoteStartFailed, (*State).Retrigger, (*State).NoteStarted, (*State).NoteManualStart
+
 ### `github.com/Enforc3rr/agentctl/internal/transcript`
 
 Package transcript records what a managed agent does in each turn, as it happens, in plain files in the agent's folder: transcripts/<run id>.jsonl (one event per line) and transcripts/<run id>.meta.json (the index entry: kind, times, status, level, tokens, a one-line summary).
@@ -223,7 +236,7 @@ Imports: `internal/safefs`
 
 Package agentrun runs managed agents: the Supervisor that `agentctl agent-run` executes (clock in, receive chat messages, run one turn at a time) and the Drivers that run a turn: Claude Code, Codex and the built-in BYOK loop.
 
-Imports: `internal/agentcmd`, `internal/control`, `internal/model`, `internal/module`, `internal/safefs`, `internal/transcript`
+Imports: `internal/agentcmd`, `internal/control`, `internal/keep`, `internal/model`, `internal/module`, `internal/safefs`, `internal/transcript`
 
 - `ask.go`: Ask
 - `byok_provider.go`: DefaultAnthropicModel, DefaultOpenAIModel, DefaultOpenRouterModel
@@ -231,7 +244,7 @@ Imports: `internal/agentcmd`, `internal/control`, `internal/model`, `internal/mo
 - `driver.go`: Driver, WithFresh, Config, Factory, Register, New, Preflight, Launch, WriteLaunch, ReadLaunch, ChildEnv, Limit, Truncate, KeyFile, KeyFileEnv, DockerKey, KeyKindEnv, KeyKindOAuth, DockerKeyKind, SignInSubscription, SignInAPIKey, ClaudeSignIn, KeyEnv, SecretMount, ReadKeyFile
 - `harden_linux.go`: HardenProcess, Dumpable
 - `harden_other.go`: HardenProcess, Dumpable
-- `sched.go`: WriteScheduleFile, RequestRunNow, ClearControl, ReadScheduleFile, ReadLastStart, ReadLastOccurrence, Clock, Timer, ExpiryFile, CredWait
+- `sched.go`: WriteScheduleFile, RequestRunNow, ClearControl, ReadScheduleFile, ReadLastStart, ReadLastOccurrence, Clock, Timer, ExpiryFile, CredWait, FailureFile, FailureKeyEnv, ReportFailure, ReadFailure, ClearFailure
 - `stream.go`: StreamDriver, StreamInterval, Streamer, NewStreamer, (*Streamer).ID, (*Streamer).Add, (*Streamer).Reset, (*Streamer).Close
 - `supervisor.go`: Options, Supervisor, NewSupervisor, (*Supervisor).Run, FormatReply
 
@@ -263,7 +276,7 @@ Imports: `internal/model`
 
 Package app holds the operations shared by the CLI and the TUI.
 
-Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/control`, `internal/images`, `internal/model`, `internal/module`, `internal/runtime`, `internal/safefs`, `internal/transcript`, `internal/workspace`
+Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/control`, `internal/images`, `internal/keep`, `internal/model`, `internal/module`, `internal/runtime`, `internal/safefs`, `internal/transcript`, `internal/workspace`
 
 - `accounts.go`: Account, (Account).Label, (*App).Accounts, (*App).FoundAccounts, (*App).ConnectAccount, MatchAccount, NegatedAccounts, ModulesPath, (*App).ModulesWarning, (*App).ModuleOff, (*App).RequireModuleOn, (*App).ModuleEnabled, (*App).SetModuleEnabled, ModuleRow, (*App).ModuleStore, (*App).UseAccount
 - `agentlogs.go`: (*App).AgentLogs
@@ -290,6 +303,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `fieldoptions.go`: FieldOption, (*App).FieldOptionFields, (*App).FieldOptions, (*App).ResolveFieldOption, (*App).AddConfigEntry
 - `images.go`: ErrImageNotBuilt, LabelBuiltBy, LabelDockerfile, ImageNotBuilt, (*ImageNotBuilt).Error, (*ImageNotBuilt).Unwrap, (*App).ToolsFor, (*App).ImageBuild, (*App).CheckBuild, ImageProgress, (ImageProgress).Text, ImageResult, BuildLogPath, (*App).EnsureImage, (*App).BuildImage
 - `interrupt.go`: SetInterruptHold, Interrupted
+- `keep.go`: KeepHost, KeepBoot, KeepResult, KeepNone, KeepUp, KeepPaused, KeepWaiting, KeepRestarted, KeepFailed, KeepStopped, KeepBusy, KeepUnknown, (*App).KeepStep, (*App).KeepBusy, KeepStatus, (*App).Keep, (*App).SetKeepRunning, RestartEntry, (*App).Restarts, KeepWorkspaces, KeepWatch
 - `launch.go`: ErrLaunchKind, ErrLaunchRuntime, ErrLaunchImage, LaunchOpts, (LaunchOpts).PresetParam, ExpandWorkdir, (*App).Launch, LaunchBindNext, PresetParamNames, LaunchAgent, (LaunchAgent).API, LaunchAgents, DefaultModel, SuggestAgentName, (*App).DockerBYOKImage
 - `launch_modules.go`: ModuleChoice, ModuleLabel, (*App).LaunchModules, RoleOption, RoleOptions, RoleSummary
 - `listenersetup.go`: ListenerSetup, (*App).PlanListenerSetup, ListenerResult, OtherServeNote, (*App).ApplyListenerSetup
@@ -303,6 +317,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `planner_flow.go`: SignInQuestionID, SignInSubscription, SignInAPIKey
 - `presets.go`: Preset, Presets, PresetByID, (Preset).RoleName, (Preset).Resolve, (*App).PresetReady, (*App).EnsurePreset, (Preset).Spec
 - `providers.go`: ProviderKeyStatus, (*App).ProviderKeys, ProviderKeysIn, ValidateKey, (*App).SetProviderKey, (*App).RemoveProviderKey, (*App).SetClaudeToken, (*App).RemoveClaudeToken, (*App).ClaudeTokenSet, ClaudeSignInStored, ClaudeCLIOnHost, (*App).SetClaudeSignIn, SignInNeeded, (*SignInNeeded).Error
+- `rebootsvc.go`: SystemdUnit, LaunchdLabel, WinTask, PlanFile, RebootPlan, RebootOffer, (*App).OfferRebootService, PlanRebootService, RebootServiceInstalled, RebootInstallResult, InstallRebootService, RemoveRebootService, RebootStatus, RebootServiceStatus
 - `remotecreds.go`: CredsLimit, CredsWindow, (*App).RegisterCreds, (*App).IssueForControl
 - `renewal.go`: RenewalFixSignIn, RenewalOK, RenewalFailing, RenewalNeedsLogin, RenewalStopped, RenewalStatus, (*RenewalStatus).Short, (*App).RenewalRunIs, SpawnRenewer, (*App).EnsureRenewal, (*App).EnsureRenewals, (*App).Renewal, RenewOpts, (*App).RunRenewal
 - `schedule.go`: ScheduleChange, (*App).SetSchedule, ScheduleInfo, (*App).ScheduleInfo, (*App).ListRuns, RunView, (*App).ReadRun, (*App).CountRuns, (*App).DeleteRuns, (*App).RunNow, (*App).LatestRuns, (*App).NextRuns

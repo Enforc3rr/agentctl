@@ -17,8 +17,10 @@ Create, inspect, start, stop and delete agents
 - [`agentctl agent create`](agentctl_agent_create.md) Register a new agent
 - [`agentctl agent delete`](agentctl_agent_delete.md) Delete an agent; asks what to do with the cloud resources made for it
 - [`agentctl agent enroll`](agentctl_agent_enroll.md) Issue a one-time join command for a remote agent
+- [`agentctl agent keep-running`](agentctl_agent_keep-running.md) Show or set whether an agent is restarted after a crash or a reboot
 - [`agentctl agent list`](agentctl_agent_list.md) List agents with status, sandbox and bound modules
 - [`agentctl agent logs`](agentctl_agent_logs.md) Print the agent's output
+- [`agentctl agent restarts`](agentctl_agent_restarts.md) List the restarts of an agent on this machine, newest first
 - [`agentctl agent revoke`](agentctl_agent_revoke.md) Cut an agent's access to agentctl serve now
 - [`agentctl agent rotate-token`](agentctl_agent_rotate-token.md) Issue a new control token to a running agent
 - [`agentctl agent run-now`](agentctl_agent_run-now.md) Ask a running agent for one scheduled run, now

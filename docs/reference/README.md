@@ -9,8 +9,10 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
     - [`agentctl agent create`](agentctl_agent_create.md) Register a new agent
     - [`agentctl agent delete`](agentctl_agent_delete.md) Delete an agent; asks what to do with the cloud resources made for it
     - [`agentctl agent enroll`](agentctl_agent_enroll.md) Issue a one-time join command for a remote agent
+    - [`agentctl agent keep-running`](agentctl_agent_keep-running.md) Show or set whether an agent is restarted after a crash or a reboot
     - [`agentctl agent list`](agentctl_agent_list.md) List agents with status, sandbox and bound modules
     - [`agentctl agent logs`](agentctl_agent_logs.md) Print the agent's output
+    - [`agentctl agent restarts`](agentctl_agent_restarts.md) List the restarts of an agent on this machine, newest first
     - [`agentctl agent revoke`](agentctl_agent_revoke.md) Cut an agent's access to agentctl serve now
     - [`agentctl agent rotate-token`](agentctl_agent_rotate-token.md) Issue a new control token to a running agent
     - [`agentctl agent run-now`](agentctl_agent_run-now.md) Ask a running agent for one scheduled run, now
@@ -57,6 +59,10 @@ Generated from the command tree by `go run ./docs/gen`. Do not edit by hand.
   - [`agentctl inbox`](agentctl_inbox.md) From inside an agent: print new messages from the operator
   - [`agentctl init`](agentctl_init.md) Create a workspace (agentctl.yaml + encrypted state.age)
   - [`agentctl join`](agentctl_join.md) Join this machine to an operator's agentctl serve as a remote agent
+  - [`agentctl keep-running`](agentctl_keep-running.md) Bring agents back after a reboot: install, remove or check the boot service
+    - [`agentctl keep-running install`](agentctl_keep-running_install.md) Install the boot service (shows what it writes and runs, asks first)
+    - [`agentctl keep-running status`](agentctl_keep-running_status.md) Say whether the boot service is installed
+    - [`agentctl keep-running uninstall`](agentctl_keep-running_uninstall.md) Remove the boot service
   - [`agentctl keygen`](agentctl_keygen.md) Create your identity if missing and print your public key
   - [`agentctl launch`](agentctl_launch.md) Create, give permissions to and start a managed agent in one step
   - [`agentctl module`](agentctl_module.md) List modules and see their config and role spec

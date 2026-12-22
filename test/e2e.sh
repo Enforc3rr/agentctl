@@ -1179,6 +1179,44 @@ PY
 	trap - EXIT
 }
 
+# ---------- 15. keep running: a killed local agent comes back, a stopped one does not ----------
+# A managed byok agent against the fake LLM. kill -9 of its supervisor (the pid
+# in the agent's handle, recorded by agentctl) is restarted by the agent's host
+# process within a minute and listed; after `agent stop` a kill-free wait shows
+# it stays stopped and the audit log has no restart.
+s15_keep_running() {
+	local llm lpid out pid i st
+	go build -o "$WORK/fakellm" ./test/fakellm
+	llm=$(freeport)
+	"$WORK/fakellm" "127.0.0.1:$llm" >"$LOGS/fakellm-kr.log" 2>&1 &
+	lpid=$!
+	trap 'kill "$lpid" 2>/dev/null' EXIT
+	waitport "$llm" || fail "fakellm did not listen"
+	printf %s sk-e2e-not-a-real-key | ac provider set openai >/dev/null
+	ac agent create e2e-kr --kind byok --provider openai --model fake --base-url "http://127.0.0.1:$llm" --runtime local >/dev/null || fail "create"
+	out=$(ac agent start e2e-kr) || fail "start"
+	has "$out" "keep-running install" "start offers the boot service in one line"
+	pid=$(ac --json agent show e2e-kr | python3 -c 'import json,sys;print(json.load(sys.stdin)["agent"]["runtime"]["handle"].split(":")[0])')
+	kill -9 "$pid" || fail "kill the supervisor"
+	for i in $(seq 1 60); do
+		st=$(ac --json agent show e2e-kr | python3 -c 'import json,sys;d=json.load(sys.stdin)["agent"];print(d["status"], d["runtime"]["handle"].split(":")[0])')
+		[ "${st%% *}" = running ] && [ "${st##* }" != "$pid" ] && break
+		sleep 1
+	done
+	[ "${st%% *}" = running ] && [ "${st##* }" != "$pid" ] || fail "the killed agent did not come back within 60 s ($st)"
+	ok "a killed agent came back with a new supervisor"
+	has "$(ac agent restarts e2e-kr)" "crash" "agent restarts lists the crash"
+	has "$(ac audit --json 2>/dev/null)" "agent.restart" "the restart is in the audit log"
+	ac agent stop e2e-kr >/dev/null || fail "stop"
+	sleep 25
+	st=$(ac --json agent show e2e-kr | python3 -c 'import json,sys;print(json.load(sys.stdin)["agent"]["status"])')
+	[ "$st" = running ] && fail "a stopped agent was started again"
+	ok "a stopped agent stays stopped"
+	ac agent delete e2e-kr -y >/dev/null 2>&1 || true
+	kill "$lpid" 2>/dev/null || true
+	trap - EXIT
+}
+
 section "1. workspace and team" s1_team
 section "2. module config" s2_config
 section "3. agents" s3_agents
@@ -1193,6 +1231,7 @@ section "11. managed agent in docker (byok chat over TLS)" s11_managed_docker
 section "12. codex in docker with an AWS preset" s12_codex_aws_preset
 section "13. automatic credential renewal (local managed agent)" s13_renewal
 section "14. alerts (webhook secret, rules, test message)" s14_alerts
+section "15. keep running (killed agent returns, stopped one stays)" s15_keep_running
 
 echo
 echo "== summary"

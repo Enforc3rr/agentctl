@@ -33,6 +33,7 @@ const (
 	StatusStopped = "stopped"
 	StatusExited  = "exited"
 	StatusUnknown = "unknown"
+	StatusPaused  = "paused" // a paused container: left alone, never restarted
 )
 
 // Agent is one AI agent or program that holds permissions.
@@ -191,9 +192,13 @@ func (s *State) ClaudeSignIn() string {
 // 7 added State.Claude (the recorded way Claude Code agents in Docker sign
 // in): an older build would drop it, and the agents could then silently be
 // billed to the other credential.
-const StateVersion = 7
+//
+// 8 added ManagedSpec.NoRestart: an older build would drop the "keep running is
+// off" switch on its next save and restart an agent its owner turned off.
+const StateVersion = 8
 
-// FormatVersion is the format version to write: 7 only when a Claude sign-in
+// FormatVersion is the format version to write: 8 only when some agent has
+// keep running turned off, 7 only when a Claude sign-in
 // is recorded, 6 only when alerts are set,
 // 5 only when some agent has
 // command sets, 4 when some agent has a schedule, 3 when some agent has a
@@ -220,6 +225,9 @@ func (s *State) FormatVersion() int {
 		}
 		if !a.Managed.Alerts.Empty() {
 			v = max(v, 6)
+		}
+		if a.Managed.NoRestart {
+			v = max(v, 8)
 		}
 	}
 	return v

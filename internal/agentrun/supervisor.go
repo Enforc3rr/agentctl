@@ -54,6 +54,8 @@ type Options struct {
 	CredDir string
 	// CredWait bounds that wait (default CredWait).
 	CredWait time.Duration
+	// FailureKey signs the report of why a turn failed (see ReportFailure).
+	FailureKey string
 	// Secrets returns the values to remove from transcripts (read per run).
 	Secrets func() []string
 }
@@ -424,6 +426,7 @@ func (s *Supervisor) turn(ctx context.Context, prompt, kind, trigger string, fre
 	case err != nil:
 		run.Error(err.Error())
 		run.End(transcript.StatusFailed, "", err.Error())
+		ReportFailure(s.o.Dir, s.o.FailureKey, err.Error(), time.Now())
 		s.o.Log.Printf("turn failed: %v", err)
 		reply = "(turn failed; see agent.log)"
 	default:
