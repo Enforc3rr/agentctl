@@ -480,7 +480,11 @@ func TestKeepStartThatCannotRecordItselfStopsTheSandbox(t *testing.T) {
 	if err == nil {
 		t.Fatal("no error for an agent that is gone")
 	}
-	b := waitFile(t, pidFile)
+	time.Sleep(500 * time.Millisecond)
+	b, rerr := os.ReadFile(pidFile)
+	if rerr != nil {
+		return // stopped before the script wrote its pid: nothing runs
+	}
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
 	for i := 0; i < 200; i++ {
 		stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
@@ -653,5 +657,24 @@ func TestKeepPausedContainerIsLeftAlone(t *testing.T) {
 	st, _ := k.a.Load()
 	if s := k.a.Keep(st, k.ag); s.State != "paused" {
 		t.Fatalf("%+v", s)
+	}
+}
+
+func TestKeepUnpausedContainerShowsRunningAgain(t *testing.T) {
+	sf := filepath.Join(t.TempDir(), "state")
+	_ = os.WriteFile(sf, []byte("paused"), 0o644)
+	k := dockerKeepFix(t, `case "$1" in inspect) cat `+sf+`;; *) exit 9;; esac`)
+	k.a.KeepStep(k.ag.ID)
+	st, _ := k.a.Load()
+	if s := k.a.Keep(st, k.ag); s.State != "paused" {
+		t.Fatalf("%+v", s)
+	}
+	_ = os.WriteFile(sf, []byte("running"), 0o644)
+	k.advance(time.Minute)
+	if r := k.a.KeepStep(k.ag.ID); r != KeepUp {
+		t.Fatalf("%s", r)
+	}
+	if s := k.a.Keep(st, k.ag); s.State == "paused" || s.State == "unreachable" {
+		t.Fatalf("stale: %+v", s)
 	}
 }

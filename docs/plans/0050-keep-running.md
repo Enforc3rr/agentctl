@@ -1,7 +1,7 @@
 # 0050: Keep running: managed agents come back after a crash or a reboot
 
 - **PR:** #50 (branch `keep-running`)
-- **Status:** ready for review
+- **Status:** merged (2026-12-22)
 - **Area:** `internal/model`, `internal/app`, `internal/runtime`, `internal/agentrun`, `internal/cli`, `internal/tui`, `docs`
 
 ## Goal
@@ -67,6 +67,26 @@ Tests: policy (backoff, down once, recovery, daily cap, classes, usage reset, ho
 
 Real binary, once, in a temp workspace with a fake `claude` and fake `systemctl` and `loginctl`: start, kill -9 of the supervisor (back after 22 s, listed by `agent restarts`, audited), kill of both host and supervisor then `keep-running watch --once` (host and agent came back), install and uninstall of the service (the exact unit printed, only the fake tools ran), `agent stop` then a watcher round (stays stopped).
 
-Not verified: a real systemd, launchd or Windows task (fakes only; Windows `schtasks` never ran); a real reboot; Docker agents (the restart path is shared, the Docker log tail and `docker inspect` states are not run here); a real usage-limit or sign-in message from claude (the matching is on texts written from memory); `make e2e`.
+Texts: the classifier matches only the Claude Code phrases taken from its binary (2.1.35x), whole and case-insensitive, and only in an error of the CLI (the supervisor classifies an error, never a reply; tested with a reply that quotes "Please run /login").
+
+Real Docker (own image `FROM alpine:3` with a fake `claude` shell script, a stored fake Anthropic key, the TLS listener on the docker bridge address, `--every 1h`, then removed by name). Start through the real binary, then:
+
+| Case | List said | Back after | After |
+|---|---|---|---|
+| `docker kill` | `exited (restarting)`, then running | 25 s from the kill (21 s the restart took) | one container, one supervisor in it, one host process, new `control-token` (issued 10:47:00, the first one 10:46:08), key file consumed, audit `agent.start` + `agent.restart` |
+| `docker kill -s KILL` (stands for an OOM kill) | `exited`, `exited (restarting)` | about 70 s: it was the second death inside 10 minutes, so the wait was 1 minute (backoff as designed); the first record reads "failed: it stopped again 33s after the restart" | same |
+| `docker stop` by hand | `exited (restarting)` | 20 s | same (it counts as a crash, documented) |
+| `docker rm -f` | `exited`, `exited (restarting)` | 18 s | a new container with the same name |
+| `docker pause` / `unpause` | `paused`, page says "the container is paused and left alone" for 50 s, nothing restarted | after `unpause` it ran at once | found and fixed: the page kept "paused" after the unpause (the host did not write the cleared flag); `TestKeepUnpausedContainerShowsRunningAgain` |
+| `agent stop` | `stopped` | stays stopped (40 s watched), no container, no host process | stop took 2.4 s |
+| `agent delete` | agent gone from the list | not restarted | no container, no agent folder, no wish file |
+
+A scheduled run was not repeated early: with `--every 1h` the fake claude was called once over four restarts; with `--every 1m` the runs were exactly 60 s apart across a kill (1797937326, 1797937386, 1797937446), each with the key and the cloud files present. A chat reply could not be checked: this server's firewall drops the container's connection to the bridge address (`i/o timeout` in the agent log), so the agent's own heartbeat and chat never worked here; restarts do not depend on it.
+
+Real binary in tmux (`-L test-50`, 220x60, local agent, fake claude): the agent page with Keep running on and with it off (space), a `kill -9` of the supervisor (page: "the agent stopped or could not be started, next try at 11:04 (8s)", then running with the Restarts list: "crash back after 12s"), and with the `claude` program removed, 3 failed tries (11:07, 11:08, 11:13), then `DOWN (next try at 11:28:39)` in `agent show`, `exited (down: see agent show)` in the list, one chat alert "keeping the agent running failing" with the reason and one "works again" after `agent start`.
+
+Gates on the final tree: see the PR (gofmt, vet for linux, windows and darwin, codemap, reference, `go test -race ./...`, `make e2e` with the new section 15).
+
+Not verified: a real systemd, launchd or Windows task (fakes only; Windows `schtasks` never ran); a real reboot; a real Claude usage-limit or sign-in message (the phrases are the ones from the binary, but no real failing run); a real OOM kill; the container's chat path (firewall, see above).
 
 ## Follow-ups

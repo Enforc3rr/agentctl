@@ -107,7 +107,7 @@ func TestDailyLimitSlides(t *testing.T) {
 func TestNoClassEndsRetries(t *testing.T) {
 	for _, text := range []string{
 		"Please run /login", "You've hit your limit, resets in 2 hours", "Credit balance is too low",
-		"no Claude token is stored yet: run `agentctl claude token set`",
+		"Claude Code agents in Docker are set to sign in with your Claude subscription, but no token is stored: run `agentctl claude token set`",
 	} {
 		var s State
 		f := Classify(text, t0)

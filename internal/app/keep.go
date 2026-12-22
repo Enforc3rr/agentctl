@@ -385,6 +385,7 @@ func (a *App) keepStepLocked(st *model.State, ag *model.Agent) KeepResult {
 			result = KeepNone
 			return nil
 		}
+		orig, _ := json.Marshal(f)
 		if serr != nil || s == model.StatusUnknown {
 			// The Docker daemon is down or cannot be reached, or docker is not
 			// on the service's PATH: not the same as a dead agent, and never
@@ -414,7 +415,7 @@ func (a *App) keepStepLocked(st *model.State, ag *model.Agent) KeepResult {
 				audit = append(audit, keepAudit{"agent.up", "running again and stable"})
 			}
 			f.Blocked = ""
-			if !changed && sameKeep(before, f.State) {
+			if now2, _ := json.Marshal(f); !changed && sameKeep(before, f.State) && string(orig) == string(now2) {
 				return nil
 			}
 			return f
