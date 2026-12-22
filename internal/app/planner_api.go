@@ -87,6 +87,7 @@ type Plan struct {
 	Steps    []string    // human-readable steps, in order (setup steps included)
 	Setup    []SetupStep // what agentctl sets up itself before creating anything
 	SignIn   *PlanSignIn // how a Docker agent signs in and who pays, nil if not applicable
+	Accounts []PlanAccount // the account each module's roles are made in
 	CLI      string      // the equivalent agentctl command(s), for reference
 	Warnings []string
 	Errors   []string // non-empty blocks Execute
@@ -153,6 +154,10 @@ type SetupIssue struct {
 	// before the agent can connect: one sentence on how. Run Execute again to
 	// check that the new address answers.
 	Restart string
+	// Fix is set when the step failed for something one command fixes (an
+	// expired sign-in): the module worded it. Run it (App.FixCommand), then
+	// Execute again.
+	Fix *FixIssue
 }
 
 // DockerIssue says which of the three Docker problems it is.

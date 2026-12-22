@@ -23,7 +23,7 @@ var gcpLevels = map[string]struct {
 func (g *GCP) Flow(*module.Env) (module.Flow, error) {
 	return module.Flow{
 		Questions: []module.FlowQuestion{
-			{ID: "project", Prompt: "Which GCP project?", Kind: module.QuestionChoice, OptionsField: "project", AllowOther: true,
+			{ID: "project", Prompt: "Which GCP project?", Kind: module.QuestionChoice, OptionsField: "project", AllowOther: true, FromAccount: true,
 				Hint: "empty means the project in agentctl settings"},
 			{ID: "level", Prompt: "What should it be able to do?", Kind: module.QuestionChoice, Required: true, Options: []module.FlowOption{
 				{Value: "view", Label: "View most resources", Hint: "roles/viewer"},

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/model"
+	"github.com/Enforc3rr/agentctl/internal/module"
 )
 
 // audit writes one plan.execute entry. It never holds the prompt or the
@@ -93,17 +94,36 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 		progress(PlanProgress{Index: i, Step: text, State: st, Elapsed: time.Since(since)})
 	}
 	n := 0
-	// what agentctl sets up itself (Docker, the image, the listener) comes
-	// first: if it fails, the workspace config has not been touched
+	var acctSetup, otherSetup []SetupStep
+	for _, s := range pl.Setup {
+		if isAccountStep(s.ID) {
+			acctSetup = append(acctSetup, s)
+		} else {
+			otherSetup = append(otherSetup, s)
+		}
+	}
 	spec0 := model.ManagedSpec{Model: pl.Agent.Model, Task: pl.Agent.Instructions}
 	if l.API() {
 		spec0.Provider = l.Provider
 	}
-	if len(pl.Setup) > 0 {
-		if r, err, cont := p.runSetupSteps(ctx, pl, l.Kind, p.specCommands(spec0), progress, res, step, ok, failed); !cont {
+	// accounts first (a found account is connected: ctrl+s was the consent),
+	// then what agentctl sets up itself (Docker, the image, the listener):
+	// if it fails, the workspace config has not been touched
+	if len(acctSetup) > 0 {
+		sub := *pl
+		sub.Setup = acctSetup
+		if r, err, cont := p.runSetupSteps(ctx, &sub, l.Kind, p.specCommands(spec0), progress, res, step, ok, failed); !cont {
 			return r, err
 		}
-		n += len(pl.Setup)
+		n += len(acctSetup)
+	}
+	if len(otherSetup) > 0 {
+		sub := *pl
+		sub.Setup = otherSetup
+		if r, err, cont := p.runSetupSteps(ctx, &sub, l.Kind, p.specCommands(spec0), progress, res, step, ok, failed); !cont {
+			return r, err
+		}
+		n += len(otherSetup)
 	}
 	for _, e := range pend {
 		text := steps[n]
@@ -142,7 +162,11 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 		}
 		start := time.Now()
 		report(idx, text, StepRunning, start)
-		if _, err := p.a.CreateRole(r.Name, r.Module, r.Description, r.Spec); err != nil {
+		spec := module.CopySpec(r.Spec)
+		if f := p.a.ConnectionField(r.Module); f != "" && module.Str(spec, f) == "" && p.acctConn(r.Module) != "" {
+			spec[f] = p.acctConn(r.Module) // the roles are made in the account the review named
+		}
+		if _, err := p.a.CreateRole(r.Name, r.Module, r.Description, spec); err != nil {
 			report(idx, text, StepFailed, start)
 			return failed(text, err)
 		}

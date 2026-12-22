@@ -215,8 +215,8 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 			continue
 		}
 		label := ModuleLabel(mod)
-		if len(mf.m.Info().Config) > 0 && len(p.a.WS.ModuleConfig(mod)) == 0 {
-			fail("%s is not set up yet, so its roles cannot be created or given. Set it up first (Settings, or ask \"set up %s\")", label, mod)
+		if len(mf.m.Info().Config) > 0 && len(p.a.WS.ModuleConfig(mod)) == 0 && p.acct[mod] == nil {
+			fail("%s is not set up yet and no account was found on this machine, so its roles cannot be created or given. Open the module store (ctrl+g) or Settings to set it up, or ask \"set up %s\"", label, mod)
 			continue
 		}
 		for _, q := range mf.flow.Questions {
@@ -262,6 +262,10 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 			}
 		}
 	}
+	// the accounts come first: nothing is created before they are connected
+	acctSteps, accts := p.accountSteps()
+	pl.Accounts = accts
+	pl.Setup = append(acctSteps, pl.Setup...)
 	pl.Steps = planSteps(pl, pend)
 	for i := range pl.Setup {
 		pl.Setup[i].Step = i
@@ -273,7 +277,7 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 func planSteps(pl *Plan, pend []pendingEntry) []string {
 	var s []string
 	// setup first: nothing in the workspace changes before it has worked
-	for _, st := range pl.Setup {
+	for _, st := range pl.Setup { // the account steps are first in Setup
 		s = append(s, st.Title)
 	}
 	for _, e := range pend {

@@ -462,7 +462,11 @@ func TestPlannerUserAnswerBeatsDefault(t *testing.T) {
 	be.answers = []string{strings.NewReplacer("flowcloud", "conncloud").Replace(strings.Replace(awsAll, `"flowcloud.level":"all"`, `"flowcloud.level":"all","flowcloud.account":"dev"`, 1))}
 	p := newPlanner(t, a, be)
 	turn, err := p.Ask(context.Background(), "agent that reads everything in dev")
-	if err != nil || turn.Question == nil || turn.Question.ID != "conncloud.role" {
+	// naming an account that is not the selected one is asked (plan 0049)
+	if err != nil || turn.Question == nil || turn.Question.ID != "conncloud.account.confirm" {
+		t.Fatalf("%+v %v", turn, err)
+	}
+	if turn, err = p.Answer(context.Background(), "conncloud.account.confirm", "once"); err != nil || turn.Question == nil || turn.Question.ID != "conncloud.role" {
 		t.Fatalf("%+v %v", turn, err)
 	}
 	if strings.Contains(turn.Message, "default") {

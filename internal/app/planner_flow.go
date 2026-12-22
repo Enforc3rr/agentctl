@@ -22,6 +22,7 @@ const (
 	qExtra
 	qChange
 	qDelegate
+	qAccount
 )
 
 // qdef is a question plus what the engine needs to read the answer.
@@ -34,6 +35,7 @@ type qdef struct {
 	target   string                 // qChange: the value the model proposed
 	fopts    map[string]FieldOption // options that came from FieldOptions
 	cands    map[string]*roleSel    // role question: option value -> choice
+	accts    map[string]Account     // account question: option value -> account
 }
 
 // modFlow is a module's flow as the engine uses it: the module's own, or the
@@ -231,10 +233,20 @@ func (p *planner) nextDef(ctx context.Context) (*qdef, error) {
 		if mf == nil {
 			continue
 		}
+		if d := p.accountDef(mod); d != nil {
+			return d, nil
+		}
 		act := p.active(mod)
 		field := p.a.ConnectionField(mod)
 		for i, fq := range act {
 			id := mod + "." + fq.ID
+			if fq.FromAccount {
+				if t := p.acctTarget(mod); t != "" {
+					p.answers[id] = t
+					delete(p.unverified, id)
+					continue
+				}
+			}
 			v, has := p.answers[id]
 			if !has && field != "" && fq.ID == field {
 				// the user named no connection: use the resolved one (an
@@ -305,6 +317,14 @@ func (p *planner) lookup(ctx context.Context, id string) (*qdef, error) {
 		}
 	}
 	for _, mod := range p.modules {
+		if id == mod+".account" || id == mod+".account.confirm" || id == mod+".account.ask" {
+			if ch := p.acct[mod]; id == mod+".account.ask" && ch != nil && ch.acc.Ask != nil {
+				return p.askAccountQ(mod, ch.acc), nil
+			}
+			if all, _ := p.a.Accounts(mod); len(all) > 0 && id == mod+".account" {
+				return p.whichAccountQ(mod, all, ""), nil
+			}
+		}
 		mf := p.flow(mod)
 		if mf == nil {
 			continue
@@ -345,7 +365,7 @@ func (p *planner) agentModulesQ() *qdef {
 	q := PlanQuestion{ID: "agent.modules", Prompt: "What should it get access to?", Kind: module.QuestionMulti, Default: "none",
 		Hint: "pick the services it needs; none deploys it without cloud access"}
 	for _, m := range p.a.Modules() {
-		if IsUntrusted(m) {
+		if IsUntrusted(m) || !p.a.ModuleEnabled(m.Info().Name) {
 			continue
 		}
 		in := m.Info()
@@ -446,6 +466,9 @@ func (p *planner) roleQ(ctx context.Context, mf *modFlow, steps int) (*qdef, *ro
 		return nil, &roleSel{kind: "none", module: mod, err: err.Error()}
 	}
 	env := p.a.Env(mod, st)
+	if c := p.acctConn(mod); c != "" {
+		env.Connection = c
+	}
 	answers := p.moduleAnswers(mod)
 	var roles []*model.Role
 	for _, r := range st.Roles {

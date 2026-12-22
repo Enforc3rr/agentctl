@@ -204,6 +204,9 @@ func (a *App) ModuleEnabled(name string) bool {
 			return v
 		}
 	}
+	if m, err := a.Module(name); err == nil && len(m.Info().Config) == 0 {
+		return true // nothing to set up
+	}
 	if len(a.WS.ModuleConfig(name)) > 0 {
 		return true
 	}

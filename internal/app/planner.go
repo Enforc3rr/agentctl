@@ -100,6 +100,8 @@ type planner struct {
 	plan       *Plan
 	dsg        *Design
 
+	acct        map[string]*acctChoice // the account decided per module
+	acctHint    map[string]string      // the model's word for the account the request names
 	setupDone   map[string]string // finished steps -> what each was for (a retry skips only a step whose purpose is unchanged)
 	setupSeen   map[string]bool   // setup steps the user has seen in a review
 	detailSeen  map[string]string
@@ -126,7 +128,7 @@ func (a *App) NewPlanner(be AssistBackend) (Planner, error) {
 		return nil, err
 	}
 	return &planner{a: a, be: be, secrets: a.secretValues(st), answers: map[string]string{}, unverified: map[string]bool{}, userGiven: map[string]bool{}, proposed: map[string]string{},
-		roleSel: map[string]*roleSel{}, flows: map[string]*modFlow{}, setupDone: map[string]string{}, setupSeen: map[string]bool{}, detailSeen: map[string]string{}}, nil
+		roleSel: map[string]*roleSel{}, flows: map[string]*modFlow{}, acct: map[string]*acctChoice{}, acctHint: map[string]string{}, setupDone: map[string]string{}, setupSeen: map[string]bool{}, detailSeen: map[string]string{}}, nil
 }
 
 // ---------- model replies ----------
@@ -279,6 +281,9 @@ func (p *planner) context(ctx context.Context, st *model.State) string {
 		if mf == nil {
 			continue
 		}
+		if p.a.HasConnections(in.Name) {
+			fmt.Fprintf(&b, "  - %s.use_account (text): the account or project the request names; leave it out when the request names none\n", in.Name)
+		}
 		for _, q := range mf.flow.Questions {
 			fmt.Fprintf(&b, "  - %s.%s (%s): %s", in.Name, q.ID, q.Kind, q.Prompt)
 			if q.OptionsField != "" && mf.fieldOpts {
@@ -322,6 +327,10 @@ func (p *planner) apply(ctx context.Context, r *plannerReply, first bool) {
 			p.notes = append(p.notes, fmt.Sprintf("ignored the module %q: it is not available", Printable(truncate(name, 40))))
 			continue
 		}
+		if !p.a.ModuleEnabled(name) {
+			p.notes = append(p.notes, fmt.Sprintf("%s is turned off for the AI: turn it on in the module store (ctrl+g)", ModuleLabel(name)))
+			continue
+		}
 		if !contains(mods, name) && len(mods) < plannerMaxMods {
 			mods = append(mods, name)
 		}
@@ -360,6 +369,13 @@ func (p *planner) apply(ctx context.Context, r *plannerReply, first bool) {
 	// question is reached (it may need the cloud for its option list)
 	known := p.knownIDs()
 	for id, v := range r.Answers {
+		if mod, ok := strings.CutSuffix(id, ".use_account"); ok && known[id] {
+			if val := answerText(v); val != "" && len(val) <= 100 && cleanText("an answer", val) == nil && p.acctHint[mod] != val {
+				p.acctHint[mod] = val
+				delete(p.acct, mod)
+			}
+			continue
+		}
 		if !known[id] {
 			p.notes = append(p.notes, fmt.Sprintf("ignored an answer for the unknown question %q", Printable(truncate(id, 40))))
 			continue
@@ -412,6 +428,9 @@ func (p *planner) apply(ctx context.Context, r *plannerReply, first bool) {
 func (p *planner) knownIDs() map[string]bool {
 	k := map[string]bool{}
 	for _, mod := range p.modules {
+		if p.a.HasConnections(mod) {
+			k[mod+".use_account"] = true
+		}
 		if mf := p.flow(mod); mf != nil {
 			for _, q := range mf.flow.Questions {
 				k[mod+"."+q.ID] = true
@@ -693,6 +712,10 @@ func (p *planner) answerDef(ctx context.Context, d *qdef, value string) (*PlanTu
 				}
 			}
 		}
+	case qAccount:
+		if msg := p.answerAccount(d, val); msg != "" {
+			return p.reask(d, msg), nil
+		}
 	case qModule:
 		if fo, ok := d.fopts[val]; ok && (fo.Unresolved || fo.Needs != nil) {
 			return p.beginConsent(ctx, d, fo)
@@ -862,6 +885,7 @@ func clonePlan(pl *Plan) *Plan {
 		sg.Change = append([]string(nil), sg.Change...)
 		c.SignIn = &sg
 	}
+	c.Accounts = append([]PlanAccount(nil), pl.Accounts...)
 	c.Warnings = append([]string(nil), pl.Warnings...)
 	c.Errors = append([]string(nil), pl.Errors...)
 	return &c
