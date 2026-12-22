@@ -565,9 +565,9 @@ func TestReviewCardScrollsAt80x24(t *testing.T) {
 	typeText(t, m, "go")
 	press(t, m, "enter", "enter", "enter")
 	wantIn(t, m.View(), "name", "↓ more")
-	press(t, m, "down", "down", "down", "down")
+	press(t, m, "down", "down", "down", "down", "down", "down")
 	wantIn(t, m.View(), "task")
-	press(t, m, "pgdown", "pgdown")
+	press(t, m, "pgdown", "pgdown", "pgdown", "pgdown")
 	wantIn(t, m.View(), "Start aws-reader-1", "↑ more")
 }
 

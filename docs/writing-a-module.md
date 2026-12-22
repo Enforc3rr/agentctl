@@ -357,6 +357,8 @@ The AI panel (and `agentctl assist` for a new agent) asks the user a few questio
 
 `answers` is keyed by the local question id; a `multi` answer is comma-separated. The engine checks everything a plugin declares: bad ids, more than 12 questions or 20 options, and unprintable text are dropped.
 
+Request words (optional). A flow option and a command set may carry `words`: words or phrases of a user's request that point at them (`["vm", "virtual machine"]`, up to 20, 40 characters each, one line). The AI panel matches them in code, whole words only, ignoring a word right after "not", "don't" and the like. When exactly one option of a question has its words in the request, that option is the answer (it still has to be one of the options); when several do, they are listed first and the first is the default. A command set whose words are in the request is ticked; a set with a `warning` or other than the default asks first ("Which commands may the agent run?", `<module>.commands`, defaults ticked). A monitoring request (monitor, watch, every ...) takes the module's `default` set without asking. Modules decide what their words mean; the engine never switches on a module name, and a plugin that sets no words behaves as before.
+
 A module without a flow still works: the engine asks one text question per simple role spec field (`string`, `[]string`, `int`, `bool`; required ones must be answered) and builds the spec from the answers. Declare a flow when the choices are better than free text, as for accounts, access levels or namespaces. The built-in flows are in `internal/modules/*/flow.go`.
 
 ## Connections

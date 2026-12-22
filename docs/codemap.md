@@ -164,7 +164,7 @@ Package module defines the provider interface every permission module implements
 Imports: `internal/model`
 
 - `capabilities.go`: CapCheck, CapPermissions, CapEdit, CapUsage, CapFlow, (*External).HasCapability, AsChecker, AsPermissionRefs, PermissionIDs, AsPermissionEditor, AsUsageReporter, Capabilities
-- `commands.go`: CapCommands, ValueFixed, ValueEnum, ValuePattern, ValueVar, ValueFree, MaxCommandSets, MaxSetCommands, MaxCommandFlags, MaxCommandPath, MaxValueLen, DefaultFreeLen, CredDirPlaceholder, ScratchPlaceholder, ValueRule, Flag, Positionals, Command, CommandSet, CommandEnv, Commander, AsCommander, Commands, CommandEnvFor, CheckProgram, ValidateRule, ValidateCommandSets, ValidateCommand, ValidateCommandEnv, (Command).Line, (CommandSet).Summary, SetIDs, CheckValue
+- `commands.go`: CapCommands, ValueFixed, ValueEnum, ValuePattern, ValueVar, ValueFree, MaxCommandSets, MaxSetCommands, MaxCommandFlags, MaxCommandPath, MaxValueLen, DefaultFreeLen, CredDirPlaceholder, ScratchPlaceholder, ValueRule, Flag, Positionals, Command, CommandSet, CommandEnv, Commander, AsCommander, Commands, CommandEnvFor, CheckProgram, ValidateRule, ValidateCommandSets, MaxWords, MaxWordLen, ValidateWords, ValidateCommand, ValidateCommandEnv, (Command).Line, (CommandSet).Summary, SetIDs, CheckValue
 - `connect.go`: Connection, ConnectCandidate, CandidateAsk, ConnectStep, ConfigPatch, Connector, CapConnections
 - `connect_ext.go`: AsConnector, ConsentError, (*ConsentError).Error, ConsentIDs, FriendlyError, (*FriendlyError).Error, (*FriendlyError).Unwrap, (*FriendlyError).Detail, FixError, (*FixError).Error, (*FixError).Unwrap
 - `external.go`: ExternalPrefix, ProtocolVersion, Request, Response, External, Discover, NewExternal, (*External).Info, (*External).InfoErr, (*External).ValidateRole, (*External).Catalog, (*External).Bind, (*External).Unbind, (*External).Credentials, (*External).Effective, (*External).Name, (*External).Path
@@ -313,7 +313,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `permcheck.go`: UnknownPermission, (*App).CheckPermissions, (*App).CheckNewPermissions, (UnknownPermission).Describe, (*App).CheckAddedPermissions
 - `planner.go`: (*App).NewPlanner, HaveDockerForTest
 - `planner_accounts.go`: PlanAccount, FixIssue, (*App).FixCommand, FixOf
-- `planner_api.go`: Planner, PlanTurn, PlanQuestion, PlanOption, Plan, PlanSignIn, SetupStep, SetupDocker, SetupImage, SetupListener, SetupReach, StepState, StepRunning, StepDone, StepFailed, PlanProgress, SetupIssue, DockerIssue, PlanAgent, PlanRole, PlanResult, (*PlanResult).Left
+- `planner_api.go`: Planner, PlanTurn, PlanQuestion, PlanOption, Plan, PlanSignIn, SetupStep, SetupDocker, SetupImage, SetupListener, SetupReach, StepState, StepRunning, StepDone, StepFailed, PlanProgress, SetupIssue, DockerIssue, PlanAgent, PlanCommandSet, PlanAlertRow, PlanAlerts, PlanRole, PlanResult, (*PlanResult).Left
 - `planner_flow.go`: SignInQuestionID, SignInSubscription, SignInAPIKey
 - `presets.go`: Preset, Presets, PresetByID, (Preset).RoleName, (Preset).Resolve, (*App).PresetReady, (*App).EnsurePreset, (Preset).Spec
 - `providers.go`: ProviderKeyStatus, (*App).ProviderKeys, ProviderKeysIn, ValidateKey, (*App).SetProviderKey, (*App).RemoveProviderKey, (*App).SetClaudeToken, (*App).RemoveClaudeToken, (*App).ClaudeTokenSet, ClaudeSignInStored, ClaudeCLIOnHost, (*App).SetClaudeSignIn, SignInNeeded, (*SignInNeeded).Error
@@ -321,6 +321,7 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `rebootsvc.go`: SystemdUnit, LaunchdLabel, WinTask, PlanFile, RebootPlan, RebootOffer, (*App).OfferRebootService, PlanRebootService, RebootServiceInstalled, RebootInstallResult, InstallRebootService, RemoveRebootService, RebootStatus, RebootServiceStatus
 - `remotecreds.go`: CredsLimit, CredsWindow, (*App).RegisterCreds, (*App).IssueForControl
 - `renewal.go`: RenewalFixSignIn, RenewalOK, RenewalFailing, RenewalNeedsLogin, RenewalStopped, RenewalStatus, (*RenewalStatus).Short, (*App).RenewalRunIs, SpawnRenewer, (*App).EnsureRenewal, (*App).EnsureRenewals, (*App).Renewal, RenewOpts, (*App).RunRenewal
+- `request_schedule.go`: RequestSchedule, ParseRequestSchedule, AsksOngoingWork, SessionNote, ScheduleWords
 - `schedule.go`: ScheduleChange, (*App).SetSchedule, ScheduleInfo, (*App).ScheduleInfo, (*App).ListRuns, RunView, (*App).ReadRun, (*App).CountRuns, (*App).DeleteRuns, (*App).RunNow, (*App).LatestRuns, (*App).NextRuns
 - `secrets.go`: (*App).SecretNames, (*App).SetSecret, (*App).RemoveSecret
 - `serve.go`: BuiltinServe, (*App).StartBuiltinServe, (*App).HasBuiltinServe, (*BuiltinServe).Stop, ServeStatus, (*App).ServeState, HeldServeLock, (*App).HoldServeLock, (*HeldServeLock).ForServer, (*HeldServeLock).Release, (*App).ServeLockWait, (*App).HandOver, NetworkListener, (*App).StopBuiltinServe

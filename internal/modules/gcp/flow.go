@@ -13,6 +13,7 @@ var gcpLevels = map[string]struct {
 	slug, label string
 	roles       []string
 }{
+	"vms":      {"vm-viewer", "view virtual machines", []string{"roles/compute.viewer"}},
 	"view":     {"viewer", "view most resources", []string{"roles/viewer"}},
 	"storage":  {"storage-read", "read Cloud Storage objects", []string{"roles/storage.objectViewer"}},
 	"bigquery": {"bigquery-read", "read BigQuery data and run queries", []string{"roles/bigquery.dataViewer", "roles/bigquery.jobUser"}},
@@ -26,9 +27,10 @@ func (g *GCP) Flow(*module.Env) (module.Flow, error) {
 			{ID: "project", Prompt: "Which GCP project?", Kind: module.QuestionChoice, OptionsField: "project", AllowOther: true, FromAccount: true,
 				Hint: "empty means the project in agentctl settings"},
 			{ID: "level", Prompt: "What should it be able to do?", Kind: module.QuestionChoice, Required: true, Options: []module.FlowOption{
+				{Value: "vms", Label: "View virtual machines", Hint: "roles/compute.viewer", Words: []string{"vm", "vms", "virtual machine", "virtual machines", "instance", "instances", "compute"}},
 				{Value: "view", Label: "View most resources", Hint: "roles/viewer"},
-				{Value: "storage", Label: "Read Cloud Storage", Hint: "roles/storage.objectViewer"},
-				{Value: "bigquery", Label: "Read BigQuery", Hint: "data viewer and job user"},
+				{Value: "storage", Label: "Read Cloud Storage", Hint: "roles/storage.objectViewer", Words: []string{"bucket", "buckets", "storage", "gcs"}},
+				{Value: "bigquery", Label: "Read BigQuery", Hint: "data viewer and job user", Words: []string{"bigquery", "big query"}},
 				{Value: "edit", Label: "Edit most resources", Hint: "roles/editor", Warning: "roles/editor can change almost every resource in the project."},
 			}},
 		},

@@ -117,10 +117,7 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 			otherSetup = append(otherSetup, s)
 		}
 	}
-	spec0 := model.ManagedSpec{Model: pl.Agent.Model, Task: pl.Agent.Instructions}
-	if l.API() {
-		spec0.Provider = l.Provider
-	}
+	spec0 := specFor(l, pl.Agent)
 	// accounts first (a found account is connected: ctrl+s was the consent),
 	// then what agentctl sets up itself (Docker, the image, the listener):
 	// if it fails, the workspace config has not been touched
@@ -217,10 +214,7 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 	}
 	createStart := time.Now()
 	report(createIdx, createText, StepRunning, createStart)
-	spec := model.ManagedSpec{Model: pl.Agent.Model, Task: pl.Agent.Instructions}
-	if l.API() {
-		spec.Provider = l.Provider
-	}
+	spec := specFor(l, pl.Agent)
 	_, err := p.a.Launch(LaunchOpts{Name: pl.Agent.Name, Kind: l.Kind, Runtime: pl.Agent.Runtime, Roles: pl.Grants, Spec: spec, NoStart: true})
 	st, _ := p.a.Load()
 	bound := map[string]bool{}
@@ -290,9 +284,8 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 	return res, nil
 }
 
-// specCommands is the managed spec the setup steps work from. The planner
-// gives no command sets yet (the panel fills them in a later plan), so it is
-// the spec as it stands.
+// specCommands is the managed spec the setup steps work from: it carries the
+// ticked command sets, so the sandbox gets the programs they need.
 func (p *planner) specCommands(s model.ManagedSpec) model.ManagedSpec { return s }
 
 // isDone is whether a step finished for exactly this purpose. A step whose

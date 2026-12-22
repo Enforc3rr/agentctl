@@ -94,7 +94,7 @@ func dockerPlan(t *testing.T, a *App, be *scripted, signIn bool) Planner {
 	}
 	p := newPlanner(t, a, be)
 	ctx := context.Background()
-	turn, err := p.Ask(ctx, "monitor my VMs in docker with claude code")
+	turn, err := p.Ask(ctx, "check my VMs in docker with claude code")
 	if err != nil {
 		t.Fatal(err)
 	}

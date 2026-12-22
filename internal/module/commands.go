@@ -109,7 +109,11 @@ type CommandSet struct {
 	// Tools are the ids of the programs the commands need, for agents that
 	// run in Docker: agentctl puts those into the agent's image from its own
 	// recipes. A module never supplies install steps, only ids (gcloud).
-	Tools    []string  `json:"tools,omitempty"`
+	Tools []string `json:"tools,omitempty"`
+	// Words are words or phrases of a request that point at this set
+	// ("serial log"). The AI panel ticks a set whose words are in the request
+	// and asks first when it has a Warning. Optional.
+	Words    []string  `json:"words,omitempty"`
 	Commands []Command `json:"commands"`
 }
 
@@ -364,6 +368,9 @@ func ValidateCommandSets(sets []CommandSet) error {
 		if len(s.Warning) > maxWarningLen || hasControl(s.Warning) {
 			return fmt.Errorf("command set %s: the warning must be on one line, at most %d characters", s.ID, maxWarningLen)
 		}
+		if err := ValidateWords(s.Words); err != nil {
+			return fmt.Errorf("command set %s: %w", s.ID, err)
+		}
 		if len(s.Tools) > maxSetTools {
 			return fmt.Errorf("command set %s: more than %d tools", s.ID, maxSetTools)
 		}
@@ -379,6 +386,25 @@ func ValidateCommandSets(sets []CommandSet) error {
 			if err := ValidateCommand(c); err != nil {
 				return fmt.Errorf("command set %s, command %d: %w", s.ID, i+1, err)
 			}
+		}
+	}
+	return nil
+}
+
+// MaxWords and MaxWordLen bound the request words of an option or a set.
+const (
+	MaxWords   = 20
+	MaxWordLen = 40
+)
+
+// ValidateWords checks a list of request words: short, on one line.
+func ValidateWords(w []string) error {
+	if len(w) > MaxWords {
+		return fmt.Errorf("more than %d request words", MaxWords)
+	}
+	for _, x := range w {
+		if strings.TrimSpace(x) == "" || len(x) > MaxWordLen || hasControl(x) {
+			return fmt.Errorf("request word %q: 1 to %d characters on one line", x, MaxWordLen)
 		}
 	}
 	return nil

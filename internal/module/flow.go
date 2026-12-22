@@ -29,6 +29,11 @@ type FlowOption struct {
 	Label   string `json:"label,omitempty"`
 	Hint    string `json:"hint,omitempty"`
 	Warning string `json:"warning,omitempty"` // shown when the option is focused
+	// Words are words or phrases of the user's request that point at this
+	// option ("vm", "virtual machine"). The host picks the option for a
+	// question when exactly one option's words are in the request, and lists
+	// the matching options first otherwise. Optional: an older module sets none.
+	Words []string `json:"words,omitempty"`
 }
 
 // FlowQuestion is one thing a module needs to know.

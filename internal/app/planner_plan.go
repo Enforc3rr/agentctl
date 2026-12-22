@@ -15,6 +15,14 @@ import (
 // finalInstructions is the task the new agent gets: what the model drafted
 // (or the request itself), plus the answers to the model's extra questions.
 func (p *planner) finalInstructions() string {
+	in := p.finalInstructions0()
+	if p.instrExact {
+		return in
+	}
+	return truncate(taskForAgent(in, p.cfg.sched != nil, len(p.commandRefs()) > 0), model.MaxTask)
+}
+
+func (p *planner) finalInstructions0() string {
 	in := p.instr
 	if in == "" {
 		in = "Your task: " + Redact(p.request, p.secrets)
@@ -168,7 +176,7 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 		}
 	}
 	fail := func(f string, args ...any) { pl.Errors = append(pl.Errors, Redact(fmt.Sprintf(f, args...), p.secrets)) }
-	warn := func(f string, args ...any) { pl.Warnings = append(pl.Warnings, fmt.Sprintf(f, args...)) }
+	warn := func(f string, args ...any) { pl.Warnings = appendOnce(pl.Warnings, fmt.Sprintf(f, args...)) }
 	st, err := p.a.Load()
 	if err != nil {
 		fail("%v", err)
@@ -189,10 +197,12 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 	} else if _, err := st.Agent(pl.Agent.Name); err == nil {
 		fail("an agent named %q already exists: pick another name", pl.Agent.Name)
 	}
-	spec := model.ManagedSpec{Model: pl.Agent.Model, Task: pl.Agent.Instructions}
-	if l.API() {
-		spec.Provider = l.Provider
+	var cwarns []string
+	pl.Commands, pl.Alerts, cwarns = p.agentCfgPlan(st, &pl.Agent)
+	for _, w := range cwarns {
+		warn("%s", w)
 	}
+	spec := specFor(l, pl.Agent)
 	probe := spec
 	probe.Normalize()
 	if err := model.ValidateManaged(l.Kind, pl.Agent.Runtime, false, &probe); err != nil {
@@ -340,16 +350,56 @@ func planCLI(pl *Plan, l LaunchAgent) string {
 	for _, g := range pl.Grants {
 		c = append(c, "--role", g)
 	}
-	if t := pl.Agent.Instructions; t != "" && len(t) <= 160 && !strings.ContainsAny(t, "\n\r") {
-		c = append(c, "--task", t)
-	} else if t != "" {
-		c = append(c, "--task", "<the instructions shown above>")
+	a := pl.Agent
+	if a.Access != "" {
+		c = append(c, "--access", a.Access)
+	}
+	if s := a.Schedule; s != nil {
+		if s.Every != "" {
+			c = append(c, "--every", s.Every)
+		} else {
+			c = append(c, "--at", s.At)
+			if len(s.Days) > 0 {
+				c = append(c, "--days", strings.Join(s.Days, ","))
+			}
+		}
+		if s.Session == model.SessionSame {
+			c = append(c, "--session", s.Session)
+		}
+	}
+	for _, r := range a.Commands {
+		c = append(c, "--allow", r.String())
+	}
+	if t := pl.Agent.Instructions; t != "" {
+		c = append(c, "--task", t) // the whole task, so the command makes the same agent
 	}
 	c = append(c, "--yes")
-	if !pl.Agent.Start {
+	// own alert rules are set after the agent exists, so the agent starts last
+	late := a.Alerts != nil && !a.Alerts.Empty()
+	if !a.Start || late {
 		c = append(c, "--no-start")
 	}
 	lines = append(lines, strings.Join(quoteArgs(c), " "))
+	if late {
+		al := []string{"agentctl", "agent", "alerts", a.Name}
+		for _, cl := range []string{model.LevelOK, model.LevelWarning, model.LevelAlert} {
+			if rt := a.Alerts.Route(cl); rt != nil {
+				var parts []string
+				if rt.Chat {
+					parts = append(parts, "chat")
+				}
+				parts = append(parts, rt.Webhooks...)
+				if len(parts) == 0 {
+					parts = []string{"none"}
+				}
+				al = append(al, "--"+cl, strings.Join(parts, ","))
+			}
+		}
+		lines = append(lines, strings.Join(quoteArgs(al), " "))
+		if a.Start {
+			lines = append(lines, strings.Join(quoteArgs([]string{"agentctl", "agent", "start", a.Name}), " "))
+		}
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -417,6 +467,11 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 			return nil, errors.New(`no_docker is "true"`)
 		}
 		p.agent.Runtime, p.noDocker = "local", true
+	case "alerts":
+		if value == "" {
+			return nil, errors.New(`say where alerts go, for example "alert me on slack"`)
+		}
+		p.follow = append(p.follow, value)
 	case "name":
 		if err := model.ValidName(value); err != nil {
 			return nil, err
@@ -448,15 +503,27 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 			return nil, fmt.Errorf("%q is not a valid model name", Printable(truncate(value, 40)))
 		}
 		p.agent.Model = value
+	case "schedule":
+		if err := p.editSchedule(value); err != nil {
+			return nil, err
+		}
+	case "session":
+		if err := p.editSession(value); err != nil {
+			return nil, err
+		}
+	case "commands":
+		if err := p.editCommands(value); err != nil {
+			return nil, err
+		}
 	case "start":
 		switch value {
 		case "true", "false":
-			p.agent.Start = value == "true"
+			p.agent.Start, p.cfg.startSet = value == "true", true
 		default:
 			return nil, errors.New(`start is "true" or "false"`)
 		}
 	default:
-		return nil, fmt.Errorf("cannot edit %q (name, instructions, kind, runtime, model, start, accept_warnings, accept_listener, no_docker)", Printable(truncate(field, 30)))
+		return nil, fmt.Errorf("cannot edit %q (name, instructions, kind, runtime, model, schedule, session, commands, start, accept_warnings, accept_listener, no_docker)", Printable(truncate(field, 30)))
 	}
 	ctx := p.a.Ctx
 	if ctx == nil {
