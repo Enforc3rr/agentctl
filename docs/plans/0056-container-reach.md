@@ -1,7 +1,7 @@
 # 0056: Tell the owner when containers cannot reach agentctl
 
 - **PR:** #56 (branch `container-reach`)
-- **Status:** in progress
+- **Status:** merged (2026-12-22)
 - **Area:** `internal/app` (reach.go, planner_setup.go, doctor.go, app.go), `internal/tui/aiplan_setup.go`
 
 ## Goal
@@ -12,9 +12,22 @@ A host firewall (ufw on Ubuntu, firewalld) drops container-to-host traffic: the 
 
 `CheckReach` (reach.go) runs a throwaway container from the agent image with curl and a mounted CA, 5 s limit, and treats a verified TLS handshake as proof of our serve. If it fails while the host reaches serve, it is a firewall: plain-words problem, the exact `sudo ufw allow in on docker0 to any port PORT proto tcp` (firewalld: a `sh -c` pair), interface and port named. New setup step `reach` in the AI panel plan; fix card: enter runs it, `r` checks again, `c` continues without chat (`Edit no_chat`). `agent start` prints one warning line (cached 10 min, never blocks). `agentctl doctor` has a "container reach" row.
 
-## Left to do
+## Items
 
-- No tests written, nothing run except `go build`. Needed: fake `reachProbe` tests (ok, blocked with ufw/firewalld/none, no serve, no curl), planner step and `c` key tests, doctor row test, the real failing case on this server (do not change the firewall), the plan step count in existing planner tests (they may now see the extra step).
-- Item 4: "no contact" in the list and page for an agent that never clocked in since its start (use the credentials/control-token mtime as start time).
-- Item 5: `TestAnotherProgramOnThePortIsNamedAsSuch` fix is made (uses `p.listenPort`), not run; look for other tests assuming port 7443 is free.
-- Docs (`docs/remote-agents.md`, `docs/doctor`), plan index row, gates, e2e, real-binary drive, PR.
+- [x] 1. `CheckReach` (reach.go): throwaway container, curl, CA mounted, 5 s, the verdict from curl's exit code; cached per address and image for 10 minutes; `ReachBlocked` only when the host itself reaches serve.
+- [x] 2. Setup step `reach` in the AI panel plan; fix card with the command, `r`, `c` (`Edit no_chat`); footer hints.
+- [x] 3. `agent start` warning line (not for restarts, never blocking); `agentctl doctor` row `container reach`.
+- [x] 4. `no contact`: `control.Activity.NoContact`, in `App.Activity`, shown in the list cell, `agent show`, the agent page.
+- [x] 5. Tests that assumed a free port: grep found one (`TestAnotherProgramOnThePortIsNamedAsSuch`, fixed in #55); the rest are literal strings or skip when the port is held.
+- [x] 6. Docs (`docs/managed-agents.md`).
+
+## Verification
+
+- Unit tests: `reach_test.go` (ok and cache, blocked with ufw, firewalld and no tool, no serve, other program, no curl, no listener, the plan stops on a firewall and goes on after the fix or `no_chat`, `no contact` with and without a heartbeat and with the firewall named); TUI test for the fix card and `c`. Existing planner tests now expect the extra `reach` step.
+- Real, on this server (its firewall really drops container to host traffic; I did not change it): my own image (alpine, curl, a fake claude), a wrapper over docker that only answers `build` by tagging that image, the AI panel in tmux (`-L test-56`, 220x60) with a fake `claude` as the AI. Review listed step 3. Create stopped at it with the card ("This machine's firewall blocks containers..."; no firewall tool is installed here so it gave the generic text and the port 7443 and docker0 it names). `c` created the agent. `agent start` printed the one warning line (7.9 s the first time, the check is cached after). `agentctl doctor` printed `container reach` as a warning with the fix. After 90 s the list said `no contact` and the page said why. The working case is covered with fakes only (no firewall to open here).
+- #55's install path, fake `systemctl`, `loginctl` and a `sudo` that records a call, first on PATH, temp HOME, binary of this tree: `keep-running install` printed the unit (with the new launcher) and ran only the fake tools; `status` said installed, active, the program path, one workspace; `uninstall` removed the unit and kept `keep-running.json`; `install` again kept the list; with the binary moved `status` said the program was gone. Sudo calls: 0.
+- Not verified: ufw and firewalld commands on a machine that has them (the text is tested, the commands never ran); Docker Desktop; the CLI process names the firewall in `no contact` only when it ran the check itself (the TUI did; `agent show` in another process says "see `agentctl agent logs`").
+
+## Follow-ups
+
+Keep the last check result in a file so `agent show` can always name the firewall.

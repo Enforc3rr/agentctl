@@ -313,10 +313,11 @@ Imports: `internal/agentcmd`, `internal/agentrun`, `internal/alerts`, `internal/
 - `permcheck.go`: UnknownPermission, (*App).CheckPermissions, (*App).CheckNewPermissions, (UnknownPermission).Describe, (*App).CheckAddedPermissions
 - `planner.go`: (*App).NewPlanner, HaveDockerForTest
 - `planner_accounts.go`: PlanAccount, FixIssue, (*App).FixCommand, FixOf
-- `planner_api.go`: Planner, PlanTurn, PlanQuestion, PlanOption, Plan, PlanSignIn, SetupStep, SetupDocker, SetupImage, SetupListener, StepState, StepRunning, StepDone, StepFailed, PlanProgress, SetupIssue, DockerIssue, PlanAgent, PlanRole, PlanResult, (*PlanResult).Left
+- `planner_api.go`: Planner, PlanTurn, PlanQuestion, PlanOption, Plan, PlanSignIn, SetupStep, SetupDocker, SetupImage, SetupListener, SetupReach, StepState, StepRunning, StepDone, StepFailed, PlanProgress, SetupIssue, DockerIssue, PlanAgent, PlanRole, PlanResult, (*PlanResult).Left
 - `planner_flow.go`: SignInQuestionID, SignInSubscription, SignInAPIKey
 - `presets.go`: Preset, Presets, PresetByID, (Preset).RoleName, (Preset).Resolve, (*App).PresetReady, (*App).EnsurePreset, (Preset).Spec
 - `providers.go`: ProviderKeyStatus, (*App).ProviderKeys, ProviderKeysIn, ValidateKey, (*App).SetProviderKey, (*App).RemoveProviderKey, (*App).SetClaudeToken, (*App).RemoveClaudeToken, (*App).ClaudeTokenSet, ClaudeSignInStored, ClaudeCLIOnHost, (*App).SetClaudeSignIn, SignInNeeded, (*SignInNeeded).Error
+- `reach.go`: ReachState, ReachOK, ReachBlocked, ReachNoServe, ReachUnknown, ReachCheck, (ReachCheck).Blocked, ReachSkipNote, ResetReachCache, (*App).CheckReach, (*App).CachedReach, ReachWarning
 - `rebootsvc.go`: SystemdUnit, LaunchdLabel, WinTask, PlanFile, RebootPlan, RebootOffer, (*App).OfferRebootService, PlanRebootService, RebootServiceInstalled, RebootInstallResult, InstallRebootService, RemoveRebootService, RebootStatus, RebootServiceStatus
 - `remotecreds.go`: CredsLimit, CredsWindow, (*App).RegisterCreds, (*App).IssueForControl
 - `renewal.go`: RenewalFixSignIn, RenewalOK, RenewalFailing, RenewalNeedsLogin, RenewalStopped, RenewalStatus, (*RenewalStatus).Short, (*App).RenewalRunIs, SpawnRenewer, (*App).EnsureRenewal, (*App).EnsureRenewals, (*App).Renewal, RenewOpts, (*App).RunRenewal
