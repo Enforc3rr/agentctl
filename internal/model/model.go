@@ -176,9 +176,13 @@ type TakeOverRecord struct {
 	New   string         `yaml:"new" json:"new"`
 	Kind  string         `yaml:"kind" json:"kind"`
 	Roles []TakeOverRole `yaml:"roles,omitempty" json:"roles,omitempty"`
-	By    string         `yaml:"by" json:"by"`
-	At    time.Time      `yaml:"at" json:"at"`
-	Pred  bool           `yaml:"with_predecessors,omitempty" json:"with_predecessors,omitempty"`
+	// Removed are the roles the take-over itself unbound from the old agent
+	// (written in the same state write as each unbind): a retry gives a
+	// recorded role only if the old agent still holds it or it is listed here.
+	Removed []string  `yaml:"removed,omitempty" json:"removed,omitempty"`
+	By      string    `yaml:"by" json:"by"`
+	At      time.Time `yaml:"at" json:"at"`
+	Pred    bool      `yaml:"with_predecessors,omitempty" json:"with_predecessors,omitempty"`
 }
 
 // TakeOverOf is the record of an unfinished take-over from the agent id.
@@ -460,6 +464,16 @@ func (s *State) RemoveAgent(id string) {
 	for _, a := range s.Agents {
 		if a.ID != id {
 			out = append(out, a)
+		}
+	}
+	for _, a := range s.Agents {
+		if a.ID == id {
+			// a take-over plan that made this agent is stale now
+			for _, r := range append([]*TakeOverRecord(nil), s.TakeOvers...) {
+				if r.New == a.Name {
+					s.DropTakeOver(r.OldID)
+				}
+			}
 		}
 	}
 	s.Agents = out

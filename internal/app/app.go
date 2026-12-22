@@ -860,6 +860,11 @@ func (a *App) PlanUnbind(agentRef, roleRef string) ([]module.Change, error) {
 
 // Unbind removes one binding, deleting or keeping its resources.
 func (a *App) Unbind(agentRef, roleRef string, mode DeleteMode) error {
+	return a.unbindWith(agentRef, roleRef, mode, nil)
+}
+
+// unbindWith is Unbind; with, when set, changes the state in the same write.
+func (a *App) unbindWith(agentRef, roleRef string, mode DeleteMode, with func(st *model.State, ag *model.Agent, r *model.Role)) error {
 	defer guardInterrupt()()
 	var agentID string
 	err := a.WS.Update(func(st *model.State) error {
@@ -876,7 +881,13 @@ func (a *App) Unbind(agentRef, roleRef string, mode DeleteMode) error {
 			return fmt.Errorf("%s is not bound to %s", ag.Name, r.Name)
 		}
 		agentID = ag.ID
-		return a.releaseBinding(st, ag, r, b, mode)
+		if err := a.releaseBinding(st, ag, r, b, mode); err != nil {
+			return err
+		}
+		if with != nil {
+			with(st, ag, r)
+		}
+		return nil
 	})
 	if err == nil {
 		a.dropStaleCredentials(agentID)

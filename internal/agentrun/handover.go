@@ -31,6 +31,7 @@ type Readable struct {
 	Source  string `json:"source,omitempty"` // the source agent's id: a rename moves the folder
 	Path    string `json:"path"`
 	Partial string `json:"partial,omitempty"` // why the copy is not complete
+	Failing string `json:"failing,omitempty"` // host only: the refresh of this copy fails (one audit line when it starts, one when it recovers)
 }
 
 const (

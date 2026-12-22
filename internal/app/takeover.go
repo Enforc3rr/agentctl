@@ -157,7 +157,9 @@ func (a *App) TakeOver(ctx context.Context, oldRef string, o TakeOverOpts) (*Tak
 	p.New = o.Name
 	if p.New == "" {
 		if rec := a.readTakeOver(old.ID); rec != nil {
-			p.New = rec.New // the first attempt's agent: a retry carries on with it
+			if _, e := st.Agent(rec.New); e == nil {
+				p.New = rec.New // the first attempt's agent: a retry carries on with it
+			}
 		}
 	}
 	if p.New == "" {
@@ -199,7 +201,17 @@ func (a *App) TakeOver(ctx context.Context, oldRef string, o TakeOverOpts) (*Tak
 				held[r.Name] = true
 			}
 		}
+		removed := map[string]bool{}
+		for _, n := range rec.Removed {
+			removed[n] = true
+		}
 		for _, rr := range rec.Roles {
+			if !held[rr.Name] && !removed[rr.Name] {
+				// not held by the old agent and not removed by the take-over
+				// itself: the user revoked it in between
+				p.Warnings = append(p.Warnings, fmt.Sprintf("%s was revoked from %s after the first try: it is not given to %s (if %s already has it from the first try, remove it with `agentctl unbind %s %s`)", rr.Name, old.Name, p.New, p.New, p.New, rr.Name))
+				continue
+			}
 			if rr.Expires != nil && !rr.Expires.After(time.Now()) {
 				p.Warnings = append(p.Warnings, fmt.Sprintf("the binding of %s to %s had expired: it is not bound again", old.Name, rr.Name))
 				continue
@@ -682,7 +694,7 @@ func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress fun
 	}
 	oldDir := a.WS.LocalPath("agents", old.ID)
 	oldKeeps := old.Managed.KeepsRunning()
-	if rec := a.readTakeOver(old.ID); rec == nil || rec.New != p.New {
+	if rec := a.readTakeOver(old.ID); rec == nil || rec.New != p.New || !p.Resume {
 		if err := a.writeTakeOver(model.TakeOverRecord{OldID: old.ID, Old: p.Old, New: p.New, Kind: p.NewKind, Roles: toRecordRoles(p.roles), By: a.Actor(), At: time.Now().UTC(), Pred: p.opts.WithPredecessors}); err != nil {
 			return failed(1, fmt.Errorf("remember the plan: %w", err))
 		}
@@ -790,7 +802,12 @@ func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress fun
 		if r == nil {
 			continue
 		}
-		if err := a.Unbind(p.Old, r.Name, ModeDelete); err != nil {
+		mark := func(st *model.State, ag *model.Agent, rr *model.Role) {
+			if rec := st.TakeOverOf(ag.ID); rec != nil {
+				rec.Removed = append(rec.Removed, rr.Name)
+			}
+		}
+		if err := a.unbindWith(p.Old, r.Name, ModeDelete, mark); err != nil {
 			unbindFailed = append(unbindFailed, fmt.Sprintf("%s (%v)", r.Name, err))
 		}
 	}

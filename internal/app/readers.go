@@ -158,6 +158,11 @@ func (a *App) RevokeTranscripts(readerRef, sourceRef string) (running bool, err 
 	if err != nil {
 		return false, err
 	}
+	// delete the copy and its list entry now, under the lock the refresh uses
+	if unlock, e := a.lockWait("readable-"+reader+".lock", 30*time.Second); e == nil {
+		a.refreshReadableLocked(reader)
+		unlock()
+	}
 	if st, e := a.Load(); e == nil {
 		if r := st.AgentByID(reader); r != nil {
 			running = a.agentRunning(r)
@@ -470,6 +475,18 @@ func (a *App) syncReadable(readerID string, s readSrc, docker bool) (path, parti
 // that was revoked, also from the list the agent reads. A new grant is not
 // added: it takes effect at the next start, as said when it is made.
 func (a *App) RefreshReadable(agentID string) {
+	// one writer of a reader's copy at a time: the refresh, and a revoke
+	// deleting it. The grants are read under the lock, so a refresh cannot
+	// bring back a copy that was revoked while it waited.
+	unlock, err := a.lockWait("readable-"+agentID+".lock", 2*time.Second)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	a.refreshReadableLocked(agentID)
+}
+
+func (a *App) refreshReadableLocked(agentID string) {
 	st, err := a.Load()
 	if err != nil {
 		return
@@ -505,14 +522,24 @@ func (a *App) RefreshReadable(agentID string) {
 		if err != nil {
 			// keep what the reader has, and say why it was not refreshed
 			want[r.Name] = true
-			keepList = append(keepList, r)
 			why := err.Error()
-			_ = a.WS.Update(func(st *model.State) error {
-				st.Log("agentctl", "transcripts.refresh-failed", ag.Name, "the copy of "+s.Name+" was kept: "+why)
-				return nil
-			})
+			if r.Failing == "" { // one line when it starts failing
+				_ = a.WS.Update(func(st *model.State) error {
+					st.Log("agentctl", "transcripts.refresh-failed", ag.Name, "the copy of "+s.Name+" was kept: "+why)
+					return nil
+				})
+			}
+			r.Failing = why
+			keepList = append(keepList, r)
 			continue
 		}
+		if r.Failing != "" { // and one when it recovers
+			_ = a.WS.Update(func(st *model.State) error {
+				st.Log("agentctl", "transcripts.refresh-recovered", ag.Name, "the copy of "+s.Name+" is refreshed again")
+				return nil
+			})
+		}
+		r.Failing = ""
 		r.Name, r.Source, r.Path, r.Partial = s.Folder, s.ID, path, partial
 		want[r.Name] = true
 		keepList = append(keepList, r)
