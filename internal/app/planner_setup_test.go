@@ -1022,8 +1022,13 @@ func TestAnotherProgramOnThePortIsNamedAsSuch(t *testing.T) {
 	probeServe = func(*App, string) serveProbe { return serveOther }
 	t.Cleanup(func() { probeServe = old })
 	p := dockerPlan(t, a, be, false).(*planner)
-	p.serveWait = "127.0.0.1:7443" // a serve restart was asked for
-	if err := a.WS.UpdateControl(func(c *workspace.ControlConfig) error { c.Listen = "127.0.0.1:7443"; return nil }); err != nil {
+	// the port the plan chose (7443 may be taken on the machine running the test)
+	addr := "127.0.0.1:" + strconv.Itoa(p.listenPort)
+	if p.listenPort == 0 {
+		t.Fatal("the plan chose no listener port")
+	}
+	p.serveWait = addr // a serve restart was asked for
+	if err := a.WS.UpdateControl(func(c *workspace.ControlConfig) error { c.Listen = addr; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	res, err := p.Execute(context.Background(), nil)
