@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Enforc3rr/agentctl/internal/module"
@@ -94,7 +96,12 @@ func (r *Runner) exec(ctx context.Context, m *Match) (string, error) {
 	cmd.WaitDelay = 3 * time.Second
 	ownGroup(cmd)
 	lb := &limited{max: MaxOutput}
-	cmd.Stdout, cmd.Stderr = lb, lb
+	// stderr is also kept apart: it is the tool talking about itself, not data
+	// (see the exit status 0 case below). The two writers run concurrently.
+	errb := &limited{max: 1 << 14}
+	var wmu sync.Mutex
+	cmd.Stdout = lockedWriter{&wmu, lb}
+	cmd.Stderr = lockedWriter{&wmu, io.MultiWriter(lb, errb)}
 	// Linux ties the parent-death signal to the thread that starts the
 	// command, so this goroutine keeps its thread until the command ends.
 	runtime.LockOSThread()
@@ -123,15 +130,39 @@ func (r *Runner) exec(ctx context.Context, m *Match) (string, error) {
 		}
 		return "", fmt.Errorf("cannot run %s", m.Program)
 	}
+	// Some tools exit 0 when the cloud refused them: `gcloud compute instances
+	// list` warns on stderr and prints "Listed 0 items". Taken as success, an
+	// agent would report that there is nothing there.
+	if e := errb.buf.String(); looksUnauthenticated(e) {
+		return "", errors.New(out + "\n[the cloud rejected the credentials, so this result is not complete]\n" + r.authHint())
+	} else if looksDenied(e) {
+		msg := out + "\n[the cloud denied some requests, so this result is not complete]"
+		if me.Hint != "" {
+			msg += "\n" + me.Hint
+		}
+		return "", errors.New(msg)
+	}
 	if out == "" {
 		out = "(no output)"
 	}
 	return out, nil
 }
 
+// lockedWriter serialises writers that share a buffer.
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
 // authFailure matches the ways a cloud tool says its credentials were
 // rejected (as opposed to a permission the role lacks).
-var authFailure = regexp.MustCompile(`(?i)\b401\b|unauthenticated|invalid[ _-]*(grant|credentials?|token)|(token|credentials?)[^\n]{0,30}expired|expired[^\n]{0,30}(token|credentials?)|reauthentication`)
+var authFailure = regexp.MustCompile(`(?i)\b401\b|unauthenticated|invalid[ _-]*(authentication[ _-]*)?(grant|credentials?|token)|(token|credentials?)[^\n]{0,30}expired|expired[^\n]{0,30}(token|credentials?)|reauthentication`)
 
 func looksUnauthenticated(s string) bool { return authFailure.MatchString(s) }
 

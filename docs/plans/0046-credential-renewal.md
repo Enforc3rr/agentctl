@@ -73,6 +73,8 @@ Mutation checks of the new tests: the clamp, the bind call, the agent.log detail
 
 - `TestSchedulerHoldsRunForExpiredCredentials` failed once in CI (34.5 s instead of 30 to 32 s). The test advanced its fake clock whether or not the supervisor was waiting on it, so a slow runner inflated the measured wait. It now advances only when a timer is waiting. The code was right.
 
+- **Rejected credentials looked like an empty list.** Found by accident: CI's machine has a real gcloud, a #45 test had `/usr/bin` in its PATH, and gcloud answered an invalid token with a warning, "Listed 0 items" and exit status 0. An agent would have reported that there are no VMs. `run_command` now treats a rejected or denied request on stderr as an error even at exit status 0 (`TestRunnerExitZeroWithRefusedRequestsIsAnError`). The test no longer finds the real gcloud.
+
 ## Verification
 
 - Unit tests (fake module, injected clock, `SpawnRenewer` replaced): renews at two thirds of life and never rewrites state.age or audits working renewals; failing then recovering (one audit entry each, back-off bounded, agent.log lines, needs-sign-in status); a stop in the middle of a renewal leaves no folder; stop then start quickly (old process ends, new one takes over); two processes for one run (second gives up); unbound role's file removed at the next renewal; ends with no roles or a deleted agent; renewal at once after a simulated sleep; no-expiry and binding-end timing; spawn only for managed agents with roles and a refused second start does not touch the run; spawn argv has no secrets; status for display. Supervisor wait for renewed credentials (waits, gives up after 30 s, ignores bad files); CLI hidden command, `renewal` JSON field, text rendering.
