@@ -58,6 +58,7 @@ const (
 	renewMinWait        = 30 * time.Second // no role is issued more often than this
 	renewAttemptTimeout = 2 * time.Minute  // one issue attempt
 	renewMaxHung        = 5                // attempts abandoned and still running before the process exits to be restarted
+	renewMaxHungRounds  = 5                // one role found hung this many rounds in a row ends the process too
 	renewStateFail      = 10 * time.Minute // unreadable state for this long ends the process
 	renewStaleBeat      = 3 * time.Minute  // a status this old, from a live process, is a stall
 	renewEnsureEvery    = 20 * time.Second
@@ -125,8 +126,9 @@ func (a *App) stampPath(id string) string  { return filepath.Join(a.renewalDir()
 func (a *App) renewLogPath(id string) string {
 	return filepath.Join(a.renewalDir(), id+".log")
 }
-func renewLockName(id string) string  { return "renew-" + id + ".lock" }
-func ensureLockName(id string) string { return "renew-ensure-" + id + ".lock" }
+func (a *App) crashPath(id string) string { return filepath.Join(a.renewalDir(), id+".crash") }
+func renewLockName(id string) string      { return "renew-" + id + ".lock" }
+func ensureLockName(id string) string     { return "renew-ensure-" + id + ".lock" }
 
 // renewalWanted: every managed local or Docker agent has a renewal process, with
 // roles or without (a role bound later is picked up by it).
@@ -148,6 +150,7 @@ func (a *App) beginRenewalRun(id string) (string, error) {
 	err := a.ControlTokens().Do(func(*control.Tx) error {
 		_ = os.Remove(a.statusPath(id)) // the last run's report is not this run's
 		_ = os.Remove(a.stampPath(id))
+		_ = os.Remove(a.crashPath(id)) // a start by hand begins afresh
 		return control.WriteFileAtomic(a.runPath(id), []byte(run+"\n"), 0o600)
 	})
 	return run, err
@@ -240,6 +243,18 @@ func (a *App) EnsureRenewal(ag *model.Agent) bool {
 	if a.renewerAlive(ag.ID) {
 		return false
 	}
+	// The status the caller holds may be old. Ask again inside the lock, and
+	// leave the agent alone when the runtime cannot answer (a Docker daemon
+	// that is down): a stale "running" must not respawn a process every 20 s.
+	if rt, err := runtime.Get(ag.Runtime.Type); err != nil {
+		return false
+	} else if s, err := rt.Status(ag); err != nil || s != model.StatusRunning {
+		return false
+	}
+	// A process that keeps crashing is started again with growing pauses.
+	if a.renewCrashWait(ag.ID) > 0 {
+		return false
+	}
 	run := a.currentRun(ag.ID)
 	if run != "" {
 		if fi, err := os.Stat(a.stampPath(ag.ID)); err == nil && time.Since(fi.ModTime()) < renewSpawnGrace {
@@ -290,6 +305,60 @@ func (a *App) ensureRenewalOf(ref string) {
 		}
 	}
 	a.EnsureRenewal(ag)
+}
+
+// ---------- crash loop back-off ----------
+
+// renewCrashBase and renewCrashMax bound the pause before EnsureRenewal starts a
+// process again after it ended with an error (state unreadable, hung calls):
+// 30 s, 1 min, 2 min ... 10 min.
+const (
+	renewCrashBase = 30 * time.Second
+	renewCrashMax  = 10 * time.Minute
+	renewHealthy   = 5 * time.Minute // a process that lives this long is not in a crash loop
+)
+
+type renewCrash struct {
+	N  int       `json:"n"`
+	At time.Time `json:"at"`
+}
+
+func (a *App) readCrash(id string) renewCrash {
+	var c renewCrash
+	if b, err := os.ReadFile(a.crashPath(id)); err == nil && len(b) < 4<<10 {
+		_ = json.Unmarshal(b, &c)
+	}
+	return c
+}
+
+// noteRenewCrash records that the process of the agent ended with an error.
+func (a *App) noteRenewCrash(id string, now time.Time) {
+	c := a.readCrash(id)
+	c.N++
+	c.At = now
+	b, _ := json.Marshal(c)
+	_ = os.MkdirAll(a.renewalDir(), 0o700)
+	_ = control.WriteFileAtomic(a.crashPath(id), b, 0o600)
+}
+
+// renewCrashWait is how long EnsureRenewal still holds back (0: go ahead).
+func (a *App) renewCrashWait(id string) time.Duration {
+	c := a.readCrash(id)
+	if c.N == 0 {
+		return 0
+	}
+	pause := renewCrashBase << min(c.N-1, 10)
+	if pause > renewCrashMax || pause <= 0 {
+		pause = renewCrashMax
+	}
+	left := pause - a.now().Sub(c.At)
+	switch {
+	case left <= 0:
+		return 0
+	case left > pause: // a clock set back
+		return pause
+	}
+	return left
 }
 
 // ---------- reading the status ----------
@@ -375,6 +444,7 @@ type roleRenew struct {
 	errN     int
 	detail   string // redacted
 	inflight bool   // an abandoned attempt is still running (guarded by renewer.mu)
+	hungN    int    // rounds in a row that found the attempt still hung (guarded by renewer.mu)
 }
 
 type renewer struct {
@@ -394,6 +464,8 @@ type renewer struct {
 	badSince time.Time // first failed read of the state in a row
 	pid      int
 	agent    *model.Agent
+	began    time.Time
+	crashOff bool // the crash record was cleared after a healthy stretch
 
 	mu     sync.Mutex // inflight flags
 	logf   func(string, ...any)
@@ -411,7 +483,7 @@ func (r *renewer) mine() bool { return r.a.RenewalRunIs(r.o.AgentID, r.o.Run) }
 // deleted (or another start took over), and an error for other reasons (the
 // state unreadable, too many hung attempts): then EnsureRenewal starts it
 // again.
-func (a *App) RunRenewal(ctx context.Context, o RenewOpts) error {
+func (a *App) RunRenewal(ctx context.Context, o RenewOpts) (err error) {
 	if o.AgentID == "" || o.Run == "" {
 		return errors.New("renewal needs an agent id and a run number")
 	}
@@ -438,6 +510,12 @@ func (a *App) RunRenewal(ctx context.Context, o RenewOpts) error {
 		o.Jitter = mrand.Float64
 	}
 	r := &renewer{a: a, o: o, pid: os.Getpid(), roles: map[string]*roleRenew{}}
+	held := false // gave up only because another process holds the lock: not a crash
+	defer func() {
+		if err != nil && !held {
+			a.noteRenewCrash(o.AgentID, r.now())
+		}
+	}()
 	rawLog := o.Logf
 	if rawLog == nil {
 		l, closeLog := a.renewLogger(o.AgentID, r.now)
@@ -464,6 +542,7 @@ func (a *App) RunRenewal(ctx context.Context, o RenewOpts) error {
 			return nil
 		}
 		if !r.now().Before(deadline) {
+			held = true
 			return fmt.Errorf("another renewal process still holds agent %s after %s: not starting a second one", o.AgentID, o.WaitLock)
 		}
 		o.Sleep(ctx, 100*time.Millisecond)
@@ -474,6 +553,7 @@ func (a *App) RunRenewal(ctx context.Context, o RenewOpts) error {
 	defer unlock()
 	now := r.now()
 	r.since = now
+	r.began = now
 	r.nextChk, r.chkWait = now, 0 // look at the state at once
 
 	for ctx.Err() == nil {
@@ -483,6 +563,10 @@ func (a *App) RunRenewal(ctx context.Context, o RenewOpts) error {
 			return nil
 		}
 		r.clampSteps(now)
+		if !r.crashOff && now.Sub(r.began) >= renewHealthy {
+			r.crashOff = true
+			_ = os.Remove(a.crashPath(o.AgentID))
+		}
 		if !now.Before(r.nextChk) {
 			why, err := r.check(now)
 			if err != nil {
@@ -724,13 +808,16 @@ func (r *renewer) round(ctx context.Context, now time.Time) error {
 		r.mu.Unlock()
 		if busy {
 			timedOut[it.key] = true // an earlier attempt is still hung: do not pile on
+			r.mu.Lock()
+			s.hungN++
+			r.mu.Unlock()
 			continue
 		}
 		launched++
 		go func(it item, s *roleRenew) {
 			c, err := a.issueOne(st, ag, it.b, it.rl)
 			r.mu.Lock()
-			s.inflight = false
+			s.inflight, s.hungN = false, 0
 			r.mu.Unlock()
 			results <- roleResult{it.key, c, err}
 		}(it, s)
@@ -761,6 +848,9 @@ func (r *renewer) round(ctx context.Context, now time.Time) error {
 		for key := range attempted {
 			if _, ok := got[key]; !ok {
 				timedOut[key] = true
+				r.mu.Lock()
+				r.roles[key].hungN++
+				r.mu.Unlock()
 			}
 		}
 	}
@@ -844,23 +934,25 @@ func (r *renewer) round(ctx context.Context, now time.Time) error {
 	}
 	r.episode(ag, now, failed)
 	r.report(now)
-	if r.stuck() >= renewMaxHung {
-		return fmt.Errorf("%d issue attempts are hung: exiting so that the renewal process is started again", r.stuck())
+	if n, rounds := r.stuck(); n >= renewMaxHung || rounds >= renewMaxHungRounds {
+		return fmt.Errorf("%d issue attempts are hung (one for %d rounds): exiting so that the renewal process is started again", n, rounds)
 	}
 	return nil
 }
 
-// stuck counts abandoned attempts that have still not returned.
-func (r *renewer) stuck() int {
+// stuck counts abandoned attempts that have still not returned, and the most
+// rounds in a row any one role has been found hung (so an agent with a single
+// role reaches the limit too).
+func (r *renewer) stuck() (n, rounds int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	n := 0
 	for _, s := range r.roles {
 		if s.inflight {
 			n++
 		}
+		rounds = max(rounds, s.hungN)
 	}
-	return n
+	return n, rounds
 }
 
 func (s *roleRenew) arm(now time.Time, wait time.Duration) {
