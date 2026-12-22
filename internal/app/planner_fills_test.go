@@ -191,8 +191,11 @@ func TestPanelChangesInWords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if turn.Plan == nil {
-		t.Fatalf("%+v", turn)
+	if turn.Question == nil || turn.Question.ID != "fillcloud.commands" {
+		t.Fatalf("a risky set asks its question: %+v", turn)
+	}
+	if turn, err = p.Answer(ctx, "fillcloud.commands", "read-vms"); err != nil || turn.Plan == nil {
+		t.Fatalf("%v %+v", err, turn)
 	}
 	ag := turn.Plan.Agent
 	if ag.Schedule == nil || ag.Schedule.Every != "10m" || ag.Start || len(ag.Commands) != 1 {

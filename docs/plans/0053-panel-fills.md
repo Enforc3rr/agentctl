@@ -52,6 +52,15 @@ Transcript readers (take over), changing existing agents, the restyle (new look 
 - **Webhook** is picked only from alert words ("alert/tell/notify/message me on slack"), not from a kind merely mentioned.
 - **Tests:** the review's failing cases are in the suite (`request_fuzz_test.go`), with a table of 90 sentences written from the words' meaning. The owner's exact request still asks only the sign-in question.
 
+### Second review round (2026-12-22)
+
+- **The leftover rule runs over the whole request.** Once one schedule phrase is accepted it is taken out; any time word left anywhere (a number with a unit, a part of the day, a day name, tomorrow, until, except, only, during, starting, "then stop", "at N", a time zone, "interval", "gap") asks. Look-backs ("in the last hour", "older than 2 hours") and a duration inside a condition ("if down for 10 minutes") are harmless. With no phrase accepted, "every/each/har" near a number or unit, a typo of "every", "in 5 minutes", "gap" or a frequency word still asks.
+- **A phrase that describes something else** ("the job which runs every hour", "for every 5 minutes" inside a condition) is not a schedule: it asks when the task is ongoing, else nothing.
+- **Readings added:** noon 12:00, midnight 00:00, nightly 22:00, "every half (an) hour" 30m, "every quarter hour" 15m, "hour and a half" and 1.5 hours 90m, a bare time ("every day 9pm"), day ranges ("monday to friday", "mon-fri").
+- **When it asks, the plain reading is the first choice** ("Every 5m, all the time"), then no schedule, then a typed answer.
+- **A follow-up that names a set with a warning** asks that set's question (unticked, warning shown) and says so. A follow-up that changes nothing says "I did not change anything", never "done". "do not run it now" and "not yet" turn start off.
+- Tests: the table has 160+ sentences.
+
 ## Verification
 
 Gates on the final code: `gofmt -l .` empty; `go vet ./...` clean for GOOS linux, windows and darwin; `make lint` ok; `go run ./tools/codemap -check` up to date; `go run ./docs/gen docs/reference` no change (no command or flag changed); `go test -race ./...` all packages ok (app 261 s, cli 78 s, tui 147 s); one timing test in `internal/transcript` (`TestRecentReadsNothingWhenTheFolderDidNotChange`, 5.3 ms against its budget) failed once while three builders shared the CPU and passed when run alone; `make e2e` all 14 sections passed. After the last small change (the ongoing-work words) only `go test ./internal/app -run 'TestPanel|TestParse|TestTask'` and the quality gates were rerun, not the whole suite.

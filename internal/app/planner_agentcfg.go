@@ -26,8 +26,10 @@ type agentCfg struct {
 	schedSet bool   // decided: found in the words, chosen, or declined
 	schedWhy string // set while the schedule question is asked: what was unclear
 	sameSess bool
-	phrase   string // the model's pointer at the schedule words (checked against the request)
-	startSet bool   // the user decided whether to start
+	phrase   string              // the model's pointer at the schedule words (checked against the request)
+	guess    *model.Schedule     // the plain reading offered first when the schedule is asked
+	reask    map[string][]string // risky sets a follow-up named: asked again, unticked
+	startSet bool                // the user decided whether to start
 
 	wordsSettled map[string]bool // modules whose questions the request's words answered
 
@@ -39,7 +41,7 @@ var negSchedRe = regexp.MustCompile(`negation|limit`)
 
 var (
 	noSchedRe  = regexp.MustCompile(`\b(no schedule|not on a schedule|without a schedule|(?:do not|don't|dont) (?:schedule|repeat)|run (?:it )?once|only once|just once|on demand|no repeat)\b`)
-	noStartRe  = regexp.MustCompile(`\b(?:(?:do not|don't|dont|no need to|without|never) start|not start|leave it (?:stopped|off)|keep it stopped)\b`)
+	noStartRe  = regexp.MustCompile(`\b(?:(?:do not|don't|dont|no need to|without|never) start|not start|(?:do not|don't|dont) run (?:it |the agent )?(?:now|yet)|not yet|leave it (?:stopped|off)|keep it stopped)\b`)
 	yesStartRe = regexp.MustCompile(`\b(?:start it|start now|start right away|start immediately|and start|also start|please start|run it now)\b`)
 )
 
@@ -99,7 +101,7 @@ func (p *planner) readWords(text string, first bool) {
 			p.agent.Start = true
 		}
 	case rs.Unclear != "":
-		c.sched, c.schedSet, c.schedWhy = nil, false, rs.Unclear
+		c.sched, c.schedSet, c.schedWhy, c.guess = nil, false, rs.Unclear, rs.Guess
 	}
 	if rs.Session == model.SessionSame {
 		c.sameSess = true
@@ -227,8 +229,16 @@ func (p *planner) cmdDef(mod string) *qdef {
 	if c.cmd == nil {
 		c.cmd = map[string][]string{}
 	}
-	if _, done := c.cmd[mod]; done {
-		return nil
+	if cur, done := c.cmd[mod]; done {
+		if len(c.reask[mod]) == 0 {
+			return nil
+		}
+		q := PlanQuestion{ID: mod + ".commands", Module: mod, Prompt: "Which commands may the agent run?", Kind: module.QuestionMulti,
+			Hint: "you named a set with a warning: it stays unticked until you tick it", Default: strings.Join(cur, ",")}
+		for _, s := range p.cmdSets(mod) {
+			q.Options = append(q.Options, PlanOption{Value: s.ID, Label: s.Title, Hint: truncate(strings.Join(setLines(s), " · "), 160), Warning: s.Warning})
+		}
+		return &qdef{Q: q, kind: qCommands, mod: mod, local: "commands"}
 	}
 	sets := p.cmdSets(mod)
 	if len(sets) == 0 {
@@ -282,8 +292,14 @@ func (p *planner) changeCommands(text string) {
 		for _, s := range p.cmdSets(mod) {
 			switch wordHit(text, s.Words) {
 			case 1:
-				if s.Warning == "" { // a risky set is ticked by the user, never by a word
+				if s.Warning == "" {
 					cur = uniq(append(cur, s.ID))
+				} else { // a risky set is ticked by the user, never by a word: ask it, unticked
+					if c.reask == nil {
+						c.reask = map[string][]string{}
+					}
+					c.reask[mod] = uniq(append(c.reask[mod], s.ID))
+					p.notes = append(p.notes, fmt.Sprintf("%s can do more than you may want (%s), so it is not ticked: tick it below if you want it", s.Title, s.Warning))
 				}
 			case -1:
 				var keep []string
@@ -340,8 +356,11 @@ func (p *planner) schedDef() *qdef {
 	if c.schedSet || c.schedWhy == "" {
 		return nil
 	}
-	q := PlanQuestion{ID: "agent.schedule", Prompt: "How often should it run?", Kind: module.QuestionChoice, Options: scheduleChoices(), Default: "every:15m",
+	q := PlanQuestion{ID: "agent.schedule", Prompt: "How often should it run?", Kind: module.QuestionChoice, Options: scheduleChoicesFor(c.guess), Default: "every:15m",
 		Hint: truncate("Not clear: "+c.schedWhy+". Pick one, or type it: every 10 minutes, every morning, at 9am", 200)}
+	if c.guess != nil {
+		q.Default = q.Options[0].Value
+	}
 	if negSchedRe.MatchString(c.schedWhy) {
 		q.Default = "none"
 	}

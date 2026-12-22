@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -92,13 +94,85 @@ func TestRequestScheduleFuzz(t *testing.T) {
 		{"every 1 hour check", "every:1h"},
 		{"every day at 07:00 look at the news", "at:07:00"},
 		{"every day at 7:15am look at the news", "at:07:15"},
-		{"every day at noon", "asks"},
+		{"every day at noon", "at:12:00"},
 		{"each morning check mail", "at:08:00"},
 		{"every afternoon look at the queue", "at:14:00"},
 		{"at 9 check the logs", "asks"},
 		{"check the logs at 25:00", "asks"},
 		{"every 5 minutes or every hour", "asks"},
 		{"every 5 minutes and every hour", "asks"},
+		{"every 5 mins check my vms but not at night", "asks"},
+		{"check vms every 5 mins, except sunday", "asks"},
+		{"check my vms every 10 minutes during office hours", "asks"},
+		{"every 5 mins in the morning check vms", "asks"},
+		{"run every 5 min for 2 days then stop", "asks"},
+		{"check disk every hour starting tomorrow", "asks"},
+		{"the job which runs every hour is failing, find out why", "none"},
+		{"alert me if cpu is high for every 5 minutes", "asks"},
+		{"every 5-10 minutes check vms", "asks"},
+		{"check vms every 1.5 hours", "every:90m"},
+		{"check vms every half hour", "every:30m"},
+		{"every half an hour", "every:30m"},
+		{"every quarter hour", "every:15m"},
+		{"every hour and a half", "every:90m"},
+		{"check vms every couple of minutes", "asks"},
+		{"check vms with 5 mins gap", "asks"},
+		{"har 5 minute me vms check karo", "asks"},
+		{"check vms twice daily", "asks"},
+		{"check vms after every 5 mins", "asks"},
+		{"watch vms each 5 min, if down for 10 minutes tell me", "every:5m"},
+		{"check every 5 minutes if any vm restarted in the last hour", "every:5m"},
+		{"every 5 min for errors older than 2 hours", "every:5m"},
+		{"look at errors from the last 3 hours every hour", "every:1h"},
+		{"check logs from every pod every 15 minutes", "every:15m"},
+		{"check each instance every 5 minutes", "every:5m"},
+		{"every morning at 7:30 list my vms", "at:07:30"},
+		{"at 8 in the evening check backups", "asks"},
+		{"check at noon every day", "at:12:00"},
+		{"at midnight every day", "at:00:00"},
+		{"every noon", "at:12:00"},
+		{"nightly backup check", "at:22:00"},
+		{"every day 9pm", "at:21:00"},
+		{"everyday at 6:30 pm", "at:18:30"},
+		{"monday to friday at 8am", "at:08:00/weekdays"},
+		{"mon-fri 9am", "at:09:00/weekdays"},
+		{"on weekdays check each morning", "at:08:00/weekdays"},
+		{"9am and 9pm daily", "asks"},
+		{"run it daily at 9", "asks"},
+		{"every sunday at 7", "asks"},
+		{"every 5 mins but only on weekdays", "asks"},
+		{"every 2 weeks", "asks"},
+		{"once a week on friday at 5pm", "asks"},
+		{"every 10 minuts", "asks"},
+		{"evry 10 minutes", "asks"},
+		{"every5minutes", "asks"},
+		{"per 5 minutes", "asks"},
+		{"kazda 5 minutes check", "asks"},
+		{"in 5 minutes check the vm", "asks"},
+		{"check the vm 5 minutes from now", "asks"},
+		{"wait 5 minutes then check", "asks"},
+		{"every 1 hour and 30 minutes", "asks"},
+		{"every 5 to 10 minutes", "asks"},
+		{"every 5 minutes please not every 5 hours", "asks"},
+		{"run once every 5 minutes", "asks"},
+		{"don't run it every minute, every 5 minutes is fine", "asks"},
+		{"every 5 minutes (not every minute)", "asks"},
+		{"monitor my VMs. every 5 minutes. no wait, every 10 minutes", "asks"},
+		{"every 5 minutes, actually every 10", "asks"},
+		{"every 24 hours", "every:1d"},
+		{"every 100 minutes", "every:100m"},
+		{"every 8 days", "asks"},
+		{"every 30 sec", "asks"},
+		{"daily at 9am utc check vms", "asks"},
+		{"pls check my vms every 5 min, thanks", "every:5m"},
+		{"i want agent check health of vm each 10 minutes", "every:10m"},
+		{"agent for vm-5 every 5 minutes", "every:5m"},
+		{"after every deploy check the vms", "none"},
+		{"each time a vm goes down restart it", "none"},
+		{"check it all the time", "none"},
+		{"my cron runs every 5 minutes, check that it worked each morning", "asks"},
+		{"every 5 mins or so check vms", "every:5m"},
+
 		{"check it every 5 minutes, and every day at 9am send a summary", "asks"},
 	}
 	if len(cases) < 80 {
@@ -164,6 +238,8 @@ func TestNoStartWords(t *testing.T) {
 		"don't start it":                               true,
 		"create it but do not start":                   true,
 		"leave it stopped":                             true,
+		"do not run it now":                            true,
+		"please don't start it yet":                    true,
 	} {
 		if got := noStartRe.MatchString(in); got != want {
 			t.Errorf("noStartRe(%q) = %v, want %v", in, got, want)
@@ -208,5 +284,42 @@ func TestAlertHitNeedsAlertWords(t *testing.T) {
 func TestAccessTextIsTrue(t *testing.T) {
 	if s := accessText("claude-code"); !strings.Contains(s, "read files in its own folder") || strings.Contains(s, "nothing else") {
 		t.Fatal(s)
+	}
+}
+
+func TestReviewQuotedTasks(t *testing.T) {
+	for _, task := range []string{"line1\nline2 'q' \"dq\" $HOME `id` $(id) \\ ; & | > * ! #x", "-rf --x", "", "it's", "a\r\nb", "tab\there", "\u00e9 \u00fc \u65e5\u672c"} {
+		q := quoteArgs([]string{task})[0]
+		out, err := exec.Command("bash", "-c", "printf %s "+q).Output()
+		if err != nil || string(out) != task {
+			t.Errorf("quote %q -> %q got %q err=%v", task, q, out, err)
+		}
+	}
+}
+
+func TestFollowUpNamingARiskySetAsksIt(t *testing.T) {
+	_, p, turn := fillPlan(t, "monitor my VMs every 5 minutes")
+	answerUntilPlan(t, p, turn, map[string]string{"fillcloud.account": "dev", "fillcloud.role": "new"})
+	turn, err := p.Ask(context.Background(), "also let it read serial logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn.Question == nil || turn.Question.ID != "fillcloud.commands" || turn.Question.Default != "read-vms" || !strings.Contains(turn.Message, "not ticked") {
+		t.Fatalf("%q %+v", turn.Message, turn.Question)
+	}
+	if turn.Question.Options[1].Warning == "" {
+		t.Fatal("the warning is shown")
+	}
+}
+
+func TestFollowUpThatChangesNothingSaysSo(t *testing.T) {
+	_, p, turn := fillPlan(t, "monitor my VMs every 5 minutes")
+	answerUntilPlan(t, p, turn, map[string]string{"fillcloud.account": "dev", "fillcloud.role": "new"})
+	turn, err := p.Ask(context.Background(), "hmm ok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(turn.Message, "did not change anything") {
+		t.Fatalf("%q", turn.Message)
 	}
 }

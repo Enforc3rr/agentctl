@@ -622,10 +622,15 @@ func (p *planner) followUp(ctx context.Context, text string) (*PlanTurn, error) 
 		p.follow = p.follow[:len(p.follow)-1]
 		return &PlanTurn{Message: Redact(err.Error(), p.secrets), Question: p.pendingQ(), Plan: p.plan}, nil
 	}
+	before := p.signature()
 	p.apply(ctx, r, false)
 	p.readWords(text, false)
 	p.plan = nil
-	return p.advance(ctx, p.say(r.Message))
+	msg := p.say(r.Message)
+	if p.signature() == before && len(p.cfg.reask) == 0 {
+		msg = "I did not change anything: I found no schedule, command, start or instruction change in that. Say it with the new value (for example \"every 10 minutes\"), or change it in the review."
+	}
+	return p.advance(ctx, msg)
 }
 
 func (p *planner) pendingQ() *PlanQuestion {
@@ -753,6 +758,7 @@ func (p *planner) answerDef(ctx context.Context, d *qdef, value string) (*PlanTu
 			p.cfg.cmd = map[string][]string{}
 		}
 		p.cfg.cmd[d.mod] = uniq(splitList(val))
+		delete(p.cfg.reask, d.mod)
 	case qExtra:
 		p.answers[d.Q.ID] = val
 	}
@@ -999,4 +1005,9 @@ func cfgStep(e pendingEntry) string {
 		return "add " + e.value + " to the " + e.mod + " settings"
 	}
 	return strings.ToLower(q[:1]) + q[1:]
+}
+
+// signature is what a follow-up can change, to tell whether it changed anything.
+func (p *planner) signature() string {
+	return fmt.Sprintf("%+v|%v|%v|%v|%v|%v", p.agent, p.cfg.sched, p.cfg.sameSess, p.cfg.cmd, p.answers, p.cfg.reask)
 }
