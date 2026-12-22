@@ -130,7 +130,7 @@ One file per agent: `.agentctl/chat/<agent-id>.jsonl`, mode 0600 in a 0700 folde
 
 ## Alert messages
 
-A scheduled agent's [alerts](alerts.md) arrive in its conversation as messages that start with `[alert]` and carry the kind `alert`. Only the host process writes them (the operator request `chat.alert`, or straight into the conversation file when serve is down); an agent cannot send one. They show in the TUI chat like any message. A script waiting for a reply with `agentctl chat` can take an alert that arrives at that moment for the reply.
+A scheduled agent's [alerts](alerts.md) arrive in its conversation as messages that start with `[alert]` and carry the kind `alert`. Only the host process writes them (the operator request `chat.alert`, or straight into the conversation file when serve is down); an agent cannot send one. They show in the TUI chat like any message. `agentctl chat` shows an alert as "agentctl alert for NAME" and, when waiting for a reply, prints it to stderr and keeps waiting: an alert is never taken for the reply. An agent's own message that starts with `[alert]` is stored with a label in front and has no alert kind.
 
 ## Not yet
 

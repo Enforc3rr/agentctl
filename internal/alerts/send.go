@@ -102,6 +102,8 @@ var blocked = func() []netip.Prefix {
 	for _, s := range []string{
 		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
 		"fc00::/7", "2001:db8::/32", "100::/64",
+		"2001::/32",      // Teredo: the IPv4 inside is obfuscated, so the whole range is refused
+		"64:ff9b:1::/48", // local-use NAT64: not the public well-known prefix, so not judged by the IPv4 inside
 	} {
 		out = append(out, netip.MustParsePrefix(s))
 	}

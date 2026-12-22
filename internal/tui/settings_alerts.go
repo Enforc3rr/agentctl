@@ -405,7 +405,7 @@ func (s settingsAlerts) View(m *Model) (string, string) {
 	st := alertState(m, scrSetAlerts)
 	t := alertTarget{st: m.st}
 	var b strings.Builder
-	b.WriteString(inkStyle.Render("Defaults for new scheduled agents") + "   " + dimStyle.Render("each agent can change its own") + "\n\n")
+	b.WriteString(inkStyle.Render("Defaults for scheduled agents") + "   " + dimStyle.Render("each agent can change its own") + "\n\n")
 	lsel := -1
 	if st.cursor <= remindRow {
 		lsel = st.cursor
@@ -452,6 +452,7 @@ func (s settingsAlerts) View(m *Model) (string, string) {
 		},
 	}))
 	b.WriteString("\n" + dimStyle.Render(`Test: t sends "agentctl test alert" to the selected webhook.`) + "\n")
+	b.WriteString(dimStyle.Render(trunc("A message a webhook does not take is retried for 24 hours (the newest state only); at most 10 an hour per agent.", m.width-gutter)) + "\n")
 	foot := hints("space", "toggle", "←/→", "webhook", "a", "add", "t", "test", "esc", "back")
 	if st.cursor >= 4 && st.cursor < 4+len(m.hooks) {
 		foot = hints("t", "test", "d", "remove", "a", "add", "↑/↓", "move", "esc", "back")
@@ -464,7 +465,13 @@ func (s settingsAlerts) View(m *Model) (string, string) {
 type agentAlerts struct{}
 
 func (agentAlerts) ID() screen            { return scrAgentAlerts }
-func (agentAlerts) Title(m *Model) string { return "alerts" }
+func (agentAlerts) Title(m *Model) string { return "agents › alerts" }
+func (agentAlerts) RawTitle(m *Model) string {
+	if ag := m.agentOfAlerts(); ag != nil {
+		return "Agents › " + ag.Name + " › Alerts"
+	}
+	return "Agents › Alerts"
+}
 func (agentAlerts) Init(m *Model) tea.Cmd { alertState(m, scrAgentAlerts).reset(); return nil }
 func (agentAlerts) Keys() []OpenKey       { return nil }
 func (agentAlerts) Help() []HelpRow {

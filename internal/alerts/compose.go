@@ -28,6 +28,9 @@ type Event struct {
 	// Notice is a fixed sentence from agentctl (the muted notice, a test).
 	Notice string
 	Since  time.Time // reminders: when the level began
+	// Late is how long the message was held back (by the rate limit or a
+	// failing webhook); it is said in the message when it is a few minutes or more.
+	Late time.Duration
 }
 
 // Clean makes untrusted text safe for any channel: control characters, line
@@ -121,7 +124,23 @@ func (e Event) Title() string {
 	return fmt.Sprintf("agentctl: %s reports %s (%s)", who, lv, e.when())
 }
 
-func (e Event) when() string { return e.Time.UTC().Format("15:04 UTC 2006-01-02") }
+func (e Event) when() string {
+	t := e.Time.UTC().Format("15:04 UTC 2006-01-02")
+	if e.Late >= 2*time.Minute {
+		t += fmt.Sprintf(", %s late", lateText(e.Late))
+	}
+	return t
+}
+
+func lateText(d time.Duration) string {
+	switch {
+	case d >= 36*time.Hour:
+		return fmt.Sprintf("%d days", int(d/(24*time.Hour)))
+	case d >= 2*time.Hour:
+		return fmt.Sprintf("%d hours", int(d/time.Hour))
+	}
+	return fmt.Sprintf("%d minutes", int(d/time.Minute))
+}
 func (e Event) sinceText() string {
 	if e.Since.IsZero() {
 		return "an earlier run"

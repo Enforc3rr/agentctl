@@ -222,14 +222,23 @@ func (m *Model) markedAgents() int {
 }
 
 // alertCell is the Alerts column: "● 2 new" for unseen warnings or alerts.
+// A failing webhook adds "!" (and stands alone as "! webhook").
 func alertCell(mk app.AlertMark, narrow bool) string {
-	switch {
-	case mk.Count == 0:
-		return "—"
-	case narrow:
-		return fmt.Sprintf("● %d", mk.Count)
+	hook := ""
+	if mk.Hooks > 0 {
+		hook = " !"
 	}
-	return fmt.Sprintf("● %d new", mk.Count)
+	switch {
+	case mk.Count == 0 && mk.Hooks == 0:
+		return "—"
+	case mk.Count == 0 && narrow:
+		return "!"
+	case mk.Count == 0:
+		return "! webhook"
+	case narrow:
+		return fmt.Sprintf("● %d%s", mk.Count, hook)
+	}
+	return fmt.Sprintf("● %d new%s", mk.Count, hook)
 }
 
 // ackAlerts clears the mark of an agent (the operator has seen its runs).
@@ -413,7 +422,14 @@ func (m *Model) agentsList() (string, string) {
 		visible -= 2
 	}
 	strip := m.alertStrip(m.selectedAgent())
-	visible -= len(strip) + 1
+	// In a short list the strip must not push the agents out of sight: it shows
+	// only when at least 5 agents (or all of them) still fit; the mark is enough.
+	if len(strip) > 0 && visible-len(strip)-1 < min(5, len(agents)) {
+		strip = nil
+	}
+	if len(strip) > 0 {
+		visible -= len(strip) + 1
+	}
 	b.WriteString(m.table(tableSpec{
 		id: "agents", head: kh, rows: rows, max: kc,
 		sel: m.cursor, offset: &m.offset, visible: max(1, visible),
@@ -433,7 +449,7 @@ func (m *Model) agentsList() (string, string) {
 				switch mk := m.marks[agents[r].ID]; {
 				case mk.Count > 0 && mk.Class == "alert":
 					return base.Foreground(badCol).Render(txt)
-				case mk.Count > 0:
+				case mk.Count > 0, mk.Hooks > 0:
 					return base.Foreground(warnCol).Render(txt)
 				}
 				return base.Foreground(faint).Render(txt)

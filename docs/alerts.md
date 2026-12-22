@@ -17,7 +17,13 @@ A route is "chat" (which includes the mark) and any number of webhooks. A level 
 
 ## No message every few minutes
 
-An agent that runs every 5 minutes must not send 288 messages a day. A message goes out when the level changes, again as a reminder while a warning or alert lasts (every 6 hours by default; 10 minutes to 30 days, or `0`/`off`), and once on recovery. The recovery message goes to the route of the level it recovers from. At most 10 messages an hour per agent; after that one "muted" notice and nothing more until the hour is over.
+An agent that runs every 5 minutes must not send 288 messages a day. What agentctl remembers is what it **delivered**. A message goes out when the level changes (to a warning or alert), again as a reminder while it lasts (every 6 hours by default; 10 minutes to 30 days, or `0`/`off`), and once on recovery. The recovery message goes to the route of the level it recovers from: if that level had no webhook, the webhook never hears that an alert it never saw is over.
+
+At most 10 messages an hour per agent. A step into `alert` may use 3 more, so a noisy hour cannot hide a real outage. What the limit holds back is not lost and not replayed: it stays pending, and as soon as the hour has room the **current** state goes out as one message that says how late it is. The "muted" notice (sent once per hour) says which state is held back and from when sending resumes. Flapping that settles back to what was already delivered sends nothing.
+
+## Agents that stop running
+
+A scheduled agent that is started but has no completed run for longer than `max(3 intervals, 30 minutes)` (or has missed an `--at` time by more than an hour) raises one `alert`: "no completed run since ...". It follows the usual reminder and recovery rules. It counts from the start of the agent and from the last time the machine woke up, never from before a sleep. A skipped run is not a completed run; a run that has been going on past that time counts as no run. A paused schedule is not watched. A run that was interrupted counts as failed.
 
 ## Webhooks
 
@@ -42,7 +48,8 @@ Delivery rules:
 - https only. Plain http is allowed only for a loopback address together with `--allow-private`, for local tests.
 - No redirects, no proxy, a 10 second timeout, 3 tries (a `Retry-After` of up to 60 s is honoured; a 4xx other than 429 is not retried).
 - Private, loopback, link-local, metadata, CGNAT and mapped addresses are refused **when connecting**, so a name that resolves to one (or changes after the check) cannot be used. A webhook that must reach an internal server needs `--allow-private`, per webhook.
-- At most once. The id of the last run handled is saved before sending, so a restart or a crash cannot send the same alert twice. A message that failed all 3 tries is not retried later; the failure shows in `agent alerts`, in the TUI and on the agent page, without the URL.
+- A message the webhook does not take is kept in a queue (the message, never the URL) and retried with a growing wait for 24 hours. Only the newest state per agent and webhook is kept, so a webhook that was down is not sent hours of stale messages, and a late one says how late it is. After 24 hours it is given up and the status says so. Because a retry follows a failure, a message can arrive twice when the webhook took it but its answer was lost. The failure shows in `agent alerts`, in the agents list (`! webhook`), on the agent page and in Settings, without the URL.
+- A run is looked at once: its id is saved in a set before anything is sent, so a restart or a crash does not announce it again.
 
 ## What is sent
 
@@ -55,7 +62,7 @@ A host process, never the agent. The per-agent process that keeps cloud access f
 ## Limits
 
 - **The agent judges its own level.** A model can be wrong, or calm about something serious. Alerts tell you what the agent said, not what is true.
-- **Run records are hostile input.** The agent can write anything in its folder. It cannot choose the destination, send more than the rate limit, break out of the message, or make a time in the future count, but it can lie about its own level, so a compromised agent can silence its own alerts. A failed run, a run that does not end and a missing level are still alerts or warnings.
-- **A run that ends just as the agent stops** is handled when the agent next starts (the position is saved). A host process that has just started and has no memory ignores runs older than 10 minutes, so an old history is not announced again.
-- The mark counts runs that went to chat since you last looked. Opening the Runs screen, `m` in the agents list or `agent alerts --ack` clears it.
+- **Run records are hostile input.** The agent can write anything in its folder. It cannot choose the destination, send more than the rate limit or break out of the message. A run is new because its record exists and its id is not in the handled set, whatever its id or time says, so a wrong clock or forged ids cannot hide later runs, and every unhandled run is looked at, oldest first, 25 per pass. It can still lie about its own level, so a compromised agent can silence its own alerts; the watchdog and the failed and interrupted rules limit that.
+- **A run that ends just as the agent stops** is handled when the agent next starts (the position is saved). A host process with no memory of an agent (first use, or after an upgrade) takes the runs that exist as handled, except the latest finished one, which is evaluated.
+- The mark counts every warning, alert, failed and unknown run since you last looked, whatever the route (a route only decides who is messaged). Opening the Runs screen, `m` in the agents list or `agent alerts --ack` clears it. The list reads each agent's run folder through a cache, so a refresh of unchanged runs reads no file.
 - No desktop notifications and no email. The AI panel cannot change alerts yet.

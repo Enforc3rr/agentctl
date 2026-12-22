@@ -222,3 +222,20 @@ func TestNextAfterChangedTime(t *testing.T) {
 		t.Errorf("shifted time ran twice: %v", got)
 	}
 }
+
+func TestScheduleLastDue(t *testing.T) {
+	loc := time.UTC
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, loc) // a Tuesday
+	if got := (&Schedule{At: "08:00"}).LastDue(now); !got.Equal(time.Date(2026, 12, 22, 8, 0, 0, 0, loc)) {
+		t.Fatalf("today: %v", got)
+	}
+	if got := (&Schedule{At: "11:00"}).LastDue(now); !got.Equal(time.Date(2026, 12, 21, 11, 0, 0, 0, loc)) {
+		t.Fatalf("yesterday: %v", got)
+	}
+	if got := (&Schedule{At: "08:00", Days: []string{"fri"}}).LastDue(now); !got.Equal(time.Date(2026, 12, 18, 8, 0, 0, 0, loc)) {
+		t.Fatalf("friday: %v", got)
+	}
+	if !(&Schedule{Every: "5m"}).LastDue(now).IsZero() {
+		t.Fatal("an interval has no time of day")
+	}
+}

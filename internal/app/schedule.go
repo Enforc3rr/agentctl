@@ -273,8 +273,8 @@ func (a *App) LatestRuns(st *model.State) map[string]transcript.Meta {
 		if ag.Managed == nil {
 			continue
 		}
-		if m, ok := transcript.Latest(a.agentDir(ag.ID)); ok {
-			out[ag.ID] = m
+		if l := transcript.Recent(a.agentDir(ag.ID), 1); len(l) > 0 {
+			out[ag.ID] = l[0]
 		}
 	}
 	return out

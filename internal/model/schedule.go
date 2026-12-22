@@ -215,6 +215,27 @@ func (s *Schedule) NextAfter(now, last, occ time.Time) time.Time {
 	return time.Time{}
 }
 
+// LastDue is the latest time of day the schedule was due at or before now
+// (looking back 8 days); zero for an interval schedule or when there was none.
+func (s *Schedule) LastDue(now time.Time) time.Time {
+	if s == nil || s.At == "" || s.Validate() != nil {
+		return time.Time{}
+	}
+	h, m, _ := parseAt(s.At)
+	y, mo, d := now.Date()
+	for i := 0; i < 9; i++ {
+		c := atOn(y, mo, d-i, h, m, now.Location())
+		if c.After(now) {
+			continue
+		}
+		if len(s.Days) > 0 && !s.hasDay(time.Date(y, mo, d-i, 12, 0, 0, 0, time.UTC).Weekday()) {
+			continue
+		}
+		return c
+	}
+	return time.Time{}
+}
+
 // atOn is h:m on a date. When that time does not exist (the clock jumped
 // forward) Go picks an hour too early, so it is right after the gap instead.
 func atOn(y int, mo time.Month, d, h, m int, loc *time.Location) time.Time {

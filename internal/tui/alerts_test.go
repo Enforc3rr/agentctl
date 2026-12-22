@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Enforc3rr/agentctl/internal/app"
+	"github.com/Enforc3rr/agentctl/internal/control"
 	"github.com/Enforc3rr/agentctl/internal/model"
 	"github.com/Enforc3rr/agentctl/internal/transcript"
 )
@@ -117,7 +118,7 @@ func TestSettingsAlertsScreen(t *testing.T) {
 		m, _ := alertPreview(t, w, 36)
 		m.PreviewScreen(string(scrSetAlerts))
 		v := m.View()
-		for _, want := range []string{"Defaults for new scheduled agents", "Chat + TUI mark", "slack-ops", "Slack", "+ add a webhook", "stored encrypted, never shown again", `"agentctl test alert"`} {
+		for _, want := range []string{"Defaults for scheduled agents", "Chat + TUI mark", "slack-ops", "Slack", "+ add a webhook", "stored encrypted, never shown again", `"agentctl test alert"`} {
 			if !strings.Contains(v, want) {
 				t.Errorf("width %d: missing %q:\n%s", w, want, v)
 			}
@@ -186,7 +187,7 @@ func TestSettingsAlertsEditsAndWebhookFlow(t *testing.T) {
 		t.Fatalf("webhook not chosen: %+v", st.Alerts.Defaults)
 	}
 	// test: asks first; a webhook that cannot be reached shows an error that has no URL
-	m.cursorTo(scrSetAlerts, 4)
+	m.alertCursor(scrSetAlerts, 4)
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
 	if m.modal == nil || !strings.Contains(m.modal.title, "Send a test message to slack-ops") {
 		t.Fatal("test did not ask first")
@@ -201,7 +202,7 @@ func TestSettingsAlertsEditsAndWebhookFlow(t *testing.T) {
 	_ = m
 }
 
-func (m *Model) cursorTo(id screen, i int) { alertState(m, id).cursor = i }
+func (m *Model) alertCursor(id screen, i int) { alertState(m, id).cursor = i }
 
 func TestAgentAlertsScreen(t *testing.T) {
 	for _, w := range []int{80, 120, 160} {
@@ -292,4 +293,113 @@ func writeRuns(t *testing.T, a *app.App, name string, levels ...string) []string
 		ids = append(ids, u.ID())
 	}
 	return ids
+}
+
+// rows without a mark must line up under the Alerts header, at every width,
+// also when the same model drew the rows before the data changed (the rows are
+// remembered, and must not be reused for older column widths).
+func TestAlertsColumnAlignsAfterTheDataChanges(t *testing.T) {
+	for _, w := range []int{80, 120, 160, 200} {
+		a := setup(t)
+		now := time.Now()
+		st, last, _, _, _ := SampleSchedule(now)
+		m := NewPreview(a, st, w, 36)
+		_ = m.View() // drawn once with no runs and no marks
+		m.PreviewLastRuns(last)
+		marks, hooks, stat, next := SampleAlerts(now, st)
+		m.PreviewAlerts(marks, hooks, stat, next)
+		var head, dash string
+		for _, l := range strings.Split(stripANSI(m.View()), "\n") {
+			if strings.Contains(l, "Alerts") && strings.Contains(l, "Name") {
+				head = l
+			}
+			if strings.Contains(l, "—") && (strings.Contains(l, "reviewer") || strings.Contains(l, "triage-bot")) && dash == "" {
+				dash = l
+			}
+		}
+		hi, di := strings.Index(head, "Ale"), strings.LastIndex(dash, "—")
+		if hi < 0 || di < 0 {
+			t.Fatalf("width %d: no Alerts header or no dash:\n%s", w, stripANSI(m.View()))
+		}
+		hx := len([]rune(head[:hi]))
+		dx := len([]rune(dash[:di]))
+		if hx != dx {
+			t.Errorf("width %d: Alerts header at %d, the dash at %d:\n%s\n%s", w, hx, dx, head, dash)
+		}
+	}
+}
+
+// In a short list the strip under the table must not push the agents out of sight.
+func TestStripGivesWayInAShortList(t *testing.T) {
+	m, st := alertPreview(t, 80, 24)
+	v := m.View()
+	shown := 0
+	for _, ag := range st.Agents {
+		if strings.Contains(v, ag.Name) {
+			shown++
+		}
+	}
+	if shown < 3 {
+		t.Fatalf("only %d of %d agents are visible at 80x24:\n%s", shown, len(st.Agents), v)
+	}
+	if strings.Contains(v, "Sent to") {
+		t.Fatalf("the strip shows although it hides agents:\n%s", v)
+	}
+	// with room, it shows
+	m2, _ := alertPreview(t, 120, 36)
+	if !strings.Contains(m2.View(), "Sent to") {
+		t.Fatal("the strip is missing where there is room")
+	}
+}
+
+func TestAgentAlertsTitleAndTab(t *testing.T) {
+	m, st := alertPreview(t, 120, 36)
+	m.PreviewScreen(string(scrDetail))
+	m.detail.agentID = st.Agents[0].ID
+	m.screen = scrDetail
+	m.Update(key("a"))
+	v := stripANSI(m.View())
+	if !strings.Contains(v, "Agents › vm-monitor › Alerts") {
+		t.Fatalf("title:\n%s", v)
+	}
+	if m.tabIndex() != 0 {
+		t.Fatalf("the agents tab should stay active, got %d", m.tabIndex())
+	}
+	if !strings.Contains(strings.Split(v, "\n")[0], "vm-monitor › Alerts") {
+		t.Fatalf("crumb: %s", strings.Split(v, "\n")[0])
+	}
+}
+
+func TestFailingWebhookShowsInTheAgentsList(t *testing.T) {
+	m, st := alertPreview(t, 120, 36)
+	m.PreviewAlerts(map[string]app.AlertMark{st.Agents[1].ID: {Hooks: 1}}, nil, nil, nil)
+	v := stripANSI(m.View())
+	ok := false
+	for _, l := range strings.Split(v, "\n") {
+		if strings.Contains(l, "reviewer") && strings.Contains(l, "!") {
+			ok = true
+		}
+	}
+	if !ok {
+		t.Fatalf("no sign of the failing webhook:\n%s", v)
+	}
+	if got := alertCell(app.AlertMark{Hooks: 1}, false); got != "! webhook" {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestAlertMessagesLookDifferentFromTheAgentsOwnInChat(t *testing.T) {
+	a := setup(t)
+	m := New(a)
+	m.width, m.height = 100, 30
+	m.chat.name = "mon"
+	m.chat.msgs = []control.Message{
+		{ID: "1", From: control.FromAgent, Text: "(the agent's own words) [alert] hi", Time: time.Now()},
+		{ID: "2", From: control.FromAgent, Kind: control.KindAlert, Text: "[alert] agentctl: mon reports alert", Time: time.Now()},
+	}
+	v, _ := m.chatView()
+	v = stripANSI(v)
+	if strings.Count(v, "agentctl alert") != 1 || !strings.Contains(v, "mon  ") {
+		t.Fatalf("alert and agent messages look alike:\n%s", v)
+	}
 }

@@ -480,30 +480,37 @@ func RulesFor(st *model.State, ag *model.Agent) AlertRulesView {
 
 // ---------- marks, for the agents list ----------
 
-// AlertMark is what the agents list shows beside an agent: how many warning or
-// alert runs the operator has not looked at, and whether cloud access renewal
-// needs attention.
+// AlertMark is what the agents list shows beside an agent: how many warning,
+// alert, failed or unknown runs the operator has not looked at (whatever the
+// route: a route only decides who is messaged, never what the list shows),
+// whether a webhook is failing, and whether cloud access renewal needs
+// attention.
 type AlertMark struct {
 	Count   int    `json:"count"`
 	Class   string `json:"class,omitempty"`   // the worst class among them: warning or alert
+	Hooks   int    `json:"hooks,omitempty"`   // webhooks that are failing or have messages waiting
 	Renewal string `json:"renewal,omitempty"` // "needs sign-in", "renewal failing", "renewal stopped"
 }
 
 // None reports whether there is nothing to show.
-func (m AlertMark) None() bool { return m.Count == 0 && m.Renewal == "" }
+func (m AlertMark) None() bool { return m.Count == 0 && m.Hooks == 0 && m.Renewal == "" }
 
 func (a *App) ackPath(id string) string { return filepath.Join(a.alertsDir(), id+".ack") }
 
-func (a *App) readAck(id string) string {
+// readAck is the set of run ids the operator has seen (a set, not a high-water
+// mark: an id from a wrong clock or a forged one cannot hide later runs).
+func (a *App) readAck(id string) map[string]bool {
 	b, err := os.ReadFile(a.ackPath(id))
-	if err != nil || len(b) > 128 {
-		return ""
+	if err != nil || len(b) > 64<<10 {
+		return nil
 	}
-	s := strings.TrimSpace(string(b))
-	if !transcript.ValidID(s) {
-		return ""
+	set := map[string]bool{}
+	for _, l := range strings.Fields(string(b)) {
+		if transcript.ValidID(l) {
+			set[l] = true
+		}
 	}
-	return s
+	return set
 }
 
 // AckAlerts marks every run of the agent so far as seen: the mark in the agents
@@ -517,24 +524,31 @@ func (a *App) AckAlerts(ref string) error {
 	if err != nil {
 		return err
 	}
-	m, ok := transcript.Latest(dir)
-	if !ok {
+	var ids []string
+	for _, m := range transcript.Recent(dir, markWindow) {
+		ids = append(ids, m.ID)
+	}
+	if len(ids) == 0 {
 		return nil
 	}
 	if err := os.MkdirAll(a.alertsDir(), 0o700); err != nil {
 		return err
 	}
-	return control.WriteFileAtomic(a.ackPath(ag.ID), []byte(m.ID+"\n"), 0o600)
+	return control.WriteFileAtomic(a.ackPath(ag.ID), []byte(strings.Join(ids, "\n")+"\n"), 0o600)
 }
 
+// markWindow is how many of the newest runs the mark looks at.
+const markWindow = 200
+
 // runLevel is the level of a finished scheduled run, "" for one that is not an
-// outcome (still running, skipped, interrupted, not scheduled).
+// outcome (still running, skipped, not scheduled). A run that was interrupted
+// counts as failed: it did not finish, which is never good news.
 func runLevel(m transcript.Meta) string {
 	if m.Kind != transcript.KindSchedule {
 		return ""
 	}
 	switch m.Status {
-	case transcript.StatusFailed:
+	case transcript.StatusFailed, transcript.StatusInterrupted:
 		return model.LevelFailed
 	case transcript.StatusCompleted:
 		switch m.Level {
@@ -578,29 +592,28 @@ func (a *App) renewalShortCached(st *model.State, ag *model.Agent) string {
 	return txt
 }
 
-// AlertMarks computes the mark of every managed agent. It reads each agent's
-// newest runs and a cached renewal status, so call it from the list's refresh,
-// not from a draw.
+// AlertMarks computes the mark of every managed agent. It reads the cached run
+// list (a folder that did not change costs one stat), the agent's small host
+// file and a cached renewal status, so it is cheap enough for the list's
+// refresh every few seconds; call it from there, not from a draw.
 func (a *App) AlertMarks(st *model.State) map[string]AlertMark {
 	out := map[string]AlertMark{}
 	for _, ag := range st.Agents {
 		if ag.Managed == nil {
 			continue
 		}
-		var own *model.AlertRules
-		own = ag.Managed.Alerts
 		var m AlertMark
-		ack := a.readAck(ag.ID)
-		for _, r := range transcript.List(a.agentDir(ag.ID), 200) { // newest first
-			if ack != "" && r.ID <= ack {
-				break
+		seen := a.readAck(ag.ID)
+		for _, r := range transcript.Recent(a.agentDir(ag.ID), markWindow) {
+			if seen[r.ID] {
+				continue
 			}
 			lv := runLevel(r)
 			if lv == "" {
 				continue
 			}
 			class := model.AlertClass(lv)
-			if class == model.LevelOK || !model.EffectiveRoute(own, st.Alerts, class).Chat {
+			if class == model.LevelOK {
 				continue
 			}
 			m.Count++
@@ -608,6 +621,13 @@ func (a *App) AlertMarks(st *model.State) map[string]AlertMark {
 				m.Class = model.LevelAlert
 			} else if m.Class == "" {
 				m.Class = model.LevelWarning
+			}
+		}
+		if f := a.readAlertFile(ag.ID); f != nil {
+			for _, w := range f.Webhooks {
+				if !w.OK {
+					m.Hooks++
+				}
 			}
 		}
 		m.Renewal = a.renewalShortCached(st, ag)

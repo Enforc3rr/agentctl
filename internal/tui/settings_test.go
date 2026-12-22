@@ -139,7 +139,7 @@ func TestSettingsModuleFormAndCheck(t *testing.T) {
 	wantIn(t, m.form.view(100, 30), "nothing changed")
 	press(t, m, "esc")
 	// A failing check shows the fix hint in red.
-	press(t, m, "down", "down") // zzfail
+	cursorTo(t, m, "zzfail")
 	press(t, m, "c")
 	wantIn(t, m.View(), "✕ zzfail", "no token configured", "fix: check modules.zzfail")
 	// Configuring it makes the check pass: the form comes from its own keys.

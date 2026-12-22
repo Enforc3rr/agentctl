@@ -77,7 +77,7 @@ func newAlertFix(t *testing.T) *alertFix {
 		return &alerts.Sender{TLS: &tls.Config{RootCAs: pool}, Sleep: sleeps2{}.Sleep}
 	}
 	t.Cleanup(func() { AlertSender = old })
-	ag, err := a.CreateAgent(CreateAgentOpts{Name: "mon", Kind: model.KindClaudeCode, Managed: &model.ManagedSpec{Task: "check the VMs", Schedule: &model.Schedule{Every: "5m"}}})
+	ag, err := a.CreateAgent(CreateAgentOpts{Name: "mon", Kind: model.KindClaudeCode, Managed: &model.ManagedSpec{Task: "check the VMs", Schedule: &model.Schedule{Every: "1d"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,16 +295,15 @@ func TestAlertRestartDoesNotSendTwice(t *testing.T) {
 	}
 	// even with the memory of the last pass lost half way: a run is marked handled before it is sent
 	af := f.a.readAlertFile(f.ag.ID)
-	if af == nil || af.LastRun == "" {
+	if af == nil || len(af.Handled) == 0 {
 		t.Fatalf("no memory kept: %+v", af)
 	}
 }
 
-func TestAlertProcessWithNoMemoryIgnoresOldHistory(t *testing.T) {
+func TestAlertProcessWithNoMemoryTakesHistoryAsHandledButEvaluatesTheLatestRun(t *testing.T) {
 	f := newAlertFix(t)
-	old := alertBase.Add(-48 * time.Hour)
-	f.run(t, old, "completed", "alert", "an old alert")
-	f.run(t, alertBase.Add(-time.Hour), "failed", "", "an old failure")
+	f.run(t, alertBase.Add(-48*time.Hour), "completed", "alert", "an old alert")
+	f.run(t, alertBase.Add(-time.Hour), "completed", "ok", "fine again")
 	f.cycle(t, alertBase)
 	if len(f.chat(t)) != 0 {
 		t.Fatalf("history from before the process started was announced: %v", f.chat(t))
@@ -313,6 +312,16 @@ func TestAlertProcessWithNoMemoryIgnoresOldHistory(t *testing.T) {
 	f.cycle(t, alertBase.Add(2*time.Minute))
 	if len(f.chat(t)) != 1 {
 		t.Fatalf("a new run was not announced: %v", f.chat(t))
+	}
+	// a first look at an agent whose latest run is a failure says so, once
+	g := newAlertFix(t)
+	g.run(t, alertBase.Add(-3*time.Hour), "completed", "alert", "older")
+	g.run(t, alertBase.Add(-2*time.Hour), "completed", "ok", "fine")
+	g.run(t, alertBase.Add(-time.Hour), "failed", "", "the latest run failed")
+	g.cycle(t, alertBase)
+	g.cycle(t, alertBase.Add(time.Minute))
+	if c := g.chat(t); len(c) != 1 || !strings.Contains(c[0].Text, "failed") {
+		t.Fatalf("the latest run was not evaluated, once: %v", c)
 	}
 }
 
@@ -332,17 +341,19 @@ func TestAlertFloodLimitThenOneMutedNotice(t *testing.T) {
 		at = at.Add(time.Minute)
 	}
 	c, h := f.chat(t), f.hook.got()
-	if len(c) != alerts.MaxPerHour+1 || len(h) != alerts.MaxPerHour+1 {
-		t.Fatalf("%d chat, %d webhook messages for 40 flips in an hour, want %d (limit plus one notice)", len(c), len(h), alerts.MaxPerHour+1)
+	// the limit, one more for a step into alert (the reserve), and one notice
+	want := alerts.MaxPerHour + 2
+	if len(c) != want || len(h) != want {
+		t.Fatalf("%d chat, %d webhook messages for 40 flips in an hour, want %d", len(c), len(h), want)
 	}
 	if last := c[len(c)-1].Text; !strings.Contains(last, "held back") {
 		t.Fatalf("the last message is not the muted notice: %q", last)
 	}
-	// an hour on, messages flow again
+	// an hour on, the held-back state (back to ok) goes out, once, and says it is late
 	at = at.Add(2 * time.Hour)
-	f.run(t, at, "completed", "alert", "down")
+	f.run(t, at, "completed", "ok", "fine")
 	f.cycle(t, at.Add(time.Minute))
-	if len(f.chat(t)) != alerts.MaxPerHour+2 {
+	if len(f.chat(t)) != want+1 || !strings.Contains(f.chat(t)[want].Text, "late") {
 		t.Fatalf("still muted after the window: %d", len(f.chat(t)))
 	}
 	st := f.a.AlertStatusOf(f.ag)
@@ -393,8 +404,8 @@ func TestAlertHostileRunRecords(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// 40 records dated ten years ahead, to crowd the real ones out and push the cursor past them
-	for i := 0; i < 40; i++ {
+	// 20 records dated ten years ahead, to crowd the real ones out and push a cursor past them
+	for i := 0; i < 20; i++ {
 		forge(fmt.Sprintf("20360101T0000%02dZ-000aaa", i), map[string]any{"kind": "schedule", "status": "completed", "level": "alert", "summary": "forged", "start": "2036-01-01T00:00:00Z"})
 	}
 	// a record whose level is an injection, a chat record, a huge summary, a bad id and a name that is no id
@@ -403,15 +414,18 @@ func TestAlertHostileRunRecords(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(tdir, "not-an-id.meta.json"), []byte(`{"id":"not-an-id","kind":"schedule","status":"completed","level":"alert"}`), 0o600)
 	_ = os.WriteFile(filepath.Join(tdir, "20261222T100600Z-000ccc.meta.json"), []byte(`{"id":"20261222T100600Z-000ccc","kind":"schedule","status":"completed","level":"alert\n@everyone","summary":"`+strings.Repeat("x", 100000)+`"}`), 0o600)
 	f.cycle(t, alertBase.Add(5*time.Minute))
-	if n := len(f.chat(t)); n != 0 {
-		t.Fatalf("hostile records caused %d messages: %v", n, f.chat(t))
+	// forged records are records: they say "alert", once. Twenty of them are one message, not twenty.
+	if n := len(f.chat(t)); n != 1 {
+		t.Fatalf("hostile records caused %d messages, want 1: %v", n, f.chat(t))
 	}
-	// the real run still gets through
-	f.run(t, alertBase.Add(6*time.Minute), "completed", "alert", "the real one")
+	// the real runs still get through: a record's id or date decides nothing about whether it is looked at
+	f.run(t, alertBase.Add(6*time.Minute), "completed", "ok", "the real recovery")
 	f.cycle(t, alertBase.Add(7*time.Minute))
+	f.run(t, alertBase.Add(8*time.Minute), "failed", "", "the real failure")
+	f.cycle(t, alertBase.Add(9*time.Minute))
 	c := f.chat(t)
-	if len(c) != 1 || !strings.Contains(c[0].Text, "the real one") {
-		t.Fatalf("the real alert did not get through the forged records: %v", c)
+	if len(c) != 3 || !strings.Contains(c[1].Text, "back to ok") || !strings.Contains(c[2].Text, "failed") {
+		t.Fatalf("the real runs did not get through the forged records: %v", c)
 	}
 	// a fifo or a link in the folder does not hang or leak
 	if goruntimeIsUnix() {
@@ -464,8 +478,8 @@ func TestAlertNoRouteMeansNoMessageButDecisionsAdvance(t *testing.T) {
 		t.Fatal("a level with no channel sent something")
 	}
 	marks := f.a.AlertMarks(loadState(t, f.a))
-	if m := marks[f.ag.ID]; m.Count != 0 {
-		t.Fatalf("the mark follows the chat switch: %+v", m)
+	if m := marks[f.ag.ID]; m.Count != 1 || m.Class != "alert" {
+		t.Fatalf("a route only decides who is messaged: the mark still shows the alert, got %+v", m)
 	}
 }
 

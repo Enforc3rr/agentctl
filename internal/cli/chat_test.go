@@ -284,3 +284,37 @@ func TestChatPipedWaitsForReply(t *testing.T) {
 		t.Fatalf("bounded wait: %v after %v", err, time.Since(start))
 	}
 }
+
+// An alert from agentctl that arrives while a script waits for a reply is not
+// the reply: it goes to stderr, and the reply is still the next agent message.
+func TestChatWaitSkipsAlertMessages(t *testing.T) {
+	r := chatSetup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		resp, err := control.Do(ctx, r.url, control.Request{Type: "recv", Token: r.agTok, Wait: "5s"}, 10*time.Second)
+		if err == nil && resp.Messages != nil && len(*resp.Messages) > 0 {
+			_, _ = r.a.ChatCall(ctx, control.Request{Type: "chat.alert", Agent: r.id, Text: "[alert] agentctl: alpha reports alert"}, 0)
+			time.Sleep(200 * time.Millisecond)
+			_ = control.Send(r.url, r.agTok, control.Request{Type: "send", Text: "pong"}, 5*time.Second)
+		}
+	}()
+	out, errOut, err := run(t, "chat", "alpha", "-m", "ping", "--wait", "10s")
+	if err != nil || out != "pong\n" {
+		t.Fatalf("out = %q err = %v: the alert was taken for the reply", out, err)
+	}
+	if !strings.Contains(errOut, "agentctl alert for alpha") {
+		t.Fatalf("the alert was not shown on stderr: %q", errOut)
+	}
+}
+
+func TestFormatMessageShowsAlertsDistinctly(t *testing.T) {
+	m := control.Message{From: control.FromAgent, Kind: control.KindAlert, Text: "[alert] x", Time: time.Now()}
+	if got := formatMessage("alpha", m); !strings.Contains(got, "agentctl alert for alpha") {
+		t.Fatalf("%q", got)
+	}
+	m.Kind = ""
+	if got := formatMessage("alpha", m); strings.Contains(got, "agentctl alert") {
+		t.Fatalf("an agent's own message looks like an alert: %q", got)
+	}
+}

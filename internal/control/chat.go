@@ -58,6 +58,17 @@ type Message struct {
 // KindAlert marks a message posted by agentctl's alerts.
 const KindAlert = "alert"
 
+// LabelAgentAlertText keeps an agent from passing its own words off as an
+// alert: text that starts like one gets a label in front. (Readers show a
+// message by its Kind, which only agentctl can set; this keeps the text honest
+// for those that show only the text.)
+func LabelAgentAlertText(text string) string {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "[alert]") {
+		return "(the agent's own words) " + text
+	}
+	return text
+}
+
 // CleanText removes control characters except newline and tab (and invalid
 // UTF-8) and trims surrounding whitespace.
 func CleanText(s string) string {
@@ -225,6 +236,9 @@ func (c *Chat) appendKind(agent, from, text, streamID, kind string) (Message, er
 		return Message{}, ErrTooLong
 	}
 	text = CleanText(text)
+	if kind == "" && from == FromAgent {
+		text = LabelAgentAlertText(text)
+	}
 	if text == "" {
 		return Message{}, ErrEmpty
 	}

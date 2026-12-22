@@ -55,9 +55,26 @@ Desktop notifications and email. Setting alerts from the AI panel (#48).
 - The first CLI test used real DNS and sleeps; now loopback with `--allow-private` and a no-op sleep.
 - A narrow list lost the Alerts column; the mark is now `● N`, and the renewal words go under the list.
 - Help rows for alerts moved to their own section (a guard test keeps the built-in help text).
-- `TestSettingsModuleFormAndCheck` fails when run alone on the base commit too (it passes in the full package run); not caused by this PR.
+- `TestSettingsModuleFormAndCheck` was a test bug (it pressed `down` twice and assumed the row; alone, the registry has other modules). It now uses `cursorTo`.
+
+### Review of 53a8687 (findings 1 to 13), fixed
+
+The rule behind all of it: a real problem must never end up both unsent and invisible. Each of 1 to 9 has a regression test that fails without the fix (`internal/app/alerts_review_test.go`, `internal/transcript/cache_test.go`, `internal/cli/chat_test.go`, `internal/control/chat_test.go`, `internal/tui/alerts_test.go`).
+
+1. **Throttle decides from what was delivered.** Each source (runs, renewal, watchdog) keeps what was observed and what was delivered; a message the limit holds back stays due and the current state goes out when the window has room, saying how late it is. A step into alert may use a reserve of 3 beyond 10 an hour. The muted notice says what is held back and when sending resumes.
+2 and 3. **A set of handled run ids instead of a high-water cursor.** New means the record exists and its id is not in the set. Unhandled runs are decided oldest first, 25 per pass, each in its own order, so a failure among many ok runs is announced with its recovery. Ids of deleted runs are pruned; the set is capped at 2000 with a floor id below which runs count as handled. First use takes existing runs as handled except the latest finished one. Interrupted runs count as failed.
+4. **The mark counts every warning, alert, failed and unknown run whatever the route.** The ack is a set of seen ids too.
+5. **Webhook queue.** The newest state per webhook is kept (never the URL), retried with back-off for 24 hours, marked late, then given up. A failing webhook shows in the agents list (`!`), the strip, the agent page and Settings. A retry follows a failure, so a message can arrive twice if the webhook took it but its answer was lost (documented).
+6. **Watchdog.** No completed run for longer than max(3 intervals, 30 min), or an `--at` time missed by more than 1 hour, raises one alert and follows the usual reminder and recovery rules; counted from the agent's start and the last wake of the machine (a gap of more than 3 minutes between passes).
+7. **Cost.** The run list is cached by folder modification time and finished metas are read once (`transcript.Recent`, `IDs`); an unchanged folder costs one stat. A test with 5000 runs checks that a refresh lists nothing and reads no file, under 5 ms per agent (`BenchmarkRecentUnchanged5000`: about 80 microseconds).
+8. **Alerts look different in chat.** The CLI says "agentctl alert for NAME", the TUI shows an "agentctl alert" header; an agent's own text that starts with `[alert]` gets a label in front and no alert kind.
+9. **`agentctl chat` skips alerts when waiting for a reply** (they go to stderr).
+
+Nits: `BlockedAddr` refuses Teredo (2001::/32) and the local-use NAT64 prefix (64:ff9b:1::/48); docs corrected (recovery goes to the route of the level it recovers from; a failed or held-back message is retried, with the exact limits). Screens: the strip shows only when at least 5 agents still fit; the Alerts column dashes were misaligned because remembered rows ignored a column that grew (the row cache key now includes the column widths, a bug that existed before this PR); the agent rules page is titled "Agents › NAME › Alerts" with the Agents tab active; "Defaults for scheduled agents".
 
 ## Verification
+
+After the review fixes (the last code change was a gofmt of `internal/alerts/send.go`; the checks below ran after it): gofmt, `go vet` on linux, windows and darwin, `make lint`, `codemap -check`, a full `go test -race ./...` and `make e2e` (14 sections) all passed. Mutation checks: no reserve fails the reserve test; deciding once per pass instead of per run fails the many-ok-runs test; the row key without column widths fails the alignment test. The earlier results below are from before the review.
 
 - gofmt clean; go vet on linux, windows, darwin; make lint; codemap -check; docs/gen reference regenerated.
 - go test -race ./... passed (the one failure, a wrong expectation in internal/model for an unknown class, was fixed and that package rerun with -race). The tui package alone was run with -count=1 after the last TUI change.

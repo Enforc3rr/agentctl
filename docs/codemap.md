@@ -142,7 +142,7 @@ Package model holds the data agentctl keeps in its encrypted state file: State, 
 - `alerts.go`: LevelOK, LevelWarning, LevelAlert, LevelFailed, LevelUnknown, WebhookSlack, WebhookDiscord, WebhookGeneric, WebhookKinds, ValidWebhookKind, WebhookSecret, ReservedSecretPrefixes, IsReservedSecret, Webhook, AlertRoute, (AlertRoute).None, AlertRules, (*AlertRules).Empty, (*AlertRules).Route, (*AlertRules).SetRoute, AlertSettings, DefaultRemind, MinRemind, MaxRemind, AlertClass, BuiltinRoute, EffectiveRoute, ParseRemind, RemindEvery, (*AlertSettings).Webhook, (*AlertSettings).Empty, MaxWebhooks, MaxWebhookRefs, (*AlertRules).Validate, (*AlertSettings).Validate, (*State).AlertUsers
 - `managed.go`: AccessRead, AccessEdit, AccessFull, ProviderAnthropic, ProviderOpenAI, ProviderOpenRouter, Providers, ProviderSecret, ValidProvider, MaxTask, ManagedSpec, CommandRef, (CommandRef).String, ParseCommandRef, MaxCommandRefs, AddCommands, IsManagedKind, ProviderForKind, (*ManagedSpec).Normalize, ValidateManaged
 - `model.go`: KindClaudeCode, KindCodex, KindBYOK, KindCustom, KindProcess, StatusCreated, StatusRunning, StatusStopped, StatusExited, StatusUnknown, Agent, Runtime, Role, Binding, (*Binding).Expired, (*Binding).ExpiryText, Orphan, AuditEntry, State, StateVersion, (*State).FormatVersion, New, NewID, ValidName, (*State).Agent, (*State).AgentByID, (*State).Role, (*State).RoleByID, (*State).BindingsForAgent, (*State).BindingsForRole, (*State).Binding, (*State).RemoveBinding, (*State).RemoveAgent, (*State).RemoveRole, (*State).Orphan, (*State).RemoveOrphan, (*State).Log, (*State).SecretNames, (*State).ModulesForAgent, ParseKV, ValidID, (*State).Validate
-- `schedule.go`: SessionFresh, SessionSame, MinEvery, MaxEvery, Schedule, ParseEvery, ParseDays, (*Schedule).Normalize, (*Schedule).Validate, (*Schedule).Next, (*Schedule).NextAfter, (*Schedule).Describe
+- `schedule.go`: SessionFresh, SessionSame, MinEvery, MaxEvery, Schedule, ParseEvery, ParseDays, (*Schedule).Normalize, (*Schedule).Validate, (*Schedule).Next, (*Schedule).NextAfter, (*Schedule).LastDue, (*Schedule).Describe
 
 ### `github.com/Enforc3rr/agentctl/internal/module`
 
@@ -193,7 +193,7 @@ Package control is the clock-in channel between agents and `agentctl serve`: per
 
 Imports: `internal/runtime`
 
-- `chat.go`: MaxText, MaxWait, FromOperator, FromAgent, OperatorTokenFile, ErrTooLong, ErrEmpty, Message, KindAlert, CleanText, Chat, (*Chat).Append, (*Chat).AppendStream, (*Chat).AppendAlert, (*Chat).Poll, LiveCursor, (*Chat).PollLive, (*Chat).After, (*Chat).Remove, NewOperatorToken, (*Server).EnableChat
+- `chat.go`: MaxText, MaxWait, FromOperator, FromAgent, OperatorTokenFile, ErrTooLong, ErrEmpty, Message, KindAlert, LabelAgentAlertText, CleanText, Chat, (*Chat).Append, (*Chat).AppendStream, (*Chat).AppendAlert, (*Chat).Poll, LiveCursor, (*Chat).PollLive, (*Chat).After, (*Chat).Remove, NewOperatorToken, (*Server).EnableChat
 - `client.go`: ErrRejected, ErrUnauthorized, Send, Do, DoPinned
 - `creds.go`: CredRole, Creds, ManifestFile, EnvFile, CredDirName, ErrRateLimited, ValidateCreds, SafeFileName, FetchCreds, PrepareDir, WriteCreds, RemoveCreds, SyncOpts, ErrRevoked, MinRefreshWait, RefreshAfter, SyncCreds, AWSCredentialProcess
 - `server.go`: MaxLine, Request, Response, Handler, OpHandler, Server, NewServer, (*Server).Listen, (*Server).Serve
@@ -211,7 +211,7 @@ Package transcript records what a managed agent does in each turn, as it happens
 Imports: `internal/safefs`
 
 - `redact.go`: Mask, Redactor, NewRedactor, (*Redactor).Redact, (*Redactor).RedactJSON, EnvSecrets
-- `transcript.go`: KindSchedule, KindChat, KindTask, StatusRunning, StatusCompleted, StatusFailed, StatusSkipped, StatusInterrupted, LevelOK, LevelWarning, LevelAlert, LevelUnknown, EvPrompt, EvText, EvTool, EvResult, EvDenied, EvReply, EvError, EvNote, MaxResult, MaxText, StaleAfter, Event, Meta, (Meta).Took, DirName, ValidID, Dir, Recorder, NewRecorder, (*Recorder).SetClock, (*Recorder).Begin, (*Recorder).Skipped, (*Recorder).SweepInterrupted, Run, (*Run).ID, (*Run).Redact, (*Run).RedactJSON, (*Run).Event, (*Run).Prompt, (*Run).Text, (*Run).Reply, (*Run).Error, (*Run).Note, (*Run).Tool, (*Run).Result, (*Run).Denied, (*Run).SetSession, (*Run).AddTokens, (*Run).End, WithRun, FromContext, ErrNoRun, MaxReadSize, List, Count, Latest, Resolve, Neighbour, Read, Delete, DeleteAll, LastReply, ParseLevel, Summarize, SafeText, (Meta).LevelOrStatus, FormatTokens, ListRange, IDTime, IDCeiling
+- `transcript.go`: KindSchedule, KindChat, KindTask, StatusRunning, StatusCompleted, StatusFailed, StatusSkipped, StatusInterrupted, LevelOK, LevelWarning, LevelAlert, LevelUnknown, EvPrompt, EvText, EvTool, EvResult, EvDenied, EvReply, EvError, EvNote, MaxResult, MaxText, StaleAfter, Event, Meta, (Meta).Took, DirName, ValidID, Dir, Recorder, NewRecorder, (*Recorder).SetClock, (*Recorder).Begin, (*Recorder).Skipped, (*Recorder).SweepInterrupted, Run, (*Run).ID, (*Run).Redact, (*Run).RedactJSON, (*Run).Event, (*Run).Prompt, (*Run).Text, (*Run).Reply, (*Run).Error, (*Run).Note, (*Run).Tool, (*Run).Result, (*Run).Denied, (*Run).SetSession, (*Run).AddTokens, (*Run).End, WithRun, FromContext, ErrNoRun, MaxReadSize, List, Count, Latest, Resolve, Neighbour, Read, Delete, DeleteAll, LastReply, ParseLevel, Summarize, SafeText, (Meta).LevelOrStatus, FormatTokens, IDTime, Recent, IDs, ReadMeta, CacheStats
 
 ### `github.com/Enforc3rr/agentctl/internal/agentrun`
 
@@ -236,7 +236,7 @@ Package alerts holds the parts of alerting that need no workspace: when a messag
 Imports: `internal/model`
 
 - `compose.go`: MaxBody, Event, Clean, (Event).Title, (Event).Text, (Event).ChatText, (Event).Payload
-- `decide.go`: Action, ActNone, ActChange, ActRemind, ActRecover, Track, Decide, Throttle, MaxPerHour, Per, Verdict, Send, Drop, Notice, (Throttle).Allow
+- `decide.go`: Action, ActNone, ActChange, ActRemind, ActRecover, Track, Decide, Throttle, MaxPerHour, Reserve, Per, Verdict, Send, Drop, Notice, (Throttle).Allow, (Throttle).Resume
 - `send.go`: Timeout, Tries, Target, DeliveryError, (*DeliveryError).Error, Refused, ValidateURL, BlockedAddr, Sender, (*Sender).Send
 
 ### `github.com/Enforc3rr/agentctl/internal/images`
@@ -385,7 +385,7 @@ Imports: `internal/app`, `internal/control`, `internal/images`, `internal/model`
 - `registry.go`: OpenKey, HelpRow, Screen, Typer, MsgHandler, Fallback, Rooted, ScreenFuncs, (ScreenFuncs).Summary, (ScreenFuncs).Headed, (ScreenFuncs).ID, (ScreenFuncs).Title, (ScreenFuncs).Keys, (ScreenFuncs).Help, (ScreenFuncs).Init, (ScreenFuncs).Update, (ScreenFuncs).View, (ScreenFuncs).Typing, (ScreenFuncs).Msg, (ScreenFuncs).Other
 - `rolebuilder_view.go`: (*Model).PreviewNewRole
 - `serve.go`: Run, RunSetup
-- `topbar.go`: Summarizer, Headed
+- `topbar.go`: RawTitler, Summarizer, Headed
 - `tui.go`: Model, New, (*Model).Init, (*Model).Update, Carded, (*Model).View
 - `wizard.go`: ChecklistItem, NewSetup
 

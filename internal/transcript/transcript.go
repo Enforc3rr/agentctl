@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -755,33 +756,6 @@ func FormatTokens(n int) string {
 	return fmt.Sprintf("%.1fM", float64(n)/1e6)
 }
 
-// ListRange returns the runs whose id is after `after` and not after `upTo`
-// (either may be empty), newest first, at most limit (all if <= 0). It reads
-// the entries it returns and no others, so run records with absurd ids cannot
-// crowd real ones out of a reader that asks for the newest few.
-func ListRange(agentDir, after, upTo string, limit int) []Meta {
-	d, err := openDir(agentDir)
-	if d == nil || err != nil {
-		return nil
-	}
-	defer d.Close()
-	all := ids(d)
-	var out []Meta
-	for i := len(all) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
-		id := all[i]
-		if upTo != "" && id > upTo {
-			continue
-		}
-		if after != "" && id <= after {
-			break
-		}
-		if m, ok := readMeta(d, id); ok {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
 // IDTime is the time an id was made at (ok false if it does not parse).
 func IDTime(id string) (time.Time, bool) {
 	if !ValidID(id) {
@@ -791,5 +765,123 @@ func IDTime(id string) (time.Time, bool) {
 	return t, err == nil
 }
 
-// IDCeiling is the largest id a run started at t can have.
-func IDCeiling(t time.Time) string { return t.UTC().Format("20060102T150405Z") + "-ffffff" }
+// ---------- a cached view of the run list ----------
+//
+// Lists that refresh often (the agents list every 3 seconds, the host's alert
+// pass every 10) must not read the folder of every agent each time: with
+// thousands of runs that is tens of milliseconds per agent. The listing is
+// cached by the folder's modification time, and finished runs (which never
+// change) are read once. A run that is still running is read again each time.
+
+type cacheEnt struct {
+	mod   time.Time
+	ids   []string
+	metas map[string]Meta
+}
+
+var (
+	cacheMu   sync.Mutex
+	cacheMap  = map[string]*cacheEnt{}
+	cacheList atomic.Int64 // folder listings made (tests count them)
+	cacheRead atomic.Int64 // meta files read
+)
+
+// maxCached bounds the metas one folder keeps in memory.
+const maxCached = 400
+
+// cached returns the sorted ids of the agent's runs and a reader for their
+// metas, listing the folder only when it changed.
+func cachedIDs(agentDir string) ([]string, *cacheEnt, *safefs.Dir) {
+	d, err := openDir(agentDir)
+	if d == nil || err != nil {
+		return nil, nil, nil
+	}
+	fi, err := d.Lstat(".")
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	e := cacheMap[agentDir]
+	// A change in the same clock tick as the last listing could be missed:
+	// trust a folder only once it has been quiet for 2 seconds.
+	if err == nil && e != nil && e.mod.Equal(fi.ModTime()) && time.Since(fi.ModTime()) > 2*time.Second {
+		return e.ids, e, d
+	}
+	cacheList.Add(1)
+	if e == nil {
+		e = &cacheEnt{metas: map[string]Meta{}}
+		if len(cacheMap) > 256 {
+			cacheMap = map[string]*cacheEnt{}
+		}
+		cacheMap[agentDir] = e
+	}
+	e.ids = ids(d)
+	if err == nil {
+		e.mod = fi.ModTime()
+	}
+	return e.ids, e, d
+}
+
+func (e *cacheEnt) meta(d *safefs.Dir, id string) (Meta, bool) {
+	cacheMu.Lock()
+	m, ok := e.metas[id]
+	cacheMu.Unlock()
+	if ok && m.Status != StatusRunning {
+		return m, true
+	}
+	cacheRead.Add(1)
+	m, ok = readMeta(d, id)
+	if ok {
+		cacheMu.Lock()
+		if len(e.metas) >= maxCached {
+			e.metas = map[string]Meta{}
+		}
+		e.metas[id] = m
+		cacheMu.Unlock()
+	}
+	return m, ok
+}
+
+// Recent is List through the cache: the newest limit runs, newest first.
+func Recent(agentDir string, limit int) []Meta {
+	all, e, d := cachedIDs(agentDir)
+	if d == nil {
+		return nil
+	}
+	defer d.Close()
+	if limit > maxCached {
+		limit = maxCached
+	}
+	var out []Meta
+	for i := len(all) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
+		if m, ok := e.meta(d, all[i]); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// IDs are the ids of the runs on disk, oldest first (through the cache).
+func IDs(agentDir string) []string {
+	all, _, d := cachedIDs(agentDir)
+	if d == nil {
+		return nil
+	}
+	d.Close()
+	return append([]string(nil), all...)
+}
+
+// ReadMeta is one run's meta (ok false if it is missing or unreadable).
+func ReadMeta(agentDir, id string) (Meta, bool) {
+	if !ValidID(id) {
+		return Meta{}, false
+	}
+	d, err := openDir(agentDir)
+	if d == nil || err != nil {
+		return Meta{}, false
+	}
+	defer d.Close()
+	return readMeta(d, id)
+}
+
+// CacheStats says how many folder listings and meta reads the cached readers
+// have made so far (tests use it to show that an unchanged folder costs none).
+func CacheStats() (listings, metaReads int64) { return cacheList.Load(), cacheRead.Load() }

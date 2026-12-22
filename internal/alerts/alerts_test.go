@@ -69,24 +69,47 @@ func TestThrottle(t *testing.T) {
 	var th Throttle
 	var v Verdict
 	for i := 0; i < MaxPerHour; i++ {
-		if v, th = th.Allow(t0.Add(time.Duration(i) * time.Second)); v != Send {
+		if v, th = th.Allow(t0.Add(time.Duration(i)*time.Second), false); v != Send {
 			t.Fatalf("event %d: %v", i, v)
 		}
 	}
-	if v, th = th.Allow(t0.Add(time.Minute)); v != Notice {
+	if v, th = th.Allow(t0.Add(time.Minute), false); v != Notice {
 		t.Fatalf("11th event: %v, want the one muted notice", v)
 	}
 	for i := 0; i < 50; i++ {
-		if v, th = th.Allow(t0.Add(time.Minute + time.Duration(i)*time.Second)); v != Drop {
+		if v, th = th.Allow(t0.Add(time.Minute+time.Duration(i)*time.Second), false); v != Drop {
 			t.Fatalf("event after the notice: %v", v)
 		}
 	}
 	// the window slides: an hour later, sending resumes
-	if v, th = th.Allow(t0.Add(61 * time.Minute)); v != Send {
+	if v, th = th.Allow(t0.Add(61*time.Minute), false); v != Send {
 		t.Fatalf("after the hour: %v", v)
 	}
 	if len(th.Window) > MaxPerHour {
 		t.Fatalf("window grew to %d", len(th.Window))
+	}
+}
+
+// A step into alert may use a small reserve beyond the hourly limit, and only that.
+func TestThrottleReserveIsBounded(t *testing.T) {
+	var th Throttle
+	var v Verdict
+	for i := 0; i < MaxPerHour; i++ {
+		v, th = th.Allow(t0.Add(time.Duration(i)*time.Second), false)
+	}
+	if v, th = th.Allow(t0.Add(time.Minute), false); v != Notice {
+		t.Fatalf("an ordinary message over the limit: %v", v)
+	}
+	for i := 0; i < Reserve; i++ {
+		if v, th = th.Allow(t0.Add(2*time.Minute+time.Duration(i)*time.Second), true); v != Send {
+			t.Fatalf("priority %d: %v", i, v)
+		}
+	}
+	if v, _ = th.Allow(t0.Add(3*time.Minute), true); v == Send {
+		t.Fatal("the reserve is not bounded")
+	}
+	if got, want := th.Resume(t0.Add(3*time.Minute)), t0.Add(3*time.Second+Per); !got.Equal(want) {
+		t.Fatalf("resume at %v, want %v", got, want)
 	}
 }
 
@@ -95,7 +118,7 @@ func TestThrottleForgetsFutureEntries(t *testing.T) {
 	for i := 0; i < MaxPerHour; i++ {
 		th.Window = append(th.Window, t0.Add(24*time.Hour)) // a clock that was set far forward
 	}
-	if v, _ := th.Allow(t0); v != Send {
+	if v, _ := th.Allow(t0, false); v != Send {
 		t.Fatalf("verdict %v: entries from the future must not mute for good", v)
 	}
 }
@@ -221,7 +244,7 @@ func TestMessageTexts(t *testing.T) {
 }
 
 func TestBlockedAddr(t *testing.T) {
-	for _, s := range []string{"127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fe80::1", "fd00:ec2::254", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "64:ff9b::a00:1", "2002:a00:1::1", "224.0.0.1", "255.255.255.255", "::10.0.0.1"} {
+	for _, s := range []string{"127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fe80::1", "fd00:ec2::254", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "64:ff9b::a00:1", "2002:a00:1::1", "224.0.0.1", "255.255.255.255", "::10.0.0.1", "2001:0:4136:e378:8000:63bf:3fff:fdd2", "64:ff9b:1::808:808", "64:ff9b:1::a00:1"} {
 		if !BlockedAddr(netip.MustParseAddr(s)) {
 			t.Errorf("%s should be blocked", s)
 		}

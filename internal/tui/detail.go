@@ -497,7 +497,14 @@ func (m *Model) alertsBlock(ag *model.Agent) string {
 			b.WriteString(errStyle.Render(trunc("! webhook "+n+" is failing: "+as.Webhooks[n].Error, m.width-gutter)) + "\n")
 		}
 		if as.Muted {
-			b.WriteString(warnStyle.Render("! alerts are muted for this agent: more than 10 in an hour") + "\n")
+			t := "! alerts for this agent hit the limit of 10 an hour: the current state is held back"
+			if !as.Resume.IsZero() {
+				t += " and is sent from " + as.Resume.UTC().Format("15:04 UTC")
+			}
+			b.WriteString(warnStyle.Render(trunc(t, m.width-gutter)) + "\n")
+		}
+		if as.Queued > 0 && len(as.Webhooks) > 0 {
+			b.WriteString(dimStyle.Render(fmt.Sprintf("  %s waiting for a webhook; the newest state is retried for 24 hours", plural(as.Queued, "message", "messages"))) + "\n")
 		}
 	}
 	if mk := m.marks[ag.ID]; mk.Renewal != "" {

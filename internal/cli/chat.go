@@ -114,6 +114,10 @@ func chatOnce(ctx context.Context, cmd *cobra.Command, a *app.App, agent, text s
 		var out []string
 		for _, m := range *r.Messages {
 			after = m.ID
+			if m.Kind == control.KindAlert { // an alert from agentctl is not the reply
+				fmt.Fprintln(cmd.ErrOrStderr(), formatMessage(agent, m))
+				continue
+			}
 			if m.From == control.FromAgent {
 				out = append(out, m.Text)
 			}
@@ -140,6 +144,9 @@ func formatMessage(agent string, m control.Message) string {
 	who := agent
 	if m.From == control.FromOperator {
 		who = "you"
+	}
+	if m.Kind == control.KindAlert {
+		who = "agentctl alert for " + agent
 	}
 	text := strings.ReplaceAll(m.Text, "\n", "\n    ")
 	return fmt.Sprintf("%s  %s: %s", m.Time.Local().Format("15:04"), who, text)
@@ -210,7 +217,7 @@ func chatLive(ctx context.Context, cmd *cobra.Command, a *app.App, agent string,
 				after = m.ID
 				if m.From == control.FromAgent { // your own lines are already on screen
 					mu.Lock()
-					shown := live && lp.finish(m.Text)
+					shown := live && m.Kind != control.KindAlert && lp.finish(m.Text)
 					mu.Unlock()
 					if !shown {
 						say("%s", formatMessage(agent, m))

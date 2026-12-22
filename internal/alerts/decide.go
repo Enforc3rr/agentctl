@@ -63,16 +63,20 @@ func Decide(t Track, class string, now time.Time, remind time.Duration) (Action,
 	}
 }
 
-// Throttle limits how many events one agent may send: Max per Per. When the
-// limit is hit the events are dropped and one "muted" notice is due.
+// Throttle limits how many messages one agent may send: MaxPerHour per Per,
+// counted from what was actually sent. A message that does not fit is not
+// lost: the caller keeps it pending and asks again, so the current state goes
+// out as soon as the window has room. A real new problem (a step into alert)
+// may use Reserve more, so a noisy hour cannot hide it; the reserve is bounded.
 type Throttle struct {
-	Window []time.Time `json:"window,omitempty"` // when the last events went out
+	Window []time.Time `json:"window,omitempty"` // when the last messages went out
 	Muted  time.Time   `json:"muted,omitzero"`   // when the muted notice went out
 }
 
 // Limits of one agent's alerts.
 const (
 	MaxPerHour = 10
+	Reserve    = 3
 	Per        = time.Hour
 )
 
@@ -81,12 +85,11 @@ type Verdict int
 
 const (
 	Send   Verdict = iota // send it
-	Drop                  // over the limit: send nothing
-	Notice                // over the limit and no notice yet this window: send the muted notice instead
+	Drop                  // over the limit: keep it pending, send nothing now
+	Notice                // over the limit and no notice yet this window: send the muted notice
 )
 
-// Allow decides about one event at now and returns the updated throttle.
-func (t Throttle) Allow(now time.Time) (Verdict, Throttle) {
+func (t Throttle) prune(now time.Time) Throttle {
 	var keep []time.Time
 	for _, w := range t.Window {
 		if age := now.Sub(w); age >= 0 && age < Per { // an entry from the future is a clock set back: forget it
@@ -94,7 +97,18 @@ func (t Throttle) Allow(now time.Time) (Verdict, Throttle) {
 		}
 	}
 	t.Window = keep
-	if len(t.Window) < MaxPerHour {
+	return t
+}
+
+// Allow decides about one message at now and returns the updated throttle.
+// priority lets it use the reserve.
+func (t Throttle) Allow(now time.Time, priority bool) (Verdict, Throttle) {
+	t = t.prune(now)
+	limit := MaxPerHour
+	if priority {
+		limit += Reserve
+	}
+	if len(t.Window) < limit {
 		t.Window = append(t.Window, now)
 		return Send, t
 	}
@@ -103,4 +117,13 @@ func (t Throttle) Allow(now time.Time) (Verdict, Throttle) {
 		return Notice, t
 	}
 	return Drop, t
+}
+
+// Resume is when a message that is not a priority can go out again.
+func (t Throttle) Resume(now time.Time) time.Time {
+	t = t.prune(now)
+	if len(t.Window) < MaxPerHour {
+		return now
+	}
+	return t.Window[len(t.Window)-MaxPerHour].Add(Per)
 }

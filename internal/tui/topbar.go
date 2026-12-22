@@ -15,14 +15,14 @@ var topTabs = []string{"Agents", "Roles", "Audit", "Settings"}
 // tabOf is the tab a screen belongs to (the nearest main screen), or -1.
 func tabOf(id screen) int {
 	switch id {
-	case scrAgents, scrDetail, scrLaunch, scrLogs, scrUnused:
+	case scrAgents, scrDetail, scrLaunch, scrLogs, scrUnused, scrAgentAlerts:
 		return 0
 	case scrRoles, scrCatalog, scrWho, scrDesign:
 		return 1
 	case scrAudit:
 		return 2
 	case scrSettings, scrSetModules, scrSetModule, scrSetConnect, scrSetProviders, scrSetNetwork, scrSetGeneral,
-		scrTeam, scrSecrets, scrSync, scrOrphans, scrPlugins, scrDoctor:
+		scrTeam, scrSecrets, scrSync, scrOrphans, scrPlugins, scrDoctor, scrSetAlerts:
 		return 3
 	}
 	return -1
@@ -57,7 +57,18 @@ func (m *Model) crumb() string {
 			return a.Name
 		}
 	}
-	return strings.TrimPrefix(capitalize(m.cur().Title(m)), "Settings › ")
+	return strings.TrimPrefix(strings.TrimPrefix(m.screenTitle(m.cur()), "Settings › "), "Agents › ")
+}
+
+// RawTitler is implemented by a screen whose title holds a name that must keep
+// its own case ("Agents › vm-monitor › Alerts").
+type RawTitler interface{ RawTitle(m *Model) string }
+
+func (m *Model) screenTitle(s Screen) string {
+	if r, ok := s.(RawTitler); ok {
+		return r.RawTitle(m)
+	}
+	return capitalize(s.Title(m))
 }
 
 func lerpInt(a, b int, t float64) int {
@@ -188,7 +199,7 @@ func (m *Model) topBar() string {
 
 // titleRow is the screen title with its muted summary.
 func (m *Model) titleRow(s Screen) string {
-	t := capitalize(s.Title(m))
+	t := m.screenTitle(s)
 	row := strings.Repeat(" ", gutter) + titleStyle.Render(t)
 	if sm, ok := s.(Summarizer); ok {
 		if x := sm.Summary(m); x != "" {
