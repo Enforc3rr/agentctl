@@ -229,7 +229,7 @@ func TestTwoTakeOversOfOneAgentAreLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unlock()
-	a.writeTakeOver(old.ID, takeRecord{Old: "vm-monitor", New: "vm-monitor-2", By: "someone", At: time.Now()})
+	a.writeTakeOver(model.TakeOverRecord{OldID: old.ID, Old: "vm-monitor", New: "vm-monitor-2", By: "someone", At: time.Now()})
 	_, err = a.TakeOverExecute(ctx, p, nil)
 	if err == nil || !strings.Contains(err.Error(), "another take-over") || !strings.Contains(err.Error(), "someone") {
 		t.Fatalf("%v", err)

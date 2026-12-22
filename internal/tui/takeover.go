@@ -125,6 +125,10 @@ func (m *Model) takeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(p.Errors) > 0 {
 			return m, nil
 		}
+		if len(p.Warnings) > 0 && !rv.seenEnd {
+			rv.off = rv.max // the warning first, as the accept screen does
+			return m, nil
+		}
 		m.aiCard = nil
 		return m, m.startBusy("taking over from "+old+"…", func() tea.Msg {
 			res, err := m.app.TakeOverExecute(context.Background(), p, nil)

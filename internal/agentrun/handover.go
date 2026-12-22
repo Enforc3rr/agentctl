@@ -27,6 +27,7 @@ type Handover struct {
 // for a local agent).
 type Readable struct {
 	Name    string `json:"name"`
+	Source  string `json:"source,omitempty"` // the source agent's id: a rename moves the folder
 	Path    string `json:"path"`
 	Partial string `json:"partial,omitempty"` // why the copy is not complete
 }

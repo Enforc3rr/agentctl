@@ -370,7 +370,7 @@ func (a *App) prepareReadable(st *model.State, ag *model.Agent, agentDir string,
 			continue
 		}
 		want[s.Folder] = true
-		r := agentrun.Readable{Name: s.Folder, Path: path, Partial: partial}
+		r := agentrun.Readable{Name: s.Folder, Source: s.ID, Path: path, Partial: partial}
 		if mounts != nil {
 			mounts.Readable = append(mounts.Readable, runtime.ReadableMount{Host: path, Name: s.Folder})
 			r.Path = runtime.ContainerReadable + "/" + s.Folder
@@ -485,22 +485,37 @@ func (a *App) RefreshReadable(agentID string) {
 		return
 	}
 	docker := ag.Runtime.Type == "docker"
-	granted := map[string]readSrc{}
+	byID, byName := map[string]readSrc{}, map[string]readSrc{}
 	for _, s := range a.readableFor(st, ag) {
-		granted[s.Folder] = s
+		byID[s.ID], byName[s.Folder] = s, s
 	}
 	var keepList []agentrun.Readable
 	want := map[string]bool{}
 	for _, r := range told {
-		s, ok := granted[r.Name]
+		// the grant decides, matched by the source's id (a rename moves the
+		// folder); only a revoked grant removes a copy
+		s, ok := byID[r.Source]
+		if r.Source == "" {
+			s, ok = byName[r.Name]
+		}
 		if !ok {
 			continue
 		}
-		if _, partial, err := a.syncReadable(ag.ID, s, docker); err == nil {
-			r.Partial = partial
+		path, partial, err := a.syncReadable(ag.ID, s, docker)
+		if err != nil {
+			// keep what the reader has, and say why it was not refreshed
 			want[r.Name] = true
 			keepList = append(keepList, r)
+			why := err.Error()
+			_ = a.WS.Update(func(st *model.State) error {
+				st.Log("agentctl", "transcripts.refresh-failed", ag.Name, "the copy of "+s.Name+" was kept: "+why)
+				return nil
+			})
+			continue
 		}
+		r.Name, r.Source, r.Path, r.Partial = s.Folder, s.ID, path, partial
+		want[r.Name] = true
+		keepList = append(keepList, r)
 	}
 	a.pruneReadable(ag.ID, want)
 	if len(keepList) != len(told) || len(told) > 0 {

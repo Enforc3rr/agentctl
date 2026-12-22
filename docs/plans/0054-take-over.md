@@ -57,9 +57,10 @@ Independent review of #54 (blockers and nits) and the coordinator's decisions, a
 3. **Order**: stop the old agent first, then snapshot (note, last start, previous result), then share (`TestTakeOverSnapshotIsTakenAfterTheStop`). A failure after the stop says which side is usable and how to start the old agent again.
 4. **Schedule carry-over once**: `schedule-state.json` has `carried`, set in the same write; a retry never overwrites a last start the new agent has.
 5. **Last check before the start**: under the old agent's keep lock, the old agent must neither run nor be wished, else the start is refused and the user is asked (`TestTakeOverNeverStartsWhenTheOldAgentWasStartedAgain`).
-6. **Retry shows the real roles**: a record `.agentctl/takeover/OLDID.json` (roles, name, who, when) is kept until done. Two take-overs of one agent are locked and the second says who is doing it (`TestTwoTakeOversOfOneAgentAreLocked`).
+6. **Retry shows the real roles**: a record in the encrypted state (`State.TakeOvers`, format 9, audited as `agent.takeover.plan`; first it was a plain file an old local agent could rewrite) holds roles, name, who and when until done; a retry gives only recorded roles, expiry never later. Two take-overs of one agent are locked and the second says who is doing it (`TestTwoTakeOversOfOneAgentAreLocked`).
 7. **The note is deleted only after a completed first turn** (a failed or cut-short turn tells it again).
 8. **Claude**: the Read rule escapes the path; at edit and full access deny rules for Edit, Write and NotebookEdit on the folder are added; a path with a comma gets no rule. Not verified against a real claude; the copy and its read-only files are what protect the source.
+10. A failed refresh keeps the copy (logged); only a revoked grant deletes; sources are matched by id (rename-safe). `↓ more · pgdn` names its key; ctrl+s scrolls to an unseen warning first.
 9. Copies refresh at each start and every 5 minutes through the host process (`RefreshReadable`), which also drops a revoked grant's copy while the reader runs; the review says how many transcripts are shared.
 
 ## Verification

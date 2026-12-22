@@ -156,6 +156,56 @@ type State struct {
 	// Readers are the transcript grants (format 9): which agent may read the
 	// transcripts of which other agent, read-only.
 	Readers []*TranscriptGrant `yaml:"readers,omitempty" json:"readers,omitempty"`
+	// TakeOvers are the plans of take-overs that are not finished (format 9),
+	// kept in the encrypted state, not in a folder an agent can write: a retry
+	// gives only the roles recorded here.
+	TakeOvers []*TakeOverRecord `yaml:"take_overs,omitempty" json:"take_overs,omitempty"`
+}
+
+// TakeOverRole is one role to bind again; Expires is the old binding's expiry.
+type TakeOverRole struct {
+	Name    string     `yaml:"name" json:"name"`
+	Module  string     `yaml:"module" json:"module"`
+	Expires *time.Time `yaml:"expires,omitempty" json:"expires,omitempty"`
+}
+
+// TakeOverRecord is the plan of an unfinished take-over from the agent OldID.
+type TakeOverRecord struct {
+	OldID string         `yaml:"old_id" json:"old_id"`
+	Old   string         `yaml:"old" json:"old"`
+	New   string         `yaml:"new" json:"new"`
+	Kind  string         `yaml:"kind" json:"kind"`
+	Roles []TakeOverRole `yaml:"roles,omitempty" json:"roles,omitempty"`
+	By    string         `yaml:"by" json:"by"`
+	At    time.Time      `yaml:"at" json:"at"`
+	Pred  bool           `yaml:"with_predecessors,omitempty" json:"with_predecessors,omitempty"`
+}
+
+// TakeOverOf is the record of an unfinished take-over from the agent id.
+func (s *State) TakeOverOf(oldID string) *TakeOverRecord {
+	for _, r := range s.TakeOvers {
+		if r.OldID == oldID {
+			return r
+		}
+	}
+	return nil
+}
+
+// SetTakeOver stores r, replacing the record of the same old agent.
+func (s *State) SetTakeOver(r *TakeOverRecord) {
+	s.DropTakeOver(r.OldID)
+	s.TakeOvers = append(s.TakeOvers, r)
+}
+
+// DropTakeOver removes the record of the old agent.
+func (s *State) DropTakeOver(oldID string) {
+	out := s.TakeOvers[:0]
+	for _, r := range s.TakeOvers {
+		if r.OldID != oldID {
+			out = append(out, r)
+		}
+	}
+	s.TakeOvers = out
 }
 
 // TranscriptGrant lets one agent (Reader) read the transcripts of exactly one
@@ -259,7 +309,7 @@ const StateVersion = 9
 // use none of these still open in older builds.
 func (s *State) FormatVersion() int {
 	v := 2
-	if len(s.Readers) > 0 {
+	if len(s.Readers) > 0 || len(s.TakeOvers) > 0 {
 		v = 9
 	}
 	if s.Claude != nil && s.Claude.SignIn != "" {
@@ -423,6 +473,7 @@ func (s *State) RemoveAgent(id string) {
 		g = append(g, r)
 	}
 	s.Readers = g
+	s.DropTakeOver(id)
 }
 
 // RemoveRole deletes a role by id.

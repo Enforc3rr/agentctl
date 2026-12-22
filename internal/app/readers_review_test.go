@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,5 +81,70 @@ func TestRefreshAddsNewFilesAndDropsARevokedGrant(t *testing.T) {
 	a.RefreshReadable(nw.ID)
 	if _, err := os.Stat(copyDir); !os.IsNotExist(err) {
 		t.Fatal("a revoked grant's copy must go while the reader runs")
+	}
+}
+
+// A failed refresh (here: the source folder was swapped for a link; a full
+// disk behaves the same) drops the source from the list and deletes the
+// reader's copy although the grant still stands.
+func TestFailedRefreshKeepsTheGrantedCopy(t *testing.T) {
+	a, old, nw := readersFix(t)
+	a.GrantTranscripts("nw", "old")
+	dir, _ := a.WS.AgentDir(nw.ID)
+	st, _ := a.Load()
+	a.prepareReadable(st, nw, dir, nil)
+	copyDir := filepath.Join(a.WS.LocalPath("readable", nw.ID), "old")
+	td := filepath.Join(a.WS.LocalPath("agents", old.ID), "transcripts")
+	os.Rename(td, td+".x")
+	os.Symlink(td+".x", td)
+	a.RefreshReadable(nw.ID)
+	if _, err := os.Stat(copyDir); err != nil {
+		t.Fatal("grant still stands but the copy the reader is reading was deleted")
+	}
+}
+
+// The kept record is a plain file an old local agent can write (it runs as the
+// operator and knows its own id). On a retry its roles are used without
+// comparing them with what the old agent ever had.
+func TestTamperedPlainRecordAddsNoRole(t *testing.T) {
+	a, old := takeFix(t)
+	if _, err := a.CreateRole("admin", "fake", "", map[string]any{"perms": "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CreateAgent(CreateAgentOpts{Name: "vm-monitor-2", Kind: model.KindClaudeCode, Labels: map[string]string{TakeOverLabel: "vm-monitor"}, Managed: &model.ManagedSpec{Task: "x"}}); err != nil {
+		t.Fatal(err)
+	}
+	rec := map[string]any{"old": "vm-monitor", "new": "vm-monitor-2", "kind": "claude-code", "roles": []map[string]string{{"name": "admin", "module": "fake"}}}
+	b, _ := json.Marshal(rec)
+	os.MkdirAll(filepath.Join(a.WS.LocalPath("takeover")), 0o700)
+	os.WriteFile(filepath.Join(a.WS.LocalPath("takeover"), old.ID+".json"), b, 0o600)
+	p, err := a.TakeOver(t.Context(), "vm-monitor", TakeOverOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range p.roles {
+		if r.Name == "admin" {
+			t.Fatal("a role the old agent never had is in the plan")
+		}
+	}
+}
+
+func TestRefreshFollowsARenamedSource(t *testing.T) {
+	a, old, nw := readersFix(t)
+	a.GrantTranscripts("nw", "old")
+	dir, _ := a.WS.AgentDir(nw.ID)
+	st, _ := a.Load()
+	a.prepareReadable(st, nw, dir, nil)
+	err := a.WS.Update(func(s *model.State) error { s.AgentByID(old.ID).Name = "older"; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.RefreshReadable(nw.ID)
+	root := a.WS.LocalPath("readable", nw.ID)
+	if _, err := os.Stat(filepath.Join(root, "older")); err != nil {
+		t.Fatal("the folder must follow the rename")
+	}
+	if _, err := os.Stat(filepath.Join(root, "old")); err == nil {
+		t.Fatal("the old folder name must go")
 	}
 }

@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -192,7 +191,25 @@ func (a *App) TakeOver(ctx context.Context, oldRef string, o TakeOverOpts) (*Tak
 	var roleLines []string
 	var roles []takeRole
 	if rec := a.readTakeOver(old.ID); rec != nil && p.Resume && rec.New == p.New {
-		roles = rec.Roles
+		// only what the first plan (kept in the state) recorded, never more,
+		// and never an expiry later than the recorded one
+		held := map[string]bool{}
+		for _, b := range st.BindingsForAgent(old.ID) {
+			if r := st.RoleByID(b.RoleID); r != nil {
+				held[r.Name] = true
+			}
+		}
+		for _, rr := range rec.Roles {
+			if rr.Expires != nil && !rr.Expires.After(time.Now()) {
+				p.Warnings = append(p.Warnings, fmt.Sprintf("the binding of %s to %s had expired: it is not bound again", old.Name, rr.Name))
+				continue
+			}
+			delete(held, rr.Name)
+			roles = append(roles, takeRole{Name: rr.Name, Module: rr.Module, Expires: rr.Expires})
+		}
+		for n := range held {
+			p.Warnings = append(p.Warnings, fmt.Sprintf("%s is bound to %s now but was not in the first plan: it is not given to %s", n, old.Name, p.New))
+		}
 	} else {
 		for _, b := range st.BindingsForAgent(old.ID) {
 			r := st.RoleByID(b.RoleID)
@@ -557,41 +574,36 @@ var takeOverHook func()
 
 // ---------- the record of the first attempt, and the lock ----------
 
-// takeRecord is kept on this machine from the first attempt until the
-// take-over is done, so a retry shows (and uses) the roles of the first
-// attempt: the old agent has no bindings once its access is removed.
-type takeRecord struct {
-	Old   string     `json:"old"`
-	New   string     `json:"new"`
-	Kind  string     `json:"kind"`
-	Roles []takeRole `json:"roles"`
-	By    string     `json:"by"`
-	At    time.Time  `json:"at"`
-	Pred  bool       `json:"with_predecessors,omitempty"`
-}
+// The record of the first attempt lives in the encrypted state
+// (State.TakeOvers), not in a folder an old local agent can write: a retry
+// gives only the roles recorded there, and an old agent cannot add one.
 
-func (a *App) takeOverPath(oldID string) string {
-	return a.WS.LocalPath("takeover", oldID+".json")
-}
-
-func (a *App) readTakeOver(oldID string) *takeRecord {
-	b, err := os.ReadFile(a.takeOverPath(oldID))
-	if err != nil || len(b) > 64<<10 {
+func (a *App) readTakeOver(oldID string) *model.TakeOverRecord {
+	st, err := a.Load()
+	if err != nil {
 		return nil
 	}
-	var r takeRecord
-	if json.Unmarshal(b, &r) != nil || model.ValidName(r.New) != nil {
-		return nil
-	}
-	return &r
+	return st.TakeOverOf(oldID)
 }
 
-func (a *App) writeTakeOver(oldID string, r takeRecord) error {
-	if err := os.MkdirAll(filepath.Dir(a.takeOverPath(oldID)), 0o700); err != nil {
-		return err
+func (a *App) writeTakeOver(r model.TakeOverRecord) error {
+	return a.WS.Update(func(st *model.State) error {
+		st.SetTakeOver(&r)
+		st.Log(a.Actor(), "agent.takeover.plan", r.New, fmt.Sprintf("from=%s roles=%d", r.Old, len(r.Roles)))
+		return nil
+	})
+}
+
+func (a *App) dropTakeOver(oldID string) {
+	_ = a.WS.Update(func(st *model.State) error { st.DropTakeOver(oldID); return nil })
+}
+
+func toRecordRoles(rs []takeRole) []model.TakeOverRole {
+	var out []model.TakeOverRole
+	for _, r := range rs {
+		out = append(out, model.TakeOverRole{Name: r.Name, Module: r.Module, Expires: r.Expires})
 	}
-	b, _ := json.Marshal(r)
-	return writeAtomic(a.takeOverPath(oldID), b, 0o600)
+	return out
 }
 
 // ---------- execute ----------
@@ -671,7 +683,7 @@ func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress fun
 	oldDir := a.WS.LocalPath("agents", old.ID)
 	oldKeeps := old.Managed.KeepsRunning()
 	if rec := a.readTakeOver(old.ID); rec == nil || rec.New != p.New {
-		if err := a.writeTakeOver(old.ID, takeRecord{Old: p.Old, New: p.New, Kind: p.NewKind, Roles: p.roles, By: a.Actor(), At: time.Now().UTC(), Pred: p.opts.WithPredecessors}); err != nil {
+		if err := a.writeTakeOver(model.TakeOverRecord{OldID: old.ID, Old: p.Old, New: p.New, Kind: p.NewKind, Roles: toRecordRoles(p.roles), By: a.Actor(), At: time.Now().UTC(), Pred: p.opts.WithPredecessors}); err != nil {
 			return failed(1, fmt.Errorf("remember the plan: %w", err))
 		}
 	}
@@ -806,7 +818,7 @@ func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress fun
 	}
 	if st3, e := a.Load(); e == nil {
 		if n3, e := st3.Agent(p.New); e == nil && a.agentRunning(n3) {
-			_ = os.Remove(a.takeOverPath(old.ID))
+			a.dropTakeOver(old.ID)
 			done(5)
 			return res, nil
 		}
@@ -821,7 +833,7 @@ func (a *App) TakeOverExecute(ctx context.Context, p *TakeOverPlan, progress fun
 		s.Log(a.Actor(), "agent.takeover", p.New, "from="+p.Old)
 		return nil
 	})
-	_ = os.Remove(a.takeOverPath(old.ID))
+	a.dropTakeOver(old.ID)
 	done(5)
 	return res, nil
 }
