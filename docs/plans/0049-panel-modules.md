@@ -38,6 +38,8 @@ Keep running, take over, schedules in the panel (#50 to #52). The visual restyle
 
 ## Verification
 
+Fake modules, fake gcloud, a fake metadata fetch and a temp config dir only; no cloud, LLM or sign-in call. Gates: gofmt -l empty; go vet with GOOS linux, windows, darwin; make lint; codemap check; `go test -race ./...` all ok. Not run: a real gcloud, a real Google VM metadata server, tmux drive of the TUI, e2e. docs/reference unchanged (no command or flag changed).
+
 ## Deviations
 
 - ctrl+o is already "AI full width", so the module store opens with ctrl+g.
