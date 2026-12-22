@@ -101,6 +101,13 @@ func schedOpts(e *env, drv Driver, clk Clock) Options {
 
 func runs(e *env) []transcript.Meta { return transcript.List(e.dir, 0) }
 
+// idle waits until no turn is active. A run's record says it ended a moment
+// before that, and a tick in between is (rightly) recorded as skipped.
+func (l *logBuf) idle(t *testing.T) {
+	t.Helper()
+	waitFor(t, func() bool { return !l.sup.busy.Load() })
+}
+
 func TestScheduledRuns(t *testing.T) {
 	e := newEnv(t)
 	clk := &fakeClock{now: time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)}
@@ -118,7 +125,7 @@ func TestScheduledRuns(t *testing.T) {
 		}
 		return "all fine\nLEVEL: ok", nil
 	}}
-	stop, _, _ := startSup(t, schedOpts(e, drv, clk))
+	stop, lg, _ := startSup(t, schedOpts(e, drv, clk))
 	// Runs at start, with no chat message and no first-task reply.
 	waitFor(t, func() bool { return len(runs(e)) == 1 && runs(e)[0].Status == transcript.StatusCompleted })
 	if r := runs(e)[0]; r.Kind != transcript.KindSchedule || r.Level != "ok" || r.Summary != "all fine" {
@@ -128,6 +135,7 @@ func TestScheduledRuns(t *testing.T) {
 		t.Fatalf("a scheduled reply reached the chat: %v", msgs)
 	}
 	// Inside the interval nothing runs; at the interval a run starts and sees the previous result.
+	lg.idle(t)
 	clk.armed(t)
 	clk.Advance(4 * time.Minute)
 	time.Sleep(100 * time.Millisecond)
@@ -144,12 +152,14 @@ func TestScheduledRuns(t *testing.T) {
 		t.Fatalf("second prompt: %q", p[1])
 	}
 	// A failed run is failed (no level); a reply with no level is unknown, never ok.
+	lg.idle(t)
 	clk.armed(t)
 	clk.Advance(5 * time.Minute)
 	waitFor(t, func() bool { return len(runs(e)) == 3 && runs(e)[0].Status == transcript.StatusFailed })
 	if runs(e)[0].Level != "" {
 		t.Fatalf("failed run has level %q", runs(e)[0].Level)
 	}
+	lg.idle(t)
 	clk.armed(t)
 	clk.Advance(5 * time.Minute)
 	waitFor(t, func() bool { return len(runs(e)) == 4 && runs(e)[0].Status == transcript.StatusCompleted })

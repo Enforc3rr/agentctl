@@ -413,8 +413,9 @@ func (f *fakeDriver) got() []string {
 }
 
 type logBuf struct {
-	mu sync.Mutex
-	b  bytes.Buffer
+	sup *Supervisor // the one startSup made
+	mu  sync.Mutex
+	b   bytes.Buffer
 }
 
 func (l *logBuf) Write(p []byte) (int, error) { l.mu.Lock(); defer l.mu.Unlock(); return l.b.Write(p) }
@@ -435,7 +436,8 @@ func startSup(t *testing.T, o Options) (stop func() error, lg *logBuf, res <-cha
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	rc, rc2 := make(chan error, 1), make(chan error, 1)
-	go func() { err := NewSupervisor(o).Run(ctx); rc <- err; rc2 <- err }()
+	lg.sup = NewSupervisor(o)
+	go func() { err := lg.sup.Run(ctx); rc <- err; rc2 <- err }()
 	res = rc2
 	var once sync.Once
 	var err error
