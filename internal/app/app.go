@@ -352,6 +352,26 @@ func (a *App) DeleteAgent(ref string, mode DeleteMode) error {
 // DeleteAgentWarn is DeleteAgent that also returns non-fatal warnings (e.g. the
 // runtime could not stop the agent) for the caller to show.
 func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
+	return a.DeleteAgentKeeping(ref, mode, false, false)
+}
+
+// DeleteAgentKeeping is DeleteAgentWarn for an agent whose transcripts others
+// read: it returns a *ReadersError unless keepTranscripts (they are moved to
+// the archive and the grants follow) or force (the grants go with them).
+func (a *App) DeleteAgentKeeping(ref string, mode DeleteMode, keepTranscripts, force bool) ([]string, error) {
+	if st, err := a.Load(); err == nil {
+		if ag, err := st.Agent(ref); err == nil && !keepTranscripts && !force {
+			var names []string
+			for _, g := range st.ReadersOf(ag.ID) {
+				if r := st.AgentByID(g.Reader); r != nil {
+					names = append(names, r.Name)
+				}
+			}
+			if len(names) > 0 {
+				return nil, &ReadersError{Agent: ag.Name, Readers: names}
+			}
+		}
+	}
 	defer guardInterrupt()()
 	var failure error
 	var warnings []string
@@ -388,6 +408,11 @@ func (a *App) DeleteAgentWarn(ref string, mode DeleteMode) ([]string, error) {
 			if err := a.releaseBinding(st, ag, r, b, mode); err != nil {
 				failure = fmt.Errorf("role %s: %w (agent kept; fix and retry)", r.Name, err)
 				return nil // save what was done so far
+			}
+		}
+		if keepTranscripts {
+			if err := a.archiveTranscripts(st, ag); err != nil {
+				return err
 			}
 		}
 		st.RemoveAgent(ag.ID)
@@ -1631,6 +1656,15 @@ func (a *App) prepareManaged(ag *model.Agent, agentDir string, env map[string]st
 	}
 	if err := agentrun.WriteLaunch(agentDir, agentrun.Launch{Kind: ag.Kind, Name: ag.Name, Spec: *ag.Managed}); err != nil {
 		return nil, err
+	}
+	if st, lerr := a.Load(); lerr == nil {
+		notes, err := a.prepareReadable(st, ag, agentDir, mounts)
+		if err != nil {
+			return nil, fmt.Errorf("prepare the transcripts %s may read: %w", ag.Name, err)
+		}
+		for _, n := range notes {
+			a.notice(n)
+		}
 	}
 	if mounts != nil {
 		cdir := runtime.ContainerAgentDir(ag.ID)

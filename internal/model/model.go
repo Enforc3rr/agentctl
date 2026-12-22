@@ -413,6 +413,16 @@ func (s *State) RemoveAgent(id string) {
 		}
 	}
 	s.Agents = out
+	// An agent that is gone reads nothing; its transcripts go with it unless
+	// they were archived (then the grant stays, see Archived).
+	g := s.Readers[:0]
+	for _, r := range s.Readers {
+		if r.Reader == id || (r.Source == id && !r.Archived) {
+			continue
+		}
+		g = append(g, r)
+	}
+	s.Readers = g
 }
 
 // RemoveRole deletes a role by id.
@@ -542,6 +552,16 @@ func (s *State) Validate() error {
 			return fmt.Errorf("binding %q has a malformed id", b.ID)
 		}
 	}
+	for _, g := range s.Readers {
+		if !ValidID(g.ID) || !ValidID(g.Reader) || !ValidID(g.Source) {
+			return fmt.Errorf("transcript grant %q has a malformed id", g.ID)
+		}
+		if g.Archived {
+			if err := ValidName(g.SourceName); err != nil {
+				return fmt.Errorf("transcript grant %s: %w", g.ID, err)
+			}
+		}
+	}
 	for _, o := range s.Orphans {
 		if !ValidID(o.ID) {
 			return fmt.Errorf("orphan has a malformed id %q", o.ID)
@@ -594,4 +614,14 @@ func validateRuntime(r *Runtime) error {
 		}
 	}
 	return nil
+}
+
+// AgentByIDName returns the id of the agent called name, "" if none.
+func (s *State) AgentByIDName(name string) string {
+	for _, a := range s.Agents {
+		if a.Name == name {
+			return a.ID
+		}
+	}
+	return ""
 }

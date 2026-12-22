@@ -51,6 +51,14 @@ const (
 	StopTimeout = 10
 )
 
+// ContainerReadable is the fixed folder in a container under which granted
+// transcript folders are bound, read-only, one per source agent name.
+const ContainerReadable = "/agentctl/readable"
+
+// ReadableMount is one granted transcripts folder: Host is the verified
+// folder on the host, Name the source agent's name.
+type ReadableMount struct{ Host, Name string }
+
 // ContainerAgentDir is where a managed agent's folder is mounted.
 func ContainerAgentDir(agentID string) string { return containerAgentRoot + "/" + agentID }
 
@@ -63,6 +71,10 @@ type ManagedMounts struct {
 	User    string // "uid:gid" to run as; "" for the image's user
 	Rules   string // host path of commands.json, mounted read-only over the file in the agent folder; "" when none
 	Secret  string // host folder holding only the provider key file; mounted read-write
+	// Readable are other agents' transcript folders this agent may read: each
+	// is bound read-only at ContainerReadable/NAME. Only the transcripts
+	// folder of one agent, never an agent folder (it holds tokens).
+	Readable []ReadableMount
 	// ReadOnly makes the root filesystem read-only (tmpfs /tmp).
 	ReadOnly bool
 }
@@ -379,6 +391,13 @@ func dockerRunArgs(s Spec, name, credDir, envFile, goos string) (args []string, 
 		}
 		if m.Secret != "" {
 			a, err := mountArg(m.Secret, "/run/agentctl-secret", "rw")
+			if err != nil {
+				return nil, "", err
+			}
+			args = append(args, a...)
+		}
+		for _, r := range m.Readable {
+			a, err := mountArg(r.Host, ContainerReadable+"/"+r.Name, "ro")
 			if err != nil {
 				return nil, "", err
 			}

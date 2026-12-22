@@ -136,3 +136,16 @@ func TestDockerStopFailureStillRemoves(t *testing.T) {
 		t.Fatalf("both errors expected: %v", err)
 	}
 }
+
+func TestDockerReadableMountsAreReadOnlyTranscriptFolders(t *testing.T) {
+	ag := &model.Agent{ID: "ag_1", Name: "bot", Runtime: model.Runtime{Type: "docker", Image: "alpine:3"}}
+	m := &ManagedMounts{Binary: "/bin/agentctl", Readable: []ReadableMount{{Host: "/ws/agents/ag_old/transcripts", Name: "old"}}}
+	args, _, err := dockerRunArgs(Spec{Agent: ag, AgentDir: "/ws/agents/ag_1", Managed: m}, "n", "/cred", "/ef", "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := " " + strings.Join(args, " ") + " "
+	if !strings.Contains(j, " -v /ws/agents/ag_old/transcripts:/agentctl/readable/old:ro ") || strings.Contains(j, "/ws/agents/ag_old:") {
+		t.Fatalf("only the transcripts folder, read-only: %v", args)
+	}
+}
