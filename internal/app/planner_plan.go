@@ -135,10 +135,10 @@ func (p *planner) design() *Design {
 
 // review runs the role designer's checks on a role the plan would create:
 // errors block Execute, warnings are shown and accepted with the review card.
-func (p *planner) review(s *roleSel) (errs, warns []string) {
+func (p *planner) review(s *roleSel) (errs, warns []string, deferred bool) {
 	r := &DesignRole{Module: s.module, Name: s.name, Description: s.draft.Description, Spec: module.CopySpec(s.draft.Spec), why: map[string]string{}}
 	p.design().review(r, true)
-	return r.Errors, r.Warnings
+	return r.Errors, r.Warnings, r.Deferred
 }
 
 // buildPlan assembles the reviewed plan from the answers. It creates nothing.
@@ -146,6 +146,12 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 	pl := &Plan{}
 	pend := p.usedCfg()
 	p.design().overlay = nil
+	p.design().deferCloud, p.design().connOf = map[string]bool{}, p.acctConn
+	for mod, ch := range p.acct {
+		if ch != nil && !ch.acc.Connected && ch.conn == "" {
+			p.dsg.deferCloud[mod] = true
+		}
+	}
 	if len(pend) > 0 {
 		p.dsg.overlay = func(name string, cfg map[string]any) map[string]any {
 			out := map[string]any{}
@@ -246,9 +252,12 @@ func (p *planner) buildPlan(ctx context.Context) *Plan {
 				fail("a role named %q already exists: go back and pick it, or rename the new one", sel.name)
 				continue
 			}
-			errs, warns := p.review(sel)
+			errs, warns, deferred := p.review(sel)
 			pr := PlanRole{Name: sel.name, Module: mod, Description: sel.draft.Description, Spec: module.CopySpec(sel.draft.Spec),
-				Summary: sel.draft.Summary, Warnings: warns, Errors: errs}
+				Summary: sel.draft.Summary, Warnings: warns, Errors: errs, Deferred: deferred}
+			if deferred {
+				pl.Notes = appendOnce(pl.Notes, fmt.Sprintf("%s: the new role is checked against the %s catalogue right after the account is connected. If that finds a problem, only the account is connected and nothing else is created.", label, label))
+			}
 			pl.NewRoles = append(pl.NewRoles, pr)
 			for _, e := range errs {
 				fail("role %s: %s", sel.name, e)
@@ -437,4 +446,13 @@ func (p *planner) Edit(field, value string) (*Plan, error) {
 	}
 	p.plan = p.buildPlan(ctx)
 	return p.show(), nil
+}
+
+func appendOnce(l []string, s string) []string {
+	for _, x := range l {
+		if x == s {
+			return l
+		}
+	}
+	return append(l, s)
 }

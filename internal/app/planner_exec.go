@@ -116,6 +116,11 @@ func (p *planner) Execute(ctx context.Context, progress func(PlanProgress)) (*Pl
 			return r, err
 		}
 		n += len(acctSetup)
+		// the checks that needed the account run now, before anything else
+		if rv, msg := p.recheckDeferred(ctx, pl); rv != nil {
+			res.Review, res.Notice = rv, msg
+			return res, nil
+		}
 	}
 	if len(otherSetup) > 0 {
 		sub := *pl

@@ -184,6 +184,19 @@ func (a *App) Catalog(name, query string) ([]module.Permission, error) {
 	return m.Catalog(a.Env(name, nil), query)
 }
 
+// CatalogIn is Catalog for one named connection ("" is the resolved one).
+func (a *App) CatalogIn(name, query, conn string) ([]module.Permission, error) {
+	m, err := a.Module(name)
+	if err != nil {
+		return nil, err
+	}
+	env := a.Env(name, nil)
+	if conn != "" {
+		env.Connection = conn
+	}
+	return m.Catalog(env, query)
+}
+
 // ---------- agents ----------
 
 // CreateAgentOpts are the inputs to CreateAgent.

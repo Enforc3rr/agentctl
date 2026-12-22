@@ -886,6 +886,7 @@ func clonePlan(pl *Plan) *Plan {
 		c.SignIn = &sg
 	}
 	c.Accounts = append([]PlanAccount(nil), pl.Accounts...)
+	c.Notes = append([]string(nil), pl.Notes...)
 	c.Warnings = append([]string(nil), pl.Warnings...)
 	c.Errors = append([]string(nil), pl.Errors...)
 	return &c

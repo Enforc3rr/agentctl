@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -255,6 +256,9 @@ func (p *planner) accountSteps() ([]SetupStep, []PlanAccount) {
 			continue
 		}
 		ac := ch.acc
+		if ch.conn != "" {
+			ac.Connected = true // connected by an earlier try of this plan
+		}
 		pt := p.acctTarget(mod)
 		label := ModuleLabel(mod)
 		name := ac.Label()
@@ -337,4 +341,54 @@ func FixOf(err error) (problem string, command []string, ok bool) {
 		return Printable(fx.Problem), fx.Command, true
 	}
 	return "", nil, false
+}
+
+// recheckDeferred repeats, now that the accounts are connected, the role
+// checks that needed them. It returns nil when nothing is new. Otherwise it
+// returns the plan as it now stands (to be reviewed and accepted again) and
+// the plain sentence saying why: an error means only the account is connected;
+// a warning the user has not seen means the review is shown again.
+func (p *planner) recheckDeferred(ctx context.Context, pl *Plan) (*Plan, string) {
+	var errs, fresh []string
+	seen := map[string]bool{}
+	for _, w := range pl.Warnings {
+		seen[w] = true
+	}
+	any := false
+	for _, r := range pl.NewRoles {
+		if !r.Deferred {
+			continue
+		}
+		any = true
+		if d := p.design(); d != nil {
+			delete(d.deferCloud, r.Module)
+			delete(d.cat, r.Module) // the answer "waits for the account" is not kept
+		}
+		sel := p.roleSel[r.Module]
+		if sel == nil {
+			continue
+		}
+		e, w, _ := p.review(sel)
+		for _, x := range e {
+			errs = append(errs, fmt.Sprintf("role %s: %s", r.Name, x))
+		}
+		for _, x := range w {
+			if t := fmt.Sprintf("role %s: %s", r.Name, x); !seen[t] {
+				fresh = append(fresh, t)
+			}
+		}
+	}
+	if !any || len(errs)+len(fresh) == 0 {
+		return nil, ""
+	}
+	p.mu.Lock()
+	p.accepted = false
+	p.setupSeen = map[string]bool{}
+	p.plan = p.buildPlan(ctx)
+	rv := p.show()
+	p.mu.Unlock()
+	if len(errs) > 0 {
+		return rv, "The account is connected, but the new role did not pass the check against the cloud, so nothing else was created: " + strings.Join(errs, "; ")
+	}
+	return rv, "The account is connected. The check against the cloud found something new, so nothing else was created yet: " + strings.Join(fresh, "; ") + ". Review the plan again."
 }

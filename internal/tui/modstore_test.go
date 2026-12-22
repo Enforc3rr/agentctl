@@ -106,3 +106,48 @@ func TestListAtThirtyPercentIsReadable(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewSaysOnceThatTheCloudCheckWaitsForTheAccount(t *testing.T) {
+	fp := planFP()
+	fp.plan = accountPlan()
+	fp.plan.NewRoles[0].Deferred = true
+	fp.plan.Notes = []string{"GCP: the new role is checked against the GCP catalogue right after the account is connected. If that finds a problem, only the account is connected and nothing else is created."}
+	m := toReview(t, fp, 160, 60)
+	v := strings.Join(strings.Fields(strings.ReplaceAll(stripANSI(m.aiCard.view(m)), "│", " ")), " ")
+	if n := strings.Count(v, "checked against the GCP catalogue right after the account is connected"); n != 1 {
+		t.Fatalf("said %d times:\n%s", n, v)
+	}
+	wantNotIn(t, v, "cannot check against")
+}
+
+func TestSameProblemAppearsOnceInTheReview(t *testing.T) {
+	fp := planFP()
+	fp.plan = accountPlan()
+	fp.plan.NewRoles[0].Errors = []string{"gamma is not found in the catalogue"}
+	fp.plan.NewRoles[0].Warnings = []string{"write/admin permission"}
+	fp.plan.Errors = []string{"role " + fp.plan.NewRoles[0].Name + ": gamma is not found in the catalogue"}
+	fp.plan.Warnings = []string{"role " + fp.plan.NewRoles[0].Name + ": write/admin permission"}
+	m := toReview(t, fp, 160, 60)
+	v := m.View()
+	for _, s := range []string{"gamma is not found in the catalogue", "write/admin permission"} {
+		if n := strings.Count(v, s); n != 1 {
+			t.Fatalf("%q appears %d times:\n%s", s, n, v)
+		}
+	}
+}
+
+func TestCheckThatWaitedFindsAProblemGoesBackToTheReview(t *testing.T) {
+	fp := planFP()
+	fp.plan = accountPlan()
+	again := accountPlan()
+	again.Accounts[0].Connect = false
+	again.Errors = []string{"role x: gamma is not found in the catalogue"}
+	res := &app.PlanResult{Agent: "vm-monitor", Created: []string{fp.plan.Steps[0]}, Review: again,
+		Notice: "The account is connected, but the new role did not pass the check against the cloud, so nothing else was created: role x: gamma is not found in the catalogue"}
+	m := finishWith(t, fp, res)
+	if m.aiCard.phase != rvReview {
+		t.Fatalf("phase %v", m.aiCard.phase)
+	}
+	v := strings.Join(strings.Fields(strings.ReplaceAll(stripANSI(m.aiCard.view(m)), "│", " ")), " ")
+	wantIn(t, v, "did not pass the check against the cloud", "nothing else was created")
+}

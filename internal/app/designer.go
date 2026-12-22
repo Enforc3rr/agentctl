@@ -82,6 +82,10 @@ type DesignRole struct {
 	Dropped     []DesignDrop   `json:"dropped,omitempty"`
 	Errors      []string       `json:"errors,omitempty"` // role cannot be created while any
 	Created     bool           `json:"created,omitempty"`
+	// Deferred is set when the check against the module's catalogue needs
+	// credentials that only exist once the plan has connected the account:
+	// the local checks ran, the cloud check runs right after connecting.
+	Deferred bool `json:"deferred,omitempty"`
 
 	why map[string]string
 }
@@ -110,7 +114,15 @@ type Design struct {
 	// against (the planner checks a role against a settings entry that is not
 	// written yet).
 	overlay func(name string, cfg map[string]any) map[string]any
+	// deferCloud lists modules whose account the plan connects first: a
+	// catalogue that cannot load yet is not an error, the check is repeated
+	// after connecting (plan 0049). connOf says which connection to ask.
+	deferCloud map[string]bool
+	connOf     func(module string) string
 }
+
+// errDeferred stands for a catalogue check that waits for the account.
+var errDeferred = errors.New("the catalogue check waits for the account to be connected")
 
 type catEntry struct {
 	perms []module.Permission
@@ -131,7 +143,19 @@ func (d *Design) catalog(name string) ([]module.Permission, error) {
 		err error
 	}
 	ch := make(chan res, 1)
-	go func() { p, err := d.app.Catalog(name, ""); ch <- res{p, err} }()
+	conn := ""
+	if d.connOf != nil {
+		conn = d.connOf(name)
+	}
+	deferIt := d.deferCloud[name]
+	go func() {
+		if deferIt {
+			ch <- res{nil, errDeferred} // not asked: there are no credentials yet
+			return
+		}
+		p, err := d.app.CatalogIn(name, "", conn)
+		ch <- res{p, err}
+	}()
 	var e catEntry
 	select {
 	case r := <-ch:
@@ -526,6 +550,8 @@ func (d *Design) review(r *DesignRole, edited bool) {
 	default:
 		p, err := d.catalog(r.Module)
 		switch {
+		case errors.Is(err, errDeferred):
+			r.Deferred = true
 		case err != nil:
 			fail("cannot check against the %s catalogue (%v): nothing can be created until it loads. Check credentials and network and try again%s", r.Module, err, useRoleCreate)
 		case len(p) == 0:

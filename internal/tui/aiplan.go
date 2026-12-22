@@ -214,6 +214,10 @@ func (rv *aiReview) view(m *Model) string {
 	if rv.phase == rvConfirm {
 		return renderCardMax(m.width, w, "One thing needs your yes", false, nil, strings.Join(rv.confirmLines(w-8), "\n"))
 	}
+	if rv.err != "" { // why the review is shown again: first, where it is seen
+		b = append(b, "")
+		b = append(b, wrapPrefixed(warnStyle, "", rv.err, w-8)...)
+	}
 	sec("Agent")
 	focusLine := 0
 	for i, f := range aiFields {
@@ -288,6 +292,9 @@ func (rv *aiReview) view(m *Model) string {
 	}
 	if len(p.NewRoles) > 0 || len(p.Grants) > 0 {
 		sec("Roles")
+		for _, n := range p.Notes {
+			b = append(b, wrapPrefixed(dimStyle, "  ", n, w-8)...)
+		}
 		isNew := map[string]bool{}
 		for _, r := range p.NewRoles {
 			isNew[r.Name] = true
@@ -310,6 +317,9 @@ func (rv *aiReview) view(m *Model) string {
 		}
 	}
 	for _, x := range p.Warnings {
+		if rv.shownUnderRole(x) {
+			continue
+		}
 		b = append(b, "")
 		b = append(b, wrapPrefixed(warnStyle, "! ", x, w-8)...)
 	}
@@ -348,13 +358,12 @@ func (rv *aiReview) view(m *Model) string {
 	if len(p.Errors) > 0 {
 		sec("Errors")
 		for _, x := range p.Errors {
+			if rv.shownUnderRole(x) {
+				continue
+			}
 			b = append(b, wrapPrefixed(errStyle, "  ✕ ", x, w-8)...)
 		}
 		b = append(b, "  "+errStyle.Render("ctrl+s is off until these are fixed."))
-	}
-	if rv.err != "" {
-		b = append(b, "")
-		b = append(b, wrapPrefixed(errStyle, "", rv.err, w-8)...)
 	}
 	if len(p.Errors) == 0 && len(p.Setup) > 0 {
 		b = append(b, "", "  "+okStyle.Render("Ready.")+" "+dimStyle.Render("agentctl sets up the rest itself."))
@@ -721,6 +730,13 @@ func (m *Model) aiOnExec(msg aiExecMsg) tea.Cmd {
 		}
 		return nil
 	}
+	if msg.res != nil && msg.res.Review != nil {
+		// a check that waited for the account found something: the review again
+		r := cleanResult(msg.res)
+		rv.phase, rv.res, rv.plan, rv.accepted, rv.err = rvReview, nil, r.Review, false, r.Notice
+		m.aiLog("note", r.Notice)
+		return loadCmd(m.app)
+	}
 	rv.phase = rvDone
 	rv.res = cleanResult(msg.res)
 	if rv.res == nil {
@@ -738,3 +754,19 @@ func (m *Model) aiOnExec(msg aiExecMsg) tea.Cmd {
 }
 
 var _ = lipgloss.Width
+
+// shownUnderRole says whether a plan-level line repeats one already shown
+// under its role ("role NAME: ..."): the same problem appears once.
+func (rv *aiReview) shownUnderRole(line string) bool {
+	for _, r := range rv.plan.NewRoles {
+		pre := "role " + r.Name + ": "
+		if rest, ok := strings.CutPrefix(line, pre); ok {
+			for _, x := range append(append([]string{}, r.Errors...), r.Warnings...) {
+				if x == rest {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}

@@ -20,6 +20,8 @@ var (
 	acctMu      sync.Mutex
 	acctFound   []module.ConnectCandidate
 	acctExpired bool
+	// acctEmptyCatalog makes the catalogue, once the account is connected, lack the role's permission.
+	acctEmptyCatalog bool
 )
 
 func setAcct(found []module.ConnectCandidate, expired bool) {
@@ -36,7 +38,18 @@ func (acctCloud) Info() module.Info {
 		RoleSpec: []module.Field{{Name: "connection", Type: "string"}, {Name: "project", Type: "string"}, {Name: "perms", Type: "[]string", Required: true}}}
 }
 func (acctCloud) ValidateRole(_ *module.Env, s map[string]any) error { return nil }
-func (acctCloud) Catalog(_ *module.Env, q string) ([]module.Permission, error) {
+
+// Catalog needs an account, like a cloud: without one there are no credentials.
+func (acctCloud) Catalog(env *module.Env, q string) ([]module.Permission, error) {
+	if len(module.Maps(env.Config, "accounts")) == 0 {
+		return nil, errors.New("acctcloud: no credentials: run acct login")
+	}
+	acctMu.Lock()
+	empty := acctEmptyCatalog
+	acctMu.Unlock()
+	if empty {
+		return []module.Permission{{ID: "other", Kind: "scope"}}, nil
+	}
 	return module.Filter([]module.Permission{{ID: "read", Kind: "scope"}}, q), nil
 }
 func (acctCloud) RolePermissions(s map[string]any) []string { return module.StrList(s, "perms") }
@@ -168,6 +181,89 @@ func TestOneFoundAccountIsConnectedFirst(t *testing.T) {
 	}
 	if d, _ := a.DefaultConnection("acctcloud"); d != "devbox" {
 		t.Fatalf("with none selected the connected account is selected: %q", d)
+	}
+}
+
+func TestRoleCheckThatNeedsTheCloudWaitsForTheAccount(t *testing.T) {
+	a, be := acctWorld(t)
+	setAcct([]module.ConnectCandidate{cand("default", "devbox", "me@example.com")}, false)
+	be.answers = []string{strings.Replace(acctReply, "%s", "", 1)}
+	p := newPlanner(t, a, be)
+	ctx := context.Background()
+	p.Ask(ctx, "watch my machines")
+	turn, _ := p.Answer(ctx, "acctcloud.role", "new")
+	pl := turn.Plan
+	if len(pl.Errors) != 0 || !pl.NewRoles[0].Deferred || len(pl.NewRoles[0].Errors) != 0 {
+		t.Fatalf("the cloud check must wait, not fail: %+v", pl)
+	}
+	if len(pl.Notes) != 1 || !strings.Contains(pl.Notes[0], "right after the account is connected") {
+		t.Fatalf("notes %v", pl.Notes)
+	}
+	accept(t, p)
+	res, err := p.Execute(ctx, nil)
+	if err != nil || res.Failed != "" || res.Review != nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if st, _ := a.Load(); len(st.Roles) != 1 {
+		t.Fatal("the role was not created after the check passed")
+	}
+}
+
+func TestDeferredCheckErrorStopsAfterConnectingOnly(t *testing.T) {
+	a, be := acctWorld(t)
+	setAcct([]module.ConnectCandidate{cand("default", "devbox", "me@example.com")}, false)
+	acctMu.Lock()
+	acctEmptyCatalog = true
+	acctMu.Unlock()
+	t.Cleanup(func() { acctMu.Lock(); acctEmptyCatalog = false; acctMu.Unlock() })
+	be.answers = []string{strings.Replace(acctReply, "%s", "", 1)}
+	p := newPlanner(t, a, be)
+	ctx := context.Background()
+	p.Ask(ctx, "watch my machines")
+	turn, _ := p.Answer(ctx, "acctcloud.role", "new")
+	if len(turn.Plan.Errors) != 0 {
+		t.Fatalf("%v", turn.Plan.Errors)
+	}
+	accept(t, p)
+	res, err := p.Execute(ctx, nil)
+	if err != nil || res.Review == nil || !strings.Contains(res.Notice, "only") && !strings.Contains(res.Notice, "nothing else was created") {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if len(res.Review.Errors) == 0 {
+		t.Fatalf("the plan shown again must carry the error: %+v", res.Review)
+	}
+	if conns, _ := a.Connections("acctcloud"); len(conns) != 1 {
+		t.Fatal("the account should be connected")
+	}
+	if st, _ := a.Load(); len(st.Roles) != 0 || len(st.Agents) != 0 {
+		t.Fatal("something was created")
+	}
+	if len(res.Review.Accounts) == 0 || res.Review.Accounts[0].Connect {
+		t.Fatalf("the account is connected now: %+v", res.Review.Accounts)
+	}
+}
+
+func TestDeferredCheckFindingANewWarningShowsTheReviewAgain(t *testing.T) {
+	a, be := acctWorld(t)
+	setAcct([]module.ConnectCandidate{cand("default", "devbox", "me@example.com")}, false)
+	be.answers = []string{strings.Replace(acctReply, "%s", "", 1)}
+	p := newPlanner(t, a, be)
+	ctx := context.Background()
+	p.Ask(ctx, "watch my machines")
+	turn, _ := p.Answer(ctx, "acctcloud.role", "new")
+	pp := p.(*planner)
+	if _, _, err := a.ConnectAccount(pp.acct["acctcloud"].acc, ""); err != nil {
+		t.Fatal(err)
+	}
+	pp.acct["acctcloud"].conn = "devbox"
+	shown := *turn.Plan
+	shown.Warnings = nil // as if the user had never been shown it
+	rv, msg := pp.recheckDeferred(ctx, &shown)
+	if len(turn.Plan.Warnings) == 0 {
+		t.Skip("this role raises no warning here")
+	}
+	if rv == nil || !strings.Contains(msg, "Review the plan again") {
+		t.Fatalf("%v %q", rv, msg)
 	}
 }
 
