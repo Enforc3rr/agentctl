@@ -331,7 +331,7 @@ func TestKeepSignedReportChangesWaitAndWordsButNeverStops(t *testing.T) {
 		t.Fatal("no signing key kept for the host")
 	}
 	k.crash(t)
-	agentrun.ReportFailure(dir, key, "Failed to authenticate: OAuth session expired", k.now)
+	agentrun.ReportFailure(dir, key, "Failed to authenticate: OAuth session expired and could not be refreshed", k.now)
 	k.a.KeepStep(k.ag.ID)
 	st, _ := k.a.Load()
 	s := k.a.Keep(st, k.ag)

@@ -113,10 +113,12 @@ var (
 	// The phrases are the ones the Claude Code CLI prints (checked against its
 	// 2.1.35x binary) and agentctl's own start errors. Nothing looser: a word
 	// like "unauthorized" appears in ordinary output.
-	creditRe  = regexp.MustCompile(`credit balance is too low`)
-	usageRe   = regexp.MustCompile(`you'?ve hit your (?:session |usage |monthly spend |weekly )?limit|usage limit reached|out of usage credits|insufficient_quota`)
-	signinRe  = regexp.MustCompile(`please run /login|failed to authenticate|oauth session expired|invalid api key|invalid x-api-key`)
-	keyRe     = regexp.MustCompile(`no claude token is stored|no token is stored|no [a-z]+ api key is stored|none is stored|choose which one agents use|claude token use`)
+	creditRe = regexp.MustCompile(`credit balance is too low`)
+	// The CLI's own texts (from the claude binary, 2.1.35x), whole phrases.
+	usageRe  = regexp.MustCompile(`you['\x{2019}]ve hit your (?:session |usage |monthly spend )?limit|usage limit reached|out of usage credits`)
+	signinRe = regexp.MustCompile(`please run /login|failed to authenticate: oauth session expired and could not be refreshed|invalid api key`)
+	// agentctl's own start errors (driver.go).
+	keyRe     = regexp.MustCompile(`but no token is stored|but none is stored|choose which one agents use|no [a-z]+ key stored|need a stored [a-z]+ key|key is not available \(it is readable once`)
 	wsKeyRe   = regexp.MustCompile(`no identity at|holds no age-secret-key|no identity matched`)
 	resetAtRe = regexp.MustCompile(`\breset[s]?(?: at| around)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b`)
 	resetInRe = regexp.MustCompile(`\breset[s]? in\s+(?:about\s+)?\b(\d{1,3})\s*(hour|hr|minute|min)`)

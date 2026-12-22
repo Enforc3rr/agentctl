@@ -763,3 +763,31 @@ func TestClaudeArgsDoNotDisableTokenAuth(t *testing.T) {
 		}
 	}
 }
+
+// Only the CLI's error is classified: a reply that quotes a phrase is not.
+func TestSupervisorReportsOnlyErrorsNotReplies(t *testing.T) {
+	e := newEnv(t)
+	drv := &fakeDriver{fn: func(p string) (string, error) {
+		if p == "quote" {
+			return "the docs say: Please run /login, and You've hit your limit", nil
+		}
+		return "", errors.New("claude: error result \"error\": You've hit your session limit")
+	}}
+	o := Options{URL: e.url, Token: func() string { return e.tok }, Dir: e.dir, Driver: drv, FailureKey: "k"}
+	stop, _, _ := startSup(t, o)
+	defer stop()
+	e.say(t, "quote")
+	e.agentSays(t, 1)
+	if r := ReadFailure(e.dir); !r.At.IsZero() {
+		t.Fatalf("a normal reply was classified: %+v", r)
+	}
+	e.say(t, "fail")
+	e.agentSays(t, 2)
+	r := ReadFailure(e.dir)
+	if f, ok := r.Failure("k"); !ok || f.Kind != "usage" {
+		t.Fatalf("a CLI error must be reported: %+v", r)
+	}
+	if _, ok := r.Failure("other key"); ok {
+		t.Fatal("verified with the wrong key")
+	}
+}

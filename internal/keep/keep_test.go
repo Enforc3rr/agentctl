@@ -148,11 +148,23 @@ func TestClassify(t *testing.T) {
 		in   string
 		kind string
 	}{
-		{"Claude AI usage limit reached|1766412000", KindUsage},
-		{"You've hit your limit · resets 3pm", KindUsage},
+				{"You've hit your limit · resets 3pm", KindUsage},
 		{"You've hit your monthly spend limit", KindUsage},
 		{"Credit balance is too low", KindCredit},
-		{"no Claude token is stored yet: run `agentctl claude token set`", KindKey},
+		{"You've hit your session limit", KindUsage},
+		{"YOU\u2019VE HIT YOUR USAGE LIMIT", KindUsage},
+		{"Usage limit reached", KindUsage},
+		{"You're out of usage credits", KindUsage},
+		{"Please run /login", KindSignIn},
+		{"Credit balance is too low to access the Anthropic API", KindCredit},
+		{"no anthropic key stored: run `agentctl provider set anthropic`", KindKey},
+		// phrases written from memory are not the CLI's: not matched
+		{"Claude AI usage limit exceeded", KindOther},
+		{"You've hit your weekly limit", KindOther},
+		{"insufficient_quota", KindOther},
+		{"invalid x-api-key", KindOther},
+		{"Failed to authenticate", KindOther},
+		{"OAuth session expired", KindOther},
 		{"Not logged in · Please run /login", KindSignIn},
 		{"Failed to authenticate: OAuth session expired and could not be refreshed", KindSignIn},
 		{"Invalid API key", KindSignIn},
