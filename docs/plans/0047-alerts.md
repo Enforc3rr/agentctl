@@ -90,7 +90,8 @@ An agent can write into its own run folder, so its records may be forged; they m
 1. **The Floor never passes a run that is not handled** (in progress, or waiting its turn), nor the last 10 minutes. Newer forged ids could push it past a run before it ended. A first fix remembered runs in progress in a list of 64; forged older runs could push the real one out of it, so the list was replaced by this rule. More than 64 runs in progress raise one alert.
 2. **Only ids under the Floor are forgotten.** With more than 2,000 records in the last 10 minutes, newer ids were forgotten and looked at again on every pass, which delayed a real failure by about 20 minutes. The set may now grow, and is trimmed as soon as the Floor can move.
 3. **Burst.** More than 10,000 records above the Floor raise one alert of their own. A pass handles 500 runs (was 25); messages keep their own limit.
-4. **A flaky test from #44.** `TestScheduledRuns` advanced its clock after a run's record said completed but before the supervisor was idle, so the tick was recorded as skipped. It now waits for idle (proved with an injected 50 ms delay).
+4. **First pass.** A run in progress when the host first looks is not history: it is judged when it ends. A record that cannot be read is tried again for 10 minutes.
+5. **A flaky test from #44.** `TestScheduledRuns` advanced its clock after a run's record said completed but before the supervisor was idle, so the tick was recorded as skipped. It now waits for idle (proved with an injected 50 ms delay).
 
 ## Verification
 

@@ -319,7 +319,8 @@ func (h *alertPass) scan() {
 	burst := h.f.Seeded && above > maxBurst
 	if !h.f.Seeded {
 		// First use (or an upgrade): what is already there is history, except
-		// the latest finished run, which says how the agent is doing now.
+		// the latest finished run, which says how the agent is doing now, and
+		// runs in progress.
 		keep := ""
 		for i := len(all) - 1; i >= 0 && i >= len(all)-50 && keep == ""; i-- {
 			if all[i] > futureFrom {
@@ -337,6 +338,9 @@ func (h *alertPass) scan() {
 					fset[id] = true
 				}
 			default:
+				if m, ok := transcript.ReadMeta(h.in.Dir, id); ok && m.Status == transcript.StatusRunning {
+					continue // not history: it is judged when it ends
+				}
 				set[id] = true
 			}
 		}
@@ -423,7 +427,9 @@ func (h *alertPass) scan() {
 			changed = true
 		}
 		if !ok {
-			mark() // not a readable record: nothing to say about it
+			if fut || id <= nowCeil {
+				mark() // still not readable after minutes: nothing to say about it
+			}
 			continue
 		}
 		if m.Status == transcript.StatusRunning {

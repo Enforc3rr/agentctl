@@ -434,3 +434,44 @@ func TestReview4ForgedOpenRunsDoNotHideARealFailure(t *testing.T) {
 		t.Fatalf("the real failure was announced %d times: %q", n, texts(f, t))
 	}
 }
+
+// A run in progress when the host first looks (an upgrade, a lost state file) is
+// not history.
+func TestReview5RunInProgressAtFirstPassIsJudged(t *testing.T) {
+	f := newAlertFix(t)
+	f.setRules(t, RuleChange{Routes: map[string]*model.AlertRoute{"alert": route(true)}})
+	f.run(t, alertBase.Add(-time.Hour), "completed", "ok", "old")
+	f.rec.SetClock(func() time.Time { return alertBase.Add(-time.Minute) })
+	u := f.rec.Begin(transcript.KindSchedule, "timer") // in progress when the host first looks (upgrade, or a lost state file)
+	f.cycle(t, alertBase)
+	f.rec.SetClock(func() time.Time { return alertBase.Add(time.Minute) })
+	u.End("failed", "", "REAL FAILURE")
+	f.cycle(t, alertBase.Add(2*time.Minute))
+	f.cycle(t, alertBase.Add(10*time.Minute))
+	if !anyHas(texts(f, t), "REAL FAILURE") {
+		t.Fatalf("run in progress at the first pass was never judged: %v", texts(f, t))
+	}
+}
+
+// A record that cannot be read at one pass is read again at the next.
+func TestReview5UnreadableRecordIsRetried(t *testing.T) {
+	f := newAlertFix(t)
+	f.cycle(t, alertBase)
+	id := f.run(t, alertBase.Add(time.Second), transcript.StatusFailed, "", "REAL FAILURE")
+	p := filepath.Join(f.dir, "transcripts", id+".meta.json")
+	good, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.cycle(t, alertBase.Add(10*time.Second))
+	if err := os.WriteFile(p, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.cycle(t, alertBase.Add(20*time.Second))
+	if !anyHas(texts(f, t), "REAL FAILURE") {
+		t.Fatalf("not judged after it became readable: %v", texts(f, t))
+	}
+}
