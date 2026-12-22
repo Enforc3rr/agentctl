@@ -64,11 +64,14 @@ func padAgents(st *model.State, n int) *model.State {
 	return st
 }
 
+var lightBG bool
+
 func main() {
 	out := flag.String("out", "", "folder to write into (required)")
 	frames := flag.Bool("frames", false, "write animation frames instead of settled screens")
 	sz := flag.String("sizes", "", "comma list of WxH to render instead of the defaults, e.g. 220x60,160x45")
 	flag.IntVar(&agentCount, "agents", 3, "how many sample agents to show (0 for the empty state)")
+	flag.BoolVar(&lightBG, "light", false, "render for a terminal with a light background")
 	flag.Parse()
 	if *sz != "" {
 		v, err := parseSizes(*sz)
@@ -101,7 +104,7 @@ func run(out string, frames bool) error {
 	os.Setenv("AGENTCTL_CACHE_DIR", filepath.Join(tmp, "cache"))
 	os.Setenv("AGENTCTL_USER", "prateek")
 	lipgloss.SetColorProfile(termenv.TrueColor)
-	lipgloss.SetHasDarkBackground(true)
+	lipgloss.SetHasDarkBackground(!lightBG)
 	// A sample AWS config for the connections screens, and a default.
 	if err := writeAWSSample(tmp); err != nil {
 		return err

@@ -1391,7 +1391,7 @@ func (m *Model) aiFooter() string {
 		return hints("enter", "choose", "↑/↓", "move", "1-9", "pick", "tab", "assistant ↔ list", "esc", "back")
 	}
 	if m.aiEmptyBlock() {
-		return hints("enter", "send", "1-3", "pick an example", "?", "help", "esc", "more keys")
+		return hints("enter", "send", "1-3", "pick an example", "?", "all keys", "esc", "more keys")
 	}
 	f := []string{"enter", "send"}
 	if len(m.st.Agents) > 0 {

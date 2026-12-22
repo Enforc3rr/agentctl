@@ -65,7 +65,7 @@ func fitFooterRaw(foot string, width int, help bool) string {
 	var keys, labels []string
 	for _, seg := range strings.Split(foot, hintSep) {
 		k, l, _ := strings.Cut(seg, hintKV)
-		if k == "?" {
+		if k == "?" && help {
 			continue // "? all keys" is added below
 		}
 		keys, labels = append(keys, k), append(labels, l)
