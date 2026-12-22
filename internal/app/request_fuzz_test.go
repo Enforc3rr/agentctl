@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"os/exec"
+	goruntime "runtime"
 	"strings"
 	"testing"
 )
@@ -314,6 +315,9 @@ func TestAccessTextIsTrue(t *testing.T) {
 
 func TestReviewQuotedTasks(t *testing.T) {
 	for _, task := range []string{"line1\nline2 'q' \"dq\" $HOME `id` $(id) \\ ; & | > * ! #x", "-rf --x", "", "it's", "a\r\nb", "tab\there", "\u00e9 \u00fc \u65e5\u672c"} {
+		if goruntime.GOOS == "windows" && strings.Contains(task, "\r") {
+			continue // Git's bash drops the \r of a script it is given
+		}
 		q := quoteArgs([]string{task})[0]
 		out, err := exec.Command("bash", "-c", "printf %s "+q).Output()
 		if err != nil || string(out) != task {
