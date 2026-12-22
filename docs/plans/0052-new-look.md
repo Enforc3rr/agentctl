@@ -1,6 +1,6 @@
-# 0051: The new look of the TUI
+# 0052: The new look of the TUI
 
-- **PR:** #51 (branch `new-look`)
+- **PR:** #52 (branch `new-look`)
 - **Status:** in progress
 - **Area:** `internal/tui` (styles, panel, list, cards, footer), `tools/tuishots`
 
