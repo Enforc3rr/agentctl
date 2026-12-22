@@ -57,17 +57,8 @@ Keep running and Restarts rows (PR #50), any change of keys or app logic.
 - The take-over card itself.
 - The footer under a typed follow-up could say "enter send, esc clear".
 
-## Left to do (coordinator round 2, not started in code)
+## Round 2 (coordinator review)
 
-Rebased on origin/main (86d1abc, #50); builds. Still to do:
-1. Fit Keep running and Restarts into the agent page as in ux/after/agent-keep-running-220x60.png (keepBlock in detail.go).
-2. Selection never moves text: one 2-column bar gutter inside the grid for examples (aiExampleRows), agent-page roles (detail.go, bleed row at width m.width, headings), and every list; headings at the text column.
-3. Modules: headings aligned with values, no stray dot in "not connected yet", full-row highlight.
-4. Breadcrumb only in the header row, not also in the top bar.
-5. The size label must be the real share (120x36 said 80%): show nothing when the minimum list width limits it.
-6. Progress: right-align elapsed time and "4 of 9".
-7. Card keys only in the card; footer shows what the card does not; wrap keys to a second line, never drop esc.
-8. Typing a follow-up: "enter send, esc clear" in both places.
-9. Plain words for "set modules.github in Settings".
-10. Tests: every list with each row selected keeps text columns; headings and values share columns.
-11. Re-render all sizes and counts incl. light and take-over, drive the real binary at 160x45 and 80x24 and the first-agent transition, then race tests and make e2e.
+Rebased on origin/main (#50). Done: Keep running and Restarts on the agent page; one 2-column bar gutter for the examples, the agent page roles and the module rows (text never moves with the selection, tested by `align_test.go`); modules headings over their values, full-row bar, no stray dot, plain words for GitHub; the breadcrumb only in the header row; the size label says nothing but "ctrl+←/→ resize" when a minimum width limits the saved share (it said 80% because 80 was saved in tui.json; the 34-column list minimum made the real share about two thirds); progress time and "4 of 9" end at the same column; card keys only in the card (wrapped, never dropped), the footer adds only tab; typing a follow-up says "enter send, esc clear" in both places.
+
+Verification: gofmt, vet (linux, windows, darwin), codemap, `go test ./internal/tui` pass; `go test -race ./...` passes except `internal/app`, where under load `TestRenewalOneFailingRoleDoesNotStopTheOther` fails and `TestRenewalEndsWhenAttemptsPileUpHung` hangs; the first also fails on origin/main (no change of mine in `internal/app`). `make e2e`: all sections passed. Real binary driven at 220x60, 160x45, 120x36 and 80x24; the first-agent fade seen live as 7 distinct frames in about 280 ms.
