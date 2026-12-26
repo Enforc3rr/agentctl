@@ -1,23 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" class="dia" viewBox="0 0 560 235" role="img" aria-label="agentctl issues short-lived AWS, GCP, GitHub and Kubernetes credentials to each agent">
+<svg xmlns="http://www.w3.org/2000/svg" class="dia" viewBox="0 0 380 290" role="img" aria-label="agentctl issues short-lived AWS, GCP, GitHub and Kubernetes credentials to each agent">
 <style>
-.dia{font-family:ui-sans-serif,system-ui,sans-serif}.dia text{fill:#17181c;font-size:16px;font-weight:500}.dia .lbl-sm{fill:#5f636b;font-family:ui-monospace,monospace;font-size:13px;font-weight:400}.dia .head{font-weight:650;font-size:17px}
+.dia{font-family:ui-sans-serif,system-ui,sans-serif}.dia text{fill:#17181c;font-size:16px;font-weight:500}.dia .lbl-sm{fill:#5f636b;font-family:ui-monospace,monospace;font-size:14px;font-weight:400}.dia .head{font-weight:650;font-size:17px}
 .dia .box{fill:#fff;stroke:#17181c;stroke-width:1.5}.dia .box-soft{fill:#f6f7f8;stroke:#c9ccd1;stroke-width:1.5}.dia .box-accent{fill:#e6f0ff;stroke:#0b6bcb;stroke-width:1.5}.dia .line{fill:none;stroke:#5f636b;stroke-width:1.5}.dia .arrowhead{fill:#5f636b}.dia .dash{stroke-dasharray:5 5}
 @media (prefers-color-scheme:dark){.dia text{fill:#eceef1}.dia .lbl-sm{fill:#9a9fa8}.dia .box{fill:#131417;stroke:#eceef1}.dia .box-soft{fill:#0c0d0f;stroke:#3a3d44}.dia .box-accent{fill:#10233d;stroke:#4b9bff}.dia .line{stroke:#9a9fa8}.dia .arrowhead{fill:#9a9fa8}}
 </style>
 <defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse"><path class="arrowhead" d="M0,0 L8,4 L0,8 z"/></marker></defs>
-<rect class="box-soft" x="10" y="20" width="150" height="60" rx="10"/><text x="85" y="48" text-anchor="middle">state.age</text><text class="lbl-sm" x="85" y="68" text-anchor="middle">encrypted state</text>
-<rect class="box-accent" x="205" y="20" width="150" height="60" rx="10"/><text x="280" y="48" text-anchor="middle">agentctl</text><text class="lbl-sm" x="280" y="68" text-anchor="middle">CLI and TUI</text>
-<rect class="box-soft" x="400" y="20" width="150" height="60" rx="10"/><text x="475" y="48" text-anchor="middle">Agents</text><text class="lbl-sm" x="475" y="68" text-anchor="middle">local or Docker</text>
-<path class="line" d="M160,50 L203,50" marker-end="url(#a)" marker-start="url(#a)"/>
-<path class="line" d="M355,50 L398,50" marker-end="url(#a)"/>
-<text class="lbl-sm" x="292" y="112" text-anchor="start">roles, short-lived credentials</text>
-<path class="line" d="M280,80 L280,130 M68,130 L492,130"/>
-<rect class="box" x="10" y="160" width="116" height="60" rx="10"/><text x="68" y="188" text-anchor="middle">AWS</text><text class="lbl-sm" x="68" y="208" text-anchor="middle">IAM role</text>
-<path class="line" d="M68,130 L68,158" marker-end="url(#a)"/>
-<rect class="box" x="151" y="160" width="116" height="60" rx="10"/><text x="209" y="188" text-anchor="middle">GCP</text><text class="lbl-sm" x="209" y="208" text-anchor="middle">service acct</text>
-<path class="line" d="M209,130 L209,158" marker-end="url(#a)"/>
-<rect class="box" x="293" y="160" width="116" height="60" rx="10"/><text x="351" y="188" text-anchor="middle">GitHub</text><text class="lbl-sm" x="351" y="208" text-anchor="middle">App token</text>
-<path class="line" d="M351,130 L351,158" marker-end="url(#a)"/>
-<rect class="box" x="434" y="160" width="116" height="60" rx="10"/><text x="492" y="188" text-anchor="middle">Kubernetes</text><text class="lbl-sm" x="492" y="208" text-anchor="middle">ServiceAcct</text>
-<path class="line" d="M492,130 L492,158" marker-end="url(#a)"/>
+<rect class="box-soft" x="5" y="10" width="112" height="60" rx="10"/><text x="61" y="38" text-anchor="middle">state.age</text><text class="lbl-sm" x="61" y="58" text-anchor="middle">encrypted</text>
+<rect class="box-accent" x="134" y="10" width="112" height="60" rx="10"/><text x="190" y="38" text-anchor="middle">agentctl</text><text class="lbl-sm" x="190" y="58" text-anchor="middle">CLI, TUI</text>
+<rect class="box-soft" x="263" y="10" width="112" height="60" rx="10"/><text x="319" y="38" text-anchor="middle">Agents</text><text class="lbl-sm" x="319" y="58" text-anchor="middle">sandboxed</text>
+<path class="line" d="M119,40 L132,40" marker-end="url(#a)"/>
+<path class="line" d="M246,40 L261,40" marker-end="url(#a)"/>
+<path class="line" d="M190,70 L190,250"/>
+<text class="lbl-sm" x="200" y="102" text-anchor="start">short-lived</text>
+<text class="lbl-sm" x="200" y="120" text-anchor="start">credentials</text>
+<rect class="box" x="5" y="140" width="160" height="60" rx="10"/><text x="85" y="168" text-anchor="middle">AWS</text><text class="lbl-sm" x="85" y="188" text-anchor="middle">IAM role</text>
+<path class="line" d="M190,170 L167,170" marker-end="url(#a)"/>
+<rect class="box" x="215" y="140" width="160" height="60" rx="10"/><text x="295" y="168" text-anchor="middle">GCP</text><text class="lbl-sm" x="295" y="188" text-anchor="middle">service account</text>
+<path class="line" d="M190,170 L213,170" marker-end="url(#a)"/>
+<rect class="box" x="5" y="220" width="160" height="60" rx="10"/><text x="85" y="248" text-anchor="middle">GitHub</text><text class="lbl-sm" x="85" y="268" text-anchor="middle">App token</text>
+<path class="line" d="M190,250 L167,250" marker-end="url(#a)"/>
+<rect class="box" x="215" y="220" width="160" height="60" rx="10"/><text x="295" y="248" text-anchor="middle">Kubernetes</text><text class="lbl-sm" x="295" y="268" text-anchor="middle">ServiceAccount</text>
+<path class="line" d="M190,250 L213,250" marker-end="url(#a)"/>
 </svg>
